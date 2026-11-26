@@ -1,5 +1,6 @@
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
+import { generatedDockerConfig } from './runtime.ts';
 import type { K8sConfig, K8sVolumeConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeConfig | undefined {
@@ -53,7 +54,7 @@ export function applyK8sMode(config: PortlerConfig): PortlerConfig {
   const services: Record<string, ServiceConfig> = {};
 
   for (const [serviceName, service] of Object.entries(config.services)) {
-    const docker = service.dockerModeOverride ?? service.docker;
+    const docker = service.dockerModeOverride ?? service.docker ?? generatedDockerConfig(config, service);
     const k8s: K8sConfig = service.k8s ?? { replicas: 1, env: {} };
 
     services[serviceName] = {

@@ -1,6 +1,7 @@
 import net from 'node:net';
 import { assertServiceCwd, loadBaseEnv, loadConfig, resolveServiceCwd } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
+import { withOwnerRuntime } from '../../runtime/index.ts';
 import { envEntryValue, mergeEnvMaps } from '../../config/env-spec.ts';
 import {
   assertRequiredEnv,
@@ -173,5 +174,6 @@ export async function commandStart(args: ParsedArgs): Promise<number> {
     project: false, deployment: false, envs: new Map([[service.name, env]]),
   });
   if (resolvedMissing.length > 0) throw new Error(resolvedMissing.join('\n'));
-  return runShell(service.command!, resolveServiceCwd(config, service), env, { drainMs: args.drainMs ?? DEFAULT_DRAIN_MS });
+  const runEnv = await withOwnerRuntime(env, service.runtime, `service "${service.name}"`);
+  return runShell(service.command!, resolveServiceCwd(config, service), runEnv, { drainMs: args.drainMs ?? DEFAULT_DRAIN_MS });
 }

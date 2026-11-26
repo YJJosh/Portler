@@ -35,7 +35,8 @@ import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/loc
 import type { Assignments, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printPortTable } from '../table.ts';
-import { dependencyLevels, ensureNoOverlap, expandAndOrderServices, reportImageOverrides, selectServiceNames, servicesWithPorts, validateImageOverrideTargets } from '../services.ts';
+import { dependencyLevels, endOfLifeWarnings, ensureNoOverlap, expandAndOrderServices, reportImageOverrides, selectServiceNames, servicesWithPorts, validateGeneratedBuilds, validateImageOverrideTargets } from '../services.ts';
+import { writeGeneratedDockerfiles } from '../../runtime/dockerfile.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { reportShare } from '../../share/report.ts';
 import { readinessProvesListening, waitForSharedPort } from '../../share/ready.ts';
@@ -56,10 +57,11 @@ export function validateK8sMode(config: PortlerConfig, selectedNames: string[]):
     const service = config.services[serviceName]!;
     if (!service.docker) {
       throw new Error(
-        `service "${serviceName}" has no container config for Kubernetes. Add image, build, dockerfile, or docker: {...}`,
+        `service "${serviceName}" has no container config for Kubernetes. Add image, build, dockerfile, or docker: {...}, or a runtime: so Portler builds the image`,
       );
     }
   }
+  validateGeneratedBuilds(config, selectedNames);
 }
 
 /** `kubectl port-forward` carries TCP only, so `up k8s` refuses a UDP-only service (`k8s render`
@@ -261,6 +263,8 @@ async function startK8sPhase(
     signal?.throwIfAborted();
     // Rendering checks required env, so it comes before any build or cluster change.
     const rendered = await renderManifests(config, selectedNames, assignments);
+    for (const warning of endOfLifeWarnings(config, selectedNames)) process.stderr.write(`[portler] warning: ${warning}\n`);
+    await writeGeneratedDockerfiles(config, selectedNames);
     const builtImages = await buildServiceImages(config, selectedNames, assignments, signal);
 
     for (const image of builtImages) {

@@ -1,14 +1,18 @@
 # Built-in preset: `use: mysql@8.4`. Your service's own keys replace these;
 # env and exports merge key by key. A data volume only opens with a compatible
 # server, so the version is required and Portler never changes it.
+# end_of_life is the day a version gets its last fix; `up` warns from then on.
 image: mysql:${version}
 port: 3306
 volumes:
   - '@${self.name}-data:/var/lib/mysql'
 versions:
   "9.7":
+    end_of_life: 2034-04-30
   "8.4":
+    end_of_life: 2032-04-30
   "8.0":
+    end_of_life: 2026-04-30
 env:
   MYSQL_ROOT_PASSWORD: { default: mysql, secret: true }
   MYSQL_DATABASE: { default: app }
