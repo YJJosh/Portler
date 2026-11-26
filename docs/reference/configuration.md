@@ -50,7 +50,7 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | --- | --- | --- | --- |
 | `use` | string | — | Start from a preset: a built-in name with its version (`postgres@18`, `mysql@8.4`, `redis@8`) or a path to a preset file. See [use](#use-presets) |
 | `exports` | mapping | — | Named values other services read as `${service.name}`, such as a connection URL. See [exports](#exports) |
-| `end_of_life` | date | from the preset | The day the service's software gets its last fix, as `YYYY-MM-DD`. `up` warns once it has passed and [`check`](/reference/cli/check) reports it. Built-in presets set it per version; `end_of_life: ~` turns that off. See [End of life](/guide/databases#end-of-life) |
+| `end_of_life` | date | from the preset | The last day the service's software gets fixes, as `YYYY-MM-DD`. `up` warns once it has passed and [`check`](/reference/cli/check) reports it. Built-in presets set it per version; `end_of_life: ~` turns that off. See [End of life](/guide/databases#end-of-life) |
 | `setup` | string \| list of commands and steps | — | Host shell commands in service cwd, with resolved service env; steps as at the top level |
 | `prod` | object | — | Production `setup`, `command` replacements, `env` overrides and `require` |
 | `command` | string | — | Shell command that starts the service (local mode) |
@@ -180,7 +180,7 @@ Each built-in preset declares a managed volume `@<service>-data`, a readiness co
 - `${self.name}` in a preset becomes the service's name when the file loads, so two services using one preset get separate volumes. Other `${self.*}` references resolve later, like in the service itself.
 - A preset cannot `use` another preset.
 - A built-in preset needs a version: bare `use: postgres` is an error that lists the choices, and so is a version it doesn't list. Portler never picks one, because a data volume may not open with a different version. For a version that isn't listed, keep a listed one in `use:` and set `image:` and `volumes:` on the service yourself. What changing the version does to existing data depends on the database: see [Versions](/guide/databases#versions).
-- A version can carry an `end_of_life` date. The built-in Postgres and MySQL versions do; Redis versions do not, since one major covers releases with different dates.
+- A version can carry an `end_of_life` date. The built-in Postgres versions and MySQL 8.0 do. MySQL 8.4 and 9.7 have no announced day yet, and one Redis major covers releases with different dates.
 - A preset of your own can list `versions:` too, a mapping of version to the service keys that differ. `${version}` in the preset becomes the chosen version when the file loads, and the version's keys replace the preset's, except `env` and `exports`, which merge key by key. `@` after a file name picks a version (`./db.yml@2`); an `@` inside a file name doesn't (`./db@2.yml`).
 
 ## exports

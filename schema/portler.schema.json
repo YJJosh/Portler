@@ -477,7 +477,7 @@
             "null"
           ],
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
-          "description": "The day this service's software gets its last fix (YYYY-MM-DD). Built-in presets set it per version; up warns once it has passed. null turns a preset's date off."
+          "description": "The last day this service's software gets fixes (YYYY-MM-DD). Built-in presets set it for some versions; up warns once it has passed. null turns a preset's date off."
         },
         "command": {
           "type": "string"
@@ -922,7 +922,7 @@
     },
     "runtimeEntry": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*@[A-Za-z0-9][A-Za-z0-9_.+-]*$"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*@[A-Za-z0-9][A-Za-z0-9_.+/-]*$"
     }
   }
 }

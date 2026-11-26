@@ -247,7 +247,8 @@ export function portlerErrorsInLog(logFile: string): string[] {
 }
 
 function exitedError(service: ServiceConfig, logFile: string | undefined): Error {
-  const buildHint = service.docker?.build ? ' (this includes "docker build" failures)' : '';
+  // A generated image is built before the service starts, so its build cannot be what exited here.
+  const buildHint = service.docker?.build && !service.docker.build.generated ? ' (this includes "docker build" failures)' : '';
   const reasons = logFile === undefined ? [] : portlerErrorsInLog(logFile);
   // "The same command": a bare `up <name>` would drop the stack's mode and flags.
   if (reasons.length > 0) {

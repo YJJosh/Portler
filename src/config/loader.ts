@@ -130,7 +130,9 @@ function normalizeExports(value: unknown, serviceName: string): Record<string, s
 // A date the service's software stops getting fixes; presets set it per version.
 function normalizeEndOfLife(value: unknown, serviceName: string): string | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(Date.parse(value))) {
+  // Date.parse rolls 2025-02-31 over to March, so the date has to print back as written.
+  const parsed = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
+  if (typeof value !== 'string' || Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) {
     throw new Error(`services.${serviceName}.end_of_life must be a date such as 2026-11-12`);
   }
   return value;
@@ -278,7 +280,9 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
     const exports = normalizeExports(rawService.exports, serviceName);
     const share = optionalBoolean(rawService.share, `services.${serviceName}.share`, true);
     const serviceRuntime = mergeRuntime(runtime, normalizeRuntime(rawService.runtime, `services.${serviceName}.runtime`));
-    const endOfLife = normalizeEndOfLife(rawService.end_of_life, serviceName);
+    // A preset's date is about the preset's image: with an image of its own, only the service's own date counts.
+    const ownImage = writtenService.use !== undefined && writtenService.image !== undefined;
+    const endOfLife = normalizeEndOfLife(ownImage ? writtenService.end_of_life : rawService.end_of_life, serviceName);
 
     const topLevelDocker = normalizeTopLevelDockerConfig(rawService, serviceName, projectDir);
     const dockerModeOverride = normalizeDockerModeConfig(rawService, serviceName, projectDir, topLevelDocker);
@@ -289,7 +293,7 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
       prod: normalizeProduction(rawService.prod, `services.${serviceName}.prod`, true),
       command,
       ...(serviceRuntime === undefined ? {} : { runtime: serviceRuntime }),
-      ...(endOfLife === undefined ? {} : { endOfLife: { ...(typeof writtenService.use === 'string' ? { use: writtenService.use } : {}), date: endOfLife } }),
+      ...(endOfLife === undefined ? {} : { endOfLife: { ...(typeof writtenService.use === 'string' && !ownImage ? { use: writtenService.use } : {}), date: endOfLife } }),
       cwd,
       port,
       ...(transport === undefined ? {} : { transport }),

@@ -36,7 +36,7 @@ export function validateDockerMode(config: PortlerConfig, selectedNames: string[
     if (!service.docker) {
       throw new Error(
         service.runtime && !service.command
-          ? `service "${serviceName}" has a runtime but no command, so there is nothing to run in an image built from it. Add "command: <shell command>" to services.${serviceName}.`
+          ? noCommandForImage(serviceName)
           : `service "${serviceName}" has no Docker config. Add image, build, dockerfile, or docker: {...}, or a runtime: so Portler builds the image`,
       );
     }
@@ -44,12 +44,16 @@ export function validateDockerMode(config: PortlerConfig, selectedNames: string[
   validateGeneratedBuilds(config, selectedNames);
 }
 
-/** One line per selected service whose `end_of_life` date has passed. */
+export function noCommandForImage(serviceName: string): string {
+  return `service "${serviceName}" has a runtime but no command, so there is nothing to run in an image built from it. Add "command: <shell command>" to services.${serviceName}.`;
+}
+
+/** One line per selected service whose `end_of_life` date, the last day with fixes, has passed. */
 export function endOfLifeWarnings(config: PortlerConfig, selectedNames: readonly string[], today = new Date().toISOString().slice(0, 10)): string[] {
   const warnings: string[] = [];
   for (const serviceName of selectedNames) {
     const endOfLife = config.services[serviceName]?.endOfLife;
-    if (!endOfLife || endOfLife.date > today) continue;
+    if (!endOfLife || endOfLife.date >= today) continue;
     warnings.push(
       endOfLife.use
         ? `service "${serviceName}": ${endOfLife.use} gets no more fixes since ${endOfLife.date} (end of life). Move to a newer version when you can.`
@@ -59,10 +63,12 @@ export function endOfLifeWarnings(config: PortlerConfig, selectedNames: readonly
   return warnings;
 }
 
-/** A generated image holds the project folder, so the service's cwd has to be inside it. */
+/** A generated image holds the project folder, so the service's cwd has to be inside it, and it needs a command to run. */
 export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
+    // Only `prod.command` is set, and this is not a --prod run.
+    if (service.docker?.fromRuntime && !service.docker.command) throw new Error(noCommandForImage(serviceName));
     if (service.docker?.build?.generated && containerWorkdir(config, service) === undefined) {
       throw new Error(
         `service "${serviceName}": cwd "${service.cwd}" is outside the project, so Portler cannot build its image from runtime:. ` +

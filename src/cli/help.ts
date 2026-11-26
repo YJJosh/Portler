@@ -43,7 +43,8 @@ Options:
       --setup             For "up" and "restart": run setup steps again, ignoring their receipts
                           (local/Docker; an if_missing step still skips while its
                           path exists)
-      --no-setup          For "up" and "restart": skip setup entirely (local/Docker)
+      --no-setup          For "up" and "restart": skip setup on this machine (local/Docker);
+                          steps built into an image from "runtime:" stay
       --ports             For "clean": only release this project's ports
       --global            For "clean": prune stale entries from the global registry
                           (with --force, reset it if it is corrupt/unreadable)

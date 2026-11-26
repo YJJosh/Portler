@@ -72,18 +72,18 @@ async function notInstalled(candidates: readonly string[], tools: readonly strin
 async function resolve(tools: readonly string[], signal?: AbortSignal): Promise<RuntimeEnv> {
   const missing = (await notInstalled(tools, tools, signal)).map((entry) => entry.tool);
   if (missing.length > 0) {
-    process.stdout.write(`[portler] runtime: installing ${missing.join(', ')} with mise\n`);
-    let failure: string | undefined;
+    // stderr, like mise's own progress: `portler run` leaves stdout to the task.
+    process.stderr.write(`[portler] runtime: installing ${missing.join(', ')} with mise\n`);
+    let failed = false;
     try {
-      // `mise exec` installs what is missing and shows the download; `true` is the command it then runs.
-      await runStreaming(MISE, [...MISE_ARGS, 'exec', ...missing, '--', 'true'], 'runtime', undefined, signal);
+      await runStreaming(MISE, [...MISE_ARGS, 'install', ...missing], 'runtime', undefined, signal);
     } catch (error) {
       if (signal?.aborted) throw error;
-      failure = (error as Error).message;
+      failed = true;
     }
-    // mise exits 0 for a tool name it does not know, so the result is checked, not the exit code.
+    // One failing entry fails the whole install while the others still land: ask which are missing, with mise's reason.
     const still = await notInstalled(missing, tools, signal);
-    if (still.length > 0 || failure !== undefined) {
+    if (still.length > 0 || failed) {
       const reasons = still.map((entry) => `${entry.tool} (${entry.reason})`).join(', ');
       throw new Error(
         `mise could not install ${reasons || missing.join(', ')}. ` +
@@ -170,11 +170,14 @@ export async function auditRuntime(tools: readonly string[], signal?: AbortSigna
     parsed = JSON.parse(result.stdout);
   } catch {
     // Exit 1 with JSON means advisories were found; without JSON the lookup itself failed.
-    throw new Error(`mise audit failed (exit ${result.code}): ${result.stderr.trim() || result.stdout.trim() || 'no output'}`);
+    throw new Error(`mise audit failed (exit ${result.code}): ${miseReason(result.stderr) || result.stdout.trim() || 'no output'}`);
   }
   if (!isObject(parsed) || !Array.isArray(parsed.vulnerabilities)) throw new Error('mise audit printed JSON without a "vulnerabilities" list');
+  const advisories = parsed.vulnerabilities.map(asAdvisory).filter((entry): entry is RuntimeAdvisory => entry !== undefined);
+  // mise exits 1 for advisories, and also, with empty lists, for an entry it could not resolve.
+  if (result.code !== 0 && advisories.length === 0) throw new Error(`mise audit failed (exit ${result.code}): ${miseReason(result.stderr) || 'no reason given'}`);
   return {
-    advisories: parsed.vulnerabilities.map(asAdvisory).filter((entry): entry is RuntimeAdvisory => entry !== undefined),
+    advisories,
     unchecked: (Array.isArray(parsed.unchecked) ? parsed.unchecked : []).map(uncheckedName).filter((entry): entry is string => entry !== undefined),
   };
 }

@@ -30,7 +30,7 @@ async function project(yaml: string[], files: Record<string, string> = {}): Prom
 }
 
 // A `mise` that "installs" a tool by creating <store>/<tool@version>/bin/tool-version, a script printing the entry.
-// Unknown tools (`nosuchtool@…`) are never installed, and like mise, `exec` still exits 0 for them.
+// Unknown tools (`nosuchtool@…`) fail the install, and like mise, the other entries of that call are still installed.
 async function fakeMise(dir: string, audit = '{"vulnerabilities":[],"unchecked":[]}', auditExit = 0): Promise<{ bin: string; calls: () => Promise<string[]> }> {
   const bin = path.join(dir, 'fake-bin');
   const store = path.join(dir, 'mise-store');
@@ -49,15 +49,16 @@ async function fakeMise(dir: string, audit = '{"vulnerabilities":[],"unchecked":
       '  where)',
       `    [ -d '${store}'/"$1" ] && { echo '${store}'/"$1"; exit 0; }`,
       '    echo "mise ERROR $1 not installed" >&2; exit 1 ;;',
-      '  exec)',
+      '  install)',
+      '    status=0',
       '    for tool in "$@"; do',
-      '      [ "$tool" = "--" ] && break',
-      '      case "$tool" in nosuchtool@*) echo "mise WARN nosuchtool not found" >&2; continue ;; esac',
+      '      case "$tool" in nosuchtool@*) echo "mise ERROR nosuchtool not found" >&2; status=1; continue ;; esac',
       `      mkdir -p '${store}'/"$tool"/bin`,
       `      printf '#!/bin/sh\\necho %s\\n' "$tool" > '${store}'/"$tool"/bin/tool-version`,
       `      chmod +x '${store}'/"$tool"/bin/tool-version`,
       '      echo "mise installed $tool" >&2',
-      '    done ;;',
+      '    done',
+      '    exit $status ;;',
       '  env)',
       '    format=$1',
       '    shift',
@@ -106,6 +107,8 @@ describe('runtime: in portler.yml', () => {
     const single = await loadConfig(await project(['services:', '  api:', '    runtime: "npm:@antfu/ni@0.23"', '    command: ni']));
     assert.deepEqual(single.services.api!.runtime, ['npm:@antfu/ni@0.23']);
     assert.equal(single.runtime, undefined);
+    const selector = await loadConfig(await project(['services:', '  api:', '    runtime: node@lts/jod', '    command: node x']));
+    assert.deepEqual(selector.services.api!.runtime, ['node@lts/jod'], 'mise version selectors pass through');
   });
 
   it('refuses an entry without a version, with unsafe characters, or listed twice', async () => {
@@ -152,14 +155,15 @@ describe('runtime: commands on this machine', () => {
 
     const first = portler(dir, ['run', 'root'], [mise.bin]);
     assert.equal(first.status, 0, first.stderr);
-    assert.match(first.stdout, /\[portler\] runtime: installing node@24 with mise/);
+    assert.match(first.stderr, /\[portler\] runtime: installing node@24 with mise/);
+    assert.equal(first.stdout, 'node@24\nhome=/tools/node@24\n', 'stdout carries only the task\'s output');
     assert.match(first.stdout, /^node@24$/m, 'the task found the tool mise installed');
     assert.match(first.stdout, /^home=\/tools\/node@24$/m, 'variables other than PATH are passed on');
     assert.match(first.stderr, /\[runtime\] mise installed node@24/, 'the download output is shown');
 
     const second = portler(dir, ['run', 'root'], [mise.bin]);
     assert.equal(second.status, 0, second.stderr);
-    assert.doesNotMatch(second.stdout, /installing/, 'an installed tool is not installed again');
+    assert.doesNotMatch(second.stderr, /installing/, 'an installed tool is not installed again');
 
     const legacy = portler(dir, ['run', 'legacy-version'], [mise.bin]);
     assert.equal(legacy.status, 0, legacy.stderr);
@@ -219,7 +223,7 @@ describe('runtime: commands on this machine', () => {
     const result = portler(dir, ['run', 't'], [mise.bin]);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /error: service "api": mise could not install nosuchtool@1 \(nosuchtool@1 not installed\)/);
-    assert.doesNotMatch(result.stderr, /could not install node@24/);
+    assert.doesNotMatch(result.stderr, /node@24 \(/, 'the entry that did install is not blamed');
   });
 
   it('says how to get mise when it is not installed', async () => {
@@ -241,7 +245,7 @@ describe('runtime: commands on this machine', () => {
 describe('runtime: the image Docker and Kubernetes mode build', () => {
   const YAML = [
     'runtime: node@24',
-    'use_env: [.env, config/local.env]',
+    'use_env: [.env, config/local.env, "env/[dev].env", ..secrets/.env, "#notes.env", ../outside.env]',
     'setup:',
     '  - run: pnpm install',
     '    if_missing: node_modules',
@@ -257,6 +261,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     '      - pnpm generate',
     '      - run: echo "it\'s $HOME"',
     '        if_missing: dist/out put',
+    '      - run: touch /tmp/marker',
+    '        if_missing: /tmp/marker',
     '    prod:',
     '      command: pnpm start',
     '  web:',
@@ -290,19 +296,31 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(prod.services.api!.docker!.command, 'pnpm start', 'prod.command reaches the generated container');
   });
 
+  it('builds an image for a service whose only command is prod.command, and refuses it outside --prod', async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    prod:', '      command: node server.js']);
+    const docker = configForRunMode(await loadConfig(dir), 'docker');
+    assert.throws(() => validateDockerMode(docker, ['api']), /service "api" has a runtime but no command/);
+    const prod = applyProduction(docker, true);
+    validateDockerMode(prod, ['api']);
+    assert.equal(prod.services.api!.docker!.command, 'node server.js');
+  });
+
   it('writes a Dockerfile with the tools, the project and the setup steps', async () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
     const lines = renderDockerfile(config, config.services.api!).split('\n');
-    assert.ok(lines.includes('RUN mise --no-config install node@24 pnpm@10 && mise --no-config env --shell bash node@24 pnpm@10 > /etc/profile.d/portler-runtime.sh'));
-    const body = lines.slice(lines.indexOf('WORKDIR /app'));
+    const useTools = (tools: string) => `RUN mise --no-config install ${tools} && mise --no-config env --shell bash ${tools} > /etc/profile.d/portler-runtime.sh`;
+    const body = lines.slice(lines.indexOf('ENV MISE_DATA_DIR=/mise MISE_CACHE_DIR=/mise/cache') + 1);
     assert.deepEqual(body, [
+      useTools('node@24'),
       'WORKDIR /app',
       'COPY . .',
       'RUN ["sh","-lc","if [ ! -e \'node_modules\' ]; then\\npnpm install\\nfi"]',
+      useTools('node@24 pnpm@10'),
       'WORKDIR /app/apps/api',
       'RUN ["sh","-lc","pnpm generate"]',
       `RUN ["sh","-lc","if [ ! -e 'dist/out put' ]; then\\necho \\"it's $HOME\\"\\nfi"]`,
+      'RUN ["sh","-lc","if [ ! -e \'/tmp/marker\' ]; then\\ntouch /tmp/marker\\nfi"]',
       '',
     ]);
 
@@ -310,10 +328,21 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(renderDockerfile(prod, prod.services.api!).includes('RUN ["sh","-lc","pnpm install --frozen-lockfile"]'), 'prod.setup replaces setup in the image too');
   });
 
+  it('installs the tools once when top-level setup and the service use the same, or there is no top-level setup', async () => {
+    const same = configForRunMode(await loadConfig(await project(['runtime: node@24', 'setup: npm ci', 'services:', '  api:', '    command: node x'])), 'docker');
+    const none = configForRunMode(await loadConfig(await project(['runtime: node@24', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
+    const untooled = configForRunMode(await loadConfig(await project(['setup: make prepare', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
+    const installs = (text: string) => text.split('\n').filter((line) => line.startsWith('RUN mise ')).map((line) => line.split(' && ')[0]);
+    assert.deepEqual(installs(renderDockerfile(same, same.services.api!)), ['RUN mise --no-config install node@24']);
+    assert.deepEqual(installs(renderDockerfile(none, none.services.api!)), ['RUN mise --no-config install node@22']);
+    const lines = renderDockerfile(untooled, untooled.services.api!).split('\n');
+    assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line) => line.startsWith('RUN mise ')), 'a top-level step without top-level tools runs before the service\'s are installed');
+  });
+
   it('keeps what setup creates, the env files and Portler\'s state out of the image', async () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
-    const own = ['.git', '.portler', '**/node_modules', 'node_modules', 'apps/api/dist/out put', '.env', 'config/local.env'];
+    const own = ['.git', '.portler', '**/node_modules', '**/.env', '**/.env.*', '!**/.env.example', 'node_modules', 'apps/api/dist/out put', '.env', 'config/local.env', 'env/\\[dev\\].env', '..secrets/.env', '\\#notes.env'];
     assert.deepEqual(renderDockerignore(config, config.services.api!, undefined).split('\n').slice(1), [...own, '']);
     const merged = renderDockerignore(config, config.services.api!, 'tmp\n!tmp/keep\n\n').split('\n');
     assert.deepEqual(merged.slice(0, 3), ['tmp', '!tmp/keep', ''], 'the project\'s own .dockerignore comes first');
@@ -419,16 +448,16 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 });
 
 describe('end_of_life', () => {
-  it('comes with a preset version and warns once the date has passed', async () => {
+  it('comes with a preset version and warns after the date, the last day with fixes', async () => {
     const dir = await project(['services:', '  old:', '    use: postgres@14', '  new:', '    use: postgres@18', '  cache:', '    use: redis@8']);
     const config = await loadConfig(dir);
     assert.deepEqual(config.services.old!.endOfLife, { use: 'postgres@14', date: '2026-11-12' });
     assert.equal(config.services.cache!.endOfLife, undefined);
-    assert.deepEqual(endOfLifeWarnings(config, ['old', 'new', 'cache'], '2026-11-11'), []);
-    assert.deepEqual(endOfLifeWarnings(config, ['old', 'new', 'cache'], '2026-11-12'), [
+    assert.deepEqual(endOfLifeWarnings(config, ['old', 'new', 'cache'], '2026-11-12'), []);
+    assert.deepEqual(endOfLifeWarnings(config, ['old', 'new', 'cache'], '2026-11-13'), [
       'service "old": postgres@14 gets no more fixes since 2026-11-12 (end of life). Move to a newer version when you can.',
     ]);
-    assert.deepEqual(endOfLifeWarnings(config, ['new'], '2026-11-12'), [], 'only the selected services are named');
+    assert.deepEqual(endOfLifeWarnings(config, ['new'], '2026-11-13'), [], 'only the selected services are named');
   });
 
   it('can be set, moved or turned off by the service', async () => {
@@ -443,12 +472,22 @@ describe('end_of_life', () => {
       '  off:',
       '    use: postgres@14',
       '    end_of_life: ~',
+      '  other-image:',
+      '    use: postgres@14',
+      '    image: pgvector/pgvector:pg18',
+      '  other-image-dated:',
+      '    use: postgres@18',
+      '    image: postgres:13-alpine',
+      '    end_of_life: 2025-11-13',
     ]);
     const config = await loadConfig(dir);
     assert.deepEqual(endOfLifeWarnings(config, ['own', 'moved', 'off'], '2026-12-01'), ['service "own": its end_of_life date 2020-01-31 has passed.']);
     assert.equal(config.services.off!.endOfLife, undefined);
+    assert.equal(config.services['other-image']!.endOfLife, undefined, 'the preset\'s date is about the preset\'s image');
+    assert.deepEqual(config.services['other-image-dated']!.endOfLife, { date: '2025-11-13' }, 'and is not named after the preset version');
     await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: next year'])), /services\.db\.end_of_life must be a date such as 2026-11-12/);
     await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: 2026-13-45'])), /must be a date/);
+    await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: 2025-02-31'])), /must be a date/);
   });
 });
 
@@ -486,7 +525,12 @@ describe('portler check', () => {
     const eol = portler(passed, ['check'], []);
     assert.equal(eol.status, 1);
     assert.match(eol.stdout, /none: portler\.yml has no runtime entries/);
-    assert.match(eol.stdout, /db {2}mysql@8\.0 {2}no more fixes since 2026-04-30/);
+    assert.match(eol.stdout, /db {2}mysql@8\.0 {2}no more fixes since 2026-04-20/);
+
+    const today = new Date().toISOString().slice(0, 10);
+    const lastDay = portler(await project(['services:', '  db:', '    image: x', `    end_of_life: ${today}`]), ['check'], []);
+    assert.equal(lastDay.status, 0, 'fixes still come on the date itself');
+    assert.match(lastDay.stdout, new RegExp(`gets fixes until ${today}`));
 
     const dir = await project(YAML);
     const noMise = portler(dir, ['check'], []);
@@ -497,6 +541,12 @@ describe('portler check', () => {
     const result = portler(dir, ['check'], [unchecked.bin]);
     assert.equal(result.status, 1);
     assert.match(result.stdout, /not checked: mise has no advisory source for this tool/);
+
+    const unresolved = await fakeMise(await project(YAML), '{"vulnerabilities":[],"unchecked":[]}', 1);
+    const unknown = portler(dir, ['check'], [unresolved.bin]);
+    assert.equal(unknown.status, 1, 'mise exits 1 with empty lists for an entry it cannot resolve');
+    assert.match(unknown.stdout, /node@24 {2}not checked: mise audit failed \(exit 1\)/);
+    assert.doesNotMatch(unknown.stdout, /no known advisories/);
 
     const broken = await fakeMise(await project(YAML), 'mise ERROR network down', 1);
     const failed = portler(dir, ['check'], [broken.bin]);
