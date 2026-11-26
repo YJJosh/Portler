@@ -309,14 +309,14 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
     const lines = renderDockerfile(config, config.services.api!).split('\n');
-    const useTools = (tools: string) => `RUN mise --no-config install ${tools} && mise --no-config env --shell bash ${tools} > /etc/profile.d/portler-runtime.sh`;
+    const activate = (tools: string) => `mise --no-config env --shell bash ${tools} > /etc/profile.d/portler-runtime.sh`;
     const body = lines.slice(lines.indexOf('ENV MISE_DATA_DIR=/mise MISE_CACHE_DIR=/mise/cache') + 1);
     assert.deepEqual(body, [
-      useTools('node@24'),
+      `RUN mise --no-config install node@24 pnpm@10 && ${activate('node@24')}`,
       'WORKDIR /app',
       'COPY . .',
       'RUN ["sh","-lc","if [ ! -e \'node_modules\' ]; then\\npnpm install\\nfi"]',
-      useTools('node@24 pnpm@10'),
+      `RUN ${activate('node@24 pnpm@10')}`,
       'WORKDIR /app/apps/api',
       'RUN ["sh","-lc","pnpm generate"]',
       `RUN ["sh","-lc","if [ ! -e 'dist/out put' ]; then\\necho \\"it's $HOME\\"\\nfi"]`,
@@ -336,17 +336,22 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.deepEqual(installs(renderDockerfile(same, same.services.api!)), ['RUN mise --no-config install node@24']);
     assert.deepEqual(installs(renderDockerfile(none, none.services.api!)), ['RUN mise --no-config install node@22']);
     const lines = renderDockerfile(untooled, untooled.services.api!).split('\n');
-    assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line) => line.startsWith('RUN mise ')), 'a top-level step without top-level tools runs before the service\'s are installed');
+    const prepare = lines.indexOf('RUN ["sh","-lc","make prepare"]');
+    assert.ok(lines.indexOf('RUN mise --no-config install node@22') < lines.indexOf('COPY . .'), 'every install comes before the project is copied');
+    assert.ok(prepare < lines.findIndex((line) => line.includes('env --shell bash node@22')), 'a top-level step without top-level tools runs before the service\'s are put on PATH');
   });
 
   it('keeps what setup creates, the env files and Portler\'s state out of the image', async () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
-    const own = ['.git', '.portler', '**/node_modules', '**/.env', '**/.env.*', '!**/.env.example', 'node_modules', 'apps/api/dist/out put', '.env', 'config/local.env', 'env/\\[dev\\].env', '..secrets/.env', '\\#notes.env'];
-    assert.deepEqual(renderDockerignore(config, config.services.api!, undefined).split('\n').slice(1), [...own, '']);
-    const merged = renderDockerignore(config, config.services.api!, 'tmp\n!tmp/keep\n\n').split('\n');
-    assert.deepEqual(merged.slice(0, 3), ['tmp', '!tmp/keep', ''], 'the project\'s own .dockerignore comes first');
-    assert.deepEqual(merged.slice(4), [...own, '']);
+    const own = ['.git', '.portler', '**/node_modules', 'node_modules', 'apps/api/dist/out put', '.env', 'config/local.env', 'env/\\[dev\\].env', '..secrets/.env', '\\#notes.env'];
+    const env = ['**/.env', '**/.env.*', '!**/.env.example'];
+    const plain = renderDockerignore(config, config.services.api!, undefined).split('\n');
+    assert.deepEqual(plain.filter((line) => !line.startsWith('#')), [...env, ...own, '']);
+    const merged = renderDockerignore(config, config.services.api!, 'vendor\n!.env.production\n\n').split('\n');
+    assert.deepEqual(merged.filter((line) => !line.startsWith('#')), [...env, '', 'vendor', '!.env.production', '', ...own, '']);
+    assert.ok(merged.indexOf('!**/.env.example') < merged.indexOf('vendor'), 'the project\'s own lines win over the env defaults');
+    assert.ok(merged.indexOf('!.env.production') < merged.indexOf('.env'), 'a use_env file stays out whatever the project re-includes');
   });
 
   it('writes both files only for services with a generated build', async () => {
@@ -354,7 +359,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const config = configForRunMode(await loadConfig(dir), 'docker');
     await writeGeneratedDockerfiles(config, ['api', 'web', 'db']);
     assert.deepEqual((await fs.readdir(path.join(dir, '.portler', 'build'))).sort(), ['api.Dockerfile', 'api.Dockerfile.dockerignore']);
-    assert.match(await fs.readFile(dockerfileIgnorePath(dir, 'api'), 'utf8'), /^tmp\n\n# Added by Portler/);
+    assert.match(await fs.readFile(dockerfileIgnorePath(dir, 'api'), 'utf8'), /\n\ntmp\n\n# Added by Portler/);
     assert.equal(await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8'), renderDockerfile(config, config.services.api!));
   });
 
@@ -475,6 +480,9 @@ describe('end_of_life', () => {
       '  other-image:',
       '    use: postgres@14',
       '    image: pgvector/pgvector:pg18',
+      '  built:',
+      '    use: postgres@14',
+      '    dockerfile: db/Dockerfile',
       '  other-image-dated:',
       '    use: postgres@18',
       '    image: postgres:13-alpine',
@@ -484,6 +492,7 @@ describe('end_of_life', () => {
     assert.deepEqual(endOfLifeWarnings(config, ['own', 'moved', 'off'], '2026-12-01'), ['service "own": its end_of_life date 2020-01-31 has passed.']);
     assert.equal(config.services.off!.endOfLife, undefined);
     assert.equal(config.services['other-image']!.endOfLife, undefined, 'the preset\'s date is about the preset\'s image');
+    assert.equal(config.services.built!.endOfLife, undefined);
     assert.deepEqual(config.services['other-image-dated']!.endOfLife, { date: '2025-11-13' }, 'and is not named after the preset version');
     await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: next year'])), /services\.db\.end_of_life must be a date such as 2026-11-12/);
     await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: 2026-13-45'])), /must be a date/);
