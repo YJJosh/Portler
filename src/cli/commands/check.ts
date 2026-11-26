@@ -49,8 +49,8 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
   const today = new Date().toISOString().slice(0, 10);
   for (const service of dated) {
     const { use, date } = service.endOfLife!;
-    if (date <= today) problems += 1;
-    process.stdout.write(`  ${service.name}  ${use ?? 'end_of_life'}  ${date > today ? `gets fixes until ${date}` : `no more fixes since ${date}`}\n`);
+    if (date < today) problems += 1;
+    process.stdout.write(`  ${service.name}  ${use ?? 'end_of_life'}  ${date < today ? `no more fixes since ${date}` : `gets fixes until ${date}`}\n`);
   }
 
   process.stdout.write(

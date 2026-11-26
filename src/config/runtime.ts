@@ -5,7 +5,7 @@ import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.
 // Both parts go onto mise's command line and into a generated Dockerfile, so they stay to characters
 // that need no quoting there; a leading letter or digit keeps an entry from reading as an option.
 const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*$/;
-const TOOL_VERSION = /^[A-Za-z0-9][A-Za-z0-9_.+-]*$/;
+const TOOL_VERSION = /^[A-Za-z0-9][A-Za-z0-9_.+/-]*$/;
 
 /** `node` for `node@24`; the last `@` splits, so `npm:@scope/tool@1` keeps its scope. */
 export function runtimeToolName(entry: string): string {
@@ -49,14 +49,14 @@ export function mergeRuntime(root: string[] | undefined, own: string[] | undefin
  * an image Portler builds from the runtime, the project and the setup steps (src/runtime/dockerfile.ts), running the command.
  */
 export function generatedDockerConfig(config: PortlerConfig, service: ServiceConfig): DockerConfig | undefined {
-  if (!service.runtime?.length || !service.command) return undefined;
+  if (!service.runtime?.length || (!service.command && !service.prod?.command)) return undefined;
   return {
     image: defaultDockerImage(config.projectDir, service.name),
     build: { context: '.', dockerfile: generatedDockerfilePath(config.projectDir, service.name), args: {}, generated: true },
     containerName: defaultDockerContainer(config.projectDir, service.name),
     volumes: [],
     env: {},
-    command: service.command,
+    ...(service.command === undefined ? {} : { command: service.command }),
     commandFromService: true,
     fromRuntime: true,
   };
