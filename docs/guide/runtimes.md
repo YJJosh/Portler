@@ -79,7 +79,7 @@ A service with `image`, `build`, `dockerfile`, `volumes`, `type: docker` or a `d
 
 ### What is left out of the image
 
-The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, every `node_modules` folder, every `.env` and `.env.*` file except `.env.example`, the paths `if_missing` steps create and the `use_env` files, so a host build or an env file with secrets is not copied in. Env values reach the container when it starts, as for every Docker service. A secret kept in a file with another name needs a line in `.dockerignore`.
+The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, every `node_modules` folder, every `.env` and `.env.*` file except `.env.example`, the paths `if_missing` steps create and the `use_env` files, so a host build or an env file with secrets is not copied in. Env values reach the container when it starts, as for every Docker service. A secret kept in a file with another name needs a line in `.dockerignore`. A `!` line there brings an env file back in, such as `!.env.production` for one that is committed on purpose; the `use_env` files stay out either way.
 
 ### Limits
 

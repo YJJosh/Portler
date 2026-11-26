@@ -56,12 +56,16 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig):
   const tools = service.runtime ?? [];
   const workdir = containerWorkdir(config, service);
   if (workdir === undefined) throw new Error(`service "${service.name}": cwd "${service.cwd}" is outside the project, so it cannot be copied into an image`);
-  const useTools = (entries: readonly string[]): string =>
-    `RUN mise --no-config install ${entries.join(' ')} && mise --no-config env --shell bash ${entries.join(' ')} > ${PROFILE}`;
+  const install = (entries: readonly string[]): string => `mise --no-config install ${entries.join(' ')}`;
+  const activate = (entries: readonly string[]): string => `mise --no-config env --shell bash ${entries.join(' ')} > ${PROFILE}`;
   // Top-level steps run with the top-level tools and the service's steps with its own, as on this machine.
   const rootSteps = config.setup ?? [];
   const rootTools = config.runtime ?? [];
-  const rootStepsDiffer = rootSteps.length > 0 && rootTools.join(' ') !== tools.join(' ');
+  const switchTools = rootSteps.length > 0 && rootTools.join(' ') !== tools.join(' ');
+  // Every install comes before the project is copied in, so a source change does not download the tools again.
+  const beforeCopy = switchTools
+    ? [install([...new Set([...rootTools, ...tools])]), ...(rootTools.length > 0 ? [activate(rootTools)] : [])]
+    : [install(tools), activate(tools)];
   const lines = [
     `# Written by Portler for service "${service.name}" from its runtime, setup and cwd in the Portler config.`,
     '# Portler overwrites this file on every build.',
@@ -69,18 +73,19 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig):
     'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/*',
     `COPY --from=${MISE_IMAGE} /usr/local/bin/mise /usr/local/bin/mise`,
     'ENV MISE_DATA_DIR=/mise MISE_CACHE_DIR=/mise/cache',
-    ...(rootStepsDiffer ? rootTools.length > 0 ? [useTools(rootTools)] : [] : [useTools(tools)]),
+    `RUN ${beforeCopy.join(' && ')}`,
     `WORKDIR ${APP_DIR}`,
     'COPY . .',
     ...rootSteps.map(runStep),
-    ...(rootStepsDiffer ? [useTools(tools)] : []),
+    ...(switchTools ? [`RUN ${activate(tools)}`] : []),
     ...(workdir === APP_DIR ? [] : [`WORKDIR ${workdir}`]),
     ...(service.setup ?? []).map(runStep),
   ];
   return `${lines.join('\n')}\n`;
 }
 
-/** The project's own `.dockerignore`, then Portler's state, `.env` files, what a setup step creates (`if_missing` paths) and the use_env files. */
+/** `.env` files first, so the project's own `.dockerignore` (next) can bring one back; then Portler's state, `node_modules`,
+ * what a setup step creates (`if_missing` paths) and the use_env files, which nothing below re-includes. */
 export function renderDockerignore(config: PortlerConfig, service: ServiceConfig, existing: string | undefined): string {
   const created = [
     ...(config.setup ?? []).map((step) => step.ifMissing && insideProject(config.projectDir, step.ifMissing)),
@@ -88,12 +93,14 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
   ];
   const envFiles = config.useEnv.map((file) => insideProject(config.projectDir, file));
   const listed = [...created, ...envFiles].filter((entry): entry is string => Boolean(entry)).map(ignoreLiteral);
-  // Env files an app reads by itself are not in use_env; the container gets its env from `docker run`.
-  const own = ['.git', '.portler', '**/node_modules', '**/.env', '**/.env.*', '!**/.env.example', ...listed];
   const lines = [
-    ...(existing === undefined ? [] : [existing.trimEnd(), '']),
-    '# Added by Portler: a setup step creates these inside the image, and env files stay out of it.',
-    ...new Set(own),
+    '# Added by Portler: env files an app reads by itself stay out; the container gets its env when it starts.',
+    '**/.env',
+    '**/.env.*',
+    '!**/.env.example',
+    ...(existing === undefined ? [] : ['', existing.trimEnd(), '']),
+    '# Added by Portler: a setup step creates these inside the image, and the use_env files stay out of it.',
+    ...new Set(['.git', '.portler', '**/node_modules', ...listed]),
   ];
   return `${lines.join('\n')}\n`;
 }
