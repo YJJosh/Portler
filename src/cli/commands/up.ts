@@ -25,6 +25,8 @@ import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import { missingManagedVolumes, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
+import { buildServiceImages } from '../../k8s/index.ts';
+import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
 import { reportShare } from '../../share/report.ts';
 import { readinessProvesListening, waitForSharedPort } from '../../share/ready.ts';
 import { shareForwardSpec } from '../../share/command.ts';
@@ -35,6 +37,7 @@ import { commandUpK8s } from './up-k8s.ts';
 import { printPortTable } from '../table.ts';
 import {
   dependencyLevels,
+  endOfLifeWarnings,
   ensureNoOverlap,
   expandAndOrderServices,
   parseRunMode,
@@ -485,6 +488,31 @@ export async function startPhase(
       envs: new Map([...serviceEnvs].map(([name, built]) => [name, built.env])),
     });
 
+    for (const warning of endOfLifeWarnings(config, selectedNames)) process.stderr.write(`[portler] warning: ${warning}\n`);
+
+    // `runtime:` tools go first on PATH for what runs on this machine: a local service's command and healthcheck
+    // command, and setup steps (a container service's too). A missing tool is installed here, before anything starts.
+    const setupEnvs = new Map<string, EnvMap>();
+    for (const serviceName of selectedNames) {
+      const service = config.services[serviceName]!;
+      const runsHostSetup = options.setup !== false && (service.setup?.length ?? 0) > 0 && !service.docker?.fromRuntime;
+      if (!service.runtime || (service.docker && !runsHostSetup)) continue;
+      const withTools = await withOwnerRuntime(hostEnvs.get(serviceName)!, service.runtime, `service "${serviceName}"`, options.signal);
+      setupEnvs.set(serviceName, withTools);
+      if (service.docker) continue;
+      hostEnvs.set(serviceName, withTools);
+      serviceEnvs.set(serviceName, { ...serviceEnvs.get(serviceName)!, env: withTools });
+    }
+    const projectSetupEnv = options.setup !== false && config.setup?.length
+      ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', options.signal) : projectEnv;
+
+    // Before setup and before anything starts: a failed build then leaves nothing behind.
+    const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated);
+    if (generatedBuilds.length > 0) {
+      await writeGeneratedDockerfiles(config, generatedBuilds);
+      await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv);
+    }
+
     const setupMode = setupModeKey(config, mode, options.prod);
     // Receipts are reconciled even with --no-setup: a step removed while setup was skipped
     // must not keep a receipt that a later normal up would trust.
@@ -497,7 +525,7 @@ export async function startPhase(
       }
     }
     if (options.setup !== false) {
-      await runSetupStep(config, null, projectEnv, setupMode, options.setup, options.signal);
+      await runSetupStep(config, null, projectSetupEnv, setupMode, options.setup, options.signal);
     }
 
     // A member can die after its readiness wait, while a later level or the proxy starts: check after
@@ -558,8 +586,9 @@ export async function startPhase(
         const service = config.services[serviceName]!;
         const { env: serviceEnv, explicitKeys } = serviceEnvs.get(serviceName)!;
         const hostEnv = hostEnvs.get(serviceName)!;
-        if (options.setup !== false) {
-          await runSetupStep(config, service, hostEnv, setupMode, options.setup, options.signal);
+        // An image built from `runtime` runs the service's setup steps in its build.
+        if (options.setup !== false && !service.docker?.fromRuntime) {
+          await runSetupStep(config, service, setupEnvs.get(serviceName) ?? hostEnv, setupMode, options.setup, options.signal);
         }
         options.signal?.throwIfAborted();
         let childExited = false;

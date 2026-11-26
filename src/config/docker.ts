@@ -2,6 +2,7 @@ import { applyK8sMode } from './k8s.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
+import { generatedDockerConfig } from './runtime.ts';
 import { isObject, normalizeEnvObject, normalizeStringArray, optionalString } from './scalars.ts';
 import type { DockerBuildConfig, DockerConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -132,7 +133,7 @@ export function applyDockerMode(config: PortlerConfig): PortlerConfig {
   const services: Record<string, ServiceConfig> = {};
 
   for (const [serviceName, service] of Object.entries(config.services)) {
-    const docker: DockerConfig | undefined = service.dockerModeOverride ?? service.docker;
+    const docker: DockerConfig | undefined = service.dockerModeOverride ?? service.docker ?? generatedDockerConfig(config, service);
     services[serviceName] = docker
       ? {
           ...service,

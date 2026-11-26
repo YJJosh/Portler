@@ -83,6 +83,8 @@ All Docker services of a project share the project network, with the service nam
 
 Plain `portler up` runs Docker services in Docker and everything else locally. `portler up docker` runs the project **completely in Docker**: every service with any Docker configuration runs in a container.
 
+A service with a [`runtime`](/guide/runtimes#in-docker-and-kubernetes-mode) and a `command` needs no Docker configuration for this: Portler builds its image from the runtime, the project folder and the setup steps.
+
 The per-service `docker:` key configures how a service runs *only* in Docker mode (plain `up` ignores it):
 
 ```yaml

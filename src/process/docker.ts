@@ -79,7 +79,8 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
 function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig, assignments: Assignments, baseEnv: EnvMap): string | undefined {
   const docker = service.docker;
   const build = docker?.build;
-  if (!docker || !build) return undefined;
+  // A generated image is built before the service starts, outside its readiness timeout.
+  if (!docker || !build || build.generated) return undefined;
 
   const args = ['docker', 'build', '-t', docker.image];
 

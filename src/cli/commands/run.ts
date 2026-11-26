@@ -4,6 +4,7 @@ import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnv
 import { shellQuote } from '../../process/docker.ts';
 import { readPids } from '../../process/index.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
+import { withOwnerRuntime } from '../../runtime/index.ts';
 import { buildProjectEnv } from '../../setup/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { didYouMean } from '../../util/suggest.ts';
@@ -50,7 +51,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const extra = args.passthrough ?? [];
   if (!task && extra.length === 0) throw new Error(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
 
-  const { env, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
+  const { runEnv, runtime, owner, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // Like `portler env`: a service is seen as it was last started, unless a mode or --prod is typed.
     const recorded = serviceName ? (await readPids(loadedConfig.projectDir))?.services[serviceName] : undefined;
     const recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
@@ -76,9 +77,16 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     } catch (error) {
       throw new Error(`tasks.${name}.run: ${(error as Error).message}`);
     }
-    return { env: runEnv, cwd: service ? resolveServiceCwd(runConfig, service) : runConfig.projectDir, command: line };
+    return {
+      runEnv,
+      runtime: service ? service.runtime : runConfig.runtime,
+      owner: service ? `service "${service.name}"` : 'the project',
+      cwd: service ? resolveServiceCwd(runConfig, service) : runConfig.projectDir,
+      command: line,
+    };
   });
-  // The lock covers only working out the env, so a psql session does not block `up` or `down`.
+  // The lock covers only working out the env, so a psql session or a tool download does not block `up` or `down`.
+  const env = await withOwnerRuntime(runEnv, runtime, owner);
   // With a TTY the command stays in Portler's process group to read the terminal (a signal to
   // Portler reaches only its shell); without one it gets its own group, so signals reach the tree.
   return process.stdin.isTTY ? runForeground(command, cwd, env) : runShell(command, cwd, env);

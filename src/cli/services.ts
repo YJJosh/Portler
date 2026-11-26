@@ -1,6 +1,7 @@
 import type { RunMode } from '../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { K8S_FORWARD_COMMAND } from '../k8s/index.ts';
+import { containerWorkdir } from '../runtime/dockerfile.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { PidServiceInfo, PortlerConfig } from '../types/index.ts';
 
@@ -28,12 +29,45 @@ export function recordedRunMode(localConfig: PortlerConfig, name: string, info: 
   return service.docker === undefined ? 'docker' : 'local';
 }
 
-/** Docker mode needs Docker config for every selected service. */
+/** Docker mode needs Docker config for every selected service, or a `runtime` to build an image from. */
 export function validateDockerMode(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
     if (!service.docker) {
-      throw new Error(`service "${serviceName}" has no Docker config. Add image, build, dockerfile, or docker: {...}`);
+      throw new Error(
+        service.runtime && !service.command
+          ? `service "${serviceName}" has a runtime but no command, so there is nothing to run in an image built from it. Add "command: <shell command>" to services.${serviceName}.`
+          : `service "${serviceName}" has no Docker config. Add image, build, dockerfile, or docker: {...}, or a runtime: so Portler builds the image`,
+      );
+    }
+  }
+  validateGeneratedBuilds(config, selectedNames);
+}
+
+/** One line per selected service whose `end_of_life` date has passed. */
+export function endOfLifeWarnings(config: PortlerConfig, selectedNames: readonly string[], today = new Date().toISOString().slice(0, 10)): string[] {
+  const warnings: string[] = [];
+  for (const serviceName of selectedNames) {
+    const endOfLife = config.services[serviceName]?.endOfLife;
+    if (!endOfLife || endOfLife.date > today) continue;
+    warnings.push(
+      endOfLife.use
+        ? `service "${serviceName}": ${endOfLife.use} gets no more fixes since ${endOfLife.date} (end of life). Move to a newer version when you can.`
+        : `service "${serviceName}": its end_of_life date ${endOfLife.date} has passed.`,
+    );
+  }
+  return warnings;
+}
+
+/** A generated image holds the project folder, so the service's cwd has to be inside it. */
+export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: string[]): void {
+  for (const serviceName of selectedNames) {
+    const service = config.services[serviceName]!;
+    if (service.docker?.build?.generated && containerWorkdir(config, service) === undefined) {
+      throw new Error(
+        `service "${serviceName}": cwd "${service.cwd}" is outside the project, so Portler cannot build its image from runtime:. ` +
+          `Give services.${serviceName} a docker: block with its own build or image.`,
+      );
     }
   }
 }

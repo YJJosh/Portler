@@ -26,6 +26,7 @@ portler down [docker|k8s] [service...]    # stop services and release ports
 portler setup [docker] [service...]       # run setup steps without starting services
 portler clean [--ports|--global]          # remove .portler/ state and release ports
 portler volumes list|fork|remove          # manage "@name" Docker volumes
+portler check                             # advisories for runtime: versions, end-of-life dates
 ```
 
 ## Working in a checkout
@@ -44,6 +45,7 @@ portler volumes list|fork|remove          # manage "@name" Docker volumes
 
 - **Per-service keys:** `command`+`cwd` or `image`/`build`, `port`, `transport` (`tcp` default, `udp`, `tcp+udp`), `port_env`, `env`, `depends_on`, `healthcheck` (`tcp`/`http`/`command`), `volumes` (`@name:` = managed), `setup`.
 - **Top-level keys:** `use_env: .env` (missing fails dev `up`, allowed with `--prod`), `setup`, `proxy:` (`port: auto`, `routes: {/api: backend, /: frontend}`, longest prefix), `prod` overrides, `tasks:` (`{name: cmd}` or `{run, service, description}`, refs resolve). Reserved service names: `docker`, `k8s`, `self`, `env` (and `proxy` when `proxy:` exists).
+- **Runtimes (`runtime:`):** `node@24` or `[node@24, pnpm@10]`, top-level and per service (a service's entry replaces the top-level one for that tool). mise installs the tools and Portler puts them first on `PATH` for commands, setup steps and tasks, so run tools through `portler run`, not the shell's own versions. Needs `mise` on the machine; a `mise.toml` is neither needed nor read. In `up docker`/`up k8s`, a service with `runtime` + `command` and no Docker config gets a built image, and its setup steps run in that build (no env, no other services). Portler docs: `guide/runtimes`.
 - **Presets (`use:`):** `postgres@18`, `mysql@8.4`, `redis@8` (built-ins and local presets with `versions:` require a version matching existing volume data), or an unversioned local preset file; service keys win, `env`/`exports` merge. Read `${db.database_url}` / `${cache.redis_url}` instead of copying URLs into `docker.env`/`k8s.env`. Portler docs: `guide/databases`.
 - **Env mappings:** `{ default: x }` (shell/`.env` wins), `required: true|prod`, `secret: true` (hidden by `portler env`), `description`. On missing required keys, ask the user or set them in `use_env` — never invent values. Portler docs: `reference/configuration`.
 - **Setup steps (local/Docker only; `up k8s` ignores setup):** run before start; plain steps run once per checkout/mode/volume-set (and rerun on command change or recreated volume). Modifiers: `if_missing`, `watch`, `always: true`. `portler setup` / `up --setup` rerun plain steps; `up --no-setup` skips all setup. Keep steps idempotent. Portler docs: `guide/setup-and-production`.

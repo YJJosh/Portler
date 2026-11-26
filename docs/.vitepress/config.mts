@@ -48,6 +48,7 @@ export default defineConfig({
           text: 'Features',
           items: [
             { text: 'Setup & production', link: '/guide/setup-and-production' },
+            { text: 'Runtimes', link: '/guide/runtimes' },
             { text: 'Docker services', link: '/guide/docker' },
             { text: 'Volumes', link: '/guide/volumes' },
             { text: 'Databases & presets', link: '/guide/databases' },
@@ -84,6 +85,7 @@ export default defineConfig({
             { text: 'portler clean', link: '/reference/cli/clean' },
             { text: 'portler volumes', link: '/reference/cli/volumes' },
             { text: 'portler k8s render', link: '/reference/cli/k8s-render' },
+            { text: 'portler check', link: '/reference/cli/check' },
             { text: 'portler init', link: '/reference/cli/init' },
           ],
         },

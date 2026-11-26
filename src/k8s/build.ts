@@ -31,15 +31,16 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
   return args;
 }
 
-/** Returns the images built locally: the ones to load into the cluster. */
+/** Returns the images built locally: the ones to load into the cluster. `loadedBaseEnv` saves reading the use_env files again. */
 export async function buildServiceImages(
   config: PortlerConfig,
   selectedNames: string[],
   assignments: Assignments,
   signal?: AbortSignal,
+  loadedBaseEnv?: EnvMap,
 ): Promise<string[]> {
   const builtImages: string[] = [];
-  const baseEnv = selectedNames.some((name) => config.services[name]?.docker?.build) ? await loadBaseEnv(config) : {};
+  const baseEnv = loadedBaseEnv ?? (selectedNames.some((name) => config.services[name]?.docker?.build) ? await loadBaseEnv(config) : {});
 
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
