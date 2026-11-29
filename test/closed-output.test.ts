@@ -318,3 +318,39 @@ it('Ctrl-C during setup ends Portler even when its reader stopped reading', { ti
   assert.equal(isPidAlive(pid), false, 'Portler exited although the reader still holds the pipe');
   assert.ok(Date.now() - signalledAt < 10_000, `Portler took ${Date.now() - signalledAt} ms to exit`);
 });
+
+it('Ctrl-C after a setup step exited never signals its group once the group is gone', { timeout: 30_000 }, async () => {
+  // The step leaves a process in its own group that holds the output pipe, behind a reader that never reads, so
+  // Portler waits after the step's group is empty, when its id could already belong to another group.
+  const dir = await project(`setup:
+  - {run: "perl -e 'setpgrp(0, 0); open my $f, \\">\\", \\"holder.pid\\"; print $f $$; close $f; $| = 1; print \\"y\\" x 400000; sleep 20' & echo started"}
+services:
+  db: {command: 'sleep 600'}
+`);
+  const killLog = path.join(dir, 'kills.txt');
+  const preload = path.join(dir, 'kill-log.mjs');
+  await fs.writeFile(preload, `import fs from 'node:fs';\nconst kill = process.kill.bind(process);\nprocess.kill = (pid, signal) => {\n  if (pid < 0) fs.appendFileSync(${JSON.stringify(killLog)}, \`\${signal ?? 'SIGTERM'}\\n\`);\n  return kill(pid, signal);\n};\n`);
+  const pidFile = path.join(dir, 'portler.pid');
+  const readerPid = path.join(dir, 'reader.pid');
+  const script = `sh -c 'echo $$ > "$PID_FILE"; exec "$@"' sh "$@" | sh -c 'echo $$ > ${JSON.stringify(readerPid)}; exec sleep 20'`;
+  const child = spawn('sh', ['-c', script, 'sh', process.execPath, '--import', preload, '--experimental-strip-types', cli, 'setup'], { cwd: dir, env: { ...env(dir), PID_FILE: pidFile }, stdio: 'ignore' });
+  cleanup.push(async () => {
+    for (const file of ['holder.pid', 'reader.pid']) {
+      const pid = Number(await fs.readFile(path.join(dir, file), 'utf8').catch(() => '0'));
+      if (pid > 0) try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
+    if (child.exitCode === null) await once(child, 'close');
+  });
+  for (let i = 0; i < 200 && !(await fs.readFile(path.join(dir, 'holder.pid'), 'utf8').catch(() => '')); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+  // Let the step's shell exit and Portler see its group empty.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const pid = Number(await fs.readFile(pidFile, 'utf8'));
+
+  process.kill(pid, 'SIGINT');
+  const signalledAt = Date.now();
+  while (isPidAlive(pid) && Date.now() - signalledAt < 10_000) await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(isPidAlive(pid), false);
+  const signals = (await fs.readFile(killLog, 'utf8').catch(() => '')).split('\n').filter((line) => line && line !== '0');
+  assert.deepEqual(signals, [], 'only existence checks (signal 0) reach the gone group');
+});

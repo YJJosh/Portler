@@ -24,14 +24,24 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
   let child: ChildProcess | undefined;
   // A forwarded signal also ends the wait for relayed output, so a stalled reader cannot hold the lifecycle lock.
   const stopped = new AbortController();
+  // After the shell exited, its group id is free for reuse once the last member is gone (the wait for relayed
+  // output can be long): from then on, never signal it.
+  let exited = false;
+  let groupGone = false;
   const forward = (signal: NodeJS.Signals): void => {
     stopped.abort();
     options.onSignal?.(signal);
-    if (child?.pid) signalOwnedProcessGroup(child.pid, signal);
+    if (!child?.pid || groupGone) return;
+    if (exited && !groupAlive(child.pid)) {
+      groupGone = true;
+      return;
+    }
+    signalOwnedProcessGroup(child.pid, signal);
   };
   const interrupt = (): void => forward('SIGINT');
   const terminate = (): void => forward('SIGTERM');
   let killTimer: NodeJS.Timeout | undefined;
+  let groupWatch: NodeJS.Timeout | undefined;
   const abort = (): void => {
     forward(options.signal?.reason === 'SIGINT' ? 'SIGINT' : 'SIGTERM');
     // This process still holds the child, so it may stop the whole group.
@@ -52,6 +62,10 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
       started.once('error', reject);
       started.once('exit', (exitCode, signal) => resolve(exitCode ?? (128 + (signal ? constants.signals[signal] : 1))));
     });
+    exited = true;
+    groupWatch = setInterval(() => {
+      if (started.pid && !groupAlive(started.pid)) groupGone = true;
+    }, 250).unref();
     await finishRelay(command, relayed, stopped.signal);
     // Signals keep being forwarded while the rest of the group drains.
     const drainMs = options.signal?.aborted ? 2000 : options.drainMs;
@@ -59,6 +73,7 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
     return code;
   } finally {
     clearTimeout(killTimer);
+    clearInterval(groupWatch);
     options.signal?.removeEventListener('abort', abort);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
