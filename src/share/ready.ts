@@ -12,7 +12,7 @@ const ownAddressChecks = new WeakMap<(address: string) => Promise<boolean>, Map<
 
 // Port 1, where nothing listens: ECONNREFUSED proves the path works; timeouts and routing errors mean it does not.
 // It binds no port, so it never takes one a forwarder is about to listen on.
-export function reachesOwnAddress(address: string): Promise<boolean> {
+function reachesOwnAddress(address: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = net.connect({ host: address, port: 1 });
     const done = (reached: boolean): void => {

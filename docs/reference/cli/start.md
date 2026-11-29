@@ -16,7 +16,7 @@ portler start [service] [--prod] [--drain-ms <ms>]
 
 ## Ports and environment
 
-The service port is `PORT` from the environment, otherwise the declared `port`, otherwise a free ephemeral port. Invalid `PORT` values are errors. The chosen port is exposed through the service's `port_env` names; add `port_env: PORT` for apps that read it. Unlike `up`, there is no global registry and no preferred-port probing for declared/platform ports.
+The service port is `PORT` from the environment, otherwise the declared `port`, otherwise a free ephemeral port when the service declares `port_env`. A service with none of `PORT`, `port`, or `port_env` gets no port. Invalid `PORT` values are errors. The chosen port is exposed through the service's `port_env` names; add `port_env: PORT` for apps that read it. Unlike `up`, there is no global registry and no preferred-port probing for declared/platform ports.
 
 Existing process environment values win over `.env` and config values, including production overrides. This lets platform secrets and settings override local development defaults. Generated `PORTLER_*` values, `PORTLER_SERVICE_NAME` and the `port_env` names stay Portler's own: the platform's `PORT` selects the port, and those values are derived from that choice, so a stale `PORTLER_*` value in the shell cannot reach the service. Below that, a `use_env` file (a missing file is skipped, since deploys rarely ship it) wins over root env and service env, so a file placed on the server also beats the config's development defaults; production env is merged at each respective level. File and platform values are used as written; only config values are Portler expressions, and a config key the file or the platform supplies is not resolved at all.
 
