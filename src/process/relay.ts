@@ -92,6 +92,13 @@ export function relay(from: Readable | null, to: NodeJS.WriteStream): Relay[] {
  * waiting on the reader, after LEFTOVER_LIMIT more bytes, or after `signal` once the reader stalls, and drops what
  * comes later.
  */
+let abandoned = false;
+
+/** Whether a relay gave up on a stalled reader after a signal: its pending writes would keep Portler running. */
+export function abandonedStalledReader(): boolean {
+  return abandoned;
+}
+
 export async function finishRelay(command: string, relays: readonly Relay[], signal?: AbortSignal): Promise<void> {
   if (relays.length === 0) return;
   const closed = Promise.all(relays.map((entry) => entry.closed)).then(() => true);
@@ -101,7 +108,10 @@ export async function finishRelay(command: string, relays: readonly Relay[], sig
     if (await Promise.race([closed, quiet()])) return;
     // A signalled step's last lines are often its cleanup: wait for a slow reader, but not for a stalled one, which
     // would hold the lifecycle lock.
-    if (signal?.aborted && relays.some((entry) => entry.stalled())) break;
+    if (signal?.aborted && relays.some((entry) => entry.stalled())) {
+      abandoned = true;
+      break;
+    }
     const leftover = relays.some((entry, index) => entry.bytes() - atExit[index]! > LEFTOVER_LIMIT);
     if (leftover || !relays.some((entry) => entry.waitingOnReader())) {
       process.stderr.write(`[portler] "${command}" left a process that still holds its output. Portler drops that output, and the process may stop once Portler exits; send its output to a file.\n`);

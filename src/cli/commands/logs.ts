@@ -105,7 +105,8 @@ async function resolveLogSources(projectDir: string, serviceNames: string[], exp
 // Read-only, and `--follow` never ends by itself: stop once nobody reads the logs. Container stderr goes to stderr,
 // which counts only when it shares stdout's pipe (`2>&1`); a separate stderr reader may go while stdout is read.
 function exitOnClosedOutput(): void {
-  const exit = (error: NodeJS.ErrnoException): never => process.exit(readerGone(error) ? 0 : 1);
+  // Without an argument, process.exit keeps an exit code a failure already set.
+  const exit = (error: NodeJS.ErrnoException): never => (readerGone(error) ? process.exit() : process.exit(1));
   process.stdout.on('error', exit);
   const out = closablePipe(1);
   if (out !== undefined && out === closablePipe(2)) process.stderr.on('error', exit);

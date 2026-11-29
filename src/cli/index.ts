@@ -1,5 +1,6 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
+import { abandonedStalledReader } from '../process/relay.ts';
 import { parseArgs } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandClean } from './commands/clean.ts';
@@ -157,4 +158,6 @@ export async function runCli(): Promise<void> {
   }
   // The work is done, but its output is incomplete.
   if (outputFailed()) process.exitCode ||= 1;
+  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits.
+  if (abandonedStalledReader()) process.exit();
 }

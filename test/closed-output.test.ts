@@ -293,3 +293,28 @@ services:
 
   assert.match(await fs.readFile(output, 'utf8'), /^bye-last$/m);
 });
+
+it('Ctrl-C during setup ends Portler even when its reader stopped reading', { timeout: 30_000 }, async () => {
+  const dir = await project("setup:\n  - 'yes x | head -c 300000; sleep 30'\nservices:\n  db: {command: 'sleep 600'}\n");
+  const pidFile = path.join(dir, 'portler.pid');
+  const readerPid = path.join(dir, 'reader.pid');
+  // The reader never reads: the step's output fills the pipe and Portler's own write stays pending.
+  const script = `sh -c 'echo $$ > "$PID_FILE"; exec "$@"' sh "$@" | sh -c 'echo $$ > ${JSON.stringify(readerPid)}; exec sleep 25'`;
+  const child = spawn('sh', ['-c', script, 'sh', process.execPath, '--experimental-strip-types', cli, 'setup'], { cwd: dir, env: { ...env(dir), PID_FILE: pidFile }, stdio: 'ignore' });
+  cleanup.push(async () => {
+    const pid = Number(await fs.readFile(readerPid, 'utf8').catch(() => '0'));
+    if (pid > 0) process.kill(pid, 'SIGKILL');
+    if (child.exitCode === null) await once(child, 'close');
+  });
+  for (let i = 0; i < 200 && !(await fs.readFile(pidFile, 'utf8').catch(() => '')); i += 1) await new Promise((resolve) => setTimeout(resolve, 25));
+  const pid = Number(await fs.readFile(pidFile, 'utf8'));
+  // `head` blocks on the full pipe, so give the step time to fill it before the signal.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  process.kill(pid, 'SIGINT');
+  const signalledAt = Date.now();
+  while (isPidAlive(pid) && Date.now() - signalledAt < 15_000) await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(isPidAlive(pid), false, 'Portler exited although the reader still holds the pipe');
+  assert.ok(Date.now() - signalledAt < 10_000, `Portler took ${Date.now() - signalledAt} ms to exit`);
+});
