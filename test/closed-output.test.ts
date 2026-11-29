@@ -59,6 +59,12 @@ async function withClosedOutput(dir: string, args: string[], options: { reader?:
   return { status: Number(await fs.readFile(statusFile, 'utf8')), stderr };
 }
 
+// The start of a fake `docker`: `inspect` shows a container this project owns, and the rest of the script is `logs`.
+function fakeOwnedContainer(dir: string): string {
+  const inspected = JSON.stringify({ id: 'fake-container-id', labels: { 'portler.project': dir }, running: true });
+  return `#!/bin/sh\nif [ "$1" = inspect ]; then printf '%s\\n' '${inspected}'; exit 0; fi\n[ "$1" = logs ] || exit 0\n`;
+}
+
 async function livePids(dir: string): Promise<Record<string, number>> {
   const services = (await readPids(dir))?.services ?? {};
   return Object.fromEntries(Object.entries(services).filter(([, info]) => isPidAlive(info.pid)).map(([name, info]) => [name, info.pid]));
@@ -192,7 +198,7 @@ it('logs --follow ends when the reader closes a pipe that only gets container st
   const bin = path.join(dir, 'fake-bin');
   await fs.mkdir(bin);
   // A fake `docker`: the container exists and logs only to stderr, one line every 100 ms.
-  await fs.writeFile(path.join(bin, 'docker'), '#!/bin/sh\n[ "$1" = logs ] || exit 0\ni=0; while [ $i -lt 200 ]; do echo "err $i" >&2; i=$((i+1)); sleep 0.1; done\n', { mode: 0o755 });
+  await fs.writeFile(path.join(bin, 'docker'), `${fakeOwnedContainer(dir)}i=0; while [ $i -lt 200 ]; do echo "err $i" >&2; i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
   const startedAt = new Date().toISOString();
   await writePids(dir, { version: 1, project: dir, startedAt, services: { api: { pid: 4_194_303, command: 'api', cwd: dir, startedAt, dockerContainer: 'portler-test-api', runMode: 'docker' } } });
 
@@ -218,7 +224,7 @@ it('logs keeps printing to stdout when only a separate stderr reader goes', { ti
   const dir = await project("services:\n  api: {image: 'alpine:3'}\n");
   const bin = path.join(dir, 'fake-bin');
   await fs.mkdir(bin);
-  await fs.writeFile(path.join(bin, 'docker'), '#!/bin/sh\n[ "$1" = logs ] || exit 0\necho diag >&2\nsleep 0.3\necho out-line\n', { mode: 0o755 });
+  await fs.writeFile(path.join(bin, 'docker'), `${fakeOwnedContainer(dir)}echo diag >&2\nsleep 0.3\necho out-line\n`, { mode: 0o755 });
   const startedAt = new Date().toISOString();
   await writePids(dir, { version: 1, project: dir, startedAt, services: { api: { pid: 4_194_303, command: 'api', cwd: dir, startedAt, dockerContainer: 'portler-test-api', runMode: 'docker' } } });
   const output = path.join(dir, 'stdout.txt');
