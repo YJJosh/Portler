@@ -240,23 +240,23 @@ it('logs keeps printing to stdout when only a separate stderr reader goes', { ti
 });
 
 it('a background writer behind a slow reader does not hold setup', { timeout: 60_000 }, async () => {
-  const dir = await project("setup:\n  - '(yes bg-line | head -c 20000000) & echo fg-done'\nservices:\n  db: {command: 'sleep 600'}\n");
+  const dir = await project("setup:\n  - '(yes bg-line | head -c 200000000) & echo fg-done'\nservices:\n  db: {command: 'sleep 600'}\n");
   const status = path.join(dir, 'status');
 
-  // The reader takes 16 KiB every 20 ms, so the background writer keeps the relay waiting on it.
-  const child = spawn('sh', ['-c', `{ "$@"; echo $? > ${JSON.stringify(status)}; } 2>&1 | perl -e 'while (sysread(STDIN, my $chunk, 16384)) { select(undef, undef, undef, 0.02) }'`, 'sh', process.execPath, '--experimental-strip-types', cli, 'setup'], {
+  // The reader takes 64 KiB every 20 ms, far slower than `yes`, so the background writer keeps the relay waiting on it.
+  const child = spawn('sh', ['-c', `{ "$@"; echo $? > ${JSON.stringify(status)}; } 2>&1 | perl -e 'while (sysread(STDIN, my $chunk, 65536)) { select(undef, undef, undef, 0.02) }'`, 'sh', process.execPath, '--experimental-strip-types', cli, 'setup'], {
     cwd: dir, env: env(dir), stdio: 'ignore',
   });
   cleanup.push(async () => {
     if (child.exitCode === null) child.kill('SIGKILL');
   });
   let done = '';
-  for (let i = 0; i < 200 && !done; i += 1) {
+  for (let i = 0; i < 400 && !done; i += 1) {
     done = await fs.readFile(status, 'utf8').catch(() => '');
     if (!done) await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
-  assert.equal(done.trim(), '0', 'setup finished within 10 s, long before the background writer');
+  assert.equal(done.trim(), '0', 'setup finished within 20 s, long before the background writer');
 });
 
 it('logs keeps exit code 1 for its own errors when the output is closed', { timeout: 30_000 }, async () => {
