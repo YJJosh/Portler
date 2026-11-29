@@ -10,8 +10,10 @@ import {
   envDescriptions,
   envRequirementProblems,
   exportEnvReader,
+  GENERATED_SERVICE_ENV_SUFFIXES,
   requiredEnvKeys,
   resolveEnvValue,
+  serviceEnvPrefix,
   specProductionKeys,
 } from '../../env/index.ts';
 import { runShell } from '../../process/shell.ts';
@@ -106,7 +108,12 @@ export async function buildStartEnv(
     if (value !== undefined) env[key] = value;
   }
   // Portler's values go on top of the platform's: they derive from the chosen port, so a
-  // stale PORTLER_* value in the shell cannot replace them.
+  // stale PORTLER_* value in the shell cannot replace them (including for portless services).
+  for (const entry of Object.values(config.services)) {
+    if (assignments[entry.name]) continue;
+    const prefix = serviceEnvPrefix(entry.name);
+    for (const suffix of GENERATED_SERVICE_ENV_SUFFIXES) delete env[`${prefix}${suffix}`];
+  }
   Object.assign(env, buildGeneratedEnv(assignments), { PORTLER_SERVICE_NAME: service.name });
   if (port !== undefined) {
     for (const key of service.portEnv) env[key] = String(port);

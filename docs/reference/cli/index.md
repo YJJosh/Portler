@@ -35,7 +35,7 @@ portler init
 | `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes` | Use production overrides (not Kubernetes; `restart` refuses to change a running service's mode) |
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
-| `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`) |
+| `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
 | `--json` | `volumes [list]` | Print managed volumes as JSON |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |

@@ -182,7 +182,7 @@ services:
 
   it('does not allocate a port for a portless service without port_env or platform PORT', async () => {
     const cfg = await config('services: {worker: {command: echo}}');
-    const env = await buildStartEnv(cfg, cfg.services.worker!, {}, {});
+    const env = await buildStartEnv(cfg, cfg.services.worker!, {}, { PORTLER_WORKER_URL: 'http://stale:9999', PORTLER_WORKER_PORT: '9999' });
     assert.equal(env.PORTLER_WORKER_PORT, undefined);
     assert.equal(env.PORTLER_WORKER_URL, undefined);
     assert.equal(env.PORTLER_SERVICE_NAME, 'worker');
