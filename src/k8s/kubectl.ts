@@ -3,6 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { prefixStream, readProcessStartToken } from '../process/index.ts';
+import { typeStrippingArgs } from '../proxy/spawn.ts';
 import { shareForwardSpec } from '../share/command.ts';
 import { runCommand } from '../util/exec.ts';
 import type { CommandRunner } from '../util/exec.ts';
@@ -543,8 +544,8 @@ export function spawnPortForward(
     ...(share !== undefined ? { share } : {}),
   };
 
-  // Re-exec the running entrypoint (.ts or .js) with the same node flags.
-  const child = spawn(process.execPath, [...process.execArgv, process.argv[1]!, '__k8s-forward', JSON.stringify(spec)], {
+  // Re-exec the running entrypoint (.ts or .js) with only type-stripping flags (never --inspect).
+  const child = spawn(process.execPath, [...typeStrippingArgs(), process.argv[1]!, '__k8s-forward', JSON.stringify(spec)], {
     cwd: config.projectDir,
     detached: true,
     stdio: attachLogs ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'ignore'],

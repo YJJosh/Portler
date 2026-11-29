@@ -8,11 +8,11 @@ const SHARE_READY_TIMEOUT_MS = 10_000;
 const SHARE_POLL_MS = 200;
 const SELF_PROBE_MS = 500;
 
-const ownAddressChecks = new Map<string, Promise<boolean>>();
+const ownAddressChecks = new WeakMap<(address: string) => Promise<boolean>, Map<string, Promise<boolean>>>();
 
-// Port 1, where nothing listens: a refusal proves the path works, only silence that it does not. It binds no
-// port, so it never takes one a forwarder is about to listen on.
-function reachesOwnAddress(address: string): Promise<boolean> {
+// Port 1, where nothing listens: ECONNREFUSED proves the path works; timeouts and routing errors mean it does not.
+// It binds no port, so it never takes one a forwarder is about to listen on.
+export function reachesOwnAddress(address: string): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = net.connect({ host: address, port: 1 });
     const done = (reached: boolean): void => {
@@ -21,7 +21,7 @@ function reachesOwnAddress(address: string): Promise<boolean> {
     };
     socket.setTimeout(SELF_PROBE_MS, () => done(false));
     socket.once('connect', () => done(true));
-    socket.once('error', () => done(true));
+    socket.once('error', (error: NodeJS.ErrnoException) => done(error.code === 'ECONNREFUSED'));
   });
 }
 
@@ -30,12 +30,17 @@ function reachesOwnAddress(address: string): Promise<boolean> {
  * IPv6 address, though other devices can, so a check from here would report it as down.
  */
 export async function checkableAddresses(addresses: readonly string[], reaches = reachesOwnAddress): Promise<string[]> {
+  let cache = ownAddressChecks.get(reaches);
+  if (cache === undefined) {
+    cache = new Map();
+    ownAddressChecks.set(reaches, cache);
+  }
   const results = await Promise.all(
     addresses.map((address) => {
-      let check = ownAddressChecks.get(address);
+      let check = cache.get(address);
       if (check === undefined) {
         check = reaches(address);
-        ownAddressChecks.set(address, check);
+        cache.set(address, check);
       }
       return check;
     }),

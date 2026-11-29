@@ -1,5 +1,5 @@
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
-import { isObject, optionalNumber, optionalString } from './scalars.ts';
+import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
 import type { K8sConfig, K8sVolumeConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeConfig | undefined {
@@ -39,8 +39,7 @@ export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string):
   // `up k8s` waits for a stable pod and port-forwards to it, which replicas: 0 never gives.
   if (replicas < 1) throw new Error(`${pathPrefix}.replicas must be at least 1`);
 
-  const env = rawK8s.env ?? rawK8s.environment ?? {};
-  if (!isObject(env)) throw new Error(`${pathPrefix}.env/environment must be an object`);
+  const env = normalizeEnvObject(rawK8s.env ?? rawK8s.environment, `${pathPrefix}.env/environment`);
 
   return {
     replicas,

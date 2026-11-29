@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { loadConfig } from '../src/config/index.ts';
 import {
   checkEndpointLocality,
   classifyApiEndpoint,
@@ -405,6 +409,9 @@ describe('classifyApiEndpoint', () => {
     assert.equal(classifyApiEndpoint('https://[::1]:6443'), 'loopback');
     assert.equal(classifyApiEndpoint('https://192.168.49.2:8443'), 'private'); // minikube VM
     assert.equal(classifyApiEndpoint('https://10.0.2.15:6443'), 'private');
+    assert.equal(classifyApiEndpoint('https://[fe80::1]:6443'), 'private');
+    assert.equal(classifyApiEndpoint('https://[febf::1]:6443'), 'private');
+    assert.equal(classifyApiEndpoint('https://[fd12::1]:6443'), 'private');
   });
 
   it('classifies a real cluster endpoint as remote', () => {
@@ -629,5 +636,21 @@ describe('portForwardPidInfo', () => {
     const assignment = { name: 'api', port: 53000, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:53000' };
     const info = await portForwardPidInfo(config, service, { pid: process.pid } as unknown as ChildProcess, assignment, 'example/api@sha256:pinned');
     assert.equal(info.image, 'example/api@sha256:pinned');
+  });
+});
+
+describe('k8s.env array form', () => {
+  it('accepts KEY=value list entries like other env blocks', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-k8s-env-'));
+    try {
+      await fs.writeFile(
+        path.join(dir, 'portler.yml'),
+        'services:\n  api:\n    image: alpine:3.20\n    k8s:\n      env:\n        - FOO=bar\n        - BAZ=123\n',
+      );
+      const loaded = await loadConfig(dir);
+      assert.deepEqual(loaded.services.api?.k8s?.env, { FOO: 'bar', BAZ: '123' });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

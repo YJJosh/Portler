@@ -128,3 +128,50 @@ it('follows equal-length and larger replacements made entirely between polls, an
     }
   }
 });
+
+it('skips a Docker container labelled for another project instead of streaming its logs', async (t) => {
+  await fs.writeFile(
+    'docker',
+    `#!/bin/sh
+if [ "$1" = "inspect" ]; then
+  printf '{"id":"foreign-id","labels":{"portler.project":"/other/project"},"running":true}\\n'
+  exit 0
+fi
+if [ "$1" = "logs" ]; then
+  printf 'FOREIGN-SECRET\\n'
+  exit 0
+fi
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const pidsDir = path.join(projectDir, '.portler');
+  await fs.mkdir(pidsDir, { recursive: true });
+  await fs.writeFile(
+    path.join(pidsDir, 'pids.json'),
+    JSON.stringify({
+      version: 1,
+      project: projectDir,
+      startedAt: new Date().toISOString(),
+      services: { db: { pid: 999999, command: 'docker', cwd: projectDir, startedAt: new Date().toISOString(), dockerContainer: 'shared-db' } },
+    }),
+  );
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  let output = '';
+  t.mock.method(process.stdout, 'write', (chunk: string | Buffer) => {
+    output += chunk.toString();
+    return true;
+  });
+  const oldListeners = process.stdout.rawListeners('error');
+  try {
+    const code = await commandLogs(parseArgs(['db'], 'logs'));
+    assert.equal(code, 1);
+    assert.equal(output.includes('FOREIGN-SECRET'), false);
+  } finally {
+    process.env.PATH = oldPath;
+    for (const listener of process.stdout.rawListeners('error')) {
+      if (!oldListeners.includes(listener)) process.stdout.removeListener('error', listener as (error: Error) => void);
+    }
+  }
+});

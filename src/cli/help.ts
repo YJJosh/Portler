@@ -34,6 +34,7 @@ Options:
                           and a later "up" keep it until "down"
       --prod              Use production overrides for setup, start, up, restart, env, run
                           and volumes
+      --json              For "volumes [list]": print managed volumes as JSON
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***
       --drain-ms <ms>     For "start": after the shell exits, wait up to <ms> for the rest

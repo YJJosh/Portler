@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
-import { createLinePrinter, prefixStream, readPids, serviceLogPath } from '../../process/index.ts';
+import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLogPath } from '../../process/index.ts';
 import { pathExists } from '../../util/fs.ts';
 import { sleep } from '../../util/sleep.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -13,12 +13,10 @@ type LogSource =
   | { serviceName: string; kind: 'docker'; containerName: string }
   | { serviceName: string; kind: 'file'; filePath: string };
 
-function containerExists(containerName: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const child = spawn('docker', ['inspect', containerName], { stdio: 'ignore' });
-    child.on('error', () => resolve(false));
-    child.on('exit', (code) => resolve(code === 0));
-  });
+async function ownedContainerId(containerName: string, projectDir: string): Promise<string | undefined> {
+  const inspected = await inspectResource('container', containerName);
+  if (inspected.status !== 'found') return undefined;
+  return ownershipVerdict(inspected.labels, projectDir) === 'owned' ? inspected.id : undefined;
 }
 
 function streamDockerLogs(serviceName: string, containerName: string, follow: boolean): Promise<void> {
@@ -89,8 +87,9 @@ async function resolveLogSources(projectDir: string, serviceNames: string[], exp
     const containerName = pids?.services[serviceName]?.dockerContainer;
     const filePath = serviceLogPath(projectDir, serviceName);
 
-    if (containerName && (await containerExists(containerName))) {
-      sources.push({ serviceName, kind: 'docker', containerName });
+    const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
+    if (containerId) {
+      sources.push({ serviceName, kind: 'docker', containerName: containerId });
     } else if (await pathExists(filePath)) {
       sources.push({ serviceName, kind: 'file', filePath });
     } else if (explicit) {

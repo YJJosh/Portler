@@ -527,6 +527,10 @@ describe('checking a shared address from this machine', () => {
     assert.deepEqual(await checkableAddresses(['100.64.0.9', 'fd7a:115c:a1e0::9'], reaches), ['100.64.0.9']);
     assert.deepEqual(asked, ['100.64.0.9', 'fd7a:115c:a1e0::9']);
   });
+
+  it('treats non-refusal socket errors as unreachable', async () => {
+    assert.deepEqual(await checkableAddresses(['not-a-valid-ip-literal:::']), []);
+  });
 });
 
 describe('port allocation with --share', { skip: process.platform !== 'linux' }, () => {

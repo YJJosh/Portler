@@ -168,6 +168,7 @@ describe('isPortFree with transports', () => {
     const { port, close } = bound;
     try {
       assert.equal(await isPortFree(port, '::1', 'udp'), false);
+      assert.equal(await isPortFree(port, 'localhost', 'udp'), false);
       assert.equal(await isPortFree(port, 'ipv6-service.test', 'udp'), false);
     } finally {
       await close();
