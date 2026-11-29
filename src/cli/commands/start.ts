@@ -10,8 +10,10 @@ import {
   envDescriptions,
   envRequirementProblems,
   exportEnvReader,
+  GENERATED_SERVICE_ENV_SUFFIXES,
   requiredEnvKeys,
   resolveEnvValue,
+  serviceEnvPrefix,
   specProductionKeys,
 } from '../../env/index.ts';
 import { runShell } from '../../process/shell.ts';
@@ -56,7 +58,8 @@ export async function buildStartEnv(
   if (platformPort !== undefined && (!/^\d+$/.test(platformPort) || Number(platformPort) < 1 || Number(platformPort) > 65535)) {
     throw new Error(`PORT must be a port between 1 and 65535, got "${platformPort}"`);
   }
-  const port = platformPort !== undefined ? Number(platformPort) : service.port ?? await freePort(service.host);
+  const needsPort = platformPort !== undefined || service.port !== undefined || service.portEnv.length > 0;
+  const port = platformPort !== undefined ? Number(platformPort) : service.port ?? (needsPort ? await freePort(service.host) : undefined);
   const assignments: Assignments = {};
   for (const entry of Object.values(config.services)) {
     const assignedPort = entry.name === service.name ? port : entry.port;
@@ -105,9 +108,16 @@ export async function buildStartEnv(
     if (value !== undefined) env[key] = value;
   }
   // Portler's values go on top of the platform's: they derive from the chosen port, so a
-  // stale PORTLER_* value in the shell cannot replace them.
+  // stale PORTLER_* value in the shell cannot replace them (including for portless services).
+  for (const entry of Object.values(config.services)) {
+    if (assignments[entry.name]) continue;
+    const prefix = serviceEnvPrefix(entry.name);
+    for (const suffix of GENERATED_SERVICE_ENV_SUFFIXES) delete env[`${prefix}${suffix}`];
+  }
   Object.assign(env, buildGeneratedEnv(assignments), { PORTLER_SERVICE_NAME: service.name });
-  for (const key of service.portEnv) env[key] = String(port);
+  if (port !== undefined) {
+    for (const key of service.portEnv) env[key] = String(port);
+  }
   return env;
 }
 

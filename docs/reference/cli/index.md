@@ -3,9 +3,9 @@
 ```text
 portler setup [docker] [service...] [--prod]
 portler start [service] [--prod] [--drain-ms <ms>]
-portler up [service...] [--detach] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
-portler up docker [service...] [--detach] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
-portler up k8s [service...] [--detach] [--image <service>=<image>]
+portler up [service...] [--detach] [--share <target>] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
+portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
+portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
 portler down [docker|k8s] [service...] [--volumes] [--force]
 portler k8s render [service...]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
@@ -15,7 +15,7 @@ portler ports
 portler env [docker|k8s] [service] [--prod] [--reveal]
 portler run [docker|k8s] [task|service] [-- <command>...] [--prod] [--volume-set <name>]
 portler clean [--ports] [--global] [--force]
-portler volumes [list] [--prod]
+portler volumes [list] [--prod] [--json]
 portler volumes fork <volume> <new-set> [--force] [--prod]
 portler volumes remove <volume> [--force] [--prod]
 portler init
@@ -35,6 +35,8 @@ portler init
 | `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes` | Use production overrides (not Kubernetes; `restart` refuses to change a running service's mode) |
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
+| `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
+| `--json` | `volumes [list]` | Print managed volumes as JSON |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
 | `--drain-ms <ms>` | `start` | After the shell exits, wait up to `<ms>` for the rest of its process group (default 10000) |

@@ -120,7 +120,7 @@ export function classifyApiEndpoint(server: string | undefined): EndpointLocalit
   if (LOCAL_HOST_ALIASES.has(host) || host.endsWith('.localhost')) return 'loopback';
   if (isPrivateIpv4(host)) return 'private';
   // IPv6 unique-local (fc00::/7) and link-local (fe80::/10).
-  if (/^f[cd][0-9a-f]*:/.test(host) || host.startsWith('fe80:')) return 'private';
+  if (isIP(host) === 6 && (/^f[cd][0-9a-f]{2}:/.test(host) || /^fe[89ab][0-9a-f]:/.test(host))) return 'private';
 
   return 'remote';
 }

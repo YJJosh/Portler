@@ -1,6 +1,6 @@
 export { localUrl, resolveEnvValue, serviceViewer } from './resolve.ts';
 export type { EnvViewer, ResolveOptions } from './resolve.ts';
-export { buildGeneratedEnv } from './generate.ts';
+export { buildGeneratedEnv, GENERATED_SERVICE_ENV_SUFFIXES, serviceEnvPrefix } from './generate.ts';
 export {
   assertEnvRequirements,
   assertProductionRequirements,

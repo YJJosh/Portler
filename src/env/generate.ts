@@ -8,6 +8,22 @@ function upperSnake(input: string): string {
     .toUpperCase();
 }
 
+export function serviceEnvPrefix(serviceName: string): string {
+  return `PORTLER_${upperSnake(serviceName)}`;
+}
+
+export const GENERATED_SERVICE_ENV_SUFFIXES = [
+  '_PORT',
+  '_URL',
+  '_LOCAL_URL',
+  '_HOST',
+  '_URL_HOST',
+  '_PROTOCOL',
+  '_DESIRED_PORT',
+  '_CONTAINER',
+  '_IMAGE',
+] as const;
+
 /** PORTLER_* variables exposing every assigned port, URL, host and Docker metadata to services. */
 export function buildGeneratedEnv(assignments: Assignments): EnvMap {
   const env: EnvMap = {};
@@ -17,7 +33,7 @@ export function buildGeneratedEnv(assignments: Assignments): EnvMap {
 
   for (const serviceName of serviceNames) {
     const assignment = assignments[serviceName]!;
-    const prefix = `PORTLER_${upperSnake(serviceName)}`;
+    const prefix = serviceEnvPrefix(serviceName);
 
     env[`${prefix}_PORT`] = String(assignment.port);
     env[`${prefix}_URL`] = assignment.url;
