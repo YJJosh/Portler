@@ -1,5 +1,6 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
+import { abandonedStalledReader } from '../process/relay.ts';
 import { parseArgs } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandClean } from './commands/clean.ts';
@@ -17,6 +18,7 @@ import { commandSetup } from './commands/setup.ts';
 import { commandUp } from './commands/up.ts';
 import { commandVolumes } from './commands/volumes.ts';
 import { printHelp } from './help.ts';
+import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 
 // `down` needs POSIX process groups and OS process start times; Windows has neither,
 // so `down` would leak processes. See "Supported platforms" in README.
@@ -146,6 +148,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
 }
 
 export async function runCli(): Promise<void> {
+  keepRunningWhenOutputCloses();
   try {
     const exitCode = await main();
     process.exitCode = exitCode;
@@ -153,4 +156,8 @@ export async function runCli(): Promise<void> {
     process.stderr.write(`[portler] error: ${(error as Error).message}\n`);
     process.exitCode = 1;
   }
+  // The work is done, but its output is incomplete.
+  if (outputFailed()) process.exitCode ||= 1;
+  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits.
+  if (abandonedStalledReader()) process.exit();
 }
