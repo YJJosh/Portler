@@ -202,6 +202,12 @@ const go: RuntimeTool = {
   endOfLife: (version) => ({ product: 'go', cycle: version.split('.').slice(0, 2).join('.').replace(/(rc|beta)\d+$/, '') }),
 };
 
+/** `['node', '24']` for `node@24`. */
+export function splitEntry(entry: string): [string, string] {
+  const at = entry.lastIndexOf('@');
+  return [entry.slice(0, at), entry.slice(at + 1)];
+}
+
 export const RUNTIME_TOOLS: Readonly<Record<string, RuntimeTool>> = { node, go };
 
 export function runtimeTool(name: string): RuntimeTool {

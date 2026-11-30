@@ -127,10 +127,16 @@ export async function extractTarGz(archive: string, target: string, top: string)
   }
 }
 
-/** Whether following the link at `linkPath`, and every archive link it leads through, stays below the target. */
+// macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`.
+function fold(inner: string): string {
+  return inner.normalize('NFC').toLowerCase();
+}
+
+/** Whether following the link at `linkPath`, and every archive link it leads through, stays below the target.
+ * `links` maps folded paths to link targets. */
 function staysInside(links: ReadonlyMap<string, string>, linkPath: string): boolean {
   const resolved: string[] = [];
-  let pending = [...linkPath.split('/').slice(0, -1), ...links.get(linkPath)!.split('/')];
+  let pending = [...linkPath.split('/').slice(0, -1), ...links.get(fold(linkPath))!.split('/')];
   let hops = 0;
   while (pending.length > 0) {
     const part = pending.shift()!;
@@ -141,7 +147,7 @@ function staysInside(links: ReadonlyMap<string, string>, linkPath: string): bool
       continue;
     }
     resolved.push(part);
-    const link = links.get(resolved.join('/'));
+    const link = links.get(fold(resolved.join('/')));
     if (link === undefined) continue;
     // A loop never stays anywhere; the OS gives up after a similar count.
     if ((hops += 1) > 40) return false;
@@ -153,8 +159,9 @@ function staysInside(links: ReadonlyMap<string, string>, linkPath: string): bool
 
 async function unpack(reader: ByteReader, target: string, top: string): Promise<void> {
   const symlinks = new Map<string, string>();
+  const linkNames: string[] = [];
   const throughSymlink = (inner: string): boolean => {
-    const parts = inner.split('/');
+    const parts = fold(inner).split('/');
     return parts.some((_, i) => symlinks.has(parts.slice(0, i + 1).join('/')));
   };
   let longName: string | undefined;
@@ -217,7 +224,8 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
       }
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o755 });
       await fs.symlink(link, destination);
-      symlinks.set(inner, link);
+      symlinks.set(fold(inner), link);
+      linkNames.push(inner);
       await reader.skip(size + padding(size));
     } else if (type === '1') {
       const source = innerPath(link, top);
@@ -230,7 +238,7 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
     }
   }
   // Each link was checked alone; together, one can lead through another out of the target.
-  for (const linkPath of symlinks.keys()) {
-    if (!staysInside(symlinks, linkPath)) throw new Error(`the archive has a link leading outside its folder: ${linkPath} -> ${symlinks.get(linkPath)}`);
+  for (const linkPath of linkNames) {
+    if (!staysInside(symlinks, linkPath)) throw new Error(`the archive has a link leading outside its folder: ${linkPath} -> ${symlinks.get(fold(linkPath))}`);
   }
 }

@@ -38,7 +38,7 @@ export function installDir(tool: string, version: string, target: RuntimeTarget)
   return path.join(runtimesDir(), tool, `${version}-${targetName(target)}`);
 }
 
-function log(message: string): void {
+export function log(message: string): void {
   // stderr: `portler run` leaves stdout to the task.
   process.stderr.write(`[portler] runtime: ${message}\n`);
 }

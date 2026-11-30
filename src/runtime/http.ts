@@ -89,8 +89,8 @@ export async function fetchText(url: string, signal?: AbortSignal, json?: unknow
 
 /** Streams `url` into `file` and throws unless its SHA-256 is `sha256`. `onSize` gets the length once the server says it. */
 export async function downloadVerified(url: string, file: string, sha256: string, signal?: AbortSignal, onSize?: (bytes: number | undefined) => void): Promise<void> {
-  const idle = idleController(signal, url);
   const handle = await fs.open(file, 'w');
+  const idle = idleController(signal, url);
   const hash = createHash('sha256');
   try {
     const response = await open(url, idle.signal);

@@ -5,7 +5,8 @@
  */
 import path from 'node:path';
 import { hostTarget } from './platform.ts';
-import { installedMatch, installDir, installRelease, planVersion, type Plan } from './store.ts';
+import { installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
+import { splitEntry } from './tools.ts';
 import type { EnvMap } from '../types/index.ts';
 
 export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from './dockerfile.ts';
@@ -21,15 +22,6 @@ export interface RuntimeEnv {
   defaults?: EnvMap;
 }
 
-/** `['node', '24']` for `node@24`. */
-export function splitEntry(entry: string): [string, string] {
-  const at = entry.lastIndexOf('@');
-  return [entry.slice(0, at), entry.slice(at + 1)];
-}
-
-function log(message: string): void {
-  process.stderr.write(`[portler] runtime: ${message}\n`);
-}
 
 /** The folder of an installed `entry` for this machine, downloading it when missing. */
 async function ensureInstalled(entry: string, signal?: AbortSignal): Promise<Plan> {

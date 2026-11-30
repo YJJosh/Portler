@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hostTarget, IMAGE_TARGETS } from './platform.ts';
 import { planVersion, releaseIndex } from './store.ts';
-import type { Artifact, ToolEnv } from './tools.ts';
+import { splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { portlerDir } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 
@@ -143,8 +143,7 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
 export async function resolveImageRuntimes(entries: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
   for (const entry of new Set(entries)) {
-    const at = entry.lastIndexOf('@');
-    const plan = await planVersion(entry.slice(0, at), entry.slice(at + 1), hostTarget(), signal);
+    const plan = await planVersion(...splitEntry(entry), hostTarget(), signal);
     const release = plan.release ?? (await releaseIndex(plan.tool, signal)).releases.find((candidate) => candidate.version === plan.version);
     if (!release) throw new Error(`${plan.tool.name} ${plan.version} is not in its release list, so its Linux download is unknown`);
     const downloads: ImageRuntime['downloads'] = {};

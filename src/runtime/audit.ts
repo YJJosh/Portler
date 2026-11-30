@@ -5,7 +5,7 @@
 import { fetchText } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { planVersion, releaseIndex, type Plan } from './store.ts';
-import type { OsvPackage } from './tools.ts';
+import { splitEntry, type OsvPackage } from './tools.ts';
 import { compareVersions, isStable } from './versions.ts';
 import { isObject } from '../util/guards.ts';
 
@@ -116,10 +116,9 @@ async function endOfLife(plan: Plan, signal?: AbortSignal): Promise<EndOfLife> {
 
 /** Looks up one `tool@version` entry. Only a cancelled `signal` throws; a failed lookup is in the result. */
 export async function auditRuntime(entry: string, signal?: AbortSignal): Promise<RuntimeAudit> {
-  const at = entry.lastIndexOf('@');
   let plan: Plan;
   try {
-    plan = await planVersion(entry.slice(0, at), entry.slice(at + 1), hostTarget(), signal);
+    plan = await planVersion(...splitEntry(entry), hostTarget(), signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     return { entry, error: (error as Error).message };
