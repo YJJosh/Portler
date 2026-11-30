@@ -93,7 +93,7 @@ export async function buildStartEnv(
     // start never generates, so another service's generate key an export reads must come from the deployment too.
     exportEnv: (exporter: string, key: string) => {
       const target = config.services[exporter];
-      if (target && generatedKeys(config, target).has(key) && !supplied[key]) {
+      if (target && generatedKeys(config, target).has(key) && !(Object.hasOwn(supplied, key) && supplied[key])) {
         throw new Error(`reads ${key} of service ${exporter} through an export, and portler start never generates a value for generate: true. Supply ${key} through the platform environment or a use_env file.`);
       }
       return readExport(exporter, key);
@@ -175,7 +175,7 @@ export async function commandStart(args: ParsedArgs): Promise<number> {
   const baseEnv = await loadBaseEnv(config, { allowMissing: true });
   // start never generates, so without --prod a generate key must come from the deployment too.
   const supplied = deploymentEnv(baseEnv);
-  const ungenerated = args.prod ? [] : [...generatedKeys(config, service)].filter((key) => !supplied[key]);
+  const ungenerated = args.prod ? [] : [...generatedKeys(config, service)].filter((key) => !(Object.hasOwn(supplied, key) && supplied[key]));
   // Reported once, by the message below, also when the key is `required: true` as well.
   const checkEnv = { ...baseEnv, ...Object.fromEntries(ungenerated.map((key) => [key, 'set'])) };
   // Before buildStartEnv picks a port: `require: [PORT]` with `port_env: PORT` must fail when the

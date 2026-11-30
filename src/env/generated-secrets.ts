@@ -58,6 +58,8 @@ export function generatedSecret(volumeRoot: string, key: string): string {
   if (existing !== undefined) return existing;
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // mkdirSync leaves an existing directory's mode as it is.
+  if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
   const value = newGeneratedSecret();
   const temp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   try {

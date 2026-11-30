@@ -14,13 +14,24 @@ import type { Assignments, PortlerConfig } from '../src/types/index.ts';
 const dirs: string[] = [];
 let globalDir: string;
 let previousGlobalDir: string | undefined;
+// Keys the fixtures declare: a value in the invoking shell would win over the generated one.
+const FIXTURE_KEYS = ['AUTH_SECRET', 'DATABASE_URL', 'DB_PASS', 'DEV_PASSWORD', 'HAND', 'K', 'POSTGRES_PASSWORD', 'PROD_ONLY_SECRET', 'TOKEN', 'token'];
+const shellValues = new Map<string, string | undefined>();
 
 before(async () => {
+  for (const key of FIXTURE_KEYS) {
+    shellValues.set(key, process.env[key]);
+    delete process.env[key];
+  }
   previousGlobalDir = process.env.PORTLER_GLOBAL_DIR;
   globalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-generated-global-'));
   process.env.PORTLER_GLOBAL_DIR = globalDir;
 });
 after(async () => {
+  for (const [key, value] of shellValues) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   if (previousGlobalDir === undefined) delete process.env.PORTLER_GLOBAL_DIR;
   else process.env.PORTLER_GLOBAL_DIR = previousGlobalDir;
   await fs.rm(globalDir, { recursive: true, force: true });
@@ -219,6 +230,15 @@ describe('generate: true', () => {
       assert.doesNotMatch(refused.stdout, /P=postgres/);
       assert.match(run(args, { POSTGRES_PASSWORD: 'platform' }).stdout, /P=platform/);
     }
+  });
+
+  it('makes an existing loose secrets directory private before writing', async () => {
+    const cfg = await loadConfig(await project(APP));
+    const dir = generatedSecretsDir(cfg.volumeRoot);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.chmod(dir, 0o755);
+    generatedSecret(cfg.volumeRoot, 'FRESH');
+    assert.equal((await fs.stat(dir)).mode & 0o777, 0o700);
   });
 
   it('keeps a stored value with a dot as written', async () => {
