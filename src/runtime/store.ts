@@ -176,9 +176,10 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   );
   const forTarget = matching.filter((release) => release.has(target));
   const best = forTarget.sort((a, b) => compareVersions(a.version, b.version)).at(-1);
-  if (best) return plan(best.version, best);
-
   const fallback = await installedMatch(tool.name, selector, target);
+  // An old list may not know a release installed since.
+  if (best && !(index.stale && fallback !== undefined && compareVersions(fallback, best.version) > 0)) return plan(best.version, best);
+
   if (fallback !== undefined) return plan(fallback);
   if (matching.length > 0) {
     const latest = newest(matching.map((release) => release.version))!;
@@ -233,6 +234,10 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         signal?.throwIfAborted();
         await fs.mkdir(unpacked);
         await extractTarGz(archive, unpacked, artifact.top);
+        // A checksum only says the file is the published one, not that it holds the tool.
+        if (!(await fs.stat(path.join(unpacked, 'bin', tool.name)).then((stat) => stat.isFile(), () => false))) {
+          throw new Error(`${artifact.url} has no bin/${tool.name}; nothing was installed`);
+        }
         const marker: Marker = { tool: tool.name, version: release.version, target: targetName(target), lts: release.lts, url: artifact.url, sha256: artifact.sha256 };
         await fs.writeFile(path.join(unpacked, MARKER), `${JSON.stringify(marker, null, 2)}\n`);
         // A folder without the marker is a leftover from before the marker was written; it is not in use.

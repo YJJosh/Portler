@@ -109,6 +109,7 @@ The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, ever
 
 ### Limits
 
+- The build needs BuildKit (the default of current Docker), because only BuildKit reads the ignore file Portler writes next to the Dockerfile; Portler sets `DOCKER_BUILDKIT=1` for it, so a Docker without BuildKit fails the build instead of copying env files in.
 - The image is built on `debian:13-slim` with `git`, `curl` and CA certificates. A step that needs a compiler or system library fails; use your own `dockerfile` then.
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.

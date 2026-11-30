@@ -15,7 +15,9 @@ import { dockerShellCommand } from '../src/process/docker.ts';
 import { imageRuntimeDir, type ImageRuntime } from '../src/runtime/dockerfile.ts';
 import { applyRuntime, dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from '../src/runtime/index.ts';
 import { hostTarget, targetName } from '../src/runtime/platform.ts';
+import { installRelease, planVersion } from '../src/runtime/store.ts';
 import { RUNTIME_TOOLS } from '../src/runtime/tools.ts';
+import { fnv1aBase36 } from '../src/util/hash.ts';
 
 const cli = path.resolve(import.meta.dirname, '../bin/portler.ts');
 const cleanup: Array<() => Promise<void>> = [];
@@ -135,6 +137,7 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
         const data = await archive('go', 'go', match[1]!);
         return send(200, fixture.corrupt ? Buffer.concat([data, Buffer.from('x')]) : data, 'application/gzip');
       }
+      if (url.pathname === '/hollow/go.tar.gz') return send(200, await archive('go', 'other', '1'), 'application/gzip');
       if (url.pathname.startsWith('/redirect/')) {
         response.writeHead(302, { location: `http://example.test${url.pathname.slice('/redirect'.length)}` });
         return response.end();
@@ -386,6 +389,34 @@ describe('runtime: commands on this machine', () => {
     assert.equal(downloads().length - before, 1);
   });
 
+  it('installs no archive without the tool, and prefers a newer install over an old release list', async () => {
+    const global = await project([]);
+    const saved = process.env.PORTLER_GLOBAL_DIR;
+    process.env.PORTLER_GLOBAL_DIR = global;
+    try {
+      const hollow = await archive('go', 'other', '1');
+      const release = { version: '9.9.9', lts: false, security: false, has: () => true, artifact: async () => ({ url: `${upstream.url}/hollow/go.tar.gz`, sha256: createHash('sha256').update(hollow).digest('hex'), top: 'go' }) };
+      await assert.rejects(installRelease(RUNTIME_TOOLS.go!, release, hostTarget()), /hollow\/go\.tar\.gz has no bin\/go; nothing was installed/);
+      await assert.rejects(fs.access(path.join(global, 'runtimes', 'go', `9.9.9-${HOST}`)));
+
+      const mirror = 'http://127.0.0.1:9/stale-node';
+      process.env.PORTLER_NODE_MIRROR = mirror;
+      const index = path.join(global, 'runtimes', 'node', `index-${fnv1aBase36(`${mirror}/index.json`)}.json`);
+      await fs.mkdir(path.dirname(index), { recursive: true });
+      await fs.writeFile(index, JSON.stringify([{ version: 'v24.1.0', lts: 'Krypton', files: NODE_FILES }]));
+      const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+      await fs.utimes(index, old, old);
+      const installed = path.join(global, 'runtimes', 'node', `24.9.0-${HOST}`);
+      await fs.mkdir(installed);
+      await fs.writeFile(path.join(installed, '.portler-runtime.json'), JSON.stringify({ tool: 'node', version: '24.9.0', target: HOST, lts: true, url: 'x', sha256: 'x' }));
+      assert.equal((await planVersion('node', '24', hostTarget())).version, '24.9.0');
+    } finally {
+      if (saved === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+      else process.env.PORTLER_GLOBAL_DIR = saved;
+      delete process.env.PORTLER_NODE_MIRROR;
+    }
+  });
+
   it('runs a service started with "portler start" with its tools', async () => {
     const dir = await project(YAML);
     const result = await portler(dir, ['start', 'legacy', '--drain-ms', '100']);
@@ -544,6 +575,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(lines.findIndex((line) => line.includes('sha256sum')) < copy, 'every install comes before the project is copied');
     assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line, i) => i > copy && line.includes('node/22.5.0/bin')), 'a top-level step without top-level tools runs before the service\'s are put on PATH');
     assert.throws(() => renderDockerfile(same, same.services.api!, new Map()), /service "api": node@24 was not resolved for the image/);
+    const dollar = configForRunMode(await loadConfig(await project(['services:', '  api:', '    cwd: app $src', '    runtime: node@24', '    command: node x'])), 'docker');
+    assert.ok(renderDockerfile(dollar, dollar.services.api!, IMAGE_RUNTIMES).includes('\nWORKDIR /app/app \\$src\n'), 'Docker would expand $src');
   });
 
   it('keeps what setup creates, the env files and Portler\'s state out of the image', async () => {
@@ -609,7 +642,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '#!/bin/sh',
         `printf '%s\\n' "$*" >> '${log}'`,
         'case "$1" in',
-        '  build) exit 0 ;;',
+        `  build) echo "$DOCKER_BUILDKIT" > '${dir}/buildkit.txt'; exit 0 ;;`,
         `  network) echo '${dir}' ;;`,
         '  run) exec sleep 30 ;;',
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
@@ -631,6 +664,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
     assert.equal(calls[0], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'the build is the first docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
+    assert.equal(await fs.readFile(path.join(dir, 'buildkit.txt'), 'utf8'), '1\n', 'only BuildKit reads the Dockerfile\'s own ignore file');
     assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc node server.js`)), calls.join('\n'));
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     assert.match(dockerfile, /RUN \["sh","-lc","echo on-host > service-setup\.txt"\]/);
@@ -704,6 +738,10 @@ describe('end_of_life', () => {
       '  built:',
       '    use: postgres@14',
       '    dockerfile: db/Dockerfile',
+      '  docker-image:',
+      '    use: postgres@14',
+      '    docker:',
+      '      image: postgres:18',
       '  other-image-dated:',
       '    use: postgres@18',
       '    image: postgres:13-alpine',
@@ -714,6 +752,7 @@ describe('end_of_life', () => {
     assert.equal(config.services.off!.endOfLife, undefined);
     assert.equal(config.services['other-image']!.endOfLife, undefined, 'the preset\'s date is about the preset\'s image');
     assert.equal(config.services.built!.endOfLife, undefined);
+    assert.equal(config.services['docker-image']!.endOfLife, undefined, 'a docker: image replaces the preset\'s too');
     assert.deepEqual(config.services['other-image-dated']!.endOfLife, { date: '2025-11-13' }, 'and is not named after the preset version');
     await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: next year'])), /services\.db\.end_of_life must be a date such as 2026-11-12/);
     await assert.rejects(loadConfig(await project(['services:', '  db:', '    image: x', '    end_of_life: 2026-13-45'])), /must be a date/);

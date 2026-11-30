@@ -281,7 +281,8 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
     const share = optionalBoolean(rawService.share, `services.${serviceName}.share`, true);
     const serviceRuntime = mergeRuntime(runtime, normalizeRuntime(rawService.runtime, `services.${serviceName}.runtime`));
     // A preset's date is about the preset's image: with an image or build of its own, only the service's own date counts.
-    const ownImage = writtenService.use !== undefined && (writtenService.image ?? writtenService.build ?? writtenService.dockerfile) !== undefined;
+    const ownDocker = isObject(writtenService.docker) ? writtenService.docker : {};
+    const ownImage = writtenService.use !== undefined && (writtenService.image ?? writtenService.build ?? writtenService.dockerfile ?? ownDocker.image ?? ownDocker.build ?? ownDocker.dockerfile) !== undefined;
     const endOfLife = normalizeEndOfLife(ownImage ? writtenService.end_of_life : rawService.end_of_life, serviceName);
 
     const topLevelDocker = normalizeTopLevelDockerConfig(rawService, serviceName, projectDir);

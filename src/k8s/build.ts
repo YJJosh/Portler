@@ -48,7 +48,10 @@ export async function buildServiceImages(
     if (!args) continue;
 
     process.stdout.write(`[portler] building image ${service.docker!.image} for ${serviceName}...\n`);
-    await runStreaming('docker', args, serviceName, config.projectDir, signal);
+    // A generated build keeps env files out with <Dockerfile>.dockerignore, which only BuildKit reads: without
+    // BuildKit the build fails instead of copying them in.
+    const env = service.docker!.build!.generated ? { ...process.env, DOCKER_BUILDKIT: '1' } : undefined;
+    await runStreaming('docker', args, serviceName, config.projectDir, signal, env);
     builtImages.push(service.docker!.image);
   }
 
