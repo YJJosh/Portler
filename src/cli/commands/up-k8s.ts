@@ -266,7 +266,7 @@ async function startK8sPhase(
     // Rendering checks required env, so it comes before any build or cluster change.
     const rendered = await renderManifests(config, selectedNames, assignments);
     for (const warning of endOfLifeWarnings(config, selectedNames)) process.stderr.write(`[portler] warning: ${warning}\n`);
-    await writeGeneratedDockerfiles(config, selectedNames);
+    await writeGeneratedDockerfiles(config, selectedNames, signal);
     const builtImages = await buildServiceImages(config, selectedNames, assignments, signal);
 
     for (const image of builtImages) {

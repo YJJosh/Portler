@@ -907,7 +907,7 @@
       }
     },
     "runtime": {
-      "description": "Tools mise installs and puts first on PATH, each as tool@version: node@24, or a list such as [node@24, pnpm@10]. Names and versions are mise's.",
+      "description": "Node.js and Go versions Portler downloads and puts first on PATH, each as tool@version: node@24, node@lts, go@1.27, or a list such as [node@24, go@1.27].",
       "oneOf": [
         {
           "$ref": "#/$defs/runtimeEntry"
@@ -922,7 +922,7 @@
     },
     "runtimeEntry": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*@[A-Za-z0-9][A-Za-z0-9_.+/-]*$"
+      "pattern": "^(node@(lts|\\d[A-Za-z0-9.+-]*)|go@\\d[A-Za-z0-9.+-]*)$"
     }
   }
 }

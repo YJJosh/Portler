@@ -1,6 +1,6 @@
 # Runtimes
 
-`runtime:` names the tools a project needs, such as Node 24. Portler has [mise](https://mise.jdx.dev) install them and puts them first on `PATH` for the commands it runs, so a fresh machine needs no `nvm use` or `pyenv install` first, and no second config file.
+`runtime:` names the Node.js or Go version a project needs. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
 
 ```yaml
 runtime: node@24
@@ -15,20 +15,25 @@ services:
         if_missing: node_modules
 
   worker:
-    runtime: python@3.13       # this service also gets Python
-    command: python worker.py
+    runtime: go@1.27           # this service also gets Go
+    command: go run ./cmd/worker
 ```
 
 `portler up` installs Node 24 if it is missing, then runs `npm install` and `npm run dev` with it, whatever Node the shell has.
 
 ## Entries
 
-An entry is `tool@version`: one entry, or a list such as `[node@24, pnpm@10]`. Both parts go to mise as written:
+An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 
-- The tool is a name from [mise's registry](https://mise.jdx.dev/registry.html) (`node`, `python`, `go`, `bun`, `pnpm`, …) or a full mise name such as `github:owner/repo` or `npm:prettier`.
-- The version is required, as with [presets](/guide/databases#versions). `node@24` means the newest Node 24 that mise has installed, or the newest release when none is. `node@24.11.0` pins one release, and mise's other selectors work too (`node@lts`, `node@lts/jod`).
+| Tool | Versions | From |
+| --- | --- | --- |
+| `node` | `24`, `24.11`, `24.11.0`, or `lts` | [nodejs.org/dist](https://nodejs.org/dist/) |
+| `go` | `1.27`, `1.27.4` | [go.dev/dl](https://go.dev/dl/) |
 
-A service gets the top-level entries plus its own. An entry of its own replaces a top-level entry for the same tool, so `runtime: node@22` on one service keeps the rest of the project on the top-level Node. Tools are matched by the name as written: `nodejs@22` does not replace `node@24`, so use one spelling per tool.
+- The version is required, as with [presets](/guide/databases#versions). A prefix (`24`, `1.27`) means the newest release in that line, and `lts` the newest Node.js LTS release. A full version pins one release. A prerelease (`1.28rc1`) only works as an exact version.
+- Other tools (pnpm, Python, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile.
+
+A service gets the top-level entries plus its own. An entry of its own replaces a top-level entry for the same tool, so `runtime: node@22` on one service keeps the rest of the project on the top-level Node.
 
 ## What runs with the tools
 
@@ -44,15 +49,34 @@ Everything Portler runs on this machine for the service:
 
 A container service's healthcheck command runs on this machine without the tools; it usually calls `docker exec`.
 
-The tools come first on `PATH`, so a child process (`npm` starting `node`) finds the same version. Variables a tool needs, such as `GOROOT`, are set as well and replace values from your shell or env files.
+The tools come first on `PATH`, so a child process (`npm` starting `node`) finds the same version. Go also gets `GOROOT`, which replaces a value from your shell or env files, and `GOTOOLCHAIN=local` unless you set `GOTOOLCHAIN` yourself, so a `toolchain` line in `go.mod` cannot switch to another Go.
 
-A missing tool is downloaded before anything starts, and the download shows with a `[runtime]` prefix. mise ends it with a hint to run `mise use <tool>`; that is for mise's own config files and not needed here. Later runs take a few milliseconds.
+## Downloads and the cache
 
-## mise
+A missing version is downloaded before anything starts, with a `[portler] runtime:` line on stderr. Later runs take a few milliseconds.
 
-Install mise once per machine ([instructions](https://mise.jdx.dev/installing-mise.html)), for example with `brew install mise`. It needs no shell setup for Portler. That includes a deploy platform that runs `portler setup --prod` or `portler start`. Without `runtime:` in `portler.yml`, Portler never calls mise.
+1. Portler reads the tool's release list: `index.json` on nodejs.org, the JSON list on go.dev. It keeps the list for a day.
+2. It picks the newest release that matches the entry and has a build for this machine.
+3. It downloads the `.tar.gz` over HTTPS and compares its SHA-256 with the checksum the project publishes: `SHASUMS256.txt` for Node.js, the release list itself for Go. A mismatch installs nothing.
+4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder.
 
-Portler runs mise with `--no-config`, so a `mise.toml`, a `.tool-versions` file or mise's global config is not read: what `portler.yml` names is all that gets installed, and no file in a cloned repository can make mise run something else. Settings mise takes from `MISE_*` environment variables still apply.
+Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by every project on the machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it). Two commands that need the same version at once download it once. To free space, delete a version's folder while nothing uses it.
+
+`npm install -g` writes into the shared Node.js folder, so a global package is there for every project using that version. Prefer project dependencies and `npx`.
+
+Without a network:
+
+- An installed exact version (`node@24.11.0`) needs no network at all.
+- For a prefix such as `node@24`, Portler uses the release list from earlier today; when it has none and cannot fetch one, it runs the newest installed match and says so.
+- A version that is not installed needs the network.
+
+Linux (glibc, and musl where Node.js publishes a build) and macOS are supported, on x64 and arm64.
+
+### What is checked, and what is not
+
+The archive's checksum comes from the same site as the archive, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Portler does not check the Node.js release signatures (GPG). `PORTLER_NODE_MIRROR` and `PORTLER_GO_MIRROR` point at a mirror with the same layout, such as a company proxy; plain `http` is only accepted for `localhost`.
+
+Portler's downloads do not use `HTTPS_PROXY`. Behind a proxy that requires it, use a mirror.
 
 ## In Docker and Kubernetes mode
 
@@ -60,11 +84,13 @@ Portler runs mise with `--no-config`, so a `mise.toml`, a `.tool-versions` file 
 
 | In `portler.yml` | In the image |
 | --- | --- |
-| `runtime` | Installed by mise |
+| `runtime` | Downloaded and checked in the build, under `/opt/portler/runtimes` |
 | The project folder | Copied to `/app` |
 | Top-level `setup` steps | Run in `/app`, with the top-level entries |
 | The service's `setup` steps | Run in the service's `cwd`, with the service's entries |
 | `command` (`prod.command` under `--prod`) | What the container runs |
+
+Portler resolves each entry on this machine first, so the image gets the same version that runs here. It writes that version's Linux download URLs and checksums for amd64 and arm64 into the Dockerfile, and the build runs `curl`, `sha256sum -c` and `tar`. Nothing from Portler is in the image. The build needs the release list, so the first build of a version needs the network.
 
 The service then behaves like any other [Docker service](/guide/docker): `port` is the port inside the container, references such as `${db.address}` resolve to the in-network address, and the app has to listen on `0.0.0.0`.
 
@@ -83,11 +109,11 @@ The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, ever
 
 ### Limits
 
-- The image is built on `debian:13-slim` with `git` and CA certificates. A step that needs a compiler or system library fails; use your own `dockerfile` then.
+- The image is built on `debian:13-slim` with `git`, `curl` and CA certificates. A step that needs a compiler or system library fails; use your own `dockerfile` then.
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
 
 ## Checking versions
 
-[`portler check`](/reference/cli/check) looks up every `runtime` entry for known security advisories and lists the [`end_of_life`](/guide/databases#end-of-life) dates of the project's presets.
+[`portler check`](/reference/cli/check) looks up the version every `runtime` entry resolves to: known advisories on OSV.dev, a newer security release, and its end-of-life date. It also lists the [`end_of_life`](/guide/databases#end-of-life) dates of the project's presets.

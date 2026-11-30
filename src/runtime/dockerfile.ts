@@ -4,15 +4,25 @@
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { hostTarget, IMAGE_TARGETS } from './platform.ts';
+import { planVersion, releaseIndex } from './store.ts';
+import type { Artifact, ToolEnv } from './tools.ts';
 import { portlerDir } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 
 const BASE_IMAGE = 'debian:13-slim';
-/** The image the mise binary is copied from; pinned so one Portler version builds the same way everywhere. */
-const MISE_IMAGE = 'ghcr.io/jdx/mise:2026.11.14';
 const APP_DIR = '/app';
+const RUNTIMES_DIR = '/opt/portler/runtimes';
 /** A login shell (`sh -l`, which `docker run` also gets) reads this file, so steps and the command see the tools. */
 const PROFILE = '/etc/profile.d/portler-runtime.sh';
+
+/** One `runtime` entry as the image installs it: the version this machine resolves it to, and its Linux downloads. */
+export interface ImageRuntime {
+  tool: string;
+  version: string;
+  downloads: Partial<Record<keyof typeof IMAGE_TARGETS, Artifact>>;
+  env: ToolEnv;
+}
 
 export function generatedDockerfilePath(projectDir: string, serviceName: string): string {
   return path.join(portlerDir(projectDir), 'build', `${serviceName}.Dockerfile`);
@@ -46,42 +56,104 @@ function quote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
-// Exec form with JSON: the step reaches the shell as written, whatever quotes or line breaks it has.
-function runStep(step: SetupStep): string {
-  const script = step.ifMissing === undefined ? step.run : `if [ ! -e ${quote(step.ifMissing)} ]; then\n${step.run}\nfi`;
-  return `RUN ${JSON.stringify(['sh', '-lc', script])}`;
+// Exec form with JSON: the script reaches the shell as written, whatever quotes or line breaks it has.
+function run(script: string, login = false): string {
+  return `RUN ${JSON.stringify(['sh', login ? '-lc' : '-c', script])}`;
 }
 
-export function renderDockerfile(config: PortlerConfig, service: ServiceConfig): string {
-  const tools = service.runtime ?? [];
+function runStep(step: SetupStep): string {
+  return run(step.ifMissing === undefined ? step.run : `if [ ! -e ${quote(step.ifMissing)} ]; then\n${step.run}\nfi`, true);
+}
+
+export function imageRuntimeDir(tool: string, version: string): string {
+  return `${RUNTIMES_DIR}/${tool}/${version}`;
+}
+
+/** Downloads the build for the image's architecture, checks it against the checksum this machine read, unpacks it. */
+function installStep(runtime: ImageRuntime): string {
+  const dir = imageRuntimeDir(runtime.tool, runtime.version);
+  const cases = Object.entries(runtime.downloads).map(
+    ([arch, artifact]) => `  ${arch}) url=${quote(artifact.url)}; sum=${artifact.sha256} ;;`,
+  );
+  const script = [
+    'set -eu',
+    'arch="$(dpkg --print-architecture)"',
+    'case "$arch" in',
+    ...cases,
+    `  *) echo "portler: ${runtime.tool} ${runtime.version} has no Linux download for $arch" >&2; exit 1 ;;`,
+    'esac',
+    'curl -fsSL --retry 3 "$url" -o /tmp/runtime.tar.gz',
+    'echo "$sum  /tmp/runtime.tar.gz" | sha256sum -c -',
+    `mkdir -p ${quote(dir)}`,
+    `tar -xzf /tmp/runtime.tar.gz -C ${quote(dir)} --strip-components=1 --no-same-owner`,
+    'rm /tmp/runtime.tar.gz',
+  ];
+  return run(script.join('\n'));
+}
+
+/** Writes the profile that puts `runtimes` first on PATH, in their order. */
+function activateStep(runtimes: readonly ImageRuntime[]): string {
+  const lines = runtimes.flatMap((runtime) => [
+    ...Object.entries(runtime.env.defaults).map(([key, value]) => `export ${key}="\${${key}:-${value}}"`),
+    ...Object.entries(runtime.env.env).map(([key, value]) => `export ${key}=${quote(value)}`),
+  ]);
+  const paths = runtimes.flatMap((runtime) => runtime.env.paths);
+  if (paths.length > 0) lines.push(`export PATH=${quote(paths.join(':'))}:"$PATH"`);
+  return run(`cat > ${PROFILE} <<'EOF'\n${lines.join('\n')}\nEOF`);
+}
+
+/**
+ * `runtimes` holds every entry of the top-level and the service's `runtime`, as resolveImageRuntimes returns them.
+ * Top-level setup steps run with the top-level tools and the service's steps with its own, as on this machine.
+ */
+export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, runtimes: ReadonlyMap<string, ImageRuntime>): string {
+  const pick = (entries: readonly string[]): ImageRuntime[] =>
+    entries.map((entry) => {
+      const runtime = runtimes.get(entry);
+      if (!runtime) throw new Error(`service "${service.name}": ${entry} was not resolved for the image`);
+      return runtime;
+    });
+  const tools = pick(service.runtime ?? []);
   const workdir = containerWorkdir(config, service);
   if (workdir === undefined) throw new Error(`service "${service.name}": cwd "${service.cwd}" is outside the project, so it cannot be copied into an image`);
-  const install = (entries: readonly string[]): string => `mise --no-config install ${entries.join(' ')}`;
-  const activate = (entries: readonly string[]): string => `mise --no-config env --shell bash ${entries.join(' ')} > ${PROFILE}`;
-  // Top-level steps run with the top-level tools and the service's steps with its own, as on this machine.
   const rootSteps = config.setup ?? [];
-  const rootTools = config.runtime ?? [];
-  const switchTools = rootSteps.length > 0 && rootTools.join(' ') !== tools.join(' ');
-  // Every install comes before the project is copied in, so a source change does not download the tools again.
-  const beforeCopy = switchTools
-    ? [install([...new Set([...rootTools, ...tools])]), ...(rootTools.length > 0 ? [activate(rootTools)] : [])]
-    : [install(tools), activate(tools)];
+  const rootTools = pick(config.runtime ?? []);
+  const switchTools = rootSteps.length > 0 && (config.runtime ?? []).join(' ') !== (service.runtime ?? []).join(' ');
+  // One install per version, before the project is copied in, so a source change does not download the tools again.
+  const installs = [...new Map([...(switchTools ? rootTools : []), ...tools].map((runtime) => [`${runtime.tool}@${runtime.version}`, runtime])).values()];
   const lines = [
     `# Written by Portler for service "${service.name}" from its runtime, setup and cwd in the Portler config.`,
     '# Portler overwrites this file on every build.',
     `FROM ${BASE_IMAGE}`,
-    'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/*',
-    `COPY --from=${MISE_IMAGE} /usr/local/bin/mise /usr/local/bin/mise`,
-    'ENV MISE_DATA_DIR=/mise MISE_CACHE_DIR=/mise/cache',
-    `RUN ${beforeCopy.join(' && ')}`,
+    'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*',
+    ...installs.map(installStep),
+    activateStep(switchTools ? rootTools : tools),
     `WORKDIR ${APP_DIR}`,
     'COPY . .',
     ...rootSteps.map(runStep),
-    ...(switchTools ? [`RUN ${activate(tools)}`] : []),
+    ...(switchTools ? [activateStep(tools)] : []),
     ...(workdir === APP_DIR ? [] : [`WORKDIR ${workdir}`]),
     ...(service.setup ?? []).map(runStep),
   ];
   return `${lines.join('\n')}\n`;
+}
+
+/** Resolves each entry as this machine does (so the image gets the same version) and reads its Linux downloads. */
+export async function resolveImageRuntimes(entries: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
+  const resolved = new Map<string, ImageRuntime>();
+  for (const entry of new Set(entries)) {
+    const at = entry.lastIndexOf('@');
+    const plan = await planVersion(entry.slice(0, at), entry.slice(at + 1), hostTarget(), signal);
+    const release = plan.release ?? (await releaseIndex(plan.tool, signal)).releases.find((candidate) => candidate.version === plan.version);
+    if (!release) throw new Error(`${plan.tool.name} ${plan.version} is not in its release list, so its Linux download is unknown`);
+    const downloads: ImageRuntime['downloads'] = {};
+    for (const [arch, target] of Object.entries(IMAGE_TARGETS) as Array<[keyof typeof IMAGE_TARGETS, (typeof IMAGE_TARGETS)[keyof typeof IMAGE_TARGETS]]>) {
+      if (release.has(target)) downloads[arch] = await release.artifact(target, signal);
+    }
+    if (Object.keys(downloads).length === 0) throw new Error(`${plan.tool.name} ${plan.version} has no Linux download for amd64 or arm64`);
+    resolved.set(entry, { tool: plan.tool.name, version: plan.version, downloads, env: plan.tool.env(imageRuntimeDir(plan.tool.name, plan.version)) });
+  }
+  return resolved;
 }
 
 /** `.env` files first, so the project's own `.dockerignore` (next) can bring one back; then Portler's state, `node_modules`,
@@ -106,9 +178,10 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
 }
 
 /** Writes the Dockerfile and its ignore file for every named service with a generated build. Caller holds the lifecycle lock. */
-export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
+export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<void> {
   const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
   if (generated.length === 0) return;
+  const runtimes = await resolveImageRuntimes([...(config.runtime ?? []), ...generated.flatMap((service) => service.runtime ?? [])], signal);
   let existing: string | undefined;
   try {
     existing = await fs.readFile(path.join(config.projectDir, '.dockerignore'), 'utf8');
@@ -118,7 +191,7 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   for (const service of generated) {
     const dockerfile = generatedDockerfilePath(config.projectDir, service.name);
     await fs.mkdir(path.dirname(dockerfile), { recursive: true });
-    await fs.writeFile(dockerfile, renderDockerfile(config, service));
+    await fs.writeFile(dockerfile, renderDockerfile(config, service, runtimes));
     await fs.writeFile(dockerfileIgnorePath(config.projectDir, service.name), renderDockerignore(config, service, existing));
   }
 }

@@ -25,7 +25,7 @@ It completes keys and flags typos such as `healtcheck:`, which Portler itself ig
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `setup` | string \| list of commands and steps | — | Host shell commands run from the project root; a step object adds `if_missing`, `always` or `watch`. See [Setup and prod](#setup-and-prod) |
-| `runtime` | string \| list | — | Tools mise installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@24, pnpm@10]`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
+| `runtime` | string \| list | — | Node.js and Go versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
 | `prod` | object | — | Production `setup` replacement, `env` overrides, `require` (keys the deployment must supply) and `services` (which services run), used with `--prod` |
 | `services` | mapping | — (required) | The services to run; see [Service options](#service-options) |

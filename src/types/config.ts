@@ -100,7 +100,7 @@ export interface ServiceConfig {
   prod?: ProductionConfig;
   name: string;
   command?: string;
-  /** `tool@version` entries (top-level `runtime` first, the service's own replacing a tool of the same name), installed and put on PATH by mise. */
+  /** `tool@version` entries (top-level `runtime` first, the service's own replacing a tool of the same name), installed by Portler and put on PATH. */
   runtime?: string[];
   endOfLife?: EndOfLife;
   cwd: string;

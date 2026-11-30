@@ -1,37 +1,37 @@
 import { generatedDockerfilePath } from '../runtime/dockerfile.ts';
+import { RUNTIME_TOOLS } from '../runtime/tools.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
-// Both parts go onto mise's command line and into a generated Dockerfile, so they stay to characters
-// that need no quoting there; a leading letter or digit keeps an entry from reading as an option.
-const TOOL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*$/;
-const TOOL_VERSION = /^[A-Za-z0-9][A-Za-z0-9_.+/-]*$/;
+// A version goes into folder names and a generated Dockerfile: digits first, then only characters that need no quoting.
+const VERSION = /^\d[A-Za-z0-9.+-]*$/;
 
-/** `node` for `node@24`; the last `@` splits, so `npm:@scope/tool@1` keeps its scope. */
+/** `node` for `node@24`. */
 export function runtimeToolName(entry: string): string {
   return entry.slice(0, entry.lastIndexOf('@'));
 }
 
-/** `runtime` is `tool@version` or a list of them; the names and versions are mise's. */
+/** `runtime` is `tool@version` or a list of them, for the tools in RUNTIME_TOOLS. */
 export function normalizeRuntime(value: unknown, name: string): string[] | undefined {
   if (value === undefined || value === null) return undefined;
   const list = typeof value === 'string' ? [value] : value;
   if (!Array.isArray(list) || !list.every((entry) => typeof entry === 'string')) {
     throw new Error(`${name} must be a tool with its version, such as node@24, or a list of them`);
   }
+  const supported = Object.keys(RUNTIME_TOOLS).join(' and ');
   const seen = new Set<string>();
   for (const entry of list as string[]) {
     const at = entry.lastIndexOf('@');
-    if (at <= 0) {
-      throw new Error(`${name}: "${entry}" needs a version, such as "${entry || 'node'}@24". Portler does not pick one.`);
-    }
-    const tool = entry.slice(0, at);
+    const toolName = at <= 0 ? entry : entry.slice(0, at);
+    const tool = RUNTIME_TOOLS[toolName];
+    if (!tool) throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${supported}. Install other tools in a setup step.`);
+    if (at <= 0) throw new Error(`${name}: "${entry}" needs a version, such as "${toolName}@${toolName === 'go' ? '1.27' : '24'}". Portler does not pick one.`);
     const version = entry.slice(at + 1);
-    if (!TOOL_NAME.test(tool) || !TOOL_VERSION.test(version)) {
-      throw new Error(`${name}: "${entry}" is not a tool@version entry. Use a mise tool name and a version, such as node@24 or python@3.13.`);
+    if ((!VERSION.test(version) || version.includes('..')) && !tool.validSelector(version)) {
+      throw new Error(`${name}: "${entry}" has no version Portler understands; ${tool.name} versions are ${tool.selectorHelp}`);
     }
-    if (seen.has(tool)) throw new Error(`${name} lists "${tool}" twice; keep one version`);
-    seen.add(tool);
+    if (seen.has(toolName)) throw new Error(`${name} lists "${toolName}" twice; keep one version`);
+    seen.add(toolName);
   }
   return list as string[];
 }
