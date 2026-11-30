@@ -9,7 +9,8 @@ import { pathExists } from '../util/fs.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { REFERENCE_PROPERTIES } from '../env/resolve.ts';
 import { findDependencyCycle, normalizeDependsOn } from './dependencies.ts';
-import { normalizeEnvSpecs } from './env-spec.ts';
+import { normalizeEnvSpecs, withGeneratedValues } from './env-spec.ts';
+import { generatedSecret } from '../env/generated-secrets.ts';
 import { applyServicePreset } from './presets.ts';
 import { normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from './docker.ts';
 import { normalizeHealthcheck } from './healthcheck.ts';
@@ -354,8 +355,21 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
   if (tasks !== undefined) config.tasks = tasks;
 
   config.volumes = collectDeclaredVolumes(config.services);
+  attachGeneratedValues(config);
 
   return config;
+}
+
+// applyProduction removes these again: under --prod the deployment supplies generated keys.
+function attachGeneratedValues(config: PortlerConfig): void {
+  const attach = (env: UnknownMap) => withGeneratedValues(env, (key) => generatedSecret(config.volumeRoot, key));
+  config.env = attach(config.env);
+  for (const service of Object.values(config.services)) {
+    service.env = attach(service.env);
+    if (service.docker) service.docker.env = attach(service.docker.env);
+    if (service.dockerModeOverride) service.dockerModeOverride.env = attach(service.dockerModeOverride.env);
+    if (service.k8s) service.k8s.env = attach(service.k8s.env);
+  }
 }
 
 /** `allowMissing` skips missing use_env files, for production: a fresh checkout lacks them and the platform injects the env. */

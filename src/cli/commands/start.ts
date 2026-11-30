@@ -11,6 +11,7 @@ import {
   envDescriptions,
   envRequirementProblems,
   exportEnvReader,
+  generatedKeys,
   GENERATED_SERVICE_ENV_SUFFIXES,
   requiredEnvKeys,
   resolveEnvValue,
@@ -147,7 +148,7 @@ export function assertStartRequirements(
       required.filter((key) => !service.portEnv.includes(key)),
       deploymentEnv(baseEnv, Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined))),
       blankRequiredKeys(config, service),
-      { fromSpec: new Set(specProductionKeys(config, service)), descriptions: envDescriptions(config, service) },
+      { fromSpec: new Set(specProductionKeys(config, service)), generated: generatedKeys(config, service), descriptions: envDescriptions(config, service) },
     );
   } catch (error) { messages.push((error as Error).message); }
   if (messages.length > 0) throw new Error(messages.join('\n'));

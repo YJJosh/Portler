@@ -1,4 +1,4 @@
-import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
+import { mergeEnvMaps, normalizeEnvSpecs, withoutGeneratedValues } from './env-spec.ts';
 import { isObject, normalizeEnvObject, optionalBoolean, optionalString } from './scalars.ts';
 import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
@@ -122,12 +122,12 @@ export function applyProduction(config: PortlerConfig, prod = false): PortlerCon
     production: true,
     dockerNetwork: projectName !== undefined && !base.dockerNetworkExplicit ? namedDockerNetwork(projectName) : base.dockerNetwork,
     setup: base.prod?.setup ?? base.setup,
-    env: mergeEnvMaps(base.env, base.prod?.env),
+    env: withoutGeneratedValues(mergeEnvMaps(base.env, base.prod?.env)),
     services: serviceMap(Object.entries(base.services).map(([name, service]) => [name, {
       ...service,
       setup: service.prod?.setup ?? service.setup,
       command: service.prod?.command ?? service.command,
-      env: mergeEnvMaps(service.env, service.prod?.env),
+      env: withoutGeneratedValues(mergeEnvMaps(service.env, service.prod?.env)),
       docker: service.docker ? {
         ...service.docker,
         ...(projectName !== undefined && !service.docker.containerNameExplicit ? { containerName: namedDockerContainer(projectName, name) } : {}),
@@ -136,7 +136,7 @@ export function applyProduction(config: PortlerConfig, prod = false): PortlerCon
         command: service.docker.commandFromService
           ? service.prod?.command ?? service.docker.command
           : service.docker.command,
-        env: mergeEnvMaps(service.docker.env, service.prod?.env),
+        env: withoutGeneratedValues(mergeEnvMaps(service.docker.env, service.prod?.env)),
       } : undefined,
     }])),
   };

@@ -1,4 +1,4 @@
-import { envEntryValue, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
+import { envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -257,11 +257,16 @@ function ownerEntries(config: PortlerConfig, service?: ServiceConfig): UnknownMa
   return service ? mergeEnvMaps(config.env, service.env) : config.env;
 }
 
-/** Keys an env entry marks `required: prod`: the deployment supplies them under --prod. */
+/** Keys an env entry marks `required: prod` or `generate: true` without a value: the deployment supplies them under --prod. */
 export function specProductionKeys(config: PortlerConfig, service?: ServiceConfig): string[] {
   return Object.entries(ownerEntries(config, service))
-    .filter(([, entry]) => isEnvSpec(entry) && entry.required === 'prod')
+    .filter(([, entry]) => isEnvSpec(entry) && (entry.required === 'prod' || isGeneratedInDevOnly(entry)))
     .map(([key]) => key);
+}
+
+/** Keys `generate: true` asks the deployment for under --prod. */
+export function generatedKeys(config: PortlerConfig, service?: ServiceConfig): Set<string> {
+  return new Set(Object.entries(ownerEntries(config, service)).filter(([, entry]) => isGeneratedInDevOnly(entry)).map(([key]) => key));
 }
 
 /**
@@ -311,7 +316,7 @@ function requiredEnvMessage(
   required: string[],
   env: EnvMap,
   blank: ReadonlySet<string>,
-  details: { fromSpec?: ReadonlySet<string>; descriptions?: ReadonlyMap<string, string> },
+  details: { fromSpec?: ReadonlySet<string>; generated?: ReadonlySet<string>; descriptions?: ReadonlyMap<string, string> },
 ): string | undefined {
   const missing = required.filter((key) => !Object.hasOwn(env, key) || env[key] === '');
   if (missing.length === 0) return undefined;
@@ -319,7 +324,8 @@ function requiredEnvMessage(
   const groups: Array<[string, string[]]> = [
     ['prod.require', missing.filter((key) => !blank.has(key) && !details.fromSpec?.has(key))],
     ['left blank in prod.env', missing.filter((key) => blank.has(key))],
-    ['required: prod', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key))],
+    ['required: prod', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && !details.generated?.has(key))],
+    ['generate: true, which generates values in development only', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && details.generated?.has(key))],
   ];
   const used = groups.filter(([, keys]) => keys.length > 0);
   const source = used.length === 1 ? used[0]![0] : used.map(([label, keys]) => `${label}: ${keys.join(', ')}`).join('; ');
@@ -339,7 +345,7 @@ export function assertRequiredEnv(
   required: string[],
   env: EnvMap,
   blank: ReadonlySet<string> = new Set(),
-  details: { fromSpec?: ReadonlySet<string>; descriptions?: ReadonlyMap<string, string> } = {},
+  details: { fromSpec?: ReadonlySet<string>; generated?: ReadonlySet<string>; descriptions?: ReadonlyMap<string, string> } = {},
 ): void {
   const message = requiredEnvMessage(owner, required, env, blank, details);
   if (message !== undefined) throw new Error(message);
@@ -356,6 +362,7 @@ export function deploymentEnv(baseEnv: EnvMap, platformEnv: EnvMap = processEnvA
 function productionMessage(config: PortlerConfig, owner: string, keys: string[], supplied: EnvMap, service?: ServiceConfig): string | undefined {
   return requiredEnvMessage(owner, keys, supplied, blankRequiredKeys(config, service), {
     fromSpec: new Set(specProductionKeys(config, service)),
+    generated: generatedKeys(config, service),
     descriptions: envDescriptions(config, service),
   });
 }
