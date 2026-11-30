@@ -120,10 +120,24 @@ describe('runtime archives', () => {
         /differ only in case or Unicode form: E and e/,
       ],
       [[{ name: 'top/caf\u00e9', body: 'x' }, { name: 'top/cafe\u0301', body: 'y' }], /differ only in case or Unicode form/],
+      [[{ name: 'top/x\u03c3/', type: '5' }, { name: 'top/X\u03a3/f', body: 'y' }], /differ only in case or Unicode form/],
+      [[{ name: 'top/\u017f/', type: '5' }, { name: 'top/s/f', body: 'y' }], /differ only in case or Unicode form/],
       [[{ name: 'top/dev', type: '3' }], /kind a runtime does not need/],
       [[{ name: 'top/f', body: 'one' }, { name: 'top/f', body: 'two' }], /EEXIST/],
     ];
     for (const [entries, error] of cases) await assert.rejects(unpack(tar(entries)), error, JSON.stringify(entries));
+  });
+
+  it('checks the disk too: no folder is made through a link the name checks cannot know about', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-tar-'));
+    cleanup.push(dir);
+    await fs.mkdir(path.join(dir, 'out'));
+    await fs.mkdir(path.join(dir, 'outside'));
+    // As a disk that joins two spellings would: `xx` in the archive lands on this link.
+    await fs.symlink('../outside', path.join(dir, 'out', 'xx'));
+    await fs.writeFile(path.join(dir, 'a.tar.gz'), gzipSync(tar([{ name: 'top/xx/new/f', body: 'x' }])));
+    await assert.rejects(extractTarGz(path.join(dir, 'a.tar.gz'), path.join(dir, 'out'), 'top'), /writes through a link it made: xx\/new/);
+    assert.deepEqual(await fs.readdir(path.join(dir, 'outside')), []);
   });
 
   it('refuses a broken header or a cut-off archive', async () => {

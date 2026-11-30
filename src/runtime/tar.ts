@@ -134,8 +134,9 @@ export async function extractTarGz(archive: string, target: string, top: string)
 
 // macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`. An archive
 // with two spellings of one folded path is refused, so on a disk that keeps them apart folding changes no lookup.
+// Upper then lower case also joins ς/σ, ſ/s and ϐ/β, as Unicode case folding does; folding too much only refuses more.
 function fold(inner: string): string {
-  return inner.normalize('NFC').toLowerCase();
+  return inner.normalize('NFC').toUpperCase().toLowerCase();
 }
 
 /** Whether following the link at `linkPath`, and every archive link it leads through, stays below the target.
@@ -164,6 +165,18 @@ function staysInside(links: ReadonlyMap<string, string>, linkPath: string): bool
 }
 
 async function unpack(reader: ByteReader, target: string, top: string): Promise<void> {
+  const realTarget = await fs.realpath(target);
+  const madeDirs = new Set<string>();
+  // The disk has the last word: whatever the name checks miss, a folder is only made below a real path inside the target.
+  const makeDir = async (dir: string): Promise<void> => {
+    if (madeDirs.has(dir)) return;
+    let existing = dir;
+    while (!(await fs.lstat(existing).then(() => true, () => false))) existing = path.dirname(existing);
+    const real = await fs.realpath(existing).catch(() => '');
+    if (real !== realTarget && !real.startsWith(`${realTarget}${path.sep}`)) throw new Error(`the archive writes through a link it made: ${path.relative(target, dir)}`);
+    await fs.mkdir(dir, { recursive: true, mode: 0o755 });
+    madeDirs.add(dir);
+  };
   const symlinks = new Map<string, string>();
   const linkNames: string[] = [];
   const spellings = new Map<string, string>();
@@ -223,10 +236,10 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
     const destination = path.join(target, ...inner.split('/'));
 
     if (type === '5') {
-      await fs.mkdir(destination, { recursive: true, mode: 0o755 });
+      await makeDir(destination);
       await reader.skip(size + padding(size));
     } else if (type === '0' || type === '\0' || type === '7') {
-      await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o755 });
+      await makeDir(path.dirname(destination));
       // `wx`: a second entry for a path fails instead of writing through what the first made.
       const handle = await fs.open(destination, 'wx', mode & 0o111 ? 0o755 : 0o644);
       try {
@@ -240,7 +253,7 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
       if (link === '' || link.startsWith('/') || resolved === '..' || resolved.startsWith('../')) {
         throw new Error(`the archive has a link pointing outside its folder: ${name} -> ${link}`);
       }
-      await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o755 });
+      await makeDir(path.dirname(destination));
       await fs.symlink(link, destination);
       symlinks.set(fold(inner), link);
       linkNames.push(inner);
@@ -248,7 +261,8 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
     } else if (type === '1') {
       const source = innerPath(link, top);
       if (source === '' || throughSymlink(source)) throw new Error(`the archive has a hard link it cannot unpack: ${name} -> ${link}`);
-      await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o755 });
+      await makeDir(path.dirname(destination));
+      await makeDir(path.dirname(path.join(target, ...source.split('/'))));
       await fs.link(path.join(target, ...source.split('/')), destination);
       await reader.skip(size + padding(size));
     } else {
