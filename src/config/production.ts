@@ -120,6 +120,10 @@ export function withoutGeneration(config: PortlerConfig): PortlerConfig {
       ...service,
       env: withoutGeneratedValues(service.env),
       docker: service.docker ? { ...service.docker, env: withoutGeneratedValues(service.docker.env) } : undefined,
+      dockerModeOverride: service.dockerModeOverride
+        ? { ...service.dockerModeOverride, env: withoutGeneratedValues(service.dockerModeOverride.env) }
+        : undefined,
+      k8s: service.k8s ? { ...service.k8s, env: withoutGeneratedValues(service.k8s.env) } : undefined,
     }])),
   };
 }

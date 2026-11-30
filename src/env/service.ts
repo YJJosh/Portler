@@ -241,6 +241,7 @@ export function buildPrintableEnv(
 // An env entry that gives the key no value: blank, or a mapping without `value` or `default`.
 function isBlankConfigValue(value: unknown): boolean {
   if (!isEnvSpec(value)) return value === '' || value === null;
+  if (value.value === undefined && value.default === undefined) return envEntrySource(value) === undefined;
   const entry = envEntryValue(value);
   return entry === undefined || entry.value === '' || entry.value === null;
 }
@@ -249,6 +250,7 @@ function isBlankConfigValue(value: unknown): boolean {
 // supplies the key. A metadata-only mapping keeps the lower value (mergeEnvEntry), so it is not blank.
 function isLeftBlankInProd(value: unknown): boolean {
   if (!isEnvSpec(value)) return value === '' || value === null;
+  if (value.value === undefined && value.default === undefined) return false;
   const entry = envEntryValue(value);
   return entry !== undefined && (entry.value === '' || entry.value === null);
 }

@@ -31,7 +31,7 @@ It completes keys and flags typos such as `healtcheck:`, which Portler itself ig
 | `services` | mapping | — (required) | The services to run; see [Service options](#service-options) |
 | `tasks` | mapping | — | Named commands for [`portler run`](/reference/cli/run); see [tasks](#tasks) |
 | `use_env` | string \| list | `[]` | `.env` file(s) loaded for all services, later files win. Alias: `env_file` |
-| `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret` and `description`; see [env entries](#env-entries) |
+| `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
 | `host` | string | `127.0.0.1` | Default bind/probe host for all services |
 | `url_host` | string | `localhost` | Default host used in generated URLs |
 | `protocol` | string | `http` | Default URL scheme |

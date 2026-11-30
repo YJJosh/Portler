@@ -58,11 +58,12 @@ export function generatedSecret(volumeRoot: string, key: string): string {
   if (existing !== undefined) return existing;
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const value = newGeneratedSecret();
   const temp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   try {
     const fd = fs.openSync(temp, 'wx', 0o600);
     try {
-      fs.writeFileSync(fd, `${newGeneratedSecret()}\n`);
+      fs.writeFileSync(fd, `${value}\n`);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
@@ -70,11 +71,14 @@ export function generatedSecret(volumeRoot: string, key: string): string {
     // link(2) fails if the name exists, so the first writer wins and nobody reads a half-written file.
     try {
       fs.linkSync(temp, file);
+      return value;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   } finally {
     fs.rmSync(temp, { force: true });
   }
-  return readValue(file)!;
+  const winner = readValue(file);
+  if (winner === undefined) throw new Error(`generated value file ${file} disappeared while it was written; run the command again`);
+  return winner;
 }

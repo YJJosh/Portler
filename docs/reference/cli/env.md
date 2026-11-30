@@ -11,7 +11,7 @@ portler env docker|k8s [service] [--prod] [--reveal]
 
 The development view hides only what the config marks secret: keys with `secret: true`, and values that read one through an [export](/reference/configuration#exports) (a `DATABASE_URL` built from `POSTGRES_PASSWORD`). Other values print as they are, so the output can be sourced. `--reveal` shows everything.
 
-Missing values are reported on stderr in both views: keys marked `required: true`, and under `--prod` the keys the deployment must supply (`prod.require`, blank `prod.env` entries, `required: prod`). `env` still prints, since this is how you find out what is missing.
+Missing values are reported on stderr in both views: keys marked `required: true`, and under `--prod` the keys the deployment must supply (`prod.require`, blank `prod.env` entries, `required: prod`, `generate: true` without a `value`). `env` still prints, since this is how you find out what is missing.
 
 ## Behavior
 
