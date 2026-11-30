@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,5 +180,24 @@ describe('generate: true', () => {
     assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
     await fs.writeFile(file, 'x${db.port}y\n');
     assert.throws(() => generatedSecret(cfg.volumeRoot, 'HAND'), /would read as a reference/);
+  });
+  it('start without --prod names a missing generated key once and generates nothing', async () => {
+    const dir = await project('services:\n  a:\n    command: echo "S=$K"\n    env:\n      K: { generate: true, required: true, default: dev, description: Signs cookies }\n');
+    const cli = path.join(import.meta.dirname, '..', 'bin', 'portler.ts');
+    const run = (env: NodeJS.ProcessEnv) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, 'start', 'a', '--drain-ms', '0'], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8' });
+    const refused = run({});
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /needs K from the deployment: portler start never generates/);
+    assert.match(refused.stderr, /K: Signs cookies/);
+    assert.equal(refused.stderr.match(/\bK\b/g)?.length, 2);
+    assert.match(run({ K: 'platform' }).stdout, /S=platform/);
+    await assert.rejects(fs.access(generatedSecretFile((await loadConfig(dir)).volumeRoot, 'K')));
+  });
+
+  it('keeps a stored value with a dot as written', async () => {
+    const cfg = await loadConfig(await project(APP));
+    await fs.mkdir(generatedSecretsDir(cfg.volumeRoot), { recursive: true });
+    await fs.writeFile(generatedSecretFile(cfg.volumeRoot, 'AUTH_SECRET'), 'my.password\n', { mode: 0o600 });
+    assert.equal(env(cfg, 'api').AUTH_SECRET, 'my.password');
   });
 });

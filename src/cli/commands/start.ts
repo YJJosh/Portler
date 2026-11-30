@@ -165,17 +165,23 @@ export async function commandStart(args: ParsedArgs): Promise<number> {
   const baseEnv = await loadBaseEnv(config, { allowMissing: true });
   // Before buildStartEnv picks a port: `require: [PORT]` with `port_env: PORT` must fail when the
   // platform sets no PORT, not pass on a port it does not route to. Deployment-first even without --prod.
-  const missing = envRequirementProblems(config, [service.name], baseEnv, { project: false, deployment: false, deploymentPrecedence: true });
+  // start never generates, so without --prod a generate key must come from the deployment too.
+  const supplied = deploymentEnv(baseEnv);
+  const ungenerated = args.prod ? [] : [...generatedKeys(config, service)].filter((key) => !supplied[key]);
+  // Reported once, by the message below, also when the key is `required: true` as well.
+  const checkEnv = { ...baseEnv, ...Object.fromEntries(ungenerated.map((key) => [key, 'set'])) };
+  // Before buildStartEnv picks a port: `require: [PORT]` with `port_env: PORT` must fail when the
+  // platform sets no PORT, not pass on a port it does not route to. Deployment-first even without --prod.
+  const missing = envRequirementProblems(config, [service.name], checkEnv, { project: false, deployment: false, deploymentPrecedence: true });
   if (args.prod) {
     try { assertStartRequirements(config, service, baseEnv); }
     catch (error) { missing.unshift((error as Error).message); }
-  } else {
-    const generated = generatedKeys(config, service);
-    try {
-      assertRequiredEnv(`service ${service.name}`, [...generated], deploymentEnv(baseEnv), new Set(), {
-        fromSpec: generated, generated, descriptions: envDescriptions(config, service),
-      });
-    } catch (error) { missing.unshift((error as Error).message); }
+  } else if (ungenerated.length > 0) {
+    const descriptions = envDescriptions(config, service);
+    missing.unshift([
+      `service ${service.name} needs ${ungenerated.join(', ')} from the deployment: portler start never generates a value for generate: true. Supply ${ungenerated.length > 1 ? 'them' : 'it'} through the platform environment or a use_env file.`,
+      ...ungenerated.flatMap((key) => descriptions.has(key) ? [`  ${key}: ${descriptions.get(key)}`] : []),
+    ].join('\n'));
   }
   if (missing.length > 0) throw new Error(missing.join('\n'));
   const env = await buildStartEnv(config, service, baseEnv);

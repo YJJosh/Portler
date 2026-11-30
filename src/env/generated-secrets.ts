@@ -9,8 +9,8 @@ import { globalPortlerDir } from '../ports/locations.ts';
 import { projectHash } from '../util/hash.ts';
 
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
-// resolveEnvValue reads these as references; a stored value must reach the app as written.
-const REFERENCE_LIKE = /\$\{|^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/;
+// resolveEnvValue reads `${a.b}` as a reference; a stored value must reach the app as written.
+const REFERENCE_LIKE = /\$\{/;
 
 /** The directory holding a project's generated values. */
 export function generatedSecretsDir(volumeRoot: string): string {
@@ -45,7 +45,7 @@ function readValue(file: string): string | undefined {
     throw new Error(`generated value file ${file} must hold one line; delete it to generate a new value`);
   }
   if (REFERENCE_LIKE.test(value)) {
-    throw new Error(`generated value file ${file} holds text Portler would read as a reference; set such a value in a use_env file instead`);
+    throw new Error(`generated value file ${file} holds \${, which Portler would read as a reference; set such a value in a use_env file instead`);
   }
   return value;
 }
