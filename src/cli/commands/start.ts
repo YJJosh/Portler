@@ -79,15 +79,25 @@ export async function buildStartEnv(
   const configured = mergeEnvMaps(config.env, service.env);
   // A required key is the deployment's to supply; its config value is not used or resolved.
   const required = new Set(config.production ? requiredEnvKeys(config, service) : []);
+  const suppliedPlatformEnv = Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const supplied = deploymentEnv(baseEnv, suppliedPlatformEnv);
+  // Exports see start's precedence also without --prod, and the platformEnv a library caller passes.
+  const readExport = exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments, {
+    deploymentPrecedence: true,
+    platformEnv: suppliedPlatformEnv,
+  });
   const resolveOptions = {
     config,
     viewer: 'host' as const,
     self: service.name,
-    // Exports see start's precedence also without --prod, and the platformEnv a library caller passes.
-    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments, {
-      deploymentPrecedence: true,
-      platformEnv: Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-    }),
+    // start never generates, so another service's generate key an export reads must come from the deployment too.
+    exportEnv: (exporter: string, key: string) => {
+      const target = config.services[exporter];
+      if (target && generatedKeys(config, target).has(key) && !supplied[key]) {
+        throw new Error(`reads ${key} of service ${exporter} through an export, and portler start never generates a value for generate: true. Supply ${key} through the platform environment or a use_env file.`);
+      }
+      return readExport(exporter, key);
+    },
   };
   const env: EnvMap = {};
   for (const [key, value] of Object.entries(configured)) {

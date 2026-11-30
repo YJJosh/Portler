@@ -194,6 +194,33 @@ describe('generate: true', () => {
     await assert.rejects(fs.access(generatedSecretFile((await loadConfig(dir)).volumeRoot, 'K')));
   });
 
+  it('start refuses another service\'s generate key read through an export, without --prod too', async () => {
+    const dir = await project([
+      'services:',
+      '  db:',
+      '    image: postgres:18',
+      '    port: 5432',
+      '    env:',
+      '      POSTGRES_PASSWORD: { default: postgres, generate: true }',
+      '    exports:',
+      '      password: ${env.POSTGRES_PASSWORD}',
+      '  api:',
+      '    command: echo "P=$DB_PASS"',
+      '    env:',
+      '      DB_PASS: ${db.password}',
+      '',
+    ].join('\n'));
+    const cli = path.join(import.meta.dirname, '..', 'bin', 'portler.ts');
+    const run = (args: string[], env: NodeJS.ProcessEnv) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, 'start', 'api', '--drain-ms', '0', ...args], { cwd: dir, env: { ...process.env, ...env }, encoding: 'utf8' });
+    for (const args of [[], ['--prod']]) {
+      const refused = run(args, {});
+      assert.notEqual(refused.status, 0, args.join(' '));
+      assert.match(refused.stderr, /reads POSTGRES_PASSWORD of service db through an export, and portler start never generates/);
+      assert.doesNotMatch(refused.stdout, /P=postgres/);
+      assert.match(run(args, { POSTGRES_PASSWORD: 'platform' }).stdout, /P=platform/);
+    }
+  });
+
   it('keeps a stored value with a dot as written', async () => {
     const cfg = await loadConfig(await project(APP));
     await fs.mkdir(generatedSecretsDir(cfg.volumeRoot), { recursive: true });

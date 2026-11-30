@@ -106,6 +106,10 @@ from it for a service without Docker config; its setup steps then run in that bu
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something or cannot check.
 
+An env entry with "generate: true" gets a random value Portler generates once and keeps
+in ~/.portler/secrets/ (shared by git worktrees). Under --prod, and always in "start",
+nothing is generated: the deployment must supply the key, also when an export reads it.
+
 "run" runs a "tasks:" entry, or "run <service> -- <command>", on this machine with
 that service's env as seen from here (e.g. \${db.address} is localhost:<port>).
 
