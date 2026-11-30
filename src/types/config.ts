@@ -27,6 +27,8 @@ export interface DockerBuildConfig {
   dockerfile?: string;
   target?: string;
   args: UnknownMap;
+  /** Portler writes this Dockerfile from the service's `runtime`, setup steps and cwd, and builds it before the service starts. */
+  generated?: true;
 }
 
 export interface DockerConfig {
@@ -43,6 +45,8 @@ export interface DockerConfig {
    * reaches it. Absent for a `docker:` block, even when its command text matches.
    */
   commandFromService?: true;
+  /** Portler derived this container from the service's `runtime`: its setup steps belong to the image, also when `--image` pins one. */
+  fromRuntime?: true;
 }
 
 export interface K8sVolumeConfig {
@@ -83,11 +87,22 @@ export interface ProductionConfig {
   services?: string[];
 }
 
+/** From `end_of_life`, which presets set per version; `up` warns once the date has passed. */
+export interface EndOfLife {
+  /** The `use:` value the date came with, such as `postgres@14`. */
+  use?: string;
+  /** `YYYY-MM-DD`. */
+  date: string;
+}
+
 export interface ServiceConfig {
   setup?: SetupStep[];
   prod?: ProductionConfig;
   name: string;
   command?: string;
+  /** `tool@version` entries (top-level `runtime` first, the service's own replacing a tool of the same name), installed by Portler and put on PATH. */
+  runtime?: string[];
+  endOfLife?: EndOfLife;
   cwd: string;
   port?: number;
   /** Transports the port is published and checked on. Default: `tcp`. */
@@ -162,6 +177,8 @@ export interface DeclaredVolume {
 export interface PortlerConfig {
   setup?: SetupStep[];
   prod?: ProductionConfig;
+  /** Top-level `runtime`: what top-level setup steps and tasks without a service run with. */
+  runtime?: string[];
   /**
    * Under --prod, replaces the directory hash in network, container and volume names, so a new
    * release folder keeps its volumes and Docker refuses a second release by container name. Ignored in development.

@@ -2,22 +2,28 @@
 # env and exports merge key by key. A data volume only opens with the major
 # version that wrote it, so the version is required and Portler never changes it.
 # Postgres 17 and older keep their data in /var/lib/postgresql/data.
+# end_of_life is the last day a major version gets fixes; `up` warns after it.
 image: postgres:${version}-alpine
 port: 5432
 volumes:
   - '@${self.name}-data:/var/lib/postgresql'
 versions:
   "18":
+    end_of_life: 2030-11-14
   "17":
+    end_of_life: 2029-11-08
     volumes:
       - '@${self.name}-data:/var/lib/postgresql/data'
   "16":
+    end_of_life: 2028-11-09
     volumes:
       - '@${self.name}-data:/var/lib/postgresql/data'
   "15":
+    end_of_life: 2027-11-11
     volumes:
       - '@${self.name}-data:/var/lib/postgresql/data'
   "14":
+    end_of_life: 2026-11-12
     volumes:
       - '@${self.name}-data:/var/lib/postgresql/data'
 env:

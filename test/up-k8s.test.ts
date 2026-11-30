@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
 import os from 'node:os';
@@ -150,6 +151,46 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
     assert.deepEqual(stopped.completed.sort(), ['api', 'proxy']);
     await releasePorts(projectDir);
   });
+
+  it('writes and builds the image of a service that only has a runtime', async () => {
+    // A nodejs.org with one release: the Dockerfile needs its list and checksums, never an archive.
+    const files = ['linux-x64', 'linux-arm64', 'linux-x64-musl', 'osx-x64-tar', 'osx-arm64-tar'];
+    const mirror = http.createServer((request, response) => {
+      if (request.url === '/index.json') return void response.end(JSON.stringify([{ version: 'v24.0.0', lts: 'Krypton', files }]));
+      if (request.url === '/v24.0.0/SHASUMS256.txt') {
+        return void response.end(files.map((file) => `${'a'.repeat(64)}  node-v24.0.0-${file.replace(/^osx-(\w+)-tar$/, 'darwin-$1')}.tar.gz`).join('\n'));
+      }
+      response.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => mirror.listen(0, '127.0.0.1', resolve));
+    const previousMirror = process.env.PORTLER_NODE_MIRROR;
+    process.env.PORTLER_NODE_MIRROR = `http://127.0.0.1:${(mirror.address() as net.AddressInfo).port}`;
+    try {
+      await upWithRuntime();
+    } finally {
+      if (previousMirror === undefined) delete process.env.PORTLER_NODE_MIRROR;
+      else process.env.PORTLER_NODE_MIRROR = previousMirror;
+      await new Promise((resolve) => mirror.close(resolve));
+    }
+  });
+
+  async function upWithRuntime(): Promise<void> {
+    await fs.writeFile(
+      path.join(projectDir, 'portler.yml'),
+      ['port_range: {start: 55000, end: 55999}', 'services:', '  api:', '    runtime: node@24', '    command: node server.js', '    setup: npm ci', '    port: 8080', ''].join('\n'),
+    );
+    const log = path.join(tempDir, 'docker-calls.log');
+    await fs.writeFile(path.join(tempDir, 'bin', 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+
+    assert.equal(await commandUp(parseArgs(['k8s', '--detach'], 'up')), 0);
+    const dockerfile = path.join(projectDir, '.portler', 'build', 'api.Dockerfile');
+    const builds = (await fs.readFile(log, 'utf8')).split('\n').filter((call) => call.startsWith('build '));
+    assert.equal(builds.length, 1);
+    assert.match(builds[0]!, new RegExp(` -f ${dockerfile} ${projectDir}$`));
+    assert.match(await fs.readFile(dockerfile, 'utf8'), /RUN \["sh","-lc","npm ci"\]/, 'the setup step k8s mode does not run here is in the image');
+    await stopServices(projectDir);
+    await releasePorts(projectDir);
+  }
 
   it('records an --image pin on the port-forward entry, so env can rebuild state from it', async () => {
     assert.equal(await commandUp(parseArgs(['k8s', '--detach', '--image', 'api=example/api@sha256:pinned'], 'up')), 0);

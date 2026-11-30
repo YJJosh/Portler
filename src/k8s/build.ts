@@ -31,15 +31,16 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
   return args;
 }
 
-/** Returns the images built locally: the ones to load into the cluster. */
+/** Returns the images built locally: the ones to load into the cluster. `loadedBaseEnv` saves reading the use_env files again. */
 export async function buildServiceImages(
   config: PortlerConfig,
   selectedNames: string[],
   assignments: Assignments,
   signal?: AbortSignal,
+  loadedBaseEnv?: EnvMap,
 ): Promise<string[]> {
   const builtImages: string[] = [];
-  const baseEnv = selectedNames.some((name) => config.services[name]?.docker?.build) ? await loadBaseEnv(config) : {};
+  const baseEnv = loadedBaseEnv ?? (selectedNames.some((name) => config.services[name]?.docker?.build) ? await loadBaseEnv(config) : {});
 
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
@@ -47,7 +48,10 @@ export async function buildServiceImages(
     if (!args) continue;
 
     process.stdout.write(`[portler] building image ${service.docker!.image} for ${serviceName}...\n`);
-    await runStreaming('docker', args, serviceName, config.projectDir, signal);
+    // A generated build keeps env files out with <Dockerfile>.dockerignore, which only BuildKit reads: without
+    // BuildKit the build fails instead of copying them in.
+    const env = service.docker!.build!.generated ? { ...process.env, DOCKER_BUILDKIT: '1' } : undefined;
+    await runStreaming('docker', args, serviceName, config.projectDir, signal, env);
     builtImages.push(service.docker!.image);
   }
 

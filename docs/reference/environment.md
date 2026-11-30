@@ -41,7 +41,11 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_VOLUME_SET` | Fallback for `--volume-set`; selects [volume set](/guide/volumes#volume-sets) variants of managed volumes |
 | `PORTLER_SHARE` | Fallback for `up --share` ([sharing](/guide/sharing)); ignored with `--prod` |
 | `PORTLER_TAILSCALE` | Path of the Tailscale CLI that `--share tailscale` reads its status from. Defaults to `tailscale` on `PATH` (on macOS also the CLI inside `Tailscale.app`) |
-| `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry). Defaults to `~/.portler` |
+| `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry and the [runtime](/guide/runtimes#downloads-and-the-cache) cache). Defaults to `~/.portler` |
+| `PORTLER_NODE_MIRROR` | Where [`runtime: node@…`](/guide/runtimes) downloads from, with the layout of `https://nodejs.org/dist` (the default) |
+| `PORTLER_GO_MIRROR` | Where `runtime: go@…` downloads from, with the layout of `https://go.dev/dl` (the default) |
+| `PORTLER_OSV_API` | The OSV.dev API [`portler check`](/reference/cli/check) asks. Defaults to `https://api.osv.dev` |
+| `PORTLER_ENDOFLIFE_API` | The endoflife.date API `portler check` asks. Defaults to `https://endoflife.date/api/v1` |
 | `PORTLER_ALLOW_K8S_CONTEXT` | Allows one specific, otherwise-unrecognized kubectl context for [Kubernetes mode](/guide/kubernetes#local-clusters-only). Must name the exact context |
 | `PORTLER_ALLOW_K8S_ENDPOINT` | Allows one specific Kubernetes API server URL that is not a loopback endpoint — including a **private/LAN** one such as minikube's `https://192.168.49.2:8443`. Must name the exact URL. Separate from the context override on purpose: the [endpoint check](/guide/kubernetes#the-endpoint-is-checked-too-not-just-the-name) is an independent gate, and it does not cover an endpoint Portler cannot read at all |
 

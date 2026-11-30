@@ -17,6 +17,7 @@ import { normalizeK8sConfig } from './k8s.ts';
 import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { normalizeProduction, normalizeSetup } from './production.ts';
 import { normalizeProxyConfig } from './proxy.ts';
+import { mergeRuntime, normalizeRuntime } from './runtime.ts';
 import { collectDeclaredVolumes, normalizeVolumeSet, resolveVolumeRoot } from './volumes.ts';
 import {
   isObject,
@@ -126,6 +127,17 @@ function normalizeExports(value: unknown, serviceName: string): Record<string, s
   return output;
 }
 
+// A date the service's software stops getting fixes; presets set it per version.
+function normalizeEndOfLife(value: unknown, serviceName: string): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  // Date.parse rolls 2025-02-31 over to March, so the date has to print back as written.
+  const parsed = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? Date.parse(`${value}T00:00:00Z`) : Number.NaN;
+  if (typeof value !== 'string' || Number.isNaN(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) {
+    throw new Error(`services.${serviceName}.end_of_life must be a date such as 2026-11-12`);
+  }
+  return value;
+}
+
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
 const TASK_KEYS = ['run', 'service', 'description'];
 
@@ -202,12 +214,14 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
   const preferDeclaredPort = optionalBoolean(root.prefer_declared_port, 'prefer_declared_port', false);
   const name = normalizeProjectName(root.name);
   const dockerNetwork = optionalString(root.docker_network, 'docker_network');
+  const runtime = normalizeRuntime(root.runtime, 'runtime');
 
   const config: PortlerConfig = {
     filePath,
     projectDir,
     setup: normalizeSetup(root.setup, 'setup'),
     prod: normalizeProduction(root.prod, 'prod', false),
+    ...(runtime?.length ? { runtime } : {}),
     useEnv: normalizeEnvFiles(root.use_env ?? root.env_file),
     env: normalizeEnvSpecs(normalizeEnvObject(root.env, 'env'), 'env'),
     host,
@@ -265,6 +279,11 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
     );
     const exports = normalizeExports(rawService.exports, serviceName);
     const share = optionalBoolean(rawService.share, `services.${serviceName}.share`, true);
+    const serviceRuntime = mergeRuntime(runtime, normalizeRuntime(rawService.runtime, `services.${serviceName}.runtime`));
+    // A preset's date is about the preset's image: with an image or build of its own, only the service's own date counts.
+    const ownDocker = isObject(writtenService.docker) ? writtenService.docker : {};
+    const ownImage = writtenService.use !== undefined && (writtenService.image ?? writtenService.build ?? writtenService.dockerfile ?? ownDocker.image ?? ownDocker.build ?? ownDocker.dockerfile) !== undefined;
+    const endOfLife = normalizeEndOfLife(ownImage ? writtenService.end_of_life : rawService.end_of_life, serviceName);
 
     const topLevelDocker = normalizeTopLevelDockerConfig(rawService, serviceName, projectDir);
     const dockerModeOverride = normalizeDockerModeConfig(rawService, serviceName, projectDir, topLevelDocker);
@@ -274,6 +293,8 @@ export async function loadConfig(projectDir: string, explicitFile?: string, opti
       setup: normalizeSetup(rawService.setup, `services.${serviceName}.setup`),
       prod: normalizeProduction(rawService.prod, `services.${serviceName}.prod`, true),
       command,
+      ...(serviceRuntime === undefined ? {} : { runtime: serviceRuntime }),
+      ...(endOfLife === undefined ? {} : { endOfLife: { ...(typeof writtenService.use === 'string' && !ownImage ? { use: writtenService.use } : {}), date: endOfLife } }),
       cwd,
       port,
       ...(transport === undefined ? {} : { transport }),

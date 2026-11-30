@@ -3,6 +3,7 @@ import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
 import { abandonedStalledReader } from '../process/relay.ts';
 import { parseArgs } from './args.ts';
 import type { ParsedArgs } from './args.ts';
+import { commandCheck } from './commands/check.ts';
 import { commandClean } from './commands/clean.ts';
 import { commandDown } from './commands/down.ts';
 import { commandEnv } from './commands/env.ts';
@@ -65,6 +66,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     run: new Set(['--file', '--prod', '--volume-set']),
     volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json']),
     k8s: new Set(['--file']),
+    check: new Set(['--file']),
     init: new Set(),
   };
   const commandAllowed = allowed[command];
@@ -73,7 +75,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
 
-  if ((command === 'ports' || command === 'init') && args.positionals.length > 0) {
+  if ((command === 'ports' || command === 'init' || command === 'check') && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);
   }
 }
@@ -137,6 +139,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
       return commandVolumes(args);
     case 'k8s':
       return commandK8s(args);
+    case 'check':
+      return commandCheck(args);
     case 'init':
       return commandInit();
     case 'help':

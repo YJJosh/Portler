@@ -18,6 +18,7 @@ portler clean [--ports] [--global] [--force]
 portler volumes [list] [--prod] [--json]
 portler volumes fork <volume> <new-set> [--force] [--prod]
 portler volumes remove <volume> [--force] [--prod]
+portler check
 portler init
 ```
 
@@ -53,7 +54,7 @@ portler init
 
 ```bash
 portler up             # local mode (Docker only for services with Docker config)
-portler up docker      # everything with Docker config runs in containers
+portler up docker      # everything runs in containers (Docker config, or an image built from runtime:)
 portler up k8s         # everything runs in a local Kubernetes cluster
 ```
 
@@ -80,4 +81,5 @@ The command you give `portler run` writes to the pipe directly, so it may stop e
 | [`portler clean`](/reference/cli/clean) | Remove runtime files and release ports |
 | [`portler volumes`](/reference/cli/volumes) | List, fork, and remove managed volumes |
 | [`portler k8s render`](/reference/cli/k8s-render) | Generate Kubernetes manifests without applying |
+| [`portler check`](/reference/cli/check) | Look up runtime versions for advisories and report end-of-life dates |
 | [`portler init`](/reference/cli/init) | Write a starter portler.yml |

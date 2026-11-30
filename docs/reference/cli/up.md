@@ -32,7 +32,7 @@ portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<im
 | --- | --- |
 | `--prod` | Use production setup, command and env overrides (local/Docker only) |
 | `--setup` | Run every plain setup step of the selection, dependencies and root included, ignoring receipts. `if_missing` steps still skip while their path exists |
-| `--no-setup` | Run no setup command (receipts are still reconciled); cannot be combined with `--setup` |
+| `--no-setup` | Run no setup command on this machine (receipts are still reconciled); cannot be combined with `--setup`. Steps built into an image from [`runtime:`](/guide/runtimes#setup-steps-run-in-the-build) still run in that build |
 | `-d, --detach` | Start in the background; local service output is captured to `.portler/logs/` |
 | `--share <target>` | Make the stack reachable from other machines: `tailscale`, `tailscale-dns`, an IP address of this machine, or `none` ([sharing](/guide/sharing)); env fallback `PORTLER_SHARE`. Not with `--prod` |
 | `--volume-set <name>` | Run against the `--<name>` variants of all managed `@` volumes ([volume sets](/guide/volumes#volume-sets)); env fallback `PORTLER_VOLUME_SET` |
@@ -53,4 +53,4 @@ portler up docker -d --image api=ghcr.io/org/api@sha256:3dc17e…   # CI-built i
 
 Kubernetes mode refuses a service with `transport: udp` (including dependencies): `kubectl port-forward` only carries TCP. A `tcp+udp` service gets a warning and only its TCP half is forwarded. To generate UDP manifests without port-forwarding, use [`portler k8s render`](/reference/cli/k8s-render).
 
-Kubernetes mode ignores setup definitions and rejects `--prod`, `--setup` and `--no-setup`. Source files, lockfiles, ports and env values are not part of setup fingerprints unless a step lists the files in `watch:`: use `watch`, `if_missing` or `always` steps for commands that must follow them, or force setup after changing these inputs.
+Kubernetes mode ignores setup definitions and rejects `--prod`, `--setup` and `--no-setup`; the one exception is an image built from [`runtime:`](/guide/runtimes#setup-steps-run-in-the-build), whose build runs the setup steps. Source files, lockfiles, ports and env values are not part of setup fingerprints unless a step lists the files in `watch:`: use `watch`, `if_missing` or `always` steps for commands that must follow them, or force setup after changing these inputs.

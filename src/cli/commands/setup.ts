@@ -2,6 +2,7 @@ import { assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig } from '../
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { assertEnvRequirements, buildServiceEnv } from '../../env/index.ts';
 import { buildProjectEnv, pruneSetupReceipts, runSetupStep, setupModeKey } from '../../setup/index.ts';
+import { withOwnerRuntime } from '../../runtime/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { EnvMap } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -34,10 +35,22 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     }
     // Check the resolved values too, before any setup step runs.
     assertEnvRequirements(config, names, baseEnv, { projectEnv, envs: serviceEnvs });
+    // An image built from `runtime` runs the service's setup steps in its build, which `up` does.
+    const hostNames = names.filter((name) => {
+      const service = config.services[name]!;
+      if (!service.docker?.fromRuntime) return true;
+      if (service.setup?.length) process.stdout.write(`[portler] setup service:${name}: runs in the image build of "portler up ${mode}"\n`);
+      return false;
+    });
+    const projectSetupEnv = config.setup?.length ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup') : projectEnv;
+    for (const name of hostNames) {
+      const service = config.services[name]!;
+      if (service.setup?.length) serviceEnvs.set(name, await withOwnerRuntime(serviceEnvs.get(name)!, service.runtime, `service "${name}"`));
+    }
     const setupMode = setupModeKey(config, mode, args.prod);
     await pruneSetupReceipts(config, setupMode);
-    await runSetupStep(config, null, projectEnv, setupMode, true);
-    for (const name of names) {
+    await runSetupStep(config, null, projectSetupEnv, setupMode, true);
+    for (const name of hostNames) {
       await runSetupStep(config, config.services[name]!, serviceEnvs.get(name)!, setupMode, true);
     }
     return 0;

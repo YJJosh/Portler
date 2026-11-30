@@ -13,10 +13,10 @@ function commandLine(command: string, args: string[]): string {
  * Stream output with a `[prefix]` per line; rejects on a non-zero exit. An aborted `signal` stops the process group and
  * rejects once it has exited, so a cancelled apply is over before a rollback deletes what it applied.
  */
-export function runStreaming(command: string, args: string[], prefix: string, cwd?: string, signal?: AbortSignal): Promise<void> {
+export function runStreaming(command: string, args: string[], prefix: string, cwd?: string, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, env, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] });
     const cleanup = stopChildOnAbort(child, signal);
 
     if (child.stdout) prefixStream(prefix, child.stdout, process.stdout);

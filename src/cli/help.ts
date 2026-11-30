@@ -21,6 +21,7 @@ Usage:
   ${PACKAGE_NAME} volumes [list] [--prod] [--json]
   ${PACKAGE_NAME} volumes fork <volume> <new-set> [--force] [--prod]
   ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod]
+  ${PACKAGE_NAME} check
   ${PACKAGE_NAME} init
 
 Options:
@@ -42,7 +43,8 @@ Options:
       --setup             For "up" and "restart": run setup steps again, ignoring their receipts
                           (local/Docker; an if_missing step still skips while its
                           path exists)
-      --no-setup          For "up" and "restart": skip setup entirely (local/Docker)
+      --no-setup          For "up" and "restart": skip setup on this machine (local/Docker);
+                          steps built into an image from "runtime:" stay
       --ports             For "clean": only release this project's ports
       --global            For "clean": prune stale entries from the global registry
                           (with --force, reset it if it is corrupt/unreadable)
@@ -96,6 +98,13 @@ port-forward carries only TCP; "tcp+udp" forwards TCP only. "k8s render" renders
 context switch; a full "down k8s" clears it. "up k8s" refuses another context
 while the project still has Deployments there, or that cluster cannot be asked.
 A recorded launch also requires the original KUBECONFIG; names can collide across files.
+
+"runtime:" (node@24, go@1.27, or a list) is downloaded, checked against its published
+checksum and put first on PATH for a service's command, setup steps and tasks. "up docker" and "up k8s" build an image
+from it for a service without Docker config; its setup steps then run in that build.
+
+"check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
+"end_of_life" dates; it exits 1 when it finds something or cannot check.
 
 "run" runs a "tasks:" entry, or "run <service> -- <command>", on this machine with
 that service's env as seen from here (e.g. \${db.address} is localhost:<port>).

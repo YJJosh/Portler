@@ -71,6 +71,16 @@ What happens depends on the database, and in both cases a failed start reads `se
 - **MySQL and Redis** upgrade the data when a newer version starts (`mysql@8.0` to `@8.4`, `redis@7` to `@8`), and the older version can't open it afterwards. To keep a way back, copy the volume first with `portler volumes fork db-data before-upgrade`; `portler up --volume-set before-upgrade` then runs the old version on the copy.
 :::
 
+### End of life
+
+The Postgres presets, and MySQL 8.0, know the last day a version gets fixes. After that day `portler up` prints a warning and still starts the service:
+
+```text
+[portler] warning: service "db": postgres@14 gets no more fixes since 2026-11-12 (end of life). Move to a newer version when you can.
+```
+
+[`portler check`](/reference/cli/check) lists the dates of every preset in use. The dates ship with Portler and are not looked up online. To change one, for example with extended support, set `end_of_life: 2028-01-31` on the service; `end_of_life: ~` turns the warning off. A preset file of your own can set `end_of_life` per version in the same way. A service that replaces the preset's `image:` loses the preset's date, since it no longer runs that version; give it its own `end_of_life` if you want the warning.
+
 For a version the preset doesn't list, keep a listed one in `use:` and set `image:` and `volumes:` yourself. Set both: with only `image:` set to an older Postgres, the data lands outside the managed volume and is gone after `portler down`.
 
 ```yaml
