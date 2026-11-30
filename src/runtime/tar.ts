@@ -127,8 +127,32 @@ export async function extractTarGz(archive: string, target: string, top: string)
   }
 }
 
+/** Whether following the link at `linkPath`, and every archive link it leads through, stays below the target. */
+function staysInside(links: ReadonlyMap<string, string>, linkPath: string): boolean {
+  const resolved: string[] = [];
+  let pending = [...linkPath.split('/').slice(0, -1), ...links.get(linkPath)!.split('/')];
+  let hops = 0;
+  while (pending.length > 0) {
+    const part = pending.shift()!;
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (resolved.length === 0) return false;
+      resolved.pop();
+      continue;
+    }
+    resolved.push(part);
+    const link = links.get(resolved.join('/'));
+    if (link === undefined) continue;
+    // A loop never stays anywhere; the OS gives up after a similar count.
+    if ((hops += 1) > 40) return false;
+    resolved.pop();
+    pending = [...link.split('/'), ...pending];
+  }
+  return true;
+}
+
 async function unpack(reader: ByteReader, target: string, top: string): Promise<void> {
-  const symlinks = new Set<string>();
+  const symlinks = new Map<string, string>();
   const throughSymlink = (inner: string): boolean => {
     const parts = inner.split('/');
     return parts.some((_, i) => symlinks.has(parts.slice(0, i + 1).join('/')));
@@ -193,7 +217,7 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
       }
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o755 });
       await fs.symlink(link, destination);
-      symlinks.add(inner);
+      symlinks.set(inner, link);
       await reader.skip(size + padding(size));
     } else if (type === '1') {
       const source = innerPath(link, top);
@@ -204,5 +228,9 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
     } else {
       throw new Error(`the archive has an entry of a kind a runtime does not need (type ${JSON.stringify(type)}): ${name}`);
     }
+  }
+  // Each link was checked alone; together, one can lead through another out of the target.
+  for (const linkPath of symlinks.keys()) {
+    if (!staysInside(symlinks, linkPath)) throw new Error(`the archive has a link leading outside its folder: ${linkPath} -> ${symlinks.get(linkPath)}`);
   }
 }

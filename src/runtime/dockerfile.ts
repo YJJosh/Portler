@@ -82,7 +82,7 @@ function installStep(runtime: ImageRuntime): string {
     ...cases,
     `  *) echo "portler: ${runtime.tool} ${runtime.version} has no Linux download for $arch" >&2; exit 1 ;;`,
     'esac',
-    'curl -fsSL --retry 3 "$url" -o /tmp/runtime.tar.gz',
+    "curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \"$url\" -o /tmp/runtime.tar.gz",
     'echo "$sum  /tmp/runtime.tar.gz" | sha256sum -c -',
     `mkdir -p ${quote(dir)}`,
     `tar -xzf /tmp/runtime.tar.gz -C ${quote(dir)} --strip-components=1 --no-same-owner`,
@@ -94,7 +94,7 @@ function installStep(runtime: ImageRuntime): string {
 /** Writes the profile that puts `runtimes` first on PATH, in their order. */
 function activateStep(runtimes: readonly ImageRuntime[]): string {
   const lines = runtimes.flatMap((runtime) => [
-    ...Object.entries(runtime.env.defaults).map(([key, value]) => `export ${key}="\${${key}:-${value}}"`),
+    ...Object.entries(runtime.env.defaults).map(([key, value]) => `export ${key}="\${${key}-${value}}"`),
     ...Object.entries(runtime.env.env).map(([key, value]) => `export ${key}=${quote(value)}`),
   ]);
   const paths = runtimes.flatMap((runtime) => runtime.env.paths);
@@ -181,7 +181,9 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
 export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<void> {
   const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
   if (generated.length === 0) return;
-  const runtimes = await resolveImageRuntimes([...(config.runtime ?? []), ...generated.flatMap((service) => service.runtime ?? [])], signal);
+  // The top-level entries are only used by top-level setup steps, which the image runs too.
+  const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
+  const runtimes = await resolveImageRuntimes([...rootTools, ...generated.flatMap((service) => service.runtime ?? [])], signal);
   let existing: string | undefined;
   try {
     existing = await fs.readFile(path.join(config.projectDir, '.dockerignore'), 'utf8');

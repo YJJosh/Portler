@@ -29,6 +29,8 @@ export interface RuntimeAudit {
   advisoryError?: string;
   /** A newer release of the same line that its project calls a security release. */
   securityRelease?: string;
+  /** Why the release list could not be checked for one. */
+  securityError?: string;
   endOfLife?: EndOfLife;
 }
 
@@ -64,10 +66,11 @@ async function queryOsv(pkg: OsvPackage, signal?: AbortSignal): Promise<RuntimeA
   do {
     const body = { version: pkg.version, package: { ecosystem: pkg.ecosystem, name: pkg.name }, ...(pageToken ? { page_token: pageToken } : {}) };
     const parsed: unknown = JSON.parse(await fetchText(`${api('PORTLER_OSV_API', 'https://api.osv.dev')}/v1/query`, signal, body));
-    if (!isObject(parsed)) throw new Error('OSV.dev answered something other than a JSON object');
-    for (const vuln of Array.isArray(parsed.vulns) ? parsed.vulns : []) {
+    if (!isObject(parsed) || (parsed.vulns !== undefined && !Array.isArray(parsed.vulns))) throw new Error('OSV.dev answered without a list of advisories');
+    for (const vuln of (parsed.vulns as unknown[] | undefined) ?? []) {
       const advisory = toAdvisory(vuln, pkg);
-      if (advisory) found.push(advisory);
+      if (!advisory) throw new Error('OSV.dev answered with an advisory without an id');
+      found.push(advisory);
     }
     pageToken = typeof parsed.next_page_token === 'string' && parsed.next_page_token !== '' ? parsed.next_page_token : undefined;
   } while (pageToken);
@@ -87,7 +90,9 @@ async function advisories(plan: Plan, signal?: AbortSignal): Promise<RuntimeAdvi
 /** The newest later release of the same major line that the index marks as a security release. */
 async function securityRelease(plan: Plan, signal?: AbortSignal): Promise<string | undefined> {
   const line = plan.version.split('.')[0];
-  const { releases } = await releaseIndex(plan.tool, signal);
+  const { releases, stale } = await releaseIndex(plan.tool, signal);
+  // An old list can miss the release that matters.
+  if (stale) throw new Error(`could not refresh the ${plan.tool.name} release list: ${stale}`);
   return releases
     .filter((release) => release.security && isStable(release.version) && release.version.split('.')[0] === line && compareVersions(release.version, plan.version) > 0)
     .map((release) => release.version)
@@ -127,11 +132,15 @@ export async function auditRuntime(entry: string, signal?: AbortSignal): Promise
     audit.advisoryError = (error as Error).message;
   }
   // OSV.dev misses some runtime advisories; the release index says which later releases fixed some.
-  const newer = await securityRelease(plan, signal).catch((error: unknown) => {
-    if (signal?.aborted) throw error;
-    return undefined;
-  });
-  if (newer) audit.securityRelease = newer;
+  if (plan.tool.marksSecurityReleases) {
+    try {
+      const newer = await securityRelease(plan, signal);
+      if (newer) audit.securityRelease = newer;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      audit.securityError = (error as Error).message;
+    }
+  }
   audit.endOfLife = await endOfLife(plan, signal);
   return audit;
 }

@@ -46,7 +46,7 @@ const NODE_RELEASES = [
   { version: 'v22.5.0', lts: 'Jod', security: false },
 ];
 const NODE_FILES = ['linux-x64', 'linux-arm64', 'linux-x64-musl', 'linux-arm64-musl', 'osx-x64-tar', 'osx-arm64-tar'];
-const GO_VERSIONS = ['1.27.1', '1.27.0', '1.20'];
+const GO_VERSIONS = ['1.27.1', '1.27.0', '1.20.1', '1.20'];
 const GO_TARGETS = [['linux', 'amd64'], ['linux', 'arm64'], ['darwin', 'amd64'], ['darwin', 'arm64']] as const;
 
 interface Fixture {
@@ -134,6 +134,10 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
       if ((match = /^\/go\/go([^/]+?)\.\w+-\w+\.tar\.gz$/.exec(url.pathname))) {
         const data = await archive('go', 'go', match[1]!);
         return send(200, fixture.corrupt ? Buffer.concat([data, Buffer.from('x')]) : data, 'application/gzip');
+      }
+      if (url.pathname.startsWith('/redirect/')) {
+        response.writeHead(302, { location: `http://example.test${url.pathname.slice('/redirect'.length)}` });
+        return response.end();
       }
       if (url.pathname === '/osv/v1/query' && request.method === 'POST') {
         if (fixture.osvDown) return send(503, '{"code":14}');
@@ -226,6 +230,7 @@ describe('runtime: in portler.yml', () => {
     await assert.rejects(load('go'), /"go" needs a version, such as "go@1\.27"/);
     await assert.rejects(load('pnpm@10'), /services\.api\.runtime: Portler cannot install "pnpm"; it installs node and go\. Install other tools in a setup step\./);
     await assert.rejects(load('"npm:@antfu/ni@0.23"'), /cannot install "npm:@antfu\/ni"/);
+    await assert.rejects(load('constructor@24'), /cannot install "constructor"/);
     await assert.rejects(load('"node@24; rm -rf /"'), /"node@24; rm -rf \/" has no version Portler understands; node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
     await assert.rejects(load('node@lts/jod'), /no version Portler understands/);
     await assert.rejects(load('node@v24'), /no version Portler understands/);
@@ -300,12 +305,18 @@ describe('runtime: commands on this machine', () => {
       '  old-go:',
       '    run: go',
       '    service: old',
+      '  first-go:',
+      '    run: go',
+      '    service: first',
       '  pinned-version:',
       '    run: node',
       '    service: pinned',
       'services:',
       '  old:',
       '    runtime: go@1.20',
+      '    command: go',
+      '  first:',
+      '    runtime: go@1.20.0',
       '    command: go',
       '  pinned:',
       '    runtime: node@24.1.0',
@@ -316,7 +327,8 @@ describe('runtime: commands on this machine', () => {
     assert.equal(show.stdout, `node 24.2.0\ngo 1.27.1\n${dir}/.global/runtimes/go/1.27.1-${HOST}|local\n`, 'lts is the newest LTS line, not 25');
     const own = await portler(dir, ['run', 'show'], { env: { GOTOOLCHAIN: 'go1.30.0' } });
     assert.match(own.stdout, /\|go1\.30\.0$/m, 'a GOTOOLCHAIN of the user\'s own stays');
-    assert.equal((await portler(dir, ['run', 'old-go'])).stdout, 'go 1.20\n');
+    assert.equal((await portler(dir, ['run', 'first-go'])).stdout, 'go 1.20\n', 'go1.20 is 1.20.0');
+    assert.equal((await portler(dir, ['run', 'old-go'])).stdout, 'go 1.20.1\n', 'an installed 1.20 does not hide 1.20.1 from go@1.20');
     assert.equal((await portler(dir, ['run', 'pinned-version'])).stdout, 'node 24.1.0\n');
   });
 
@@ -325,6 +337,13 @@ describe('runtime: commands on this machine', () => {
     const result = await portler(dir, ['run', 't']);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /error: service "api": no node release matches node@26; node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
+  });
+
+  it('refuses a redirect to plain http', async () => {
+    const dir = await project(['runtime: node@24', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
+    const result = await portler(dir, ['run', 't'], { env: { PORTLER_NODE_MIRROR: `${upstream.url}/redirect/node` } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /could not read the node release list: http:\/\/example\.test\/node\/index\.json: runtime downloads use https \(plain http only to localhost\)/);
   });
 
   it('installs nothing when a download does not match its checksum', async () => {
@@ -501,7 +520,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       'WORKDIR /app',
       'COPY . .',
       'RUN ["sh","-lc","if [ ! -e \'node_modules\' ]; then\\npnpm install\\nfi"]',
-      profile('export GOTOOLCHAIN="${GOTOOLCHAIN:-local}"', "export GOROOT='/opt/portler/runtimes/go/1.27.1'", `export PATH='/opt/portler/runtimes/node/24.2.0/bin:/opt/portler/runtimes/go/1.27.1/bin':"$PATH"`),
+      profile('export GOTOOLCHAIN="${GOTOOLCHAIN-local}"', "export GOROOT='/opt/portler/runtimes/go/1.27.1'", `export PATH='/opt/portler/runtimes/node/24.2.0/bin:/opt/portler/runtimes/go/1.27.1/bin':"$PATH"`),
       'WORKDIR /app/apps/api',
       'RUN ["sh","-lc","pnpm generate"]',
       `RUN ["sh","-lc","if [ ! -e 'dist/out put' ]; then\\necho \\"it's $HOME\\"\\nfi"]`,
@@ -734,12 +753,12 @@ describe('portler check', () => {
       vuln('GO-1', { affected: [{ package: { name: 'stdlib' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.20.1' }] }] }, { package: { name: 'golang.org/x/net' }, ranges: [{ type: 'SEMVER', events: [{ fixed: '0.36.0' }] }] }] }),
     ]);
     upstream.osv.set('Go toolchain 1.20.0', [vuln('GO-1'), vuln('GO-2')]);
-    const dir = await project(['services:', '  api:', '    runtime: [node@24.1.0, go@1.20]', '    command: x']);
+    const dir = await project(['services:', '  api:', '    runtime: [node@24.1.0, go@1.20.0]', '    command: x']);
     const result = await portler(dir, ['check']);
     assert.equal(result.status, 1);
     assert.match(result.stdout, /node@24\.1\.0 {2}24\.1\.0\n {4}advisories: 12 known to OSV\.dev\n {6}CVE-2026-0 {2}HIGH {2}no fixed version listed {2}https:\/\/osv\.dev\/vulnerability\/CVE-2026-0\n {6}CVE-2026-1 {2}no fixed version listed/);
     assert.match(result.stdout, / {6}and 2 more on https:\/\/osv\.dev\n {4}security release: 24\.2\.0 has security fixes this version lacks\n/);
-    assert.match(result.stdout, /go@1\.20 {2}1\.20\n {4}advisories: 2 known to OSV\.dev\n {6}GO-1 {2}fixed in 1\.20\.1 {2}https:\/\/osv\.dev\/vulnerability\/GO-1\n {6}GO-2 {2}no fixed version listed/);
+    assert.match(result.stdout, /go@1\.20\.0 {2}1\.20\n {4}advisories: 2 known to OSV\.dev\n {6}GO-1 {2}fixed in 1\.20\.1 {2}https:\/\/osv\.dev\/vulnerability\/GO-1\n {6}GO-2 {2}no fixed version listed/);
     assert.match(result.stdout, /end of life: 1\.20 gets no more fixes since 2024-02-06/);
   });
 
@@ -768,6 +787,22 @@ describe('portler check', () => {
     } finally {
       upstream.osvDown = false;
     }
+  });
+
+  it('exits 1 when the release list or OSV.dev cannot be read, or OSV.dev answers nonsense', async () => {
+    eol({ 'nodejs/24': { isEol: false, eolFrom: '2099-04-30' } });
+    upstream.osv.clear();
+    const dir = await project(['runtime: node@24.2.0', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
+    assert.equal((await portler(dir, ['run', 't'])).status, 0);
+    const offline = await portler(dir, ['check'], { env: { PORTLER_NODE_MIRROR: 'http://127.0.0.1:9/node' } });
+    assert.equal(offline.status, 1);
+    assert.match(offline.stdout, /node@24\.2\.0 {2}24\.2\.0\n {4}advisories: none known to OSV\.dev\n {4}security release: not checked: could not read the node release list: could not reach/);
+
+    upstream.osv.set('GIT https://github.com/nodejs/node 24.2.0', [{ summary: 'no id' }]);
+    const broken = await portler(dir, ['check']);
+    assert.equal(broken.status, 1);
+    assert.match(broken.stdout, /advisories: not checked: OSV\.dev answered with an advisory without an id/);
+    upstream.osv.clear();
   });
 
   it('takes no service names', async () => {

@@ -55,6 +55,8 @@ export interface RuntimeTool {
   named?(selector: string, releases: readonly Release[]): Release[] | undefined;
   env(installDir: string): ToolEnv;
   osv(version: string): OsvPackage[];
+  /** Whether the index marks security releases, which `portler check` looks for. */
+  marksSecurityReleases: boolean;
   /** The endoflife.date product and release cycle. */
   endOfLife(version: string): { product: string; cycle: string };
 }
@@ -131,6 +133,7 @@ const node: RuntimeTool = {
     });
   },
   named: (selector, releases) => (selector === 'lts' ? releases.filter((release) => release.lts) : undefined),
+  marksSecurityReleases: true,
   env: (dir) => ({ paths: [`${dir}/bin`], env: {}, defaults: {} }),
   osv: (version) => [{ ecosystem: 'GIT', name: 'https://github.com/nodejs/node', version }],
   endOfLife: (version) => ({ product: 'nodejs', cycle: version.split('.')[0]! }),
@@ -183,6 +186,7 @@ const go: RuntimeTool = {
       ];
     });
   },
+  marksSecurityReleases: false,
   // GOTOOLCHAIN=local keeps a `toolchain` line in go.mod from fetching another Go than the one asked for.
   env: (dir) => ({ paths: [`${dir}/bin`], env: { GOROOT: dir }, defaults: { GOTOOLCHAIN: 'local' } }),
   // OSV files Go advisories by SemVer: 1.20 is 1.20.0. The standard library and the go command are two packages.
@@ -201,7 +205,7 @@ const go: RuntimeTool = {
 export const RUNTIME_TOOLS: Readonly<Record<string, RuntimeTool>> = { node, go };
 
 export function runtimeTool(name: string): RuntimeTool {
-  const tool = RUNTIME_TOOLS[name];
+  const tool = Object.hasOwn(RUNTIME_TOOLS, name) ? RUNTIME_TOOLS[name] : undefined;
   if (!tool) throw new Error(`Portler cannot install "${name}"; it installs ${Object.keys(RUNTIME_TOOLS).join(' and ')}`);
   return tool;
 }

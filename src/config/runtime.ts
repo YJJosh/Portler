@@ -23,7 +23,7 @@ export function normalizeRuntime(value: unknown, name: string): string[] | undef
   for (const entry of list as string[]) {
     const at = entry.lastIndexOf('@');
     const toolName = at <= 0 ? entry : entry.slice(0, at);
-    const tool = RUNTIME_TOOLS[toolName];
+    const tool = Object.hasOwn(RUNTIME_TOOLS, toolName) ? RUNTIME_TOOLS[toolName] : undefined;
     if (!tool) throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${supported}. Install other tools in a setup step.`);
     if (at <= 0) throw new Error(`${name}: "${entry}" needs a version, such as "${toolName}@${toolName === 'go' ? '1.27' : '24'}". Portler does not pick one.`);
     const version = entry.slice(at + 1);

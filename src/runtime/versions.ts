@@ -27,6 +27,12 @@ export function compareVersions(a: string, b: string): number {
   return left.pre.localeCompare(right.pre);
 }
 
+/** A selector that names one release: three numbers, or a prerelease. `24` and Go's `1.20` are prefixes. */
+export function isExact(selector: string): boolean {
+  const parsed = parse(selector);
+  return parsed !== undefined && (parsed.numbers.length >= 3 || parsed.pre !== '');
+}
+
 export function isStable(version: string): boolean {
   return parse(version)?.pre === '';
 }

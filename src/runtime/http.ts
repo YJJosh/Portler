@@ -39,25 +39,33 @@ function idleController(signal: AbortSignal | undefined, url: string): { signal:
   };
 }
 
+const MAX_REDIRECTS = 5;
+
+// Redirects are followed here, not by fetch, so every hop has to pass checkUrl.
 async function open(url: string, signal: AbortSignal, json?: unknown): Promise<Response> {
-  checkUrl(url);
-  let response: Response;
-  try {
-    response = await fetch(
-      url,
-      json === undefined
-        ? { signal, headers: { 'user-agent': 'portler' } }
-        : { signal, method: 'POST', headers: { 'user-agent': 'portler', 'content-type': 'application/json' }, body: JSON.stringify(json) },
-    );
-  } catch (error) {
-    if (signal.aborted) throw signal.reason;
-    const cause = (error as Error & { cause?: Error }).cause;
-    throw new Error(`could not reach ${url}: ${cause?.message ?? (error as Error).message}`);
+  const init: RequestInit = json === undefined
+    ? { signal, redirect: 'manual', headers: { 'user-agent': 'portler' } }
+    : { signal, redirect: 'manual', method: 'POST', headers: { 'user-agent': 'portler', 'content-type': 'application/json' }, body: JSON.stringify(json) };
+  let current = url;
+  for (let hop = 0; ; hop += 1) {
+    checkUrl(current);
+    let response: Response;
+    try {
+      response = await fetch(current, init);
+    } catch (error) {
+      if (signal.aborted) throw signal.reason;
+      const cause = (error as Error & { cause?: Error }).cause;
+      throw new Error(`could not reach ${current}: ${cause?.message ?? (error as Error).message}`);
+    }
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    if (location === null) {
+      if (!response.ok) throw new Error(`${current} answered ${response.status} ${response.statusText}`.trim());
+      return response;
+    }
+    await response.body?.cancel();
+    if (hop >= MAX_REDIRECTS) throw new Error(`${url}: more than ${MAX_REDIRECTS} redirects`);
+    current = new URL(location, current).href;
   }
-  // A redirect must not leave https either.
-  if (response.url) checkUrl(response.url);
-  if (!response.ok) throw new Error(`${url} answered ${response.status} ${response.statusText}`.trim());
-  return response;
 }
 
 /** GET, or POST of `json` when given. */

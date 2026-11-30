@@ -9,7 +9,7 @@ import { downloadVerified, fetchText } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
 import { extractTarGz } from './tar.ts';
 import { runtimeTool, type Release, type RuntimeTool } from './tools.ts';
-import { compareVersions, isStable, matchesSelector, newest } from './versions.ts';
+import { compareVersions, isExact, isStable, matchesSelector, newest } from './versions.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import { withDirLock } from '../util/lock.ts';
@@ -143,7 +143,7 @@ function selectorLabel(tool: string, selector: string): string {
 
 /**
  * The version `tool@selector` means on `target`: the newest matching release in the index, or, when the index
- * cannot be read, the newest matching install. An exact version that is installed needs no index at all.
+ * cannot be read, the newest matching install. An installed exact version needs no index at all.
  */
 export async function planVersion(toolName: string, selector: string, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const tool = runtimeTool(toolName);
@@ -155,7 +155,8 @@ export async function planVersion(toolName: string, selector: string, target: Ru
     ...(release ? { release } : {}),
     installed: installed.some((marker) => marker.version === version),
   });
-  if (installed.some((marker) => marker.version === selector)) return plan(selector);
+  const pinned = isExact(selector) ? installed.find((marker) => matchesSelector(marker.version, selector)) : undefined;
+  if (pinned) return plan(pinned.version);
 
   let index: IndexRead;
   try {

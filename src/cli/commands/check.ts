@@ -26,7 +26,10 @@ function report(audit: RuntimeAudit, today: string): { lines: string[]; problem:
     lines.push(...audit.advisories.slice(0, MAX_ADVISORIES_SHOWN).map(advisoryLine));
     if (audit.advisories.length > MAX_ADVISORIES_SHOWN) lines.push(`      and ${audit.advisories.length - MAX_ADVISORIES_SHOWN} more on https://osv.dev`);
   }
-  if (audit.securityRelease) {
+  if (audit.securityError) {
+    problem = true;
+    lines.push(`    security release: not checked: ${audit.securityError}`);
+  } else if (audit.securityRelease) {
     problem = true;
     lines.push(`    security release: ${audit.securityRelease} has security fixes this version lacks`);
   }
