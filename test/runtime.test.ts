@@ -367,6 +367,27 @@ describe('runtime: commands on this machine', () => {
     }
     assert.deepEqual((await fs.readdir(path.join(dir, '.global', 'runtimes', 'go'))).filter((name) => !name.startsWith('index-')), []);
     assert.deepEqual(await fs.readdir(path.join(dir, '.global', 'runtimes', '.staging')), [], 'the download is cleaned up');
+
+    const older = await project(['runtime: node@24', 'tasks:', '  t: node', '  old:', '    run: node', '    service: x', 'services:', '  x:', '    runtime: node@24.1.0', '    command: "true"']);
+    assert.equal((await portler(older, ['run', 'old'])).status, 0);
+    upstream.corrupt = true;
+    try {
+      const result = await portler(older, ['run', 't']);
+      assert.equal(result.status, 1, 'a failed check does not fall back to the installed 24.1.0');
+      assert.match(result.stderr, /could not install node 24\.2\.0 for node@24: .* does not match its published checksum/);
+    } finally {
+      upstream.corrupt = false;
+    }
+  });
+
+  it('reads the release list again when the kept copy is broken', async () => {
+    const dir = await project(['runtime: node@24', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
+    const index = path.join(dir, '.global', 'runtimes', 'node', `index-${fnv1aBase36(`${upstream.env.PORTLER_NODE_MIRROR}/index.json`)}.json`);
+    await fs.mkdir(path.dirname(index), { recursive: true });
+    await fs.writeFile(index, '{truncated');
+    const result = await portler(dir, ['run', 't']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'node 24.2.0\n');
   });
 
   it('runs an installed version offline, and needs no network at all for an installed exact version', async () => {
@@ -608,6 +629,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(lines.findIndex((line) => line.includes('sha256sum')) < copy, 'every install comes before the project is copied');
     assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line, i) => i > copy && line.includes('node/22.5.0/bin')), 'a top-level step without top-level tools runs before the service\'s are put on PATH');
     assert.throws(() => renderDockerfile(same, same.services.api!, new Map()), /service "api": node@24 was not resolved for the image/);
+    const unused = configForRunMode(await loadConfig(await project(['runtime: node@24', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
+    assert.match(renderDockerfile(unused, unused.services.api!, new Map([['node@22', IMAGE_RUNTIMES.get('node@22')!]])), /node\/22\.5\.0/, 'top-level entries without top-level setup are not needed');
     const dollar = configForRunMode(await loadConfig(await project(['services:', '  api:', '    cwd: app $src', '    runtime: node@24', '    command: node x'])), 'docker');
     assert.ok(renderDockerfile(dollar, dollar.services.api!, IMAGE_RUNTIMES).includes('\nWORKDIR /app/app \\$src\n'), 'Docker would expand $src');
   });

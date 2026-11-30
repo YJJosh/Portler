@@ -93,14 +93,15 @@ const indexes = new Map<string, Promise<IndexRead>>();
 async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   const url = tool.indexUrl();
   const file = path.join(runtimesDir(), tool.name, `index-${fnv1aBase36(url)}.json`);
-  let cached: { text: string; age: number } | undefined;
+  let cached: { releases: Release[]; age: number } | undefined;
   try {
     const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
-    cached = { text, age: Date.now() - stat.mtimeMs };
+    cached = { releases: tool.parseIndex(text), age: Date.now() - stat.mtimeMs };
   } catch {
+    // Missing or unreadable: fetch a new one.
     cached = undefined;
   }
-  if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: tool.parseIndex(cached.text), cached: true };
+  if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: cached.releases, cached: true };
 
   try {
     const text = await fetchText(url, signal);
@@ -113,7 +114,7 @@ async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, ref
   } catch (error) {
     if (signal?.aborted) throw error;
     if (!cached) throw new Error(`could not read the ${tool.name} release list: ${(error as Error).message}`);
-    return { releases: tool.parseIndex(cached.text), stale: (error as Error).message };
+    return { releases: cached.releases, stale: (error as Error).message };
   }
 }
 

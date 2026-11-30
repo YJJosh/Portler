@@ -6,6 +6,9 @@ import fs from 'node:fs/promises';
 const IDLE_TIMEOUT_MS = 30_000;
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** The server could not be reached or did not answer with the file, as opposed to a file that failed a check. */
+export class UnreachableError extends Error {}
+
 export function checkUrl(url: string): URL {
   let parsed: URL;
   try {
@@ -23,7 +26,7 @@ function idleController(signal: AbortSignal | undefined, url: string): { signal:
   let timer: NodeJS.Timeout | undefined;
   const touch = (): void => {
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(new Error(`${url}: no data for ${IDLE_TIMEOUT_MS / 1000} s`)), IDLE_TIMEOUT_MS);
+    timer = setTimeout(() => controller.abort(new UnreachableError(`${url}: no data for ${IDLE_TIMEOUT_MS / 1000} s`)), IDLE_TIMEOUT_MS);
   };
   const onAbort = (): void => controller.abort(signal!.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -55,11 +58,11 @@ async function open(url: string, signal: AbortSignal, json?: unknown): Promise<R
     } catch (error) {
       if (signal.aborted) throw signal.reason;
       const cause = (error as Error & { cause?: Error }).cause;
-      throw new Error(`could not reach ${current}: ${cause?.message ?? (error as Error).message}`);
+      throw new UnreachableError(`could not reach ${current}: ${cause?.message ?? (error as Error).message}`);
     }
     const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
     if (location === null) {
-      if (!response.ok) throw new Error(`${current} answered ${response.status} ${response.statusText}`.trim());
+      if (!response.ok) throw new UnreachableError(`${current} answered ${response.status} ${response.statusText}`.trim());
       return response;
     }
     await response.body?.cancel();

@@ -4,6 +4,7 @@
  * projects share (store.ts). No other program is needed or run.
  */
 import path from 'node:path';
+import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
 import { splitEntry } from './tools.ts';
@@ -35,8 +36,9 @@ async function ensureInstalled(entry: string, signal?: AbortSignal): Promise<Pla
   } catch (error) {
     if (signal?.aborted) throw error;
     const reason = `could not install ${plan.tool.name} ${plan.version} for ${entry}: ${(error as Error).message}`;
-    // Offline with an index from earlier today: an older install that matches still runs.
-    const older = await installedMatch(plan.tool.name, selector, target);
+    // Offline with an index from earlier today, an older install that matches still runs; a download that failed
+    // its checks does not quietly turn into an older version.
+    const older = error instanceof UnreachableError ? await installedMatch(plan.tool.name, selector, target) : undefined;
     if (older === undefined) throw new Error(reason);
     log(`${reason}; using the installed ${plan.tool.name} ${older}`);
     return { ...plan, version: older, dir: installDir(plan.tool.name, older, target), installed: true };

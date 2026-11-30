@@ -179,11 +179,12 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
     if (!checksumOk(header)) throw new Error('the archive has a header with a wrong checksum');
 
     const type = String.fromCharCode(header[156]!);
-    const size = pax.has('size') ? Number(pax.get('size')) : octal(header, 124, 12);
+    const describesNext = type === 'L' || type === 'K' || type === 'x' || type === 'g';
+    const size = pax.has('size') && !describesNext ? Number(pax.get('size')) : octal(header, 124, 12);
     if (!Number.isSafeInteger(size) || size < 0) throw new Error('the archive has a broken header');
 
     // Entries that describe the next one.
-    if (type === 'L' || type === 'K' || type === 'x' || type === 'g') {
+    if (describesNext) {
       const data = await readAll(reader, size);
       if (type === 'L') longName = text(data, 0, data.length);
       else if (type === 'K') longLink = text(data, 0, data.length);

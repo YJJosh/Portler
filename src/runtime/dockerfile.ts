@@ -117,8 +117,8 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
   const workdir = containerWorkdir(config, service);
   if (workdir === undefined) throw new Error(`service "${service.name}": cwd "${service.cwd}" is outside the project, so it cannot be copied into an image`);
   const rootSteps = config.setup ?? [];
-  const rootTools = pick(config.runtime ?? []);
   const switchTools = rootSteps.length > 0 && (config.runtime ?? []).join(' ') !== (service.runtime ?? []).join(' ');
+  const rootTools = switchTools ? pick(config.runtime ?? []) : [];
   // One install per version, before the project is copied in, so a source change does not download the tools again.
   const installs = [...new Map([...(switchTools ? rootTools : []), ...tools].map((runtime) => [`${runtime.tool}@${runtime.version}`, runtime])).values()];
   const lines = [
@@ -143,7 +143,12 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
 export async function resolveImageRuntimes(entries: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
   for (const entry of new Set(entries)) {
-    const plan = await planVersion(...splitEntry(entry), hostTarget(), signal);
+    // The version this machine runs; a machine with no build of it (musl, an old release on arm64) takes Linux's.
+    const host = hostTarget();
+    const plan = await planVersion(...splitEntry(entry), host, signal).catch((error: unknown) => {
+      if (signal?.aborted || host.libc === 'glibc') throw error;
+      return planVersion(...splitEntry(entry), { os: 'linux', arch: host.arch, libc: 'glibc' }, signal);
+    });
     const release = plan.release ?? (await releaseIndex(plan.tool, signal)).releases.find((candidate) => candidate.version === plan.version);
     if (!release) throw new Error(`${plan.tool.name} ${plan.version} is not in its release list, so its Linux download is unknown`);
     const downloads: ImageRuntime['downloads'] = {};
