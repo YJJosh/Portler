@@ -14,6 +14,7 @@ export {
   envDescriptions,
   envRequirementProblems,
   exportEnvReader,
+  generatedKeys,
   hostResolveOptions,
   maskSecrets,
   PORTLER_INTERNAL_ENV_KEYS,

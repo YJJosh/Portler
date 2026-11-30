@@ -1,7 +1,7 @@
 import { isObject } from '../util/guards.ts';
 import type { UnknownMap } from '../types/index.ts';
 
-const SPEC_KEYS = ['value', 'default', 'required', 'secret', 'description'];
+const SPEC_KEYS = ['value', 'default', 'required', 'secret', 'description', 'generate'];
 
 export interface EnvSpecFields {
   value?: unknown;
@@ -9,6 +9,8 @@ export interface EnvSpecFields {
   required?: boolean | 'prod';
   secret?: boolean;
   description?: string;
+  generate?: boolean;
+  generated?: () => string;
 }
 
 /** An env entry written as a mapping (`KEY: { default: dev }`). Every env mapping becomes one, so `instanceof` tells them apart. */
@@ -19,9 +21,13 @@ export class EnvSpec {
   declare default?: unknown;
   /** true: must end up non-empty wherever it runs. 'prod': under --prod the deployment must supply it. */
   declare required?: boolean | 'prod';
-  /** Hidden by `portler env`. false keeps a secret-looking name visible. */
+  /** Hidden by `portler env`. false keeps a secret-looking name visible, except while `generate` is true. */
   declare secret?: boolean;
   declare description?: string;
+  /** true: in development, a random value stored once (withGeneratedValues); under --prod the deployment supplies it. */
+  declare generate?: boolean;
+  /** Reads or creates the stored value; set by withGeneratedValues, never under --prod. */
+  declare generated?: () => string;
 
   constructor(fields: EnvSpecFields) {
     if (fields.value !== undefined) this.value = fields.value;
@@ -29,6 +35,8 @@ export class EnvSpec {
     if (fields.required !== undefined) this.required = fields.required;
     if (fields.secret !== undefined) this.secret = fields.secret;
     if (fields.description !== undefined) this.description = fields.description;
+    if (fields.generate !== undefined) this.generate = fields.generate;
+    if (fields.generated !== undefined) this.generated = fields.generated;
   }
 }
 
@@ -58,12 +66,19 @@ function normalizeEnvSpec(raw: UnknownMap, name: string): EnvSpec {
   if (raw.description !== undefined && raw.description !== null && typeof raw.description !== 'string') {
     throw new Error(`${name}.description must be a string`);
   }
+  const generate = raw.generate === null ? undefined : raw.generate;
+  if (generate !== undefined && typeof generate !== 'boolean') throw new Error(`${name}.generate must be true or false`);
+  if (generate === true && raw.value !== undefined) {
+    throw new Error(`${name} cannot set both value and generate: a value is never replaced by a generated one`);
+  }
+  if (generate === true && raw.secret === false) throw new Error(`${name}: a generated value is always secret; remove secret: false`);
   return new EnvSpec({
     value: raw.value,
     default: raw.default,
     required: required === null ? undefined : (required as boolean | 'prod' | undefined),
     secret: raw.secret === null ? undefined : (raw.secret as boolean | undefined),
     description: raw.description === null ? undefined : (raw.description as string | undefined),
+    generate: generate as boolean | undefined,
   });
 }
 
@@ -78,32 +93,75 @@ export function normalizeEnvSpecs(env: UnknownMap, name: string): UnknownMap {
   return output;
 }
 
-/** A plain value or `value` (isDefault false), or `default`. Undefined for a spec with neither. */
+/** Where an entry's value comes from, without generating one: a generated value counts as a default. */
+export function envEntrySource(entry: unknown): 'value' | 'default' | undefined {
+  if (!isEnvSpec(entry) || entry.value !== undefined) return 'value';
+  if (entry.default !== undefined || (entry.generate === true && entry.generated)) return 'default';
+  return undefined;
+}
+
+/** Whether printing hides the entry's value; undefined leaves it to the key's name. A generated value is always hidden. */
+export function envEntrySecret(entry: unknown): boolean | undefined {
+  if (!isEnvSpec(entry)) return undefined;
+  return entry.generate === true ? true : entry.secret;
+}
+
+/** A plain value or `value` (isDefault false), or `default`, or a generated value (isDefault true). Undefined for a spec with none.
+ * Reads or creates the stored value of a generated entry: to classify an entry, use envEntrySource. */
 export function envEntryValue(entry: unknown): { value: unknown; isDefault: boolean } | undefined {
   if (!isEnvSpec(entry)) return { value: entry, isDefault: false };
   if (entry.value !== undefined) return { value: entry.value, isDefault: false };
   if (entry.default !== undefined) return { value: entry.default, isDefault: true };
+  if (entry.generate === true && entry.generated) return { value: entry.generated(), isDefault: true };
   return undefined;
 }
 
 /**
  * One key of a higher env layer over a lower one: the upper value or default replaces the lower one, and `required`,
- * `secret` and `description` stay unless the upper entry sets them. A metadata-only upper entry keeps the lower value.
+ * `secret`, `description` and `generate` stay unless the upper entry sets them. A metadata-only upper entry keeps the lower value.
  */
 export function mergeEnvEntry(lower: unknown, upper: unknown): unknown {
   if (!isEnvSpec(lower) && !isEnvSpec(upper)) return upper;
   const base = isEnvSpec(lower) ? lower : new EnvSpec({ value: lower ?? null });
   if (!isEnvSpec(upper)) {
-    return new EnvSpec({ value: upper ?? null, required: base.required, secret: base.secret, description: base.description });
+    return new EnvSpec({
+      value: upper ?? null, required: base.required, secret: base.secret, description: base.description, generate: base.generate, generated: base.generated,
+    });
   }
   const ownValue = upper.value !== undefined || upper.default !== undefined;
+  const generate = upper.generate ?? base.generate;
+  // A config value would always win over the generated one, so `generate: true` replaces it; a default stays for development.
+  const dropsValue = upper.generate === true && !ownValue;
   return new EnvSpec({
-    value: ownValue ? upper.value : base.value,
+    value: ownValue ? upper.value : dropsValue ? undefined : base.value,
     default: ownValue ? upper.default : base.default,
     required: upper.required ?? base.required,
     secret: upper.secret ?? base.secret,
     description: upper.description ?? base.description,
+    generate,
+    generated: generate ? upper.generated ?? base.generated : undefined,
   });
+}
+
+/** Whether the deployment must supply `entry` under --prod because it is generated in development only. */
+export function isGeneratedInDevOnly(entry: unknown): boolean {
+  return isEnvSpec(entry) && entry.generate === true && entry.value === undefined;
+}
+
+function mapGenerated(env: UnknownMap, change: (entry: EnvSpec, key: string) => EnvSpec): UnknownMap {
+  const output: UnknownMap = {};
+  for (const [key, entry] of Object.entries(env)) output[key] = isEnvSpec(entry) && entry.generate === true ? change(entry, key) : entry;
+  return output;
+}
+
+/** `env` with each `generate: true` entry reading its stored value through `generatedValue(key)`. */
+export function withGeneratedValues(env: UnknownMap, generatedValue: (key: string) => string): UnknownMap {
+  return mapGenerated(env, (entry, key) => new EnvSpec({ ...entry, generated: () => generatedValue(key) }));
+}
+
+/** `env` with no entry generating a value: under --prod the deployment supplies it. */
+export function withoutGeneratedValues(env: UnknownMap): UnknownMap {
+  return mapGenerated(env, (entry) => new EnvSpec({ ...entry, generated: undefined }));
 }
 
 /** Every key of `upper` merged over `lower` with mergeEnvEntry. */

@@ -290,14 +290,51 @@
         "description": {
           "type": "string",
           "description": "Shown when the key is missing."
+        },
+        "generate": {
+          "type": "boolean",
+          "description": "true: in development, a random value (32 bytes as hex) is generated once and reused; a default, your shell or a use_env file wins over it. Under --prod the deployment must supply it, and Cloudler generates and keeps one. Always secret; cannot be combined with value."
         }
       },
-      "not": {
-        "required": [
-          "value",
-          "default"
-        ]
-      }
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "value",
+              "default"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "value",
+              "generate"
+            ],
+            "properties": {
+              "generate": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "secret",
+              "generate"
+            ],
+            "properties": {
+              "secret": {
+                "const": false
+              },
+              "generate": {
+                "const": true
+              }
+            }
+          }
+        }
+      ]
     },
     "envValue": {
       "oneOf": [

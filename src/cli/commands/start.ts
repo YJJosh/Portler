@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { assertServiceCwd, loadBaseEnv, loadConfig, resolveServiceCwd } from '../../config/index.ts';
-import { applyProduction, productionServices } from '../../config/production.ts';
+import { applyProduction, productionServices, withoutGeneration } from '../../config/production.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { envEntryValue, mergeEnvMaps } from '../../config/env-spec.ts';
 import {
@@ -11,6 +11,7 @@ import {
   envDescriptions,
   envRequirementProblems,
   exportEnvReader,
+  generatedKeys,
   GENERATED_SERVICE_ENV_SUFFIXES,
   requiredEnvKeys,
   resolveEnvValue,
@@ -78,15 +79,25 @@ export async function buildStartEnv(
   const configured = mergeEnvMaps(config.env, service.env);
   // A required key is the deployment's to supply; its config value is not used or resolved.
   const required = new Set(config.production ? requiredEnvKeys(config, service) : []);
+  const suppliedPlatformEnv = Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const supplied = deploymentEnv(baseEnv, suppliedPlatformEnv);
+  // Exports see start's precedence also without --prod, and the platformEnv a library caller passes.
+  const readExport = exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments, {
+    deploymentPrecedence: true,
+    platformEnv: suppliedPlatformEnv,
+  });
   const resolveOptions = {
     config,
     viewer: 'host' as const,
     self: service.name,
-    // Exports see start's precedence also without --prod, and the platformEnv a library caller passes.
-    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments, {
-      deploymentPrecedence: true,
-      platformEnv: Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-    }),
+    // start never generates, so another service's generate key an export reads must come from the deployment too.
+    exportEnv: (exporter: string, key: string) => {
+      const target = config.services[exporter];
+      if (target && generatedKeys(config, target).has(key) && !(Object.hasOwn(supplied, key) && supplied[key])) {
+        throw new Error(`reads ${key} of service ${exporter} through an export, and portler start never generates a value for generate: true. Supply ${key} through the platform environment or a use_env file.`);
+      }
+      return readExport(exporter, key);
+    },
   };
   const env: EnvMap = {};
   for (const [key, value] of Object.entries(configured)) {
@@ -147,7 +158,7 @@ export function assertStartRequirements(
       required.filter((key) => !service.portEnv.includes(key)),
       deploymentEnv(baseEnv, Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined))),
       blankRequiredKeys(config, service),
-      { fromSpec: new Set(specProductionKeys(config, service)), descriptions: envDescriptions(config, service) },
+      { fromSpec: new Set(specProductionKeys(config, service)), generated: generatedKeys(config, service), descriptions: envDescriptions(config, service) },
     );
   } catch (error) { messages.push((error as Error).message); }
   if (messages.length > 0) throw new Error(messages.join('\n'));
@@ -157,16 +168,28 @@ export function assertStartRequirements(
 export const DEFAULT_DRAIN_MS = 10_000;
 
 export async function commandStart(args: ParsedArgs): Promise<number> {
-  const config = applyProduction(productionServices(await loadConfig(process.cwd(), args.file), args.prod, args.positionals), args.prod);
+  // A platform's replicas and restarts would each generate their own value, so start never generates.
+  const config = withoutGeneration(applyProduction(productionServices(await loadConfig(process.cwd(), args.file), args.prod, args.positionals), args.prod));
   const service = selectStartService(config, args.positionals);
   assertServiceCwd(config, service);
   const baseEnv = await loadBaseEnv(config, { allowMissing: true });
+  // start never generates, so without --prod a generate key must come from the deployment too.
+  const supplied = deploymentEnv(baseEnv);
+  const ungenerated = args.prod ? [] : [...generatedKeys(config, service)].filter((key) => !(Object.hasOwn(supplied, key) && supplied[key]));
+  // Reported once, by the message below, also when the key is `required: true` as well.
+  const checkEnv = { ...baseEnv, ...Object.fromEntries(ungenerated.map((key) => [key, 'set'])) };
   // Before buildStartEnv picks a port: `require: [PORT]` with `port_env: PORT` must fail when the
   // platform sets no PORT, not pass on a port it does not route to. Deployment-first even without --prod.
-  const missing = envRequirementProblems(config, [service.name], baseEnv, { project: false, deployment: false, deploymentPrecedence: true });
+  const missing = envRequirementProblems(config, [service.name], checkEnv, { project: false, deployment: false, deploymentPrecedence: true });
   if (args.prod) {
     try { assertStartRequirements(config, service, baseEnv); }
     catch (error) { missing.unshift((error as Error).message); }
+  } else if (ungenerated.length > 0) {
+    const descriptions = envDescriptions(config, service);
+    missing.unshift([
+      `service ${service.name} needs ${ungenerated.join(', ')} from the deployment: portler start never generates a value for generate: true. Supply ${ungenerated.length > 1 ? 'them' : 'it'} through the platform environment or a use_env file.`,
+      ...ungenerated.flatMap((key) => descriptions.has(key) ? [`  ${key}: ${descriptions.get(key)}`] : []),
+    ].join('\n'));
   }
   if (missing.length > 0) throw new Error(missing.join('\n'));
   const env = await buildStartEnv(config, service, baseEnv);

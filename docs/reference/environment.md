@@ -41,7 +41,7 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_VOLUME_SET` | Fallback for `--volume-set`; selects [volume set](/guide/volumes#volume-sets) variants of managed volumes |
 | `PORTLER_SHARE` | Fallback for `up --share` ([sharing](/guide/sharing)); ignored with `--prod` |
 | `PORTLER_TAILSCALE` | Path of the Tailscale CLI that `--share tailscale` reads its status from. Defaults to `tailscale` on `PATH` (on macOS also the CLI inside `Tailscale.app`) |
-| `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry and the [runtime](/guide/runtimes#downloads-and-the-cache) cache). Defaults to `~/.portler` |
+| `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry, the [runtime](/guide/runtimes#downloads-and-the-cache) cache and [generated values](/reference/configuration#generated-values)). Defaults to `~/.portler` |
 | `PORTLER_NODE_MIRROR` | Where [`runtime: node@…`](/guide/runtimes) downloads from, with the layout of `https://nodejs.org/dist` (the default) |
 | `PORTLER_GO_MIRROR` | Where `runtime: go@…` downloads from, with the layout of `https://go.dev/dl` (the default) |
 | `PORTLER_OSV_API` | The OSV.dev API [`portler check`](/reference/cli/check) asks. Defaults to `https://api.osv.dev` |

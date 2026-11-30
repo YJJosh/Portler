@@ -14,4 +14,4 @@ portler k8s render [service...]
 
 `transport: udp` renders UDP container and Service ports; `tcp+udp` renders both protocols with named ports. Unlike `up k8s`, rendering permits UDP-only services because it starts no TCP-only port-forwards. Exposing UDP from the cluster is then up to your deployment tooling.
 
-Useful for inspecting what Kubernetes mode would do, or for piping into other tooling.
+Useful for inspecting what Kubernetes mode would do, or for piping into other tooling. Env values are written into the Deployments as plain values, including this machine's [generated values](/reference/configuration#generated-values), so a rendered manifest is for this machine only.

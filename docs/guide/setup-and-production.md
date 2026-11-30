@@ -90,6 +90,13 @@ env:
     description: Test key from the Stripe dashboard
 ```
 
+For a secret the app only needs to be random, `generate: true` replaces the development default: Portler generates a value once on your machine and reuses it, and under `--prod` the key is required as with `required: prod`:
+
+```yaml
+env:
+  BETTER_AUTH_SECRET: { generate: true, description: Signs Better Auth sessions }
+```
+
 `required: prod` means what a `prod.require` entry means, at the level where the entry is. `required: true` asks for a non-empty value in every mode: a fresh checkout without the key in its shell or `.env` stops at `up` with every missing key and its description in one message, instead of the app failing later.
 
 `prod.services` names the services that run under `--prod`. The rest are external, a managed database or a hosted queue reached through values the deployment supplies: they are not started, dependencies on them are dropped, a route in `proxy` to one is an error, and naming one on the command line is an error. A reference to a left-out service, such as `${postgres.port}`, must then be replaced by a deployment value, which `require` makes explicit.

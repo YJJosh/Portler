@@ -31,7 +31,7 @@ It completes keys and flags typos such as `healtcheck:`, which Portler itself ig
 | `services` | mapping | — (required) | The services to run; see [Service options](#service-options) |
 | `tasks` | mapping | — | Named commands for [`portler run`](/reference/cli/run); see [tasks](#tasks) |
 | `use_env` | string \| list | `[]` | `.env` file(s) loaded for all services, later files win. Alias: `env_file` |
-| `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret` and `description`; see [env entries](#env-entries) |
+| `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
 | `host` | string | `127.0.0.1` | Default bind/probe host for all services |
 | `url_host` | string | `localhost` | Default host used in generated URLs |
 | `protocol` | string | `http` | Default URL scheme |
@@ -127,6 +127,7 @@ env:
     secret: true                                    # portler env prints ***
     description: Test key from the Stripe dashboard
   PUBLIC_URL: { value: "http://localhost:${web.port}", required: prod }
+  SESSION_SECRET: { generate: true, description: Signs session cookies }
 ```
 
 | Key | Meaning |
@@ -136,10 +137,11 @@ env:
 | `required` | `true`: the key must end up non-empty wherever the service runs, from your shell, a `use_env` file, or a non-empty `value`/`default`. `prod`: under `--prod` the deployment must supply it, like [`prod.require`](#setup-and-prod); its config value still works in development |
 | `secret` | `true` hides the value in [`portler env`](/reference/cli/env), in development too, and so does a value that reads it through an [export](#exports). `false` keeps a secret-looking name (`PASSWORD_MIN_LENGTH`) visible under `--prod`, but does not unmask a value read from a secret export. It only changes what Portler prints: the value still reaches the process as plain env, and [`k8s render`](/reference/cli/k8s-render) writes it into the Deployment as a plain `value`, not a Kubernetes Secret |
 | `description` | Shown next to the key when it is missing |
+| `generate` | `true`: in development, when nothing else gives the key a value, Portler generates a random value (32 bytes as hex) once and reuses it. Your shell, a `use_env` file and a `default` win over it, so `{ default: postgres, generate: true }` keeps the known password locally. Under `--prod` and in [`portler start`](/reference/cli/start) the deployment must supply the key, as with `required: prod`, and Cloudler generates and keeps one for you. Always secret, whatever `secret` says; cannot be combined with `value` in one entry, and over a lower layer's `value` it replaces that value. `false` turns off a lower layer's `generate` |
 
 A mapping with only `required`, `secret` or `description` sets no value: the key comes from your shell or a `use_env` file, and is forwarded to containers like the keys those files set. `up`, `setup`, `restart` and `start` check `required: true` before anything runs or stops and report every missing key in one error; `env` and `run` print the same report as a warning.
 
-Layers merge per key. A higher layer (the service over the top level, `docker.env` or `k8s.env` over the service, `prod.env` over both) replaces the value or default, while `required`, `secret` and `description` stay unless it sets them too: a plain `docker.env` value does not drop `secret: true`, and an entry that only adds metadata (`{ secret: true }`) keeps the value below it. So only a `prod.env` entry with an empty value (`KEY: ''`, `{ value: '' }`) is "left blank" and asks the deployment for the key.
+Layers merge per key. A higher layer (the service over the top level, `docker.env` or `k8s.env` over the service, `prod.env` over both) replaces the value or default, while `required`, `secret`, `description` and `generate` stay unless it sets them too: a plain `docker.env` value does not drop `secret: true`, and an entry that only adds metadata (`{ secret: true }`) keeps the value below it. So only a `prod.env` entry with an empty value (`KEY: ''`, `{ value: '' }`) is "left blank" and asks the deployment for the key.
 
 Where a key's value comes from, highest first:
 
@@ -150,8 +152,15 @@ Where a key's value comes from, highest first:
 | 3 | `use_env` files | `use_env` files |
 | 4 | Your shell | Config `value` or `default` |
 | 5 | Config `default` | |
+| 6 | A [generated value](#generated-values) | |
 
-A key the deployment must supply (`prod.require`, `required: prod`, a blank `prod.env` entry) skips the config row under `--prod`. Within config, the service's entry beats the top-level one, and the mode's `docker.env`/`k8s.env`/`prod.env` beats both.
+A key the deployment must supply (`prod.require`, `required: prod`, `generate: true` without a `value`, a blank `prod.env` entry) skips the config row under `--prod`; `portler start` never generates a value. Within config, the service's entry beats the top-level one, and the mode's `docker.env`/`k8s.env`/`prod.env` beats both.
+
+### Generated values
+
+A generated value lives in `~/.portler/secrets/<project>-<hash>/<KEY>` (`<key>.<hash>` for a key with lowercase letters, so they stay apart on macOS; `PORTLER_GLOBAL_DIR` moves the directory), keyed by the same root as [managed volumes](#volumes): git worktrees of one repository share it, and [`portler clean`](/reference/cli/clean) keeps it, so a database volume keeps working with the password it was created with. [`portler env --reveal`](/reference/cli/env) shows it. To use your own value, write it into that file as one line (Portler makes the file readable only by you, and uses it as written, so it must not contain `${`; a value that is exactly a reference such as `db.port` is resolved like one written in portler.yml), or set the key in a `use_env` file; to get a new one, delete the file. A database stores its password in its volume when it first starts, so a new value does not reach an existing volume: when you add `generate: true` to a database that already has data, write its current password into that file. With a [preset](#use-presets), the preset's `default` (`postgres`) stays in development, and only the deployment's value changes.
+
+Portler 0.5 and older refuse `generate:`, so everyone working on the project needs a Portler that knows it.
 
 ## use (presets) {#use-presets}
 

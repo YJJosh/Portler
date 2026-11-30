@@ -1,4 +1,4 @@
-import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
+import { mergeEnvMaps, normalizeEnvSpecs, withoutGeneratedValues } from './env-spec.ts';
 import { isObject, normalizeEnvObject, optionalBoolean, optionalString } from './scalars.ts';
 import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
@@ -111,13 +111,30 @@ export function productionServices(config: PortlerConfig, prod = false, requeste
   };
 }
 
+/** `config` with no env entry generating a value: the deployment supplies those keys. */
+export function withoutGeneration(config: PortlerConfig): PortlerConfig {
+  return {
+    ...config,
+    env: withoutGeneratedValues(config.env),
+    services: serviceMap(Object.entries(config.services).map(([name, service]) => [name, {
+      ...service,
+      env: withoutGeneratedValues(service.env),
+      docker: service.docker ? { ...service.docker, env: withoutGeneratedValues(service.docker.env) } : undefined,
+      dockerModeOverride: service.dockerModeOverride
+        ? { ...service.dockerModeOverride, env: withoutGeneratedValues(service.dockerModeOverride.env) }
+        : undefined,
+      k8s: service.k8s ? { ...service.k8s, env: withoutGeneratedValues(service.k8s.env) } : undefined,
+    }])),
+  };
+}
+
 /** Apply after run-mode overrides so production values win in Docker mode too. */
 export function applyProduction(config: PortlerConfig, prod = false): PortlerConfig {
   if (!prod) return config;
   const base = productionServices(config, true);
   // A `name:` replaces the directory hash in network and container names (volumes: volumeScope).
   const projectName = base.name;
-  return {
+  return withoutGeneration({
     ...base,
     production: true,
     dockerNetwork: projectName !== undefined && !base.dockerNetworkExplicit ? namedDockerNetwork(projectName) : base.dockerNetwork,
@@ -139,5 +156,5 @@ export function applyProduction(config: PortlerConfig, prod = false): PortlerCon
         env: mergeEnvMaps(service.docker.env, service.prod?.env),
       } : undefined,
     }])),
-  };
+  });
 }
