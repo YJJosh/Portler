@@ -163,8 +163,6 @@ export async function commandStart(args: ParsedArgs): Promise<number> {
   const service = selectStartService(config, args.positionals);
   assertServiceCwd(config, service);
   const baseEnv = await loadBaseEnv(config, { allowMissing: true });
-  // Before buildStartEnv picks a port: `require: [PORT]` with `port_env: PORT` must fail when the
-  // platform sets no PORT, not pass on a port it does not route to. Deployment-first even without --prod.
   // start never generates, so without --prod a generate key must come from the deployment too.
   const supplied = deploymentEnv(baseEnv);
   const ungenerated = args.prod ? [] : [...generatedKeys(config, service)].filter((key) => !supplied[key]);
