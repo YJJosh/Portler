@@ -1,4 +1,4 @@
-import { envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
+import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -57,9 +57,8 @@ function resolveConfigLayers(
   const defaults: UnknownMap = {};
   for (const [key, entry] of Object.entries(entries)) {
     if (only !== undefined && key !== only) continue;
-    const resolved = envEntryValue(entry);
     // An entry without a value still has its key checked by resolveEnvMap.
-    (resolved?.isDefault ? defaults : values)[key] = entry;
+    (envEntrySource(entry) === 'default' ? defaults : values)[key] = entry;
   }
   const notUsed = new Set([...supplied, ...required]);
   const exportSecrets = new Set<string>();
@@ -69,7 +68,8 @@ function resolveConfigLayers(
     secrets: new Map(),
   };
   for (const [key, entry] of Object.entries(entries)) {
-    if (isEnvSpec(entry) && entry.secret !== undefined) output.secrets.set(key, entry.secret);
+    const secret = envEntrySecret(entry);
+    if (secret !== undefined) output.secrets.set(key, secret);
   }
   // `secret: false` only disables the name guess: a value read from an exported secret stays secret.
   for (const key of exportSecrets) output.secrets.set(key, true);
@@ -225,8 +225,8 @@ export function buildPrintableEnv(
   for (const [key, secret] of layers.secrets) secrets?.set(key, secret);
   const yielded: EnvMap = {};
   for (const [key, entry] of Object.entries(entries)) {
-    const resolved = envEntryValue(entry);
-    if ((resolved === undefined || resolved.isDefault) && Object.hasOwn(supplied, key)) {
+    const source = envEntrySource(entry);
+    if ((source === undefined || source === 'default') && Object.hasOwn(supplied, key)) {
       yielded[key] = supplied[key]!;
       secrets?.set(key, isSecretEnvKey(key, entry));
     }
@@ -382,9 +382,9 @@ function missingRequiredValues(config: PortlerConfig, supplied: EnvMap, service?
     let value: unknown;
     if (effective) value = effective[key];
     else {
-      const configured = envEntryValue(entry);
-      const useSupplied = deploymentOnly.has(key) || configured === undefined || configured.isDefault || deploymentPrecedence;
-      value = useSupplied && Object.hasOwn(supplied, key) ? supplied[key] : deploymentOnly.has(key) ? undefined : configured?.value;
+      const source = envEntrySource(entry);
+      const useSupplied = deploymentOnly.has(key) || source !== 'value' || deploymentPrecedence;
+      value = useSupplied && Object.hasOwn(supplied, key) ? supplied[key] : deploymentOnly.has(key) ? undefined : envEntryValue(entry)?.value;
     }
     if (value === undefined || value === null || value === '') missing.push(key);
   }

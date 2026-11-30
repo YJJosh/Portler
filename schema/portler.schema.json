@@ -317,6 +317,22 @@
               }
             }
           }
+        },
+        {
+          "not": {
+            "required": [
+              "secret",
+              "generate"
+            ],
+            "properties": {
+              "secret": {
+                "const": false
+              },
+              "generate": {
+                "const": true
+              }
+            }
+          }
         }
       ]
     },

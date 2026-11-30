@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { assertServiceCwd, loadBaseEnv, loadConfig, resolveServiceCwd } from '../../config/index.ts';
-import { applyProduction, productionServices } from '../../config/production.ts';
+import { applyProduction, productionServices, withoutGeneration } from '../../config/production.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { envEntryValue, mergeEnvMaps } from '../../config/env-spec.ts';
 import {
@@ -158,7 +158,8 @@ export function assertStartRequirements(
 export const DEFAULT_DRAIN_MS = 10_000;
 
 export async function commandStart(args: ParsedArgs): Promise<number> {
-  const config = applyProduction(productionServices(await loadConfig(process.cwd(), args.file), args.prod, args.positionals), args.prod);
+  // A platform's replicas and restarts would each generate their own value, so start never generates.
+  const config = withoutGeneration(applyProduction(productionServices(await loadConfig(process.cwd(), args.file), args.prod, args.positionals), args.prod));
   const service = selectStartService(config, args.positionals);
   assertServiceCwd(config, service);
   const baseEnv = await loadBaseEnv(config, { allowMissing: true });
@@ -168,6 +169,13 @@ export async function commandStart(args: ParsedArgs): Promise<number> {
   if (args.prod) {
     try { assertStartRequirements(config, service, baseEnv); }
     catch (error) { missing.unshift((error as Error).message); }
+  } else {
+    const generated = generatedKeys(config, service);
+    try {
+      assertRequiredEnv(`service ${service.name}`, [...generated], deploymentEnv(baseEnv), new Set(), {
+        fromSpec: generated, generated, descriptions: envDescriptions(config, service),
+      });
+    } catch (error) { missing.unshift((error as Error).message); }
   }
   if (missing.length > 0) throw new Error(missing.join('\n'));
   const env = await buildStartEnv(config, service, baseEnv);

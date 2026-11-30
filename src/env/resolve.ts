@@ -1,4 +1,4 @@
-import { envEntryValue, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
+import { envEntrySecret, envEntryValue, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName } from '../config/naming.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import { didYouMean } from '../util/suggest.ts';
@@ -77,8 +77,7 @@ const SECRET_KEY = /(SECRET|TOKEN|PASS|PWD|PRIVATE|CREDENTIAL|APIKEY|SALT|(^|_)(
 
 /** Whether a key's value is hidden when printed: `secret:` on its entry decides, else its name. */
 export function isSecretEnvKey(key: string, entry?: unknown): boolean {
-  if (isEnvSpec(entry) && entry.secret !== undefined) return entry.secret;
-  return SECRET_KEY.test(key);
+  return envEntrySecret(entry) ?? SECRET_KEY.test(key);
 }
 
 /** The URL this machine itself reaches the service on: `url` unless the port is shared. */

@@ -9,6 +9,8 @@ import { globalPortlerDir } from '../ports/locations.ts';
 import { projectHash } from '../util/hash.ts';
 
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// resolveEnvValue reads these as references; a stored value must reach the app as written.
+const REFERENCE_LIKE = /\$\{|^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/;
 
 /** The directory holding a project's generated values. */
 export function generatedSecretsDir(volumeRoot: string): string {
@@ -20,6 +22,13 @@ export function newGeneratedSecret(): string {
   return randomBytes(32).toString('hex');
 }
 
+/** `KEY`, or `key.<hash>` for a key with lowercase letters: macOS folds case, so `token` and `TOKEN` need different names. */
+export function generatedSecretFile(volumeRoot: string, key: string): string {
+  if (!KEY.test(key)) throw new Error(`invalid env key "${key}"`);
+  const name = /[a-z]/.test(key) ? `${key}.${projectHash(key).slice(0, 12)}` : key;
+  return path.join(generatedSecretsDir(volumeRoot), name);
+}
+
 function readValue(file: string): string | undefined {
   let text: string;
   try {
@@ -28,23 +37,28 @@ function readValue(file: string): string | undefined {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
-  const value = text.trim();
-  if (value === '' || value.includes('\n')) {
+  // A file someone wrote by hand may be readable by others.
+  if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
+  if ((fs.statSync(path.dirname(file)).mode & 0o077) !== 0) fs.chmodSync(path.dirname(file), 0o700);
+  const value = text.replace(/\r?\n$/, '');
+  if (value === '' || /[\r\n]/.test(value)) {
     throw new Error(`generated value file ${file} must hold one line; delete it to generate a new value`);
+  }
+  if (REFERENCE_LIKE.test(value)) {
+    throw new Error(`generated value file ${file} holds text Portler would read as a reference; set such a value in a use_env file instead`);
   }
   return value;
 }
 
 /** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. */
 export function generatedSecret(volumeRoot: string, key: string): string {
-  if (!KEY.test(key)) throw new Error(`invalid env key "${key}"`);
-  const dir = generatedSecretsDir(volumeRoot);
-  const file = path.join(dir, key);
+  const file = generatedSecretFile(volumeRoot, key);
+  const dir = path.dirname(file);
   const existing = readValue(file);
   if (existing !== undefined) return existing;
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const temp = path.join(dir, `.${key}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
+  const temp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   try {
     const fd = fs.openSync(temp, 'wx', 0o600);
     try {

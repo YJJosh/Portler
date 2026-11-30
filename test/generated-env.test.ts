@@ -6,7 +6,7 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import { applyDockerMode } from '../src/config/docker.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { generatedSecret, generatedSecretsDir } from '../src/env/generated-secrets.ts';
+import { generatedSecret, generatedSecretFile, generatedSecretsDir } from '../src/env/generated-secrets.ts';
 import { assertEnvRequirements, buildPrintableEnv, buildServiceEnv, maskSecrets } from '../src/env/service.ts';
 import type { Assignments, PortlerConfig } from '../src/types/index.ts';
 
@@ -145,5 +145,39 @@ describe('generate: true', () => {
     await fs.mkdir(store, { recursive: true });
     await fs.writeFile(path.join(store, 'AUTH_SECRET'), 'chosen-by-me\n');
     assert.equal(env(await loadConfig(dir), 'api').AUTH_SECRET, 'chosen-by-me');
+  });
+  it('stays secret when a higher layer says secret: false', async () => {
+    const cfg = await loadConfig(await project('env:\n  K: { generate: true }\nservices:\n  a:\n    command: x\n    env:\n      K: { secret: false }\n'));
+    const secrets = new Map<string, boolean>();
+    const printed = buildPrintableEnv(cfg, cfg.services.a!, {}, {}, {}, secrets);
+    assert.equal(maskSecrets(printed, false, secrets).K, '***');
+  });
+
+  it('creates no stored value for a key the shell or a use_env file supplies', async () => {
+    const cfg = await loadConfig(await project(APP));
+    env(cfg, 'api', { AUTH_SECRET: 'from-dotenv' });
+    buildPrintableEnv(cfg, cfg.services.api!, {}, assign(cfg), { AUTH_SECRET: 'from-dotenv' });
+    assertEnvRequirements(cfg, ['api'], { AUTH_SECRET: 'from-dotenv' });
+    await assert.rejects(fs.access(generatedSecretFile(cfg.volumeRoot, 'AUTH_SECRET')));
+  });
+
+  it('replaces a lower layer value with the generated one', async () => {
+    const dir = await project('env:\n  K: plain\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: true }\n');
+    assert.match(env(await loadConfig(dir), 'a').K!, /^[0-9a-f]{64}$/);
+    const prod = applyProduction(await loadConfig(dir), true);
+    assert.throws(() => assertEnvRequirements(prod, ['a'], {}), /requires K in production/);
+  });
+
+  it('keeps keys that differ only in case apart, and makes a hand-written file private', async () => {
+    const cfg = await loadConfig(await project(APP));
+    assert.notEqual(path.basename(generatedSecretFile(cfg.volumeRoot, 'token')), path.basename(generatedSecretFile(cfg.volumeRoot, 'TOKEN')).toLowerCase());
+    assert.notEqual(generatedSecret(cfg.volumeRoot, 'token'), generatedSecret(cfg.volumeRoot, 'TOKEN'));
+    const file = generatedSecretFile(cfg.volumeRoot, 'HAND');
+    await fs.writeFile(file, ' spaced value \n', { mode: 0o644 });
+    await fs.chmod(file, 0o644);
+    assert.equal(generatedSecret(cfg.volumeRoot, 'HAND'), ' spaced value ');
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+    await fs.writeFile(file, 'x${db.port}y\n');
+    assert.throws(() => generatedSecret(cfg.volumeRoot, 'HAND'), /would read as a reference/);
   });
 });

@@ -21,7 +21,7 @@ export class EnvSpec {
   declare default?: unknown;
   /** true: must end up non-empty wherever it runs. 'prod': under --prod the deployment must supply it. */
   declare required?: boolean | 'prod';
-  /** Hidden by `portler env`. false keeps a secret-looking name visible. */
+  /** Hidden by `portler env`. false keeps a secret-looking name visible, except while `generate` is true. */
   declare secret?: boolean;
   declare description?: string;
   /** true: in development, a random value stored once (withGeneratedValues); under --prod the deployment supplies it. */
@@ -76,7 +76,7 @@ function normalizeEnvSpec(raw: UnknownMap, name: string): EnvSpec {
     value: raw.value,
     default: raw.default,
     required: required === null ? undefined : (required as boolean | 'prod' | undefined),
-    secret: generate === true ? true : raw.secret === null ? undefined : (raw.secret as boolean | undefined),
+    secret: raw.secret === null ? undefined : (raw.secret as boolean | undefined),
     description: raw.description === null ? undefined : (raw.description as string | undefined),
     generate: generate as boolean | undefined,
   });
@@ -93,7 +93,21 @@ export function normalizeEnvSpecs(env: UnknownMap, name: string): UnknownMap {
   return output;
 }
 
-/** A plain value or `value` (isDefault false), or `default`, or a generated value (isDefault true). Undefined for a spec with none. */
+/** Where an entry's value comes from, without generating one: a generated value counts as a default. */
+export function envEntrySource(entry: unknown): 'value' | 'default' | undefined {
+  if (!isEnvSpec(entry) || entry.value !== undefined) return 'value';
+  if (entry.default !== undefined || (entry.generate === true && entry.generated)) return 'default';
+  return undefined;
+}
+
+/** Whether printing hides the entry's value; undefined leaves it to the key's name. A generated value is always hidden. */
+export function envEntrySecret(entry: unknown): boolean | undefined {
+  if (!isEnvSpec(entry)) return undefined;
+  return entry.generate === true ? true : entry.secret;
+}
+
+/** A plain value or `value` (isDefault false), or `default`, or a generated value (isDefault true). Undefined for a spec with none.
+ * Reads or creates the stored value of a generated entry: to classify an entry, use envEntrySource. */
 export function envEntryValue(entry: unknown): { value: unknown; isDefault: boolean } | undefined {
   if (!isEnvSpec(entry)) return { value: entry, isDefault: false };
   if (entry.value !== undefined) return { value: entry.value, isDefault: false };
@@ -116,8 +130,10 @@ export function mergeEnvEntry(lower: unknown, upper: unknown): unknown {
   }
   const ownValue = upper.value !== undefined || upper.default !== undefined;
   const generate = upper.generate ?? base.generate;
+  // A config value would always win over the generated one, so `generate: true` replaces it; a default stays for development.
+  const dropsValue = upper.generate === true && !ownValue;
   return new EnvSpec({
-    value: ownValue ? upper.value : base.value,
+    value: ownValue ? upper.value : dropsValue ? undefined : base.value,
     default: ownValue ? upper.default : base.default,
     required: upper.required ?? base.required,
     secret: upper.secret ?? base.secret,
