@@ -132,7 +132,8 @@ export async function extractTarGz(archive: string, target: string, top: string)
   }
 }
 
-// macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`.
+// macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`. An archive
+// with two spellings of one folded path is refused, so on a disk that keeps them apart folding changes no lookup.
 function fold(inner: string): string {
   return inner.normalize('NFC').toLowerCase();
 }
@@ -165,6 +166,16 @@ function staysInside(links: ReadonlyMap<string, string>, linkPath: string): bool
 async function unpack(reader: ByteReader, target: string, top: string): Promise<void> {
   const symlinks = new Map<string, string>();
   const linkNames: string[] = [];
+  const spellings = new Map<string, string>();
+  const checkSpelling = (inner: string): void => {
+    const parts = inner.split('/');
+    for (let i = 1; i <= parts.length; i += 1) {
+      const exact = parts.slice(0, i).join('/');
+      const seen = spellings.get(fold(exact));
+      if (seen === undefined) spellings.set(fold(exact), exact);
+      else if (seen !== exact) throw new Error(`the archive has paths that differ only in case or Unicode form: ${seen} and ${exact}`);
+    }
+  };
   const throughSymlink = (inner: string): boolean => {
     const parts = fold(inner).split('/');
     return parts.some((_, i) => symlinks.has(parts.slice(0, i + 1).join('/')));
@@ -207,6 +218,7 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
       await reader.skip(size + padding(size));
       continue;
     }
+    checkSpelling(inner);
     if (throughSymlink(inner)) throw new Error(`the archive writes through a link it made: ${name}`);
     const destination = path.join(target, ...inner.split('/'));
 

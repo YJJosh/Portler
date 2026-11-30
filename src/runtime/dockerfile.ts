@@ -132,8 +132,8 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
     'COPY . .',
     ...rootSteps.map(runStep),
     ...(switchTools ? [activateStep(tools)] : []),
-    // WORKDIR expands `$` variables and has no exec form: a backslash keeps the path as written.
-    ...(workdir === APP_DIR ? [] : [`WORKDIR ${workdir.replace(/[\\$]/g, '\\$&')}`]),
+    // WORKDIR expands `$` variables and reads quotes, and has no exec form: a backslash keeps the path as written.
+    ...(workdir === APP_DIR ? [] : [`WORKDIR ${workdir.replace(/[\\$'"]/g, '\\$&')}`]),
     ...(service.setup ?? []).map(runStep),
   ];
   return `${lines.join('\n')}\n`;

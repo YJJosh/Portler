@@ -60,7 +60,7 @@ A missing version is downloaded before anything starts, with a `[portler] runtim
 3. It downloads the `.tar.gz` over HTTPS and compares its SHA-256 with the checksum the project publishes: `SHASUMS256.txt` for Node.js, the release list itself for Go. A mismatch installs nothing.
 4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder.
 
-Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by every project on the machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it). Two commands that need the same version at once download it once. To free space, delete a version's folder while nothing uses it. A crashed or interrupted install leaves a lock the next run takes over after a few seconds, and a download folder in `.staging/` that is removed after a day.
+Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by every project on the machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it). Two commands that need the same version at once download it once. To free space, delete a version's folder while nothing uses it. A crashed or interrupted install leaves a lock the next run takes over after 15 seconds, and a download folder in `.staging/` that is removed after a day.
 
 `npm install -g` writes into the shared Node.js folder, so a global package is there for every project using that version. Prefer project dependencies and `npx`.
 

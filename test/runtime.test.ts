@@ -66,6 +66,8 @@ interface Fixture {
   newRelease: boolean;
   /** Answer every Node.js request with 503. */
   nodeDown: boolean;
+  /** Break the connection in the middle of every archive. */
+  cut: boolean;
   env: Record<string, string>;
 }
 
@@ -100,7 +102,7 @@ const sha = (data: Buffer): string => createHash('sha256').update(data).digest('
 const nodeFile = (version: string, listed: string): string => `node-v${version}-${listed.replace(/^osx-(\w+)-tar$/, 'darwin-$1')}`;
 
 async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
-  const fixture = { requests: [] as string[], osv: new Map<string, unknown[]>(), osvDown: false, eol: new Map<string, unknown>(), corrupt: false, newRelease: false, nodeDown: false } as Fixture;
+  const fixture = { requests: [] as string[], osv: new Map<string, unknown[]>(), osvDown: false, eol: new Map<string, unknown>(), corrupt: false, newRelease: false, nodeDown: false, cut: false } as Fixture;
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url!, 'http://fixture');
     fixture.requests.push(`${request.method} ${url.pathname}${url.search}`);
@@ -122,6 +124,11 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
       }
       if ((match = /^\/node\/v([^/]+)\/(node-v[^/]+)\.tar\.gz$/.exec(url.pathname))) {
         const data = await archive(match[2]!, 'node', match[1]!);
+        if (fixture.cut) {
+          response.writeHead(200, { 'content-length': data.length });
+          response.write(data.subarray(0, 100));
+          return void setTimeout(() => response.socket?.destroy(), 20);
+        }
         return send(200, fixture.corrupt ? Buffer.concat([data, Buffer.from('x')]) : data, 'application/gzip');
       }
       if (url.pathname === '/go/' && url.search === '?mode=json&include=all') {
@@ -380,6 +387,23 @@ describe('runtime: commands on this machine', () => {
     }
   });
 
+  it('runs an older install when the connection breaks during a download, and reads a kept checksum file again when it lacks the build', async () => {
+    const dir = await project(['runtime: node@24', 'tasks:', '  t: node', '  old:', '    run: node', '    service: x', 'services:', '  x:', '    runtime: node@24.1.0', '    command: "true"']);
+    assert.equal((await portler(dir, ['run', 'old'])).status, 0);
+    const shasums = path.join(dir, '.global', 'runtimes', 'node', `shasums-${fnv1aBase36(`${upstream.env.PORTLER_NODE_MIRROR}/v24.2.0/SHASUMS256.txt`)}.txt`);
+    await fs.writeFile(shasums, 'not the checksums\n');
+    upstream.cut = true;
+    try {
+      const result = await portler(dir, ['run', 't']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'node 24.1.0\n');
+      assert.match(result.stderr, /could not install node 24\.2\.0 for node@24: .*the connection broke .*; using the installed node 24\.1\.0/);
+    } finally {
+      upstream.cut = false;
+    }
+    assert.match(await fs.readFile(shasums, 'utf8'), /node-v24\.2\.0-/, 'the kept file was read again');
+  });
+
   it('reads the release list again when the kept copy is broken', async () => {
     const dir = await project(['runtime: node@24', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
     const index = path.join(dir, '.global', 'runtimes', 'node', `index-${fnv1aBase36(`${upstream.env.PORTLER_NODE_MIRROR}/index.json`)}.json`);
@@ -631,8 +655,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.throws(() => renderDockerfile(same, same.services.api!, new Map()), /service "api": node@24 was not resolved for the image/);
     const unused = configForRunMode(await loadConfig(await project(['runtime: node@24', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
     assert.match(renderDockerfile(unused, unused.services.api!, new Map([['node@22', IMAGE_RUNTIMES.get('node@22')!]])), /node\/22\.5\.0/, 'top-level entries without top-level setup are not needed');
-    const dollar = configForRunMode(await loadConfig(await project(['services:', '  api:', '    cwd: app $src', '    runtime: node@24', '    command: node x'])), 'docker');
-    assert.ok(renderDockerfile(dollar, dollar.services.api!, IMAGE_RUNTIMES).includes('\nWORKDIR /app/app \\$src\n'), 'Docker would expand $src');
+    const dollar = configForRunMode(await loadConfig(await project(['services:', '  api:', "    cwd: app $src it's", '    runtime: node@24', '    command: node x'])), 'docker');
+    assert.ok(renderDockerfile(dollar, dollar.services.api!, IMAGE_RUNTIMES).includes("\nWORKDIR /app/app \\$src it\\'s\n"), 'Docker would expand $src and read the quote');
   });
 
   it('keeps what setup creates, the env files and Portler\'s state out of the image', async () => {

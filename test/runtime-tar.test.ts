@@ -108,7 +108,18 @@ describe('runtime archives', () => {
       [[{ name: 'top/x/', type: '5' }, { name: 'top/x/l1', type: '2', link: '..' }, { name: 'top/x/l2', type: '2', link: 'l1/..' }], /link leading outside its folder: x\/l2 -> l1\/\.\./],
       [[{ name: 'top/sub/', type: '5' }, { name: 'top/l2', type: '2', link: 'a/..' }, { name: 'top/a', type: '2', link: 'sub/..' }], /link leading outside its folder: l2 -> a\/\.\./],
       [[{ name: 'top/a', type: '2', link: 'b' }, { name: 'top/b', type: '2', link: 'a' }], /link leading outside/],
-      [[{ name: 'top/sub/', type: '5' }, { name: 'top/e', type: '2', link: 'sub' }, { name: 'top/E/x', body: 'x' }], /writes through a link/],
+      [[{ name: 'top/sub/', type: '5' }, { name: 'top/e', type: '2', link: 'sub' }, { name: 'top/E/x', body: 'x' }], /differ only in case or Unicode form: e and E/],
+      [
+        [
+          { name: 'top/a/b/c/', type: '5' },
+          { name: 'top/E/', type: '5' },
+          { name: 'top/E/m', type: '2', link: '..' },
+          { name: 'top/e', type: '2', link: 'a/b/c' },
+          { name: 'top/l', type: '2', link: 'E/m/..' },
+        ],
+        /differ only in case or Unicode form: E and e/,
+      ],
+      [[{ name: 'top/caf\u00e9', body: 'x' }, { name: 'top/cafe\u0301', body: 'y' }], /differ only in case or Unicode form/],
       [[{ name: 'top/dev', type: '3' }], /kind a runtime does not need/],
       [[{ name: 'top/f', body: 'one' }, { name: 'top/f', body: 'two' }], /EEXIST/],
     ];

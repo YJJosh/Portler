@@ -46,8 +46,9 @@ const MAX_REDIRECTS = 5;
 
 // Redirects are followed here, not by fetch, so every hop has to pass checkUrl.
 async function open(url: string, signal: AbortSignal, json?: unknown): Promise<Response> {
-  const init: RequestInit = json === undefined
-    ? { signal, redirect: 'manual', headers: { 'user-agent': 'portler' } }
+  const get: RequestInit = { signal, redirect: 'manual', headers: { 'user-agent': 'portler' } };
+  let init: RequestInit = json === undefined
+    ? get
     : { signal, redirect: 'manual', method: 'POST', headers: { 'user-agent': 'portler', 'content-type': 'application/json' }, body: JSON.stringify(json) };
   let current = url;
   for (let hop = 0; ; hop += 1) {
@@ -68,7 +69,14 @@ async function open(url: string, signal: AbortSignal, json?: unknown): Promise<R
     await response.body?.cancel();
     if (hop >= MAX_REDIRECTS) throw new Error(`${url}: more than ${MAX_REDIRECTS} redirects`);
     current = new URL(location, current).href;
+    // As browsers do: only 307 and 308 repeat a POST.
+    if (response.status !== 307 && response.status !== 308) init = get;
   }
+}
+
+// A connection that breaks while the body streams is a fetch TypeError ("terminated"); a disk error is not.
+function bodyError(error: unknown, url: string): unknown {
+  return error instanceof TypeError ? new UnreachableError(`${url}: the connection broke (${error.message})`) : error;
 }
 
 /** GET, or POST of `json` when given. */
@@ -84,7 +92,7 @@ export async function fetchText(url: string, signal?: AbortSignal, json?: unknow
     return Buffer.concat(chunks).toString('utf8');
   } catch (error) {
     if (idle.signal.aborted) throw idle.signal.reason;
-    throw error;
+    throw bodyError(error, url);
   } finally {
     idle.done();
   }
@@ -107,7 +115,7 @@ export async function downloadVerified(url: string, file: string, sha256: string
     }
   } catch (error) {
     if (idle.signal.aborted) throw idle.signal.reason;
-    throw error;
+    throw bodyError(error, url);
   } finally {
     idle.done();
     await handle.close();

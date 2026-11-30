@@ -20,7 +20,7 @@ const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** Another process may be downloading the same version over a slow line. */
 const INSTALL_WAIT_MS = 30 * 60 * 1000;
 /** A crashed install's lock is taken over once its owner is gone and it is this old. */
-const INSTALL_STALE_MS = 5_000;
+const INSTALL_STALE_MS = 15_000;
 
 interface Marker {
   tool: string;
