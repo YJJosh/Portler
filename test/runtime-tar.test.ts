@@ -122,6 +122,8 @@ describe('runtime archives', () => {
       [[{ name: 'top/caf\u00e9', body: 'x' }, { name: 'top/cafe\u0301', body: 'y' }], /differ only in case or Unicode form/],
       [[{ name: 'top/x\u03c3/', type: '5' }, { name: 'top/X\u03a3/f', body: 'y' }], /differ only in case or Unicode form/],
       [[{ name: 'top/\u017f/', type: '5' }, { name: 'top/s/f', body: 'y' }], /differ only in case or Unicode form/],
+      [[{ name: 'top/d/\u00df', type: '2', link: '..' }, { name: 'top/d/l', type: '2', link: '\u1e9e/..' }], /link leading outside its folder: d\/l/],
+      [[{ name: 'top/\u00df/', type: '5' }, { name: 'top/\u1e9e/', type: '5' }], /differ only in case or Unicode form/],
       [[{ name: 'top/dev', type: '3' }], /kind a runtime does not need/],
       [[{ name: 'top/f', body: 'one' }, { name: 'top/f', body: 'two' }], /EEXIST/],
     ];

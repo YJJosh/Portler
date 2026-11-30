@@ -135,8 +135,14 @@ export async function extractTarGz(archive: string, target: string, top: string)
 // macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`. An archive
 // with two spellings of one folded path is refused, so on a disk that keeps them apart folding changes no lookup.
 // Upper then lower case also joins ς/σ, ſ/s and ϐ/β, as Unicode case folding does; folding too much only refuses more.
+// Repeated until stable: ẞ folds to ß, which folds on to ss.
 function fold(inner: string): string {
-  return inner.normalize('NFC').toUpperCase().toLowerCase();
+  let folded = inner;
+  for (let previous = ''; previous !== folded; ) {
+    previous = folded;
+    folded = folded.normalize('NFC').toUpperCase().toLowerCase();
+  }
+  return folded;
 }
 
 /** Whether following the link at `linkPath`, and every archive link it leads through, stays below the target.
