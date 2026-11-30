@@ -87,8 +87,9 @@ async function readShasums(url: string, signal: AbortSignal | undefined, refresh
   } catch {
     const text = await fetchText(url, signal);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(`${file}.${process.pid}.tmp`, text);
-    await fs.rename(`${file}.${process.pid}.tmp`, file);
+    const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+    await fs.writeFile(temp, text);
+    await fs.rename(temp, file);
     return text;
   }
 }

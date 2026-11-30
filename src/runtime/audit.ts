@@ -66,7 +66,9 @@ async function queryOsv(pkg: OsvPackage, signal?: AbortSignal): Promise<RuntimeA
   do {
     const body = { version: pkg.version, package: { ecosystem: pkg.ecosystem, name: pkg.name }, ...(pageToken ? { page_token: pageToken } : {}) };
     const parsed: unknown = JSON.parse(await fetchText(`${api('PORTLER_OSV_API', 'https://api.osv.dev')}/v1/query`, signal, body));
-    if (!isObject(parsed) || (parsed.vulns !== undefined && !Array.isArray(parsed.vulns))) throw new Error('OSV.dev answered without a list of advisories');
+    // `{}` means none; anything besides these two keys is an error envelope, not an answer.
+    const answer = isObject(parsed) && Object.keys(parsed).every((key) => key === 'vulns' || key === 'next_page_token');
+    if (!answer || (parsed.vulns !== undefined && !Array.isArray(parsed.vulns))) throw new Error(`OSV.dev answered without a list of advisories: ${JSON.stringify(parsed).slice(0, 200)}`);
     for (const vuln of (parsed.vulns as unknown[] | undefined) ?? []) {
       const advisory = toAdvisory(vuln, pkg);
       if (!advisory) throw new Error('OSV.dev answered with an advisory without an id');

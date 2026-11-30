@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hostTarget, IMAGE_TARGETS } from './platform.ts';
-import { planVersion, releaseIndex } from './store.ts';
+import { planVersion, releaseIndex, type Plan } from './store.ts';
 import { splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { portlerDir } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
@@ -115,6 +115,7 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
     });
   const tools = pick(service.runtime ?? []);
   const workdir = containerWorkdir(config, service);
+  if (workdir !== undefined && /[\r\n]/.test(workdir)) throw new Error(`service "${service.name}": cwd "${service.cwd}" has a line break, which a Dockerfile cannot hold`);
   if (workdir === undefined) throw new Error(`service "${service.name}": cwd "${service.cwd}" is outside the project, so it cannot be copied into an image`);
   const rootSteps = config.setup ?? [];
   const switchTools = rootSteps.length > 0 && (config.runtime ?? []).join(' ') !== (service.runtime ?? []).join(' ');
@@ -143,12 +144,20 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
 export async function resolveImageRuntimes(entries: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
   for (const entry of new Set(entries)) {
-    // The version this machine runs; a machine with no build of it (musl, an old release on arm64) takes Linux's.
+    // The version this machine runs; when it has no build of it (musl, an old release on arm64), the image's.
     const host = hostTarget();
-    const plan = await planVersion(...splitEntry(entry), host, signal).catch((error: unknown) => {
-      if (signal?.aborted || host.libc === 'glibc') throw error;
-      return planVersion(...splitEntry(entry), { os: 'linux', arch: host.arch, libc: 'glibc' }, signal);
-    });
+    let plan: Plan | undefined;
+    let failure: unknown;
+    for (const target of [host, IMAGE_TARGETS[host.arch === 'x64' ? 'amd64' : 'arm64'], IMAGE_TARGETS[host.arch === 'x64' ? 'arm64' : 'amd64']]) {
+      try {
+        plan = await planVersion(...splitEntry(entry), target, signal);
+        break;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        failure ??= error;
+      }
+    }
+    if (!plan) throw failure;
     const release = plan.release ?? (await releaseIndex(plan.tool, signal)).releases.find((candidate) => candidate.version === plan.version);
     if (!release) throw new Error(`${plan.tool.name} ${plan.version} is not in its release list, so its Linux download is unknown`);
     const downloads: ImageRuntime['downloads'] = {};

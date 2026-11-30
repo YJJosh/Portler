@@ -3,6 +3,7 @@
  * marker file is in it), the tool's release list next to them, and `.staging/` for downloads in progress. An install
  * is renamed into place under a per-version lock, so a half-done one never shows. Layout: docs/guide/runtimes.md.
  */
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { downloadVerified, fetchText } from './http.ts';
@@ -107,7 +108,7 @@ async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, ref
     const text = await fetchText(url, signal);
     const releases = tool.parseIndex(text);
     await fs.mkdir(path.dirname(file), { recursive: true });
-    const temp = `${file}.${process.pid}.tmp`;
+    const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     await fs.writeFile(temp, text);
     await fs.rename(temp, file);
     return { releases };
@@ -253,7 +254,8 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         await fs.mkdir(unpacked);
         await extractTarGz(archive, unpacked, artifact.top);
         // A checksum only says the file is the published one, not that it holds the tool.
-        if (!(await fs.stat(path.join(unpacked, 'bin', tool.name)).then((stat) => stat.isFile(), () => false))) {
+        const binary = path.join(unpacked, 'bin', tool.name);
+        if (!(await fs.stat(binary).then((stat) => stat.isFile(), () => false)) || !(await fs.access(binary, fsConstants.X_OK).then(() => true, () => false))) {
           throw new Error(`${artifact.url} has no bin/${tool.name}; nothing was installed`);
         }
         const marker: Marker = { tool: tool.name, version: release.version, target: targetName(target), lts: release.lts, url: artifact.url, sha256: artifact.sha256 };

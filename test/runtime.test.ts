@@ -58,6 +58,8 @@ interface Fixture {
   /** OSV.dev answers by `<ecosystem> <name> <version>`. */
   osv: Map<string, unknown[]>;
   osvDown: boolean;
+  /** Answer OSV queries with this object instead. */
+  osvEnvelope?: unknown;
   /** endoflife.date answers by `<product>/<cycle>`; others are a 404. */
   eol: Map<string, unknown>;
   /** Serve archives that do not match their checksums. */
@@ -74,8 +76,8 @@ interface Fixture {
 const archives = new Map<string, Promise<Buffer>>();
 
 /** A runtime archive with `bin/<tool>` printing "<tool> <version>", a link and a file under `top/`. */
-function archive(top: string, tool: string, version: string): Promise<Buffer> {
-  const key = `${top} ${tool} ${version}`;
+function archive(top: string, tool: string, version: string, mode = 0o755): Promise<Buffer> {
+  const key = `${top} ${tool} ${version} ${mode}`;
   let pending = archives.get(key);
   if (!pending) {
     pending = (async () => {
@@ -83,7 +85,7 @@ function archive(top: string, tool: string, version: string): Promise<Buffer> {
       try {
         await fs.mkdir(path.join(dir, top, 'bin'), { recursive: true });
         await fs.mkdir(path.join(dir, top, 'lib'));
-        await fs.writeFile(path.join(dir, top, 'bin', tool), `#!/bin/sh\necho "${tool} ${version}"\n`, { mode: 0o755 });
+        await fs.writeFile(path.join(dir, top, 'bin', tool), `#!/bin/sh\necho "${tool} ${version}"\n`, { mode });
         await fs.writeFile(path.join(dir, top, 'lib', 'readme'), 'readme\n');
         await fs.symlink('../lib/readme', path.join(dir, top, 'bin', 'readme'));
         // COPYFILE_DISABLE: macOS tar would add ._ files for extended attributes.
@@ -151,12 +153,14 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
         return send(200, fixture.corrupt ? Buffer.concat([data, Buffer.from('x')]) : data, 'application/gzip');
       }
       if (url.pathname === '/hollow/go.tar.gz') return send(200, await archive('go', 'other', '1'), 'application/gzip');
+      if (url.pathname === '/hollow/go-plain.tar.gz') return send(200, await archive('go', 'go', '1', 0o644), 'application/gzip');
       if (url.pathname.startsWith('/redirect/')) {
         response.writeHead(302, { location: `http://example.test${url.pathname.slice('/redirect'.length)}` });
         return response.end();
       }
       if (url.pathname === '/osv/v1/query' && request.method === 'POST') {
         if (fixture.osvDown) return send(503, '{"code":14}');
+        if (fixture.osvEnvelope) return send(200, JSON.stringify(fixture.osvEnvelope));
         let body = '';
         for await (const chunk of request) body += chunk;
         const query = JSON.parse(body) as { version: string; package: { ecosystem: string; name: string } };
@@ -476,6 +480,9 @@ describe('runtime: commands on this machine', () => {
       const release = { version: '9.9.9', lts: false, security: false, has: () => true, artifact: async () => ({ url: `${upstream.url}/hollow/go.tar.gz`, sha256: createHash('sha256').update(hollow).digest('hex'), top: 'go' }) };
       await assert.rejects(installRelease(RUNTIME_TOOLS.go!, release, hostTarget()), /hollow\/go\.tar\.gz has no bin\/go; nothing was installed/);
       await assert.rejects(fs.access(path.join(global, 'runtimes', 'go', `9.9.9-${HOST}`)));
+      const plain = await archive('go', 'go', '1', 0o644);
+      const notRunnable = { ...release, artifact: async () => ({ url: `${upstream.url}/hollow/go-plain.tar.gz`, sha256: createHash('sha256').update(plain).digest('hex'), top: 'go' }) };
+      await assert.rejects(installRelease(RUNTIME_TOOLS.go!, notRunnable, hostTarget()), /has no bin\/go/, 'a bin/go that cannot run is no Go');
 
       const mirror = 'http://127.0.0.1:9/stale-node';
       process.env.PORTLER_NODE_MIRROR = mirror;
@@ -656,6 +663,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const unused = configForRunMode(await loadConfig(await project(['runtime: node@24', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
     assert.match(renderDockerfile(unused, unused.services.api!, new Map([['node@22', IMAGE_RUNTIMES.get('node@22')!]])), /node\/22\.5\.0/, 'top-level entries without top-level setup are not needed');
     const dollar = configForRunMode(await loadConfig(await project(['services:', '  api:', "    cwd: app $src it's", '    runtime: node@24', '    command: node x'])), 'docker');
+    const broken = configForRunMode(await loadConfig(await project(['services:', '  api:', '    cwd: "a\\nb"', '    runtime: node@24', '    command: node x'])), 'docker');
+    assert.throws(() => renderDockerfile(broken, broken.services.api!, IMAGE_RUNTIMES), /cwd "a\nb" has a line break, which a Dockerfile cannot hold/);
     assert.ok(renderDockerfile(dollar, dollar.services.api!, IMAGE_RUNTIMES).includes("\nWORKDIR /app/app \\$src it\\'s\n"), 'Docker would expand $src and read the quote');
   });
 
@@ -946,6 +955,14 @@ describe('portler check', () => {
     const broken = await portler(dir, ['check']);
     assert.equal(broken.status, 1);
     assert.match(broken.stdout, /advisories: not checked: OSV\.dev answered with an advisory without an id/);
+    upstream.osvEnvelope = { error: 'unavailable' };
+    try {
+      const envelope = await portler(dir, ['check']);
+      assert.equal(envelope.status, 1);
+      assert.match(envelope.stdout, /advisories: not checked: OSV\.dev answered without a list of advisories: \{"error":"unavailable"\}/);
+    } finally {
+      delete upstream.osvEnvelope;
+    }
     upstream.osv.clear();
   });
 
