@@ -19,7 +19,8 @@ const INDEX_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const STAGING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 /** Another process may be downloading the same version over a slow line. */
 const INSTALL_WAIT_MS = 30 * 60 * 1000;
-const INSTALL_STALE_MS = 60_000;
+/** A crashed install's lock is taken over once its owner is gone and it is this old. */
+const INSTALL_STALE_MS = 5_000;
 
 interface Marker {
   tool: string;
@@ -81,13 +82,15 @@ export async function installedMatch(tool: string, selector: string, target: Run
 
 export interface IndexRead {
   releases: Release[];
+  /** Read from the copy of earlier today, without asking the server. */
+  cached?: true;
   /** Set when the network failed and an older copy is used. */
   stale?: string;
 }
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
-async function readIndex(tool: RuntimeTool, signal?: AbortSignal): Promise<IndexRead> {
+async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   const url = tool.indexUrl();
   const file = path.join(runtimesDir(), tool.name, `index-${fnv1aBase36(url)}.json`);
   let cached: { text: string; age: number } | undefined;
@@ -97,7 +100,7 @@ async function readIndex(tool: RuntimeTool, signal?: AbortSignal): Promise<Index
   } catch {
     cached = undefined;
   }
-  if (cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: tool.parseIndex(cached.text) };
+  if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: tool.parseIndex(cached.text), cached: true };
 
   try {
     const text = await fetchText(url, signal);
@@ -114,12 +117,13 @@ async function readIndex(tool: RuntimeTool, signal?: AbortSignal): Promise<Index
   }
 }
 
-/** The tool's releases: the cached index while under a day old, else a fresh one, else the old copy. Once per process. */
-export function releaseIndex(tool: RuntimeTool, signal?: AbortSignal): Promise<IndexRead> {
+/** The tool's releases: the cached index while under a day old (unless `refresh`), else a fresh one, else the old
+ * copy. Once per process. */
+export function releaseIndex(tool: RuntimeTool, signal?: AbortSignal, refresh = false): Promise<IndexRead> {
   const key = tool.indexUrl();
-  let pending = indexes.get(key);
+  let pending = refresh ? undefined : indexes.get(key);
   if (!pending) {
-    pending = readIndex(tool, signal);
+    pending = readIndex(tool, signal, refresh);
     indexes.set(key, pending);
     pending.catch(() => indexes.delete(key));
   }
@@ -170,12 +174,23 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   }
   if (index.stale) log(`could not refresh the ${tool.name} release list (${index.stale}); using the copy from earlier`);
 
-  const named = tool.named?.(selector, index.releases);
-  const matching = (named ?? index.releases.filter((release) => matchesSelector(release.version, selector))).filter(
-    (release) => named === undefined || isStable(release.version),
-  );
-  const forTarget = matching.filter((release) => release.has(target));
-  const best = forTarget.sort((a, b) => compareVersions(a.version, b.version)).at(-1);
+  const pick = (releases: readonly Release[]): { matching: Release[]; best?: Release } => {
+    const named = tool.named?.(selector, releases);
+    const matching = (named ?? releases.filter((release) => matchesSelector(release.version, selector))).filter(
+      (release) => named === undefined || isStable(release.version),
+    );
+    return { matching, best: matching.filter((release) => release.has(target)).sort((a, b) => compareVersions(a.version, b.version)).at(-1) };
+  };
+  let { matching, best } = pick(index.releases);
+  // A release published since the list was kept: ask once more.
+  if (!best && index.cached) {
+    try {
+      index = await releaseIndex(tool, signal, true);
+      ({ matching, best } = pick(index.releases));
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
   const fallback = await installedMatch(tool.name, selector, target);
   // An old list may not know a release installed since.
   if (best && !(index.stale && fallback !== undefined && compareVersions(fallback, best.version) > 0)) return plan(best.version, best);
@@ -215,8 +230,10 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
   const artifact = await release.artifact(target, signal);
   await fs.mkdir(path.dirname(dir), { recursive: true });
 
+  const lock = `${dir}.lock`;
+  if (await fs.stat(lock).then(() => true, () => false)) log(`waiting for another Portler to finish installing ${tool.name} ${release.version}`);
   return withDirLock(
-    `${dir}.lock`,
+    lock,
     { staleMs: INSTALL_STALE_MS, waitMs: INSTALL_WAIT_MS, description: `${tool.name} ${release.version} install`, signal },
     async () => {
       // Another process may have finished it while this one waited.

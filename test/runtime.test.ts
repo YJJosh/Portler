@@ -62,6 +62,10 @@ interface Fixture {
   eol: Map<string, unknown>;
   /** Serve archives that do not match their checksums. */
   corrupt: boolean;
+  /** List Node.js 24.3.0 too, as if just published. */
+  newRelease: boolean;
+  /** Answer every Node.js request with 503. */
+  nodeDown: boolean;
   env: Record<string, string>;
 }
 
@@ -96,7 +100,7 @@ const sha = (data: Buffer): string => createHash('sha256').update(data).digest('
 const nodeFile = (version: string, listed: string): string => `node-v${version}-${listed.replace(/^osx-(\w+)-tar$/, 'darwin-$1')}`;
 
 async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
-  const fixture = { requests: [] as string[], osv: new Map<string, unknown[]>(), osvDown: false, eol: new Map<string, unknown>(), corrupt: false } as Fixture;
+  const fixture = { requests: [] as string[], osv: new Map<string, unknown[]>(), osvDown: false, eol: new Map<string, unknown>(), corrupt: false, newRelease: false, nodeDown: false } as Fixture;
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url!, 'http://fixture');
     fixture.requests.push(`${request.method} ${url.pathname}${url.search}`);
@@ -106,8 +110,10 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
     };
     try {
       let match: RegExpExecArray | null;
+      if (fixture.nodeDown && url.pathname.startsWith('/node/')) return send(503, 'down', 'text/plain');
       if (url.pathname === '/node/index.json') {
-        return send(200, JSON.stringify(NODE_RELEASES.map((release) => ({ ...release, files: NODE_FILES }))));
+        const releases = fixture.newRelease ? [{ version: 'v24.3.0', lts: 'Krypton', security: false }, ...NODE_RELEASES] : NODE_RELEASES;
+        return send(200, JSON.stringify(releases.map((release) => ({ ...release, files: NODE_FILES }))));
       }
       if ((match = /^\/node\/v([^/]+)\/SHASUMS256\.txt$/.exec(url.pathname))) {
         const version = match[1]!;
@@ -297,7 +303,7 @@ describe('runtime: commands on this machine', () => {
     const legacy = await portler(dir, ['run', 'legacy-version']);
     assert.equal(legacy.status, 0, legacy.stderr);
     assert.equal(legacy.stdout, 'node 22.5.0\n', 'the service entry replaced the top-level one');
-    assert.deepEqual((await fs.readdir(path.join(dir, '.global', 'runtimes', 'node'))).filter((name) => !name.startsWith('index-')).sort(), [`22.5.0-${HOST}`, `24.2.0-${HOST}`]);
+    assert.deepEqual((await fs.readdir(path.join(dir, '.global', 'runtimes', 'node'))).filter((name) => /^\d/.test(name)).sort(), [`22.5.0-${HOST}`, `24.2.0-${HOST}`]);
   });
 
   it('resolves lts, exact versions and Go, and sets what Go needs', async () => {
@@ -377,6 +383,33 @@ describe('runtime: commands on this machine', () => {
     const missing = await portler(await project(['runtime: node@22', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']), ['run', 't'], { env: offline });
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /could not read the node release list: .*\. No installed version matches node@22 either\./);
+  });
+
+  it('asks for the release list again when the copy from earlier today lacks the version', async () => {
+    const dir = await project(['runtime: node@24', 'tasks:', '  t: node', '  new:', '    run: node', '    service: api', 'services:', '  api:', '    runtime: node@24.3.0', '    command: node']);
+    assert.equal((await portler(dir, ['run', 't'])).stdout, 'node 24.2.0\n');
+    upstream.newRelease = true;
+    try {
+      const result = await portler(dir, ['run', 'new']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, 'node 24.3.0\n');
+    } finally {
+      upstream.newRelease = false;
+    }
+  });
+
+  it('takes over the lock of an install that crashed, and says it waits', async () => {
+    const dir = await project(['runtime: node@22.5.0', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
+    const lock = path.join(dir, '.global', 'runtimes', 'node', `22.5.0-${HOST}.lock`);
+    await fs.mkdir(lock, { recursive: true });
+    await fs.writeFile(path.join(lock, 'owner'), JSON.stringify({ pid: 2 ** 22 + 12345, host: os.hostname(), at: new Date().toISOString(), token: 'gone' }));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lock, old, old);
+    const started = Date.now();
+    const result = await portler(dir, ['run', 't']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /waiting for another Portler to finish installing node 22\.5\.0/);
+    assert.ok(Date.now() - started < 20_000, 'no long wait for a dead owner');
   });
 
   it('downloads a version once when two commands need it at the same time', async () => {
@@ -613,6 +646,31 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.match(dockerfile, new RegExp(`amd64\\) url='${upstream.url}/go/go1\\.27\\.1\\.linux-amd64\\.tar\\.gz'; sum=${goSum} ;;`));
     assert.match(dockerfile, new RegExp(`arm64\\) url='${upstream.url}/node/v24\\.2\\.0/node-v24\\.2\\.0-linux-arm64\\.tar\\.gz'; sum=${nodeSum} ;;`));
     await assert.rejects(fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`)), 'nothing is installed on this machine for the image');
+  });
+
+  it('writes the Dockerfile of a resolved version offline', async () => {
+    const dir = await project(['runtime: node@24', 'services:', '  api:', '    command: node x']);
+    const src = path.resolve(import.meta.dirname, '../src');
+    const write = () => {
+      const child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', [
+        `import { configForRunMode, loadConfig } from '${src}/config/index.ts';`,
+        `import { writeGeneratedDockerfiles } from '${src}/runtime/index.ts';`,
+        `await writeGeneratedDockerfiles(configForRunMode(await loadConfig(process.cwd()), 'docker'), ['api']);`,
+      ].join('\n')], { cwd: dir, env: { ...process.env, ...upstream.env, PORTLER_GLOBAL_DIR: path.join(dir, '.global') }, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      return new Promise<{ status: number | null; stderr: string }>((resolve) => child.on('close', (status) => resolve({ status, stderr })));
+    };
+    assert.equal((await write()).status, 0);
+    await fs.rm(path.join(dir, '.portler', 'build'), { recursive: true });
+    upstream.nodeDown = true;
+    try {
+      const offline = await write();
+      assert.equal(offline.status, 0, offline.stderr);
+    } finally {
+      upstream.nodeDown = false;
+    }
+    assert.match(await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8'), /node-v24\.2\.0-linux-x64\.tar\.gz'; sum=[0-9a-f]{64}/);
   });
 
   it('starts the container without building in the service\'s own shell', async () => {

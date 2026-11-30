@@ -54,11 +54,12 @@ export function newest(versions: readonly string[]): string | undefined {
   return [...versions].sort(compareVersions).at(-1);
 }
 
-/** `24.11.0` for OSV, which compares SemVer: 1.20 → 1.20.0, 1.21rc2 → 1.21.0-rc2. */
+/** `24.11.0` for OSV, which compares SemVer as the Go vulnerability database writes it: 1.20 → 1.20.0, 1.21rc2 → 1.21.0-rc.2. */
 export function semverOf(version: string): string | undefined {
   const parsed = parse(version);
   if (!parsed || parsed.numbers.length > 3) return undefined;
   const core = [...parsed.numbers, 0, 0].slice(0, 3).join('.');
   if (parsed.pre === '') return core;
-  return parsed.pre.startsWith('-') ? `${core}${parsed.pre}` : `${core}-${parsed.pre}`;
+  if (parsed.pre.startsWith('-')) return `${core}${parsed.pre}`;
+  return `${core}-${parsed.pre.replace(/^([a-z]+)(\d+)$/, '$1.$2')}`;
 }

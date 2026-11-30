@@ -119,11 +119,16 @@ async function readAll(reader: ByteReader, size: number): Promise<Buffer> {
 
 /** Unpacks `archive` (.tar.gz) into `target`, an empty folder, leaving out the top folder `top` every entry is under. */
 export async function extractTarGz(archive: string, target: string, top: string): Promise<void> {
-  const reader = new ByteReader(createReadStream(archive).pipe(createGunzip()));
+  const file = createReadStream(archive);
+  const gunzip = createGunzip();
+  // pipe() passes on neither a read error nor the end of reading.
+  file.on('error', (error) => gunzip.destroy(error));
+  const reader = new ByteReader(file.pipe(gunzip));
   try {
     await unpack(reader, target, top);
   } finally {
     await reader.close();
+    file.destroy();
   }
 }
 

@@ -60,7 +60,7 @@ A missing version is downloaded before anything starts, with a `[portler] runtim
 3. It downloads the `.tar.gz` over HTTPS and compares its SHA-256 with the checksum the project publishes: `SHASUMS256.txt` for Node.js, the release list itself for Go. A mismatch installs nothing.
 4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder.
 
-Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by every project on the machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it). Two commands that need the same version at once download it once. To free space, delete a version's folder while nothing uses it.
+Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by every project on the machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it). Two commands that need the same version at once download it once. To free space, delete a version's folder while nothing uses it. A crashed or interrupted install leaves a lock the next run takes over after a few seconds, and a download folder in `.staging/` that is removed after a day.
 
 `npm install -g` writes into the shared Node.js folder, so a global package is there for every project using that version. Prefer project dependencies and `npx`.
 
@@ -90,7 +90,7 @@ Portler's downloads do not use `HTTPS_PROXY`. Behind a proxy that requires it, u
 | The service's `setup` steps | Run in the service's `cwd`, with the service's entries |
 | `command` (`prod.command` under `--prod`) | What the container runs |
 
-Portler resolves each entry on this machine first, so the image gets the same version that runs here. It writes that version's Linux download URLs and checksums for amd64 and arm64 into the Dockerfile, and the build runs `curl`, `sha256sum -c` and `tar`. Nothing from Portler is in the image. The build needs the release list, so the first build of a version needs the network.
+Portler resolves each entry on this machine first, so the image gets the same version that runs here. It writes that version's Linux download URLs and checksums for amd64 and arm64 into the Dockerfile, and the build runs `curl`, `sha256sum -c` and `tar`. Nothing from Portler is in the image. Portler keeps the release list and the checksums it read, so only the first build of a version needs the network on this machine (the build itself downloads unless Docker has the layer cached).
 
 The service then behaves like any other [Docker service](/guide/docker): `port` is the port inside the container, references such as `${db.address}` resolve to the in-network address, and the app has to listen on `0.0.0.0`.
 

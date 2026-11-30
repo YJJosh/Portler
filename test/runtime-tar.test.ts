@@ -139,6 +139,6 @@ describe('runtime versions', () => {
     assert.deepEqual(['1.9', '1.21rc2', '1.10.1', '1.21.0', '1.20'].sort(compareVersions), ['1.9', '1.10.1', '1.20', '1.21rc2', '1.21.0']);
     assert.equal(semverOf('1.20'), '1.20.0');
     assert.equal(semverOf('24.1.0'), '24.1.0');
-    assert.equal(semverOf('1.21rc2'), '1.21.0-rc2');
+    assert.equal(semverOf('1.21rc2'), '1.21.0-rc.2');
   });
 });

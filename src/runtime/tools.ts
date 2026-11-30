@@ -2,10 +2,14 @@
  * The runtimes Portler installs, each read from its own project's release index. Adding one means a new entry here:
  * where its versions and checksums are, which file is for which machine, and what it adds to the environment.
  */
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { fetchText } from './http.ts';
 import type { RuntimeTarget } from './platform.ts';
 import { semverOf } from './versions.ts';
+import { globalPortlerDir } from '../ports/locations.ts';
 import { isObject } from '../util/guards.ts';
+import { fnv1aBase36 } from '../util/hash.ts';
 import type { EnvMap } from '../types/index.ts';
 
 export interface Artifact {
@@ -74,12 +78,26 @@ function fail(tool: string, version: string, target: RuntimeTarget): Error {
 
 const nodeChecksums = new Map<string, Promise<Map<string, string>>>();
 
+// A release's checksums never change, so the file is kept: a generated Dockerfile can then be written offline.
+async function readShasums(url: string, signal?: AbortSignal): Promise<string> {
+  const file = path.join(globalPortlerDir(), 'runtimes', 'node', `shasums-${fnv1aBase36(url)}.txt`);
+  try {
+    return await fs.readFile(file, 'utf8');
+  } catch {
+    const text = await fetchText(url, signal);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(`${file}.${process.pid}.tmp`, text);
+    await fs.rename(`${file}.${process.pid}.tmp`, file);
+    return text;
+  }
+}
+
 /** SHASUMS256.txt of one release: file name to sha256. Once per release in a Portler process. */
 function nodeShasums(base: string, version: string, signal?: AbortSignal): Promise<Map<string, string>> {
   const url = `${base}/v${version}/SHASUMS256.txt`;
   let pending = nodeChecksums.get(url);
   if (!pending) {
-    pending = fetchText(url, signal).then((text) => {
+    pending = readShasums(url, signal).then((text) => {
       const sums = new Map<string, string>();
       for (const line of text.split('\n')) {
         const match = /^([0-9a-f]{64})\s+\*?(\S+)$/.exec(line.trim());
