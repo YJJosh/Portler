@@ -1,7 +1,10 @@
 // Block-style YAML writer for the plain objects Portler generates (Kubernetes manifests).
 
-const SAFE_PLAIN = /^[A-Za-z0-9_./@-][A-Za-z0-9_./@:+-]*$/;
-const LOOKS_TYPED = /^(?:true|false|null|~|yes|no|on|off|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/i;
+// Plain scalars avoid YAML indicator prefixes (`@`, `-`, `.`, `+`, `?`, `:`, etc.),
+// trailing `:`, and YAML 1.1/1.2 typed values (booleans, null, numbers, sexagesimal, dates, inf/nan).
+const SAFE_PLAIN = /^[A-Za-z0-9_/][A-Za-z0-9_./@:+-]*$/;
+const LOOKS_TYPED =
+  /^(?:true|false|null|~|yes|no|on|off|y|n|[+-]?(?:0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?|\d[\d_]*(?::[0-5]?\d)+(?:\.[\d_]*)?)|[+-]?\.inf|\.nan|\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}.*)?)$/i;
 
 function formatScalar(value: unknown): string {
   if (value === null || value === undefined) return 'null';

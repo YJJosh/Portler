@@ -185,8 +185,12 @@ export async function findConfigFile(projectDir: string, explicitFile?: string):
 }
 
 export interface LoadConfigOptions {
-  /** Volume set selecting `@name` volume variants; PORTLER_VOLUME_SET is the fallback. */
+  /** Volume set selecting `@name` volume variants; PORTLER_VOLUME_SET is the fallback unless `volumeSetEnv: false`. */
   volumeSet?: string;
+  /** Set false to ignore host `PORTLER_VOLUME_SET`, for deterministic rendering. */
+  volumeSetEnv?: boolean;
+  /** Set false to reject file-path `use:` presets, for self-contained embedded release manifests. */
+  allowFilePresets?: boolean;
 }
 
 // `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
@@ -244,7 +248,7 @@ export async function loadConfigFromText(
     dockerNetwork: dockerNetwork ?? defaultDockerNetwork(projectDir),
     ...(dockerNetwork === undefined ? {} : { dockerNetworkExplicit: true as const }),
     volumeRoot: await resolveVolumeRoot(projectDir),
-    volumeSet: normalizeVolumeSet(options.volumeSet ?? process.env.PORTLER_VOLUME_SET),
+    volumeSet: normalizeVolumeSet(options.volumeSet ?? (options.volumeSetEnv === false ? undefined : process.env.PORTLER_VOLUME_SET)),
     volumes: [],
     k8sNamespace: normalizeK8sNamespace(root, projectDir),
     // Null prototype: defense in depth for library callers that build a PortlerConfig themselves.
@@ -269,7 +273,7 @@ export async function loadConfigFromText(
       const meaning = serviceName === 'self' ? '${self.port} names the service itself' : '${env.KEY} reads a service\'s own env in its exports';
       throw new Error(`service name "${serviceName}" is reserved (${meaning}); rename the service`);
     }
-    const rawService = await applyServicePreset(writtenService, serviceName, projectDir);
+    const rawService = await applyServicePreset(writtenService, serviceName, projectDir, { allowFilePresets: options.allowFilePresets });
     if (serviceName === 'docker') {
       throw new Error('service name "docker" is reserved (it selects Docker run mode in "portler up docker"); rename the service');
     }

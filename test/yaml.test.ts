@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { formatYaml } from '../src/parse/yaml-format.ts';
 import { parseYaml } from '../src/parse/yaml.ts';
 
 describe('parseYaml', () => {
@@ -148,5 +149,36 @@ describe('parseYaml', () => {
         },
       },
     });
+  });
+});
+
+describe('formatYaml', () => {
+  it('quotes YAML indicator prefixes and YAML 1.1/1.2 typed-looking strings', () => {
+    const input = {
+      env: {
+        AT: '@scope/pkg',
+        DASH: '-',
+        INF: '.inf',
+        NEG_INF: '-.inf',
+        NAN: '.nan',
+        HEX: '0x10',
+        OCT: '0o17',
+        BIN: '0b1010',
+        UNDERSCORE_NUM: '1_000',
+        LEADING_DOT: '.5',
+        DATE: '2026-01-01',
+        SEXAGESIMAL: '12:34',
+        SHORT_YES: 'y',
+        SHORT_NO: 'n',
+        PLAIN: 'production',
+      },
+    };
+
+    const text = formatYaml(input);
+    for (const key of ['AT', 'DASH', 'INF', 'NEG_INF', 'NAN', 'HEX', 'OCT', 'BIN', 'UNDERSCORE_NUM', 'LEADING_DOT', 'DATE', 'SEXAGESIMAL', 'SHORT_YES', 'SHORT_NO']) {
+      assert.match(text, new RegExp(`${key}: '`), `${key} should be quoted`);
+    }
+    assert.match(text, /PLAIN: production/);
+    assert.deepEqual(parseYaml(text), input);
   });
 });

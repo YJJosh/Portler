@@ -95,13 +95,16 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-/** Fail-closed SHA-256 check for `portler.config` or an external `portler.yml`. */
-export function verifyPortlerConfigSha256(configText: string, expectedSha256: string, label = 'portler.config'): void {
+/** Fail-closed SHA-256 check for `portler.config` or an external `portler.yml` (raw bytes or UTF-8 string). */
+export function verifyPortlerConfigSha256(configData: string | Uint8Array, expectedSha256: string, label = 'portler.config'): void {
   if (!SHA256_HEX.test(expectedSha256)) {
     throw new Error(`${label} sha256 must be a 64-character lowercase hex digest`);
   }
 
-  const actual = createHash('sha256').update(configText, 'utf8').digest('hex');
+  const hash = createHash('sha256');
+  if (typeof configData === 'string') hash.update(configData, 'utf8');
+  else hash.update(configData);
+  const actual = hash.digest('hex');
   if (!timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expectedSha256, 'utf8'))) {
     throw new Error(`${label} sha256 mismatch: expected ${expectedSha256}, got ${actual}`);
   }
@@ -123,11 +126,16 @@ function parseReleaseImage(raw: unknown, serviceName: string, label: string): Re
   }
 
   const ref = raw.ref;
-  if (typeof ref !== 'string' || ref.trim() === '' || /\s/.test(ref)) {
-    throw new Error(`${field}.ref must be a non-empty image reference without whitespace`);
+  if (typeof ref !== 'string' || ref.trim() === '' || /[\s$]/.test(ref)) {
+    throw new Error(`${field}.ref must be a non-empty image reference without whitespace or "$"`);
   }
-  if (!ref.endsWith(`@${digest}`)) {
-    throw new Error(`${field}.ref "${ref}" must end with "@${digest}"`);
+  const suffix = `@${digest}`;
+  if (!ref.endsWith(suffix)) {
+    throw new Error(`${field}.ref "${ref}" must end with "${suffix}"`);
+  }
+  const refPrefix = ref.slice(0, -suffix.length);
+  if (refPrefix === '' || refPrefix.includes('@')) {
+    throw new Error(`${field}.ref "${ref}" must include an image repository before "${suffix}"`);
   }
 
   const repository = optionalNonEmptyString(raw.repository, `${field}.repository`);
