@@ -8,7 +8,7 @@ portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|-
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
 portler down [docker|k8s] [service...] [--volumes] [--force]
 portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
-portler k8s render [service...]
+portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
 portler ps [service...]
 portler logs [service...] [-f|--follow]
@@ -34,8 +34,8 @@ portler init
 
 | Flag | Applies to | Description |
 | --- | --- | --- |
-| `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes`, `compose render` | Use production overrides (not Kubernetes; `restart` refuses to change a running service's mode) |
-| `--release <path>` | `compose render` | Render from a `deploy.json` release manifest (verifies embedded `portler.yml` SHA-256 and pins image digests) |
+| `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes`, `compose render`, `k8s render` | Use production overrides (not `up k8s`; `restart` refuses to change a running service's mode) |
+| `--release <path>` | `compose render`, `k8s render` | Render from a `deploy.json` release manifest (verifies embedded `portler.yml` SHA-256 and pins image digests) |
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
@@ -43,12 +43,19 @@ portler init
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
 | `--drain-ms <ms>` | `start` | After the shell exits, wait up to `<ms>` for the rest of its process group (default 10000) |
-| `--image <service>=<image>` | `up`, `restart`, `compose render` | Run or render that Docker service from this image instead of building it (repeatable) |
+| `--image <service>=<image>` | `up`, `restart`, `compose render`, `k8s render` | Run or render that Docker service from this image instead of building it (repeatable) |
 | `--volumes` | `down k8s` | Also delete the project's PersistentVolumeClaims |
 | `--ports` | `clean` | Only release this project's ports |
 | `--global` | `clean` | Prune stale entries from the global registry |
 | `--force` | `clean`, `volumes remove`, `volumes fork`, `down` | Stop running services first (or, with `clean --global`, reset a corrupt registry) / remove or copy a volume in use / **dangerous last resort:** signal a pid `down` cannot identify ([PID safety](/reference/cli/down#pid-safety)) |
-| `--volume-set <name>` | `up`, `restart`, `run`, `volumes`, `compose render` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`) |
+| `--volume-set <name>` | `up`, `restart`, `run`, `volumes`, `compose render`, `k8s render` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`, ignored by `compose render` and `k8s render`) |
+| `--namespace <name>` | `k8s render` | Set `metadata.namespace` on rendered production manifests |
+| `--secret <name>` | `k8s render` | Existing Secret name for `secretKeyRef` env entries (`--prod`/`--release`) |
+| `--pvc-size <vol>=<size>` | `k8s render` | Storage size for an `@name` PVC (`--prod`/`--release`, repeatable) |
+| `--ingress-host <fqdn>` | `k8s render` | Hostname for generated `Ingress` from `proxy.routes` (`--prod`/`--release`, repeatable) |
+| `--ingress-class <class>` | `k8s render` | Ingress class name (with `--ingress-host`) |
+| `--tls-secret <name>` | `k8s render` | TLS Secret name for generated `Ingress` (with `--ingress-host`) |
+| `--image-pull-secret <name>` | `k8s render` | Existing image pull Secret name (`--prod`/`--release`, repeatable) |
 
 ## Run modes
 
