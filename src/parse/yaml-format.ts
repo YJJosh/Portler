@@ -1,10 +1,9 @@
 // Block-style YAML writer for the plain objects Portler generates (Kubernetes manifests).
 
-// Plain scalars avoid YAML indicator prefixes (`@`, `-`, `.`, `+`, `?`, `:`, etc.),
-// trailing `:`, and YAML 1.1/1.2 typed values (booleans, null, numbers, sexagesimal, dates, inf/nan).
-const SAFE_PLAIN = /^[A-Za-z0-9_/][A-Za-z0-9_./@:+-]*$/;
-const LOOKS_TYPED =
-  /^(?:true|false|null|~|yes|no|on|off|y|n|[+-]?(?:0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?|\.\d[\d_]*(?:[eE][+-]?\d+)?|\d[\d_]*(?::[0-5]?\d)+(?:\.[\d_]*)?)|[+-]?\.inf|\.nan|\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}:\d{2}.*)?)$/i;
+// Plain scalars start with a letter, `_`, or `/` so digits, dates, YAML indicators
+// (`@`, `-`, `.`, `+`, `?`, `:`), and YAML 1.1/1.2 typed keywords are always quoted.
+const SAFE_PLAIN = /^[A-Za-z_/][A-Za-z0-9_./@:+-]*$/;
+const LOOKS_TYPED = /^(?:true|false|null|~|yes|no|on|off|y|n)$/i;
 
 function formatScalar(value: unknown): string {
   if (value === null || value === undefined) return 'null';
@@ -12,8 +11,8 @@ function formatScalar(value: unknown): string {
   if (typeof value !== 'string') throw new Error(`cannot serialize ${typeof value} to YAML`);
 
   if (SAFE_PLAIN.test(value) && !LOOKS_TYPED.test(value) && !value.endsWith(':')) return value;
-  // Single-quoted YAML cannot express control characters; JSON style can.
-  if (/[\x00-\x1f"\\]/.test(value)) return JSON.stringify(value);
+  // Single-quoted YAML cannot safely preserve control chars or Unicode line breaks (NEL/LS/PS); JSON style can.
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029"\\]/.test(value)) return JSON.stringify(value);
   return `'${value.replaceAll("'", "''")}'`;
 }
 

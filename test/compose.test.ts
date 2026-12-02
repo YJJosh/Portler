@@ -384,6 +384,7 @@ describe('compose mapping and secrets', () => {
     assert.deepEqual(services.web!.depends_on, { api: { condition: 'service_started' } });
     assert.equal(services.web!.healthcheck, undefined);
     assert.ok(rendered.warnings.some((w) => w.includes('tcp healthcheck runs from the host')));
+    assert.ok(rendered.warnings.some((w) => w.includes('healthcheck.command runs inside the container')));
     assert.ok(rendered.warnings.some((w) => w.includes('UNBALANCED_DEFAULT')));
 
     // Top-level volumes: managed db-data (project-scoped) + plain shared-cache keeping literal engine name.

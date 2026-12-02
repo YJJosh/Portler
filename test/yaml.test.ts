@@ -164,20 +164,47 @@ describe('formatYaml', () => {
         HEX: '0x10',
         OCT: '0o17',
         BIN: '0b1010',
+        UNDERSCORE_BIN: '0_b0',
         UNDERSCORE_NUM: '1_000',
+        UNDERSCORE_EXP: '1e3_0',
+        UPPER_EXP: '2E_9',
         LEADING_DOT: '.5',
         DATE: '2026-01-01',
+        SHORT_DATE: '2026-1-2',
+        SHORT_DATE_TIME: '2026-01-02T1:02:03Z',
         SEXAGESIMAL: '12:34',
         SHORT_YES: 'y',
         SHORT_NO: 'n',
+        NEL: 'a\u0085b',
         PLAIN: 'production',
       },
     };
 
     const text = formatYaml(input);
-    for (const key of ['AT', 'DASH', 'INF', 'NEG_INF', 'NAN', 'HEX', 'OCT', 'BIN', 'UNDERSCORE_NUM', 'LEADING_DOT', 'DATE', 'SEXAGESIMAL', 'SHORT_YES', 'SHORT_NO']) {
+    for (const key of [
+      'AT',
+      'DASH',
+      'INF',
+      'NEG_INF',
+      'NAN',
+      'HEX',
+      'OCT',
+      'BIN',
+      'UNDERSCORE_BIN',
+      'UNDERSCORE_NUM',
+      'UNDERSCORE_EXP',
+      'UPPER_EXP',
+      'LEADING_DOT',
+      'DATE',
+      'SHORT_DATE',
+      'SHORT_DATE_TIME',
+      'SEXAGESIMAL',
+      'SHORT_YES',
+      'SHORT_NO',
+    ]) {
       assert.match(text, new RegExp(`${key}: '`), `${key} should be quoted`);
     }
+    assert.match(text, /NEL: "/, 'NEL should use double-quoted JSON escaping');
     assert.match(text, /PLAIN: production/);
     assert.deepEqual(parseYaml(text), input);
   });

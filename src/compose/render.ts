@@ -12,7 +12,7 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Portler polls readiness every 500ms only during startup; Compose runs healthchecks for the container's lifetime.
 const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
 const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
-const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|:-|:\?|\?)[^{}]*)?\}/g;
+const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
 const URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:([^\s/@]+)@/gi;
 
 export interface RenderComposeOptions {
@@ -338,6 +338,12 @@ function renderHealthcheck(
       `service "${service.name}": healthcheck.command runs "docker exec" against another target or unsupported flags and cannot run inside the container; omitted.`,
     );
     return undefined;
+  }
+
+  if (unwrapped.kind === 'plain') {
+    warnings.push(
+      `service "${service.name}": healthcheck.command runs inside the container in Docker Compose; verify it works without host tools.`,
+    );
   }
 
   const selfAssignments = composeAssignments(config, selectedNames, service.name);
