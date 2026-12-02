@@ -55,6 +55,7 @@ function normalizeDockerConfigFromObject(
   projectDir: string,
   pathPrefix: string,
   fallbackImage?: string,
+  fallbackImageExplicit?: true,
 ): DockerConfig {
   const rawImage = optionalString(rawDocker.image, `${pathPrefix}.image`);
   const build = normalizeDockerBuild(rawDocker.build, rawDocker, serviceName, pathPrefix);
@@ -63,9 +64,11 @@ function normalizeDockerConfigFromObject(
     optionalString(rawDocker.container_name, `${pathPrefix}.container_name`) ??
     optionalString(rawDocker.containerName, `${pathPrefix}.containerName`);
   const containerName = explicitContainerName ?? defaultDockerContainer(projectDir, serviceName);
+  const imageExplicit = rawImage !== undefined || fallbackImageExplicit === true;
 
   return {
     image: rawImage ?? fallbackImage ?? defaultDockerImage(projectDir, serviceName),
+    ...(imageExplicit ? { imageExplicit: true as const } : {}),
     build,
     containerName,
     ...(explicitContainerName === undefined ? {} : { containerNameExplicit: true as const }),
@@ -117,6 +120,7 @@ export function normalizeDockerModeConfig(
   if (typeof rawDocker === 'string') {
     return {
       image: rawDocker,
+      imageExplicit: true,
       containerName: defaultDockerContainer(projectDir, serviceName),
       volumes: [],
       env: {},
@@ -125,7 +129,14 @@ export function normalizeDockerModeConfig(
 
   if (!isObject(rawDocker)) throw new Error(`services.${serviceName}.docker must be true, a string image, or an object`);
 
-  return normalizeDockerConfigFromObject(rawDocker, serviceName, projectDir, `services.${serviceName}.docker`, topLevelDocker?.image);
+  return normalizeDockerConfigFromObject(
+    rawDocker,
+    serviceName,
+    projectDir,
+    `services.${serviceName}.docker`,
+    topLevelDocker?.image,
+    topLevelDocker?.imageExplicit,
+  );
 }
 
 /** The config for `up docker`: every service with any Docker config runs in Docker (`docker:` winning), its Docker env merged in. */
@@ -171,7 +182,7 @@ export function applyImageOverrides(config: PortlerConfig, images: Readonly<Reco
       );
     }
 
-    const docker: DockerConfig = { ...service.docker, image };
+    const docker: DockerConfig = { ...service.docker, image, imageExplicit: true };
     delete docker.build;
     services[serviceName] = { ...service, docker };
   }

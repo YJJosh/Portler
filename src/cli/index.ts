@@ -5,6 +5,7 @@ import { parseArgs } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
 import { commandClean } from './commands/clean.ts';
+import { commandCompose } from './commands/compose.ts';
 import { commandDown } from './commands/down.ts';
 import { commandEnv } from './commands/env.ts';
 import { commandInit } from './commands/init.ts';
@@ -48,6 +49,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.share !== undefined ? ['--share'] : []),
     ...(args.file !== undefined ? ['--file'] : []),
+    ...(args.release !== undefined ? ['--release'] : []),
     ...(args.images !== undefined ? ['--image'] : []),
     ...(args.reveal ? ['--reveal'] : []),
     ...(args.drainMs !== undefined ? ['--drain-ms'] : []),
@@ -65,6 +67,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     env: new Set(['--file', '--prod', '--reveal']),
     run: new Set(['--file', '--prod', '--volume-set']),
     volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json']),
+    compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
     k8s: new Set(['--file']),
     check: new Set(['--file']),
     init: new Set(),
@@ -137,6 +140,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
       return commandRun(args);
     case 'volumes':
       return commandVolumes(args);
+    case 'compose':
+      return commandCompose(args);
     case 'k8s':
       return commandK8s(args);
     case 'check':

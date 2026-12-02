@@ -129,6 +129,24 @@ A pin is recorded in `pids.json` and replayed: a `restart` of that service witho
 
 `up --prod` still runs the `setup:` steps of `portler.yml` on the host, so a server with no toolchain adds `--no-setup`. That skips every setup step, including a migration declared there, so keep such steps in the image or run them separately.
 
+## Rendering Docker Compose
+
+When a server or orchestrator deploys ordinary Docker Compose stacks (for example Vessel HQ, Portainer, or plain `docker compose`), render a portable `compose.yaml` directly from `portler.yml` or from a Cloudler-style `deploy.json` release manifest:
+
+```bash
+portler compose render --prod --release deploy.json > compose.yaml
+```
+
+- **Verified release input:** with `--release`, Portler checks `portler.sha256` against the embedded `portler.config` (or against the external `--file` when an older manifest omits `portler.config`) and fails closed on mismatch. Every matching service's image is pinned to `images.<service>.ref` (`repository@sha256:…`), dropping its `build:` block.
+- **Fixed container ports, no host ports:** services render `expose:` with their fixed container port(s) (including `/udp` for UDP services) and set `port_env` to that container port. No Portler port allocation runs and no host ports are published by default, so databases stay private on the Compose network and the server, reverse proxy, or user picks which host ports to expose.
+- **Deterministic and secret-safe:** `compose render` never reads your shell environment, `.env` files, or `~/.portler/secrets/`, and never writes `.portler/` state. Entries with `secret: true` or `generate: true` (and secret-looking keys under `--prod` unless `secret: false`) render as `${KEY}` or `${KEY:?required}` Compose placeholders — including inside preset exports such as `${db.database_url}` — so secrets are supplied by the deployment's Compose environment instead of printed into `compose.yaml`.
+- **Managed `@` volumes:** `@name` mounts become named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod` or `--release`, falling back to `deploy.json`'s `name` when `portler.yml` sets no `name:`) and `portler.*` labels.
+- **Proxy routes as labels:** rather than injecting an unpinned reverse-proxy image into a digest-pinned release, `proxy:` routes are emitted as labels on each routed service (`portler.proxy.routes` as a longest-prefix-first JSON array, `portler.proxy.target_port`, plus `portler.proxy.port`, `portler.proxy.allowed_hosts`, and `portler.proxy.trusted_proxies` when set) so a stack deployer or edge proxy can wire up routing without extra containers.
+- **Healthchecks and `depends_on`:** `docker exec ${self.container} …` command healthchecks (such as the `postgres`, `mysql`, and `redis` presets) are unwrapped to run inside the container. `http` and `tcp` healthchecks render `CMD-SHELL` probes (note that minimal scratch/distroless images without a shell or `curl`/`wget`/`nc` cannot run in-container `CMD-SHELL` probes). `depends_on` uses `condition: service_healthy` for `ready` dependencies that have an active healthcheck, and `service_started` otherwise.
+- **`setup:` steps:** Docker Compose cannot run host `setup:` steps, so any remaining top-level or per-service `setup:` steps are omitted with a warning on stderr. Bake build steps into the container image and run database migrations as a one-off job or container entrypoint (and set `prod.setup: []` when nothing needs to run on the host).
+
+See [`portler compose render`](/reference/cli/compose-render) for the full flag and mapping reference.
+
 ## Requirements & failure behavior
 
 Docker services need the Docker daemon; when it is not running, commands that need it fail with a clear error. `portler down` stops and removes the project's containers.

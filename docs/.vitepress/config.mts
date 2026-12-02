@@ -84,6 +84,7 @@ export default defineConfig({
             { text: 'portler run', link: '/reference/cli/run' },
             { text: 'portler clean', link: '/reference/cli/clean' },
             { text: 'portler volumes', link: '/reference/cli/volumes' },
+            { text: 'portler compose render', link: '/reference/cli/compose-render' },
             { text: 'portler k8s render', link: '/reference/cli/k8s-render' },
             { text: 'portler check', link: '/reference/cli/check' },
             { text: 'portler init', link: '/reference/cli/init' },

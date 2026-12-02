@@ -202,6 +202,16 @@ function normalizeProjectName(value: unknown): string | undefined {
 export async function loadConfig(projectDir: string, explicitFile?: string, options: LoadConfigOptions = {}): Promise<PortlerConfig> {
   const filePath = await findConfigFile(projectDir, explicitFile);
   const rawText = await fs.readFile(filePath, 'utf8');
+  return loadConfigFromText(rawText, filePath, projectDir, options);
+}
+
+/** Parse and validate `portler.yml` text without reading it from disk (used by `loadConfig` and `--release`). */
+export async function loadConfigFromText(
+  rawText: string,
+  filePath: string,
+  projectDir: string,
+  options: LoadConfigOptions = {},
+): Promise<PortlerConfig> {
   const root = parseYaml(rawText, path.basename(filePath));
 
   const servicesRoot = root.services;

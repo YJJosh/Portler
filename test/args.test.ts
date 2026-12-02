@@ -74,7 +74,15 @@ describe('parseArgs', () => {
   it('requires a value for flags that take one', () => {
     assert.throws(() => parseArgs(['--file'], 'up'), /--file requires a path/);
     assert.throws(() => parseArgs(['--file='], 'up'), /--file requires a path/);
+    assert.throws(() => parseArgs(['--release'], 'compose'), /--release requires a path/);
+    assert.throws(() => parseArgs(['--release='], 'compose'), /--release requires a path/);
     assert.throws(() => parseArgs(['--volume-set'], 'up'), /--volume-set requires a name/);
     assert.throws(() => parseArgs(['--volume-set='], 'up'), /--volume-set requires a name/);
+  });
+
+  it('parses --release in both forms and rejects duplicates', () => {
+    assert.equal(parseArgs(['render', '--release', 'deploy.json'], 'compose').release, 'deploy.json');
+    assert.equal(parseArgs(['render', '--release=deploy.json'], 'compose').release, 'deploy.json');
+    assert.throws(() => parseArgs(['render', '--release', 'a.json', '--release', 'b.json'], 'compose'), /--release given twice/);
   });
 });

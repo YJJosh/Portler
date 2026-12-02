@@ -7,6 +7,7 @@ portler up [service...] [--detach] [--share <target>] [--prod] [--setup|--no-set
 portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
 portler down [docker|k8s] [service...] [--volumes] [--force]
+portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
 portler k8s render [service...]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
 portler ps [service...]
@@ -33,7 +34,8 @@ portler init
 
 | Flag | Applies to | Description |
 | --- | --- | --- |
-| `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes` | Use production overrides (not Kubernetes; `restart` refuses to change a running service's mode) |
+| `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes`, `compose render` | Use production overrides (not Kubernetes; `restart` refuses to change a running service's mode) |
+| `--release <path>` | `compose render` | Render from a `deploy.json` release manifest (verifies embedded `portler.yml` SHA-256 and pins image digests) |
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
@@ -41,12 +43,12 @@ portler init
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
 | `--drain-ms <ms>` | `start` | After the shell exits, wait up to `<ms>` for the rest of its process group (default 10000) |
-| `--image <service>=<image>` | `up`, `restart` | Run that Docker service from this image instead of building it (repeatable) |
+| `--image <service>=<image>` | `up`, `restart`, `compose render` | Run or render that Docker service from this image instead of building it (repeatable) |
 | `--volumes` | `down k8s` | Also delete the project's PersistentVolumeClaims |
 | `--ports` | `clean` | Only release this project's ports |
 | `--global` | `clean` | Prune stale entries from the global registry |
 | `--force` | `clean`, `volumes remove`, `volumes fork`, `down` | Stop running services first (or, with `clean --global`, reset a corrupt registry) / remove or copy a volume in use / **dangerous last resort:** signal a pid `down` cannot identify ([PID safety](/reference/cli/down#pid-safety)) |
-| `--volume-set <name>` | `up`, `restart`, `run`, `volumes` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`) |
+| `--volume-set <name>` | `up`, `restart`, `run`, `volumes`, `compose render` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`) |
 
 ## Run modes
 
@@ -80,6 +82,7 @@ The command you give `portler run` writes to the pipe directly, so it may stop e
 | [`portler run`](/reference/cli/run) | Run a task or a command with a service's environment |
 | [`portler clean`](/reference/cli/clean) | Remove runtime files and release ports |
 | [`portler volumes`](/reference/cli/volumes) | List, fork, and remove managed volumes |
+| [`portler compose render`](/reference/cli/compose-render) | Render a plain Docker Compose file from `portler.yml` or `deploy.json` |
 | [`portler k8s render`](/reference/cli/k8s-render) | Generate Kubernetes manifests without applying |
 | [`portler check`](/reference/cli/check) | Look up runtime versions for advisories and report end-of-life dates |
 | [`portler init`](/reference/cli/init) | Write a starter portler.yml |

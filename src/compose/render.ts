@@ -1,0 +1,546 @@
+// Deterministic Docker Compose renderer for `portler compose render`.
+import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
+import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
+import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
+import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { formatYaml } from '../parse/yaml-format.ts';
+import { serviceTransport, transportProtocols } from '../ports/transport.ts';
+import { shellQuote } from '../process/docker.ts';
+import { releaseProjectName } from './release.ts';
+import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
+
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Portler polls readiness every 500ms only during startup; Compose runs healthchecks for the container's lifetime.
+const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
+const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
+
+export interface RenderComposeOptions {
+  /** Fallback project name from `deploy.json`, used for managed volumes when `portler.yml` sets no `name:`. */
+  releaseName?: string;
+  /** True when the config came from an embedded `deploy.json` rather than a local checkout. */
+  embeddedRelease?: boolean;
+}
+
+export interface RenderedCompose {
+  yaml: string;
+  document: UnknownMap;
+  warnings: string[];
+}
+
+interface ComposeVolumeEntry {
+  kind: 'managed' | 'plain';
+  definition: UnknownMap;
+}
+
+/** Escape literal `$` so Docker Compose does not try to interpolate it at parse time. */
+function escapeComposeInterpolation(value: string): string {
+  return value.replaceAll('$', () => '$$');
+}
+
+function formatComposeDuration(ms: number): string {
+  if (ms % 1_000 === 0) return `${ms / 1_000}s`;
+  return `${ms}ms`;
+}
+
+// Synthetic assignments using fixed container ports and Compose DNS names: no host port allocation.
+function composeAssignments(config: PortlerConfig, selectedNames: readonly string[], selfLoopback?: string): Assignments {
+  const assignments = Object.create(null) as Assignments;
+  for (const name of selectedNames) {
+    const service = config.services[name];
+    if (!service || service.port === undefined) continue;
+    const host = selfLoopback === name ? '127.0.0.1' : name;
+    assignments[name] = {
+      name,
+      port: service.port,
+      desiredPort: service.port,
+      host,
+      urlHost: host,
+      protocol: service.protocol,
+      url: `${service.protocol}://${host}:${service.port}`,
+      ...(service.docker ? { containerName: service.docker.containerName, image: service.docker.image } : {}),
+      transport: serviceTransport(service),
+    };
+  }
+  return assignments;
+}
+
+function composeVolumeScope(config: PortlerConfig, options: RenderComposeOptions): { prefix: string; owner: string } {
+  if (config.name !== undefined && (config.production || options.releaseName !== undefined)) {
+    return { prefix: `portler-${config.name}${PROJECT_NAME_BOUNDARY}`, owner: config.name };
+  }
+  if (options.releaseName !== undefined) {
+    const name = releaseProjectName(options.releaseName);
+    return { prefix: `portler-${name}${PROJECT_NAME_BOUNDARY}`, owner: name };
+  }
+  return volumeScope(config);
+}
+
+function isComposeSecret(config: PortlerConfig, key: string, entry: unknown): boolean {
+  const explicit = envEntrySecret(entry);
+  if (explicit !== undefined) return explicit;
+  return config.production === true && isSecretEnvKey(key, entry);
+}
+
+function makePlaceholderToken(seed: string, index: number): string {
+  let token = `\u0000PORTLER_COMPOSE_${index}\u0000`;
+  while (seed.includes(token)) token = `\u0000${token}\u0000`;
+  return token;
+}
+
+function resolveForCompose(
+  rawValue: unknown,
+  config: PortlerConfig,
+  service: ServiceConfig,
+  assignments: Assignments,
+  allowExports: boolean,
+): string {
+  const placeholders: Array<{ token: string; expression: string }> = [];
+  const rawSeed = typeof rawValue === 'string' ? rawValue : '';
+
+  const registerPlaceholder = (expression: string): string => {
+    const token = makePlaceholderToken(rawSeed, placeholders.length);
+    placeholders.push({ token, expression });
+    return token;
+  };
+
+  const resolveOptions: ResolveOptions = {
+    config,
+    viewer: 'container',
+    self: service.name,
+    exports: allowExports,
+    exportEnv: allowExports
+      ? (exporterName, exportKey) => {
+          const exporter = config.services[exporterName];
+          if (!exporter) return undefined;
+          const rendered = renderSingleEnvKey(config, exporter, exportKey, assignments, false);
+          if (rendered === undefined) return undefined;
+          if (rendered.hasInterpolation) {
+            return { value: registerPlaceholder(rendered.value), secret: false };
+          }
+          return { value: rendered.value, secret: false };
+        }
+      : undefined,
+  };
+
+  const resolved = resolveEnvValue(rawValue, assignments, resolveOptions);
+  let escaped = escapeComposeInterpolation(resolved);
+  for (const { token, expression } of placeholders) {
+    escaped = escaped.replaceAll(token, () => expression);
+  }
+  return escaped;
+}
+
+interface RenderedEnvValue {
+  value: string;
+  /** True when `value` already contains Compose `${...}` interpolation (and already escaped literal `$`). */
+  hasInterpolation: boolean;
+}
+
+// Resolves one env key without reading host process.env, use_env files, or ~/.portler/secrets/.
+function renderSingleEnvKey(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  key: string,
+  assignments: Assignments,
+  allowExports: boolean,
+): RenderedEnvValue | undefined {
+  if (!ENV_KEY.test(key)) {
+    throw new Error(`invalid env key "${key}" (keys must start with a letter or "_" and contain only letters, digits, and "_")`);
+  }
+  if (PORTLER_INTERNAL_ENV_KEYS.has(key)) return undefined;
+
+  if (service.port !== undefined && service.portEnv.includes(key)) {
+    return { value: String(service.port), hasInterpolation: false };
+  }
+
+  const entries = mergeEnvMaps(config.env, service.env);
+  const requiredProd = new Set(config.production ? requiredEnvKeys(config, service) : []);
+  const hasEntry = Object.hasOwn(entries, key);
+  if (!hasEntry && !requiredProd.has(key)) return undefined;
+
+  const entry = entries[key];
+  const isRequired = requiredProd.has(key) || (isEnvSpec(entry) && entry.required === true);
+  if (isRequired) {
+    return { value: `\${${key}:?required}`, hasInterpolation: true };
+  }
+
+  if (isComposeSecret(config, key, entry)) {
+    return { value: `\${${key}}`, hasInterpolation: true };
+  }
+
+  if (entry === null) {
+    return { value: `\${${key}}`, hasInterpolation: true };
+  }
+
+  const source = envEntrySource(entry);
+  if (source === undefined) {
+    return { value: `\${${key}}`, hasInterpolation: true };
+  }
+
+  if (source === 'default') {
+    const rawDefault = isEnvSpec(entry) ? entry.default : entry;
+    const resolvedDefault = resolveForCompose(rawDefault, config, service, assignments, allowExports);
+    // Compose `${VAR:-default}` stops at the first `}`; fall back to the resolved value when it contains one.
+    if (resolvedDefault.includes('}')) {
+      return { value: resolvedDefault, hasInterpolation: true };
+    }
+    return { value: `\${${key}:-${resolvedDefault}}`, hasInterpolation: true };
+  }
+
+  const rawVal = isEnvSpec(entry) ? entry.value : entry;
+  if (rawVal === null || rawVal === undefined) {
+    return { value: `\${${key}}`, hasInterpolation: true };
+  }
+  const resolved = resolveForCompose(rawVal, config, service, assignments, allowExports);
+  return { value: resolved, hasInterpolation: true };
+}
+
+function renderServiceEnvironment(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  assignments: Assignments,
+): Record<string, string> {
+  const entries = mergeEnvMaps(config.env, service.env);
+  const requiredProd = config.production ? requiredEnvKeys(config, service) : [];
+  const keys = new Set<string>([
+    ...Object.keys(entries),
+    ...requiredProd,
+    ...(service.port !== undefined ? service.portEnv : []),
+  ]);
+
+  const sorted = [...keys].sort((left, right) => left.localeCompare(right));
+  const output: Record<string, string> = {};
+  for (const key of sorted) {
+    const rendered = renderSingleEnvKey(config, service, key, assignments, true);
+    if (rendered !== undefined) output[key] = rendered.value;
+  }
+  return output;
+}
+
+// Unwraps `docker exec [simple flags] ${self.container} <inner>` so preset and Docker healthchecks run inside the container.
+function unwrapDockerExec(command: string, service: ServiceConfig): { kind: 'unwrapped'; inner: string } | { kind: 'host-only' } | { kind: 'plain' } {
+  const trimmed = command.trim();
+  const dockerExec = /^docker\s+exec\s+(.+)$/.exec(trimmed);
+  if (!dockerExec) return { kind: 'plain' };
+
+  const tokens = dockerExec[1]!.trim();
+  const containerPatterns = [
+    `\${self.container}`,
+    `\${self.container_name}`,
+    `\${self.containerName}`,
+    `\${${service.name}.container}`,
+    `\${${service.name}.container_name}`,
+    `\${${service.name}.containerName}`,
+    ...(service.docker ? [service.docker.containerName] : []),
+  ];
+
+  let rest = tokens;
+  // Consume only simple interactive/tty flags; flags like -u/-e/-w change execution context.
+  while (true) {
+    const flag = /^(?:-(?:i|t|T|it|ti)|--interactive|--tty)(?=\s)/.exec(rest);
+    if (!flag) break;
+    rest = rest.slice(flag[0].length).trimStart();
+  }
+
+  for (const target of containerPatterns) {
+    if (rest.startsWith(target) && /^\s/.test(rest.slice(target.length, target.length + 1))) {
+      const inner = rest.slice(target.length).trim();
+      if (inner !== '') return { kind: 'unwrapped', inner };
+    }
+  }
+
+  return { kind: 'host-only' };
+}
+
+function renderHealthcheck(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  selectedNames: readonly string[],
+  warnings: string[],
+): UnknownMap | undefined {
+  const healthcheck = service.healthcheck;
+  if (!healthcheck) return undefined;
+
+  if (healthcheck.type === 'none') {
+    return { disable: true };
+  }
+
+  const intervalMs = Math.max(healthcheck.intervalMs, MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS);
+  const timeoutMs = Math.min(healthcheck.timeoutMs, MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS);
+  const retries = Math.max(1, Math.ceil(healthcheck.timeoutMs / intervalMs));
+
+  const timing = {
+    interval: formatComposeDuration(intervalMs),
+    timeout: formatComposeDuration(timeoutMs),
+    retries,
+  };
+
+  if (healthcheck.type === 'tcp') {
+    if (service.port === undefined) return undefined;
+    const port = service.port;
+    const probe = `if command -v nc >/dev/null 2>&1; then nc -z 127.0.0.1 ${port}; else (exec 3<>/dev/tcp/127.0.0.1/${port}) 2>/dev/null; fi`;
+    return { test: ['CMD-SHELL', probe], ...timing };
+  }
+
+  if (healthcheck.type === 'http') {
+    const selfAssignments = composeAssignments(config, selectedNames, service.name);
+    const url = healthcheck.url
+      ? resolveForCompose(healthcheck.url, config, service, selfAssignments, true)
+      : `${service.protocol}://127.0.0.1:${service.port}/`;
+    const quotedUrl = shellQuote(url);
+    const probe = healthcheck.accept
+      ? `code=$$(curl -s -o /dev/null -w '%{http_code}' ${quotedUrl}) && case "$$code" in ${healthcheck.accept.join('|')}) exit 0;; *) exit 1;; esac`
+      : `if command -v curl >/dev/null 2>&1; then curl -fsS ${quotedUrl} >/dev/null; else wget -qO- ${quotedUrl} >/dev/null; fi`;
+    return { test: ['CMD-SHELL', probe], ...timing };
+  }
+
+  // `command` healthcheck.
+  const unwrapped = unwrapDockerExec(healthcheck.command ?? '', service);
+  if (unwrapped.kind === 'host-only') {
+    warnings.push(
+      `service "${service.name}": healthcheck.command runs "docker exec" against another target or unsupported flags and cannot run inside the container; omitted.`,
+    );
+    return undefined;
+  }
+
+  const selfAssignments = composeAssignments(config, selectedNames, service.name);
+  const resolvedCommand = resolveForCompose(
+    unwrapped.kind === 'unwrapped' ? unwrapped.inner : healthcheck.command!,
+    config,
+    service,
+    selfAssignments,
+    true,
+  );
+  return { test: ['CMD-SHELL', resolvedCommand], ...timing };
+}
+
+function renderBuild(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  assignments: Assignments,
+): UnknownMap | undefined {
+  const build = service.docker?.build;
+  if (!build) return undefined;
+  if (build.generated) {
+    throw new Error(
+      `service "${service.name}" builds an image from runtime:, which Docker Compose cannot generate on the fly. ` +
+        `Pass --release <deploy.json>, --image ${service.name}=<image>, or add an image/build/dockerfile to services.${service.name}.`,
+    );
+  }
+
+  const output: UnknownMap = { context: build.context };
+  if (build.dockerfile !== undefined) output.dockerfile = build.dockerfile;
+  if (build.target !== undefined) output.target = build.target;
+
+  const argKeys = Object.keys(build.args).sort((left, right) => left.localeCompare(right));
+  if (argKeys.length > 0) {
+    const args: Record<string, string> = {};
+    for (const key of argKeys) {
+      args[key] = resolveForCompose(build.args[key], config, service, assignments, true);
+    }
+    output.args = args;
+  }
+  return output;
+}
+
+function isBindMountSource(source: string): boolean {
+  return source.startsWith('.') || source.startsWith('/') || source.startsWith('~');
+}
+
+function renderServiceVolumes(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  scope: { prefix: string; owner: string },
+  topLevelVolumes: Map<string, ComposeVolumeEntry>,
+  options: RenderComposeOptions,
+  warnings: string[],
+): string[] {
+  const mounts: string[] = [];
+
+  for (const entry of service.docker?.volumes ?? []) {
+    const rawManaged = managedVolumeName(entry);
+    if (rawManaged !== undefined) {
+      const normalized = normalizeVolumeToken(rawManaged, `services.${service.name} volume name`);
+      const composeKey = config.volumeSet ? `${normalized}--${config.volumeSet}` : normalized;
+      const fullName = volumeFullName(scope.prefix, normalized, config.volumeSet);
+      const existing = topLevelVolumes.get(composeKey);
+      if (existing && existing.kind !== 'managed') {
+        throw new Error(`managed volume "@${rawManaged}" collides with plain Docker volume "${composeKey}" in Compose output; rename one`);
+      }
+      const labels: Record<string, string> = {
+        'portler.project': scope.owner,
+        'portler.volume': normalized,
+        ...(config.volumeSet ? { 'portler.volume-set': config.volumeSet } : {}),
+      };
+      topLevelVolumes.set(composeKey, { kind: 'managed', definition: { name: fullName, labels } });
+
+      const colonIndex = entry.indexOf(':');
+      const targetPart = entry.slice(colonIndex + 1);
+      mounts.push(`${composeKey}:${escapeComposeInterpolation(targetPart)}`);
+      continue;
+    }
+
+    const colonIndex = entry.indexOf(':');
+    if (colonIndex === -1) {
+      mounts.push(escapeComposeInterpolation(entry));
+      continue;
+    }
+
+    const source = entry.slice(0, colonIndex);
+    if (isBindMountSource(source)) {
+      if (options.embeddedRelease && source.startsWith('.')) {
+        warnings.push(
+          `service "${service.name}": bind mount "${entry}" uses a relative host path, which is not embedded in deploy.json.`,
+        );
+      }
+      mounts.push(escapeComposeInterpolation(entry));
+      continue;
+    }
+
+    const existing = topLevelVolumes.get(source);
+    if (existing && existing.kind !== 'plain') {
+      throw new Error(`plain Docker volume "${source}" collides with managed volume "@${source}" in Compose output; rename one`);
+    }
+    if (!existing) topLevelVolumes.set(source, { kind: 'plain', definition: {} });
+    mounts.push(escapeComposeInterpolation(entry));
+  }
+
+  return mounts;
+}
+
+function renderProxyLabels(config: PortlerConfig, service: ServiceConfig): Record<string, string> | undefined {
+  const proxy = config.proxy;
+  if (!proxy) return undefined;
+
+  const prefixes = proxy.routes.filter((route) => route.service === service.name).map((route) => route.prefix);
+  if (prefixes.length === 0) return undefined;
+
+  const labels: Record<string, string> = {
+    'portler.proxy.routes': JSON.stringify(prefixes),
+  };
+  if (service.port !== undefined) labels['portler.proxy.target_port'] = String(service.port);
+  if (proxy.port !== undefined) labels['portler.proxy.port'] = String(proxy.port);
+  if (proxy.allowedHosts.length > 0) labels['portler.proxy.allowed_hosts'] = JSON.stringify(proxy.allowedHosts);
+  if (proxy.trustedProxies.length > 0) labels['portler.proxy.trusted_proxies'] = JSON.stringify(proxy.trustedProxies);
+  return labels;
+}
+
+function renderExpose(service: ServiceConfig): string[] | undefined {
+  if (service.port === undefined) return undefined;
+  return transportProtocols(serviceTransport(service)).map((protocol) =>
+    protocol === 'udp' ? `${service.port}/udp` : String(service.port),
+  );
+}
+
+/**
+ * Renders a Docker-mode `PortlerConfig` into a plain, deterministic Docker Compose YAML document.
+ * Reads no host environment, `.env` files, or Portler runtime state, and prints no secrets.
+ */
+export function renderCompose(
+  config: PortlerConfig,
+  selectedNames: readonly string[],
+  options: RenderComposeOptions = {},
+): RenderedCompose {
+  const warnings: string[] = [];
+
+  if ((config.setup?.length ?? 0) > 0) {
+    const count = config.setup!.length;
+    warnings.push(
+      `top-level setup has ${count} ${count === 1 ? 'step' : 'steps'} that Docker Compose cannot run; omitted (bake build steps into the image or run migrations separately).`,
+    );
+  }
+
+  const assignments = composeAssignments(config, selectedNames);
+  const scope = composeVolumeScope(config, options);
+  const topLevelVolumes = new Map<string, ComposeVolumeEntry>();
+
+  const healthchecks = new Map<string, UnknownMap | undefined>();
+  const healthyServices = new Set<string>();
+  for (const name of selectedNames) {
+    const service = config.services[name]!;
+    const hc = renderHealthcheck(config, service, selectedNames, warnings);
+    healthchecks.set(name, hc);
+    if (hc && hc.disable !== true) healthyServices.add(name);
+  }
+
+  const selectedSet = new Set(selectedNames);
+  const services: UnknownMap = {};
+
+  for (const name of selectedNames) {
+    const service = config.services[name]!;
+    const docker = service.docker;
+    if (!docker) {
+      throw new Error(`service "${name}" has no container config for Docker Compose`);
+    }
+
+    if ((service.setup?.length ?? 0) > 0) {
+      const count = service.setup!.length;
+      warnings.push(
+        `service "${name}" has ${count} setup ${count === 1 ? 'step' : 'steps'} that Docker Compose cannot run; omitted (bake build steps into the image or run migrations separately).`,
+      );
+    }
+
+    const composeService: UnknownMap = {};
+    const build = renderBuild(config, service, assignments);
+    if (!build || docker.imageExplicit) {
+      composeService.image = docker.image;
+    }
+    if (build) composeService.build = build;
+    if (docker.containerNameExplicit) composeService.container_name = docker.containerName;
+    if (docker.command !== undefined) {
+      composeService.command = ['sh', '-lc', escapeComposeInterpolation(docker.command)];
+    }
+
+    const expose = renderExpose(service);
+    if (expose) composeService.expose = expose;
+
+    const environment = renderServiceEnvironment(config, service, assignments);
+    if (Object.keys(environment).length > 0) composeService.environment = environment;
+
+    const deps = service.dependsOn
+      .filter((dep) => selectedSet.has(dep.service))
+      .sort((left, right) => left.service.localeCompare(right.service));
+    if (deps.length > 0) {
+      const dependsOn: UnknownMap = {};
+      for (const dep of deps) {
+        dependsOn[dep.service] = {
+          condition: dep.condition === 'ready' && healthyServices.has(dep.service) ? 'service_healthy' : 'service_started',
+        };
+      }
+      composeService.depends_on = dependsOn;
+    }
+
+    const mounts = renderServiceVolumes(config, service, scope, topLevelVolumes, options, warnings);
+    if (mounts.length > 0) composeService.volumes = mounts;
+
+    const healthcheck = healthchecks.get(name);
+    if (healthcheck) composeService.healthcheck = healthcheck;
+
+    const labels = renderProxyLabels(config, service);
+    if (labels) composeService.labels = labels;
+
+    services[name] = composeService;
+  }
+
+  const document: UnknownMap = { services };
+
+  if (topLevelVolumes.size > 0) {
+    const volumes: UnknownMap = {};
+    for (const key of [...topLevelVolumes.keys()].sort((left, right) => left.localeCompare(right))) {
+      volumes[key] = topLevelVolumes.get(key)!.definition;
+    }
+    document.volumes = volumes;
+  }
+
+  if (config.dockerNetworkExplicit) {
+    document.networks = {
+      default: { name: config.dockerNetwork },
+    };
+  }
+
+  return {
+    yaml: formatYaml(document),
+    document,
+    warnings,
+  };
+}

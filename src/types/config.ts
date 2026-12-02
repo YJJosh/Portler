@@ -33,6 +33,8 @@ export interface DockerBuildConfig {
 
 export interface DockerConfig {
   image: string;
+  /** `image:` was set in the config (or pinned via `--image`); false for a default built tag. */
+  imageExplicit?: true;
   build?: DockerBuildConfig;
   containerName: string;
   /** `container_name:` was set in the config; `name` does not rename it. */

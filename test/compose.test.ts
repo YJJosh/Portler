@@ -1,0 +1,699 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { main } from '../src/cli/index.ts';
+import {
+  assertReleaseMinVersion,
+  compareSemver,
+  parseReleaseManifest,
+  renderCompose,
+  verifyPortlerConfigSha256,
+} from '../src/compose/index.ts';
+import { configForRunMode, loadConfigFromText } from '../src/config/index.ts';
+import { applyProduction } from '../src/config/production.ts';
+import { parseYaml } from '../src/parse/yaml.ts';
+import { pathExists } from '../src/util/fs.ts';
+import type { UnknownMap } from '../src/types/index.ts';
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+async function captureMain(argv: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  let stdout = '';
+  let stderr = '';
+  const origOut = process.stdout.write.bind(process.stdout);
+  const origErr = process.stderr.write.bind(process.stderr);
+  process.stdout.write = ((chunk: string | Uint8Array) => {
+    stdout += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+    return true;
+  }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    stderr += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    const code = await main(argv);
+    return { code, stdout, stderr };
+  } finally {
+    process.stdout.write = origOut;
+    process.stderr.write = origErr;
+  }
+}
+
+const HELLO_PORTLER_YML = [
+  '# A tiny two-service app embedded in deploy.json.',
+  'proxy:',
+  '  routes:',
+  '    /api: api',
+  '    /: web',
+  '',
+  'prod:',
+  '  services: [api, web]',
+  '',
+  'services:',
+  '  api:',
+  '    image: docker.io/traefik/whoami:v1.11.0',
+  '    port: 80',
+  '    healthcheck:',
+  '      type: http',
+  '',
+  '  web:',
+  '    image: docker.io/library/nginx:1.29-alpine',
+  '    port: 80',
+  '    depends_on: api',
+  '    volumes:',
+  "      - '@website:/usr/share/nginx/html'",
+  '    healthcheck:',
+  '      type: http',
+  '',
+].join('\n');
+
+const API_DIGEST = 'sha256:200689790a0a0ea48ca45992e0450bc26ccab5307375b41c84dfc4f2475937ab';
+const WEB_DIGEST = 'sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de';
+
+function helloManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    kind: 'release',
+    name: 'hello-cloudler',
+    version: 'v1.0.0',
+    createdAt: '2026-10-20T00:00:00.000Z',
+    source: {
+      repository: 'YJJosh/Cloudler',
+      ref: 'refs/heads/main',
+      commit: '20e601b04285b18dcf2de73a3f3816d4cc1effb3',
+      url: 'https://github.com/YJJosh/Cloudler/tree/20e601b04285b18dcf2de73a3f3816d4cc1effb3',
+      archiveUrl: 'https://github.com/YJJosh/Cloudler/archive/20e601b04285b18dcf2de73a3f3816d4cc1effb3.tar.gz',
+    },
+    portler: {
+      path: 'examples/hello/portler.yml',
+      minVersion: '0.3.0',
+      config: HELLO_PORTLER_YML,
+      sha256: sha256(HELLO_PORTLER_YML),
+    },
+    images: {
+      api: {
+        repository: 'docker.io/traefik/whoami',
+        tag: 'v1.11.0',
+        digest: API_DIGEST,
+        ref: `docker.io/traefik/whoami@${API_DIGEST}`,
+      },
+      web: {
+        repository: 'docker.io/library/nginx',
+        tag: '1.29-alpine',
+        digest: WEB_DIGEST,
+        ref: `docker.io/library/nginx@${WEB_DIGEST}`,
+      },
+    },
+    ...overrides,
+  };
+}
+
+let tempDir: string;
+let globalDir: string;
+let previousCwd: string;
+let previousGlobalDir: string | undefined;
+
+beforeEach(async () => {
+  previousCwd = process.cwd();
+  previousGlobalDir = process.env.PORTLER_GLOBAL_DIR;
+  tempDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-compose-test-')));
+  globalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-compose-global-'));
+  process.env.PORTLER_GLOBAL_DIR = globalDir;
+  process.chdir(tempDir);
+});
+
+afterEach(async () => {
+  process.chdir(previousCwd);
+  if (previousGlobalDir === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+  else process.env.PORTLER_GLOBAL_DIR = previousGlobalDir;
+  await fs.rm(tempDir, { recursive: true, force: true });
+  await fs.rm(globalDir, { recursive: true, force: true });
+});
+
+describe('release manifest verification', () => {
+  it('accepts a valid manifest and verifies embedded portler.config sha256', () => {
+    const manifest = parseReleaseManifest(helloManifest());
+    assert.equal(manifest.name, 'hello-cloudler');
+    assert.equal(manifest.images.api?.ref, `docker.io/traefik/whoami@${API_DIGEST}`);
+    assert.doesNotThrow(() => assertReleaseMinVersion(manifest, '0.5.1'));
+  });
+
+  it('fails closed on portler.config sha256 mismatch or missing sha256', () => {
+    const mismatched = helloManifest({
+      portler: {
+        path: 'portler.yml',
+        config: HELLO_PORTLER_YML,
+        sha256: '0'.repeat(64),
+      },
+    });
+    assert.throws(() => parseReleaseManifest(mismatched), /sha256 mismatch/);
+
+    const tampered = helloManifest({
+      portler: {
+        path: 'portler.yml',
+        config: `${HELLO_PORTLER_YML}\n# tampered`,
+        sha256: sha256(HELLO_PORTLER_YML),
+      },
+    });
+    assert.throws(() => parseReleaseManifest(tampered), /sha256 mismatch/);
+
+    const missingHash = helloManifest({
+      portler: {
+        path: 'portler.yml',
+        config: HELLO_PORTLER_YML,
+      },
+    });
+    assert.throws(() => parseReleaseManifest(missingHash), /portler\.sha256 is required/);
+    assert.throws(() => verifyPortlerConfigSha256('abc', 'not-hex'), /64-character lowercase hex/);
+  });
+
+  it('rejects unsupported schemaVersion, bad image digests, and unsatisfied minVersion', () => {
+    assert.throws(() => parseReleaseManifest(helloManifest({ schemaVersion: 2 })), /unsupported schemaVersion 2/);
+
+    const badRef = helloManifest({
+      images: {
+        api: {
+          repository: 'docker.io/traefik/whoami',
+          digest: API_DIGEST,
+          ref: 'docker.io/traefik/whoami:v1.11.0',
+        },
+      },
+    });
+    assert.throws(() => parseReleaseManifest(badRef), /must end with "@sha256:/);
+
+    const mismatchedRepo = helloManifest({
+      images: {
+        api: {
+          repository: 'docker.io/other/repo',
+          digest: API_DIGEST,
+          ref: `docker.io/traefik/whoami@${API_DIGEST}`,
+        },
+      },
+    });
+    assert.throws(() => parseReleaseManifest(mismatchedRepo), /must equal/);
+
+    const futureMin = parseReleaseManifest(
+      helloManifest({
+        portler: {
+          path: 'portler.yml',
+          minVersion: '99.0.0',
+          config: HELLO_PORTLER_YML,
+          sha256: sha256(HELLO_PORTLER_YML),
+        },
+      }),
+    );
+    assert.throws(() => assertReleaseMinVersion(futureMin, '0.5.1'), /requires Portler >= 99\.0\.0/);
+
+    assert.equal(compareSemver('0.5.1', '0.3.0'), 1);
+    assert.equal(compareSemver('1.0.0-alpha.1', '1.0.0'), -1);
+    assert.equal(compareSemver('1.0.0-alpha.2', '1.0.0-alpha.10'), -1);
+  });
+});
+
+describe('compose mapping and secrets', () => {
+  it('maps ports, port_env, env, secrets, exports, depends_on, volumes, healthchecks and proxy labels', async () => {
+    const yaml = [
+      'name: shop',
+      'proxy:',
+      '  port: 8080',
+      '  allowed_hosts: [shop.example]',
+      '  trusted_proxies: [10.0.0.10]',
+      '  routes:',
+      '    /api/v2: api',
+      '    /api: api',
+      '    /: web',
+      'env:',
+      '  SHARED_LITERAL: "cost=$10"',
+      '  SESSION_SECRET: { generate: true }',
+      '  API_KEY: { value: dev-only-secret, secret: true }',
+      '  PUBLIC_KEY: { value: visible-key, secret: false }',
+      '  REQUIRED_TOKEN: { required: true }',
+      'services:',
+      '  db:',
+      '    use: postgres@18',
+      '  dns:',
+      '    image: coredns/coredns:1.11',
+      '    port: 53',
+      '    transport: tcp+udp',
+      '    healthcheck: none',
+      '  api:',
+      '    build:',
+      '      context: .',
+      '      dockerfile: apps/api/Dockerfile',
+      '      target: prod',
+      '      args:',
+      '        APP_COST: "$5"',
+      '    port: 4000',
+      '    port_env: [PORT, APP_PORT]',
+      '    command: node server.js --port $PORT',
+      '    depends_on:',
+      '      db: ready',
+      '      dns: ready',
+      '    env:',
+      '      DATABASE_URL: ${db.database_url}',
+      '      OPTIONAL_FLAG: { default: on }',
+      `      JSON_DEFAULT: { default: '{"a":1}' }`,
+      '    volumes:',
+      '      - ./config:/etc/app:ro',
+      '      - shared-cache:/var/cache',
+      '    healthcheck:',
+      '      type: http',
+      '      url: ${self.url}/health',
+      '      accept: [200, 204]',
+      '      interval_ms: 10000',
+      '      timeout_ms: 30000',
+      '  web:',
+      '    image: nginx:1.29-alpine',
+      '    port: 80',
+      '    depends_on:',
+      '      api: started',
+      '    healthcheck:',
+      '      type: tcp',
+      '',
+    ].join('\n');
+
+    const loaded = await loadConfigFromText(yaml, path.join(tempDir, 'portler.yml'), tempDir);
+    const dockerConfig = configForRunMode(loaded, 'docker');
+    const rendered = renderCompose(dockerConfig, ['db', 'dns', 'api', 'web']);
+    const parsed = parseYaml(rendered.yaml, 'compose.yaml');
+    const services = parsed.services as Record<string, UnknownMap>;
+
+    // Secrets are never printed.
+    assert.ok(!rendered.yaml.includes('dev-only-secret'), 'secret: true value must not be printed');
+    assert.ok(!rendered.yaml.includes('POSTGRES_PASSWORD: postgres'), 'preset secret default must not be printed');
+
+    // Preset postgres unwraps `docker exec ${self.container}` and preserves secret interpolation.
+    const db = services.db!;
+    assert.equal(db.image, 'postgres:18-alpine');
+    assert.deepEqual(db.expose, ['5432']);
+    assert.equal(db.ports, undefined);
+    const dbEnv = db.environment as Record<string, string>;
+    assert.equal(dbEnv.POSTGRES_USER, '${POSTGRES_USER:-postgres}');
+    assert.equal(dbEnv.POSTGRES_PASSWORD, '${POSTGRES_PASSWORD}');
+    assert.equal(dbEnv.POSTGRES_DB, '${POSTGRES_DB:-app}');
+    const dbHc = db.healthcheck as UnknownMap;
+    assert.deepEqual(dbHc.test, ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -p 5432']);
+    assert.equal(dbHc.interval, '5s');
+    assert.equal(dbHc.retries, 24);
+
+    // UDP/TCP expose + healthcheck: none.
+    assert.deepEqual(services.dns!.expose, ['53', '53/udp']);
+    assert.deepEqual(services.dns!.healthcheck, { disable: true });
+
+    // API build, command escaping, env, secrets, exports, depends_on, http accept healthcheck, proxy labels.
+    const api = services.api!;
+    assert.equal(api.image, undefined, 'implicit default image is omitted when build: is present');
+    assert.deepEqual(api.build, {
+      context: '.',
+      dockerfile: 'apps/api/Dockerfile',
+      target: 'prod',
+      args: { APP_COST: '$$5' },
+    });
+    assert.deepEqual(api.command, ['sh', '-lc', 'node server.js --port $$PORT']);
+    assert.deepEqual(api.expose, ['4000']);
+    const apiEnv = api.environment as Record<string, string>;
+    assert.equal(apiEnv.PORT, '4000');
+    assert.equal(apiEnv.APP_PORT, '4000');
+    assert.equal(apiEnv.SHARED_LITERAL, 'cost=$$10');
+    assert.equal(apiEnv.API_KEY, '${API_KEY}');
+    assert.equal(apiEnv.SESSION_SECRET, '${SESSION_SECRET}');
+    assert.equal(apiEnv.PUBLIC_KEY, 'visible-key');
+    assert.equal(apiEnv.REQUIRED_TOKEN, '${REQUIRED_TOKEN:?required}');
+    assert.equal(apiEnv.OPTIONAL_FLAG, '${OPTIONAL_FLAG:-on}');
+    assert.equal(apiEnv.JSON_DEFAULT, '{"a":1}');
+    assert.equal(
+      apiEnv.DATABASE_URL,
+      'postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-app}',
+    );
+    assert.deepEqual(api.depends_on, {
+      db: { condition: 'service_healthy' },
+      dns: { condition: 'service_started' },
+    });
+    assert.deepEqual(api.volumes, ['./config:/etc/app:ro', 'shared-cache:/var/cache']);
+    const apiHc = api.healthcheck as UnknownMap;
+    assert.equal(apiHc.interval, '10s');
+    assert.equal(apiHc.timeout, '5s');
+    assert.equal(apiHc.retries, 3);
+    assert.match((apiHc.test as string[])[1]!, /code=\$\$\(curl .*http:\/\/127\.0\.0\.1:4000\/health/);
+    assert.match((apiHc.test as string[])[1]!, /200\|204/);
+
+    const apiLabels = api.labels as Record<string, string>;
+    assert.deepEqual(JSON.parse(apiLabels['portler.proxy.routes']!), ['/api/v2', '/api']);
+    assert.equal(apiLabels['portler.proxy.target_port'], '4000');
+    assert.equal(apiLabels['portler.proxy.port'], '8080');
+    assert.deepEqual(JSON.parse(apiLabels['portler.proxy.allowed_hosts']!), ['shop.example']);
+    assert.deepEqual(JSON.parse(apiLabels['portler.proxy.trusted_proxies']!), ['10.0.0.10']);
+
+    // Web depends_on started + tcp healthcheck.
+    assert.deepEqual(services.web!.depends_on, { api: { condition: 'service_started' } });
+    assert.match(((services.web!.healthcheck as UnknownMap).test as string[])[1]!, /nc -z 127\.0\.0\.1 80/);
+
+    // Top-level volumes: managed db-data (project-scoped) + plain shared-cache.
+    const volumes = parsed.volumes as Record<string, UnknownMap>;
+    assert.ok(volumes['db-data']);
+    assert.match(String(volumes['db-data']!.name), /^portler-.*-db-data$/);
+    assert.deepEqual(volumes['shared-cache'], {});
+  });
+
+  it('applies --prod overrides, omits setup steps with warnings, and uses stable named volumes', async () => {
+    const yaml = [
+      'name: myapp',
+      'setup:',
+      '  - npm ci',
+      'env:',
+      '  NODE_ENV: development',
+      '  AUTH_SECRET: dev-placeholder',
+      'prod:',
+      '  services: [api]',
+      '  require: [STRIPE_SECRET]',
+      '  env:',
+      '    NODE_ENV: production',
+      '    DATABASE_URL: ""',
+      'services:',
+      '  db:',
+      '    use: postgres@18',
+      '  api:',
+      '    image: example/api:1',
+      '    port: 4000',
+      '    port_env: PORT',
+      '    command: npm run dev',
+      '    depends_on: [db]',
+      '    volumes:',
+      '      - "@uploads:/app/uploads"',
+      '    setup:',
+      '      - npm run migrate',
+      '    prod:',
+      '      command: npm start',
+      '      env:',
+      '        LOG_LEVEL: info',
+      '',
+    ].join('\n');
+
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), yaml, 'utf8');
+    const result = await captureMain(['compose', 'render', '--prod']);
+    assert.equal(result.code, 0);
+
+    assert.match(result.stderr, /top-level setup has 1 step that Docker Compose cannot run; omitted/);
+    assert.match(result.stderr, /service "api" has 1 setup step that Docker Compose cannot run; omitted/);
+
+    const parsed = parseYaml(result.stdout, 'compose.yaml');
+    const services = parsed.services as Record<string, UnknownMap>;
+    assert.deepEqual(Object.keys(services), ['api']);
+
+    const api = services.api!;
+    assert.deepEqual(api.command, ['sh', '-lc', 'npm start']);
+    assert.equal(api.depends_on, undefined, 'dependency on excluded prod service is dropped');
+
+    const apiEnv = api.environment as Record<string, string>;
+    assert.equal(apiEnv.NODE_ENV, 'production');
+    assert.equal(apiEnv.LOG_LEVEL, 'info');
+    assert.equal(apiEnv.PORT, '4000');
+    assert.equal(apiEnv.DATABASE_URL, '${DATABASE_URL:?required}');
+    assert.equal(apiEnv.STRIPE_SECRET, '${STRIPE_SECRET:?required}');
+    assert.equal(apiEnv.AUTH_SECRET, '${AUTH_SECRET}', 'secret-looking key hidden under --prod');
+    assert.ok(!result.stdout.includes('dev-placeholder'));
+
+    const volumes = parsed.volumes as Record<string, UnknownMap>;
+    assert.deepEqual(volumes.uploads, {
+      name: 'portler-myapp--uploads',
+      labels: { 'portler.project': 'myapp', 'portler.volume': 'uploads' },
+    });
+  });
+
+  it('suppresses setup warnings when prod.setup is empty and warns on host-only docker exec healthchecks', async () => {
+    const yaml = [
+      'setup: [npm ci]',
+      'prod:',
+      '  setup: []',
+      'services:',
+      '  api:',
+      '    image: example/api:1',
+      '    setup: [npm run build]',
+      '    prod:',
+      '      setup: []',
+      '    healthcheck:',
+      '      command: docker exec -u root other_container test -f /ready',
+      '',
+    ].join('\n');
+
+    const loaded = await loadConfigFromText(yaml, path.join(tempDir, 'portler.yml'), tempDir);
+    const config = applyProduction(configForRunMode(loaded, 'docker'), true);
+    const rendered = renderCompose(config, ['api']);
+
+    assert.equal(rendered.warnings.length, 1);
+    assert.match(rendered.warnings[0]!, /healthcheck\.command runs "docker exec"/);
+    const parsed = parseYaml(rendered.yaml, 'compose.yaml');
+    assert.equal(((parsed.services as Record<string, UnknownMap>).api!).healthcheck, undefined);
+  });
+
+  it('preserves escaped $$ inside defaults referenced through exports', async () => {
+    const yaml = [
+      'services:',
+      '  db:',
+      '    use: postgres@18',
+      '    env:',
+      '      POSTGRES_USER: { default: "app$1" }',
+      '  api:',
+      '    image: example/api:1',
+      '    env:',
+      '      DATABASE_URL: ${db.database_url}',
+      '',
+    ].join('\n');
+
+    const loaded = await loadConfigFromText(yaml, path.join(tempDir, 'portler.yml'), tempDir);
+    const rendered = renderCompose(configForRunMode(loaded, 'docker'), ['db', 'api']);
+    const parsed = parseYaml(rendered.yaml, 'compose.yaml');
+    const apiEnv = ((parsed.services as Record<string, UnknownMap>).api!.environment) as Record<string, string>;
+    assert.equal(apiEnv.DATABASE_URL, 'postgres://${POSTGRES_USER:-app$$1}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-app}');
+  });
+
+  it('supports explicit container_name, explicit docker_network, and --volume-set', async () => {
+    const yaml = [
+      'name: billing',
+      'docker_network: custom-net',
+      'services:',
+      '  worker:',
+      '    image: example/worker:1',
+      '    container_name: billing-worker',
+      '    volumes:',
+      '      - "@state:/var/lib/worker:ro"',
+      '',
+    ].join('\n');
+
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), yaml, 'utf8');
+    const result = await captureMain(['compose', 'render', '--prod', '--volume-set', 'canary']);
+    assert.equal(result.code, 0);
+
+    const parsed = parseYaml(result.stdout, 'compose.yaml');
+    const worker = (parsed.services as Record<string, UnknownMap>).worker!;
+    assert.equal(worker.container_name, 'billing-worker');
+    assert.deepEqual(worker.volumes, ['state--canary:/var/lib/worker:ro']);
+    assert.deepEqual(parsed.volumes, {
+      'state--canary': {
+        name: 'portler-billing--state--canary',
+        labels: {
+          'portler.project': 'billing',
+          'portler.volume': 'state',
+          'portler.volume-set': 'canary',
+        },
+      },
+    });
+    assert.deepEqual(parsed.networks, { default: { name: 'custom-net' } });
+  });
+});
+
+describe('portler compose render --release round trip & determinism', () => {
+  it('renders a Cloudler deploy.json release with pinned digests, managed volumes, and proxy labels without local portler.yml', async () => {
+    const manifestPath = path.join(tempDir, 'deploy.json');
+    await fs.writeFile(manifestPath, JSON.stringify(helloManifest(), null, 2), 'utf8');
+
+    const result = await captureMain(['compose', 'render', '--prod', '--release', manifestPath]);
+    assert.equal(result.code, 0);
+    assert.equal(result.stderr, '');
+    assert.equal(await pathExists(path.join(tempDir, '.portler')), false, 'must not create .portler state');
+
+    const parsed = parseYaml(result.stdout, 'compose.yaml');
+    const services = parsed.services as Record<string, UnknownMap>;
+    assert.deepEqual(Object.keys(services), ['api', 'web']);
+
+    assert.equal(services.api!.image, `docker.io/traefik/whoami@${API_DIGEST}`);
+    assert.deepEqual(services.api!.expose, ['80']);
+    assert.equal(services.api!.ports, undefined);
+    assert.equal((services.api!.labels as Record<string, string>)['portler.proxy.routes'], '["/api"]');
+
+    assert.equal(services.web!.image, `docker.io/library/nginx@${WEB_DIGEST}`);
+    assert.deepEqual(services.web!.expose, ['80']);
+    assert.deepEqual(services.web!.depends_on, { api: { condition: 'service_healthy' } });
+    assert.deepEqual(services.web!.volumes, ['website:/usr/share/nginx/html']);
+    assert.equal((services.web!.labels as Record<string, string>)['portler.proxy.routes'], '["/"]');
+
+    assert.deepEqual(parsed.volumes, {
+      website: {
+        name: 'portler-hello-cloudler--website',
+        labels: {
+          'portler.project': 'hello-cloudler',
+          'portler.volume': 'website',
+        },
+      },
+    });
+  });
+
+  it('produces identical output regardless of working directory or host environment secrets', async () => {
+    const manifestPath = path.join(tempDir, 'deploy.json');
+    const configText = [
+      'services:',
+      '  api:',
+      '    image: docker.io/traefik/whoami:v1.11.0',
+      '    port: 80',
+      '    env:',
+      '      SECRET_TOKEN: { default: fallback, secret: true }',
+      '      SESSION_KEY: { generate: true }',
+      '      MODE: prod',
+      '    volumes:',
+      '      - "@data:/data"',
+      '',
+    ].join('\n');
+
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify(
+        helloManifest({
+          portler: { path: 'portler.yml', config: configText, sha256: sha256(configText) },
+        }),
+      ),
+      'utf8',
+    );
+
+    const dirA = await fs.mkdtemp(path.join(tempDir, 'a-'));
+    const dirB = await fs.mkdtemp(path.join(tempDir, 'b-'));
+
+    const prevToken = process.env.SECRET_TOKEN;
+    try {
+      process.chdir(dirA);
+      process.env.SECRET_TOKEN = 'super-real-secret-A';
+      const first = await captureMain(['compose', 'render', '--prod', '--release', manifestPath]);
+
+      process.chdir(dirB);
+      process.env.SECRET_TOKEN = 'different-secret-B';
+      const second = await captureMain(['compose', 'render', '--prod', '--release', manifestPath]);
+
+      assert.equal(first.stdout, second.stdout);
+      assert.ok(!first.stdout.includes('super-real-secret-A'));
+      assert.ok(!first.stdout.includes('different-secret-B'));
+      assert.ok(!first.stdout.includes('fallback'));
+      assert.equal(await pathExists(path.join(globalDir, 'secrets')), false, 'must not touch ~/.portler/secrets');
+    } finally {
+      if (prevToken === undefined) delete process.env.SECRET_TOKEN;
+      else process.env.SECRET_TOKEN = prevToken;
+    }
+  });
+
+  it('ignores extra release image entries (like agent) and pins local-command services from deploy.json', async () => {
+    const configText = [
+      'services:',
+      '  api:',
+      '    command: pnpm dev',
+      '    port: 4000',
+      '    port_env: PORT',
+      '    prod:',
+      '      command: pnpm start',
+      '',
+    ].join('\n');
+    const manifestPath = path.join(tempDir, 'deploy.json');
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify(
+        helloManifest({
+          portler: { path: 'portler.yml', config: configText, sha256: sha256(configText) },
+          images: {
+            api: {
+              repository: 'ghcr.io/yjjosh/app-api',
+              tag: 'v1.0.0',
+              digest: API_DIGEST,
+              ref: `ghcr.io/yjjosh/app-api@${API_DIGEST}`,
+            },
+            agent: {
+              repository: 'ghcr.io/yjjosh/app-agent',
+              tag: 'v1.0.0',
+              digest: WEB_DIGEST,
+              ref: `ghcr.io/yjjosh/app-agent@${WEB_DIGEST}`,
+            },
+          },
+        }),
+      ),
+      'utf8',
+    );
+
+    const result = await captureMain(['compose', 'render', '--prod', '--release', manifestPath]);
+    assert.equal(result.code, 0);
+    const parsed = parseYaml(result.stdout, 'compose.yaml');
+    const api = (parsed.services as Record<string, UnknownMap>).api!;
+    assert.equal(api.image, `ghcr.io/yjjosh/app-api@${API_DIGEST}`);
+    assert.equal(api.command, undefined, 'local dev/prod shell command is not forced onto a CI-built image');
+    assert.deepEqual(api.environment, { PORT: '4000' });
+  });
+
+  it('fails closed on sha mismatch, --file with embedded config, and unpinned build services', async () => {
+    const manifestPath = path.join(tempDir, 'deploy.json');
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify(
+        helloManifest({
+          portler: { path: 'portler.yml', config: HELLO_PORTLER_YML, sha256: 'f'.repeat(64) },
+        }),
+      ),
+      'utf8',
+    );
+    await assert.rejects(main(['compose', 'render', '--release', manifestPath]), /sha256 mismatch/);
+
+    await fs.writeFile(manifestPath, JSON.stringify(helloManifest()), 'utf8');
+    await assert.rejects(
+      main(['compose', 'render', '--release', manifestPath, '--file', 'portler.yml']),
+      /--file cannot be combined with --release/,
+    );
+
+    const buildConfig = ['services:', '  api:', '    build: .', '    port: 4000', ''].join('\n');
+    await fs.writeFile(
+      manifestPath,
+      JSON.stringify(
+        helloManifest({
+          portler: { path: 'portler.yml', config: buildConfig, sha256: sha256(buildConfig) },
+          images: {},
+        }),
+      ),
+      'utf8',
+    );
+    await assert.rejects(
+      main(['compose', 'render', '--release', manifestPath]),
+      /service "api" requires a build, but release manifest "deploy\.json" has no image entry/,
+    );
+  });
+
+  it('supports older release manifests without embedded portler.config and checks external file sha256 when given', async () => {
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), HELLO_PORTLER_YML, 'utf8');
+    const manifestPath = path.join(tempDir, 'deploy.json');
+    const manifest = helloManifest({
+      portler: {
+        path: 'portler.yml',
+        sha256: sha256(HELLO_PORTLER_YML),
+      },
+    });
+    await fs.writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
+
+    const ok = await captureMain(['compose', 'render', '--prod', '--release', manifestPath, '--file', 'portler.yml']);
+    assert.equal(ok.code, 0);
+    assert.match(ok.stdout, new RegExp(API_DIGEST));
+
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), `${HELLO_PORTLER_YML}\n# modified`, 'utf8');
+    await assert.rejects(
+      main(['compose', 'render', '--prod', '--release', manifestPath, '--file', 'portler.yml']),
+      /sha256 mismatch/,
+    );
+  });
+});

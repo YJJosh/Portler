@@ -2,6 +2,8 @@ import { didYouMean } from '../util/suggest.ts';
 
 export interface ParsedArgs {
   file?: string;
+  /** `compose render --release <path>`: render from a Cloudler-style `deploy.json` release manifest. */
+  release?: string;
   prod?: boolean;
   setup?: boolean;
   detach: boolean;
@@ -44,6 +46,7 @@ const KNOWN_FLAGS = [
   '--json',
   '--volume-set',
   '--file',
+  '--release',
   '--image',
   '--share',
 ];
@@ -199,6 +202,23 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       const value = arg.slice('--file='.length);
       if (!value) throw new Error('--file requires a path');
       parsed.file = value;
+      continue;
+    }
+
+    if (arg === '--release') {
+      const value = args[index + 1];
+      if (!value) throw new Error('--release requires a path');
+      if (parsed.release !== undefined) throw new Error('--release given twice');
+      parsed.release = value;
+      index += 1;
+      continue;
+    }
+
+    if (arg.startsWith('--release=')) {
+      const value = arg.slice('--release='.length);
+      if (!value) throw new Error('--release requires a path');
+      if (parsed.release !== undefined) throw new Error('--release given twice');
+      parsed.release = value;
       continue;
     }
 

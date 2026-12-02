@@ -10,6 +10,7 @@ Usage:
   ${PACKAGE_NAME} up docker [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]
   ${PACKAGE_NAME} up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
   ${PACKAGE_NAME} down [docker|k8s] [service...] [--volumes] [--force]
+  ${PACKAGE_NAME} compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
   ${PACKAGE_NAME} k8s render [service...]
   ${PACKAGE_NAME} restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
   ${PACKAGE_NAME} ps [service...]
@@ -33,8 +34,10 @@ Options:
                           IP), tailscale-dns (MagicDNS name), an IP address of this
                           machine, or none (env fallback: PORTLER_SHARE). "restart"
                           and a later "up" keep it until "down"
-      --prod              Use production overrides for setup, start, up, restart, env, run
-                          and volumes
+      --prod              Use production overrides for setup, start, up, restart, env, run,
+                          volumes and compose render
+      --release <path>    For "compose render": render from a deploy.json release manifest
+                          (verifies embedded portler.yml sha256 and pins image digests)
       --json              For "volumes [list]": print managed volumes as JSON
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***
@@ -62,9 +65,9 @@ Options:
       --volume-set <name> Use the <volume>--<name> variant of managed "@" volumes
                           (env fallback: PORTLER_VOLUME_SET)
       --image <service>=<image>
-                          For "up"/"restart": run that Docker service from this
-                          image instead of building it (repeatable; e.g. the
-                          digest reference CI pushed)
+                          For "up"/"restart"/"compose render": run or render that Docker
+                          service from this image instead of building it (repeatable; e.g.
+                          the digest reference CI pushed)
   -h, --help              Show help
 
 Foreground "up": Ctrl-C or SIGTERM during startup cancels setup, image builds and

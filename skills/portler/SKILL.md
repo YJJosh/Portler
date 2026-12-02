@@ -26,6 +26,7 @@ portler down [docker|k8s] [service...]    # stop services and release ports
 portler setup [docker] [service...]       # run setup steps without starting services
 portler clean [--ports|--global]          # remove .portler/ state and release ports
 portler volumes list|fork|remove          # manage "@name" Docker volumes
+portler compose render [--prod] [--release deploy.json]  # render plain Docker Compose YAML
 portler check                             # advisories for runtime: versions, end-of-life dates
 ```
 
