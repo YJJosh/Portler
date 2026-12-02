@@ -23,9 +23,9 @@ Without `--prod` or `--release`, `portler k8s render` generates the same manifes
 With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, deterministic stdout renderer** suitable for `kubectl apply -f -`, Portainer, Vessel HQ, or GitOps:
 
 - Writes no `.portler/` state, allocates no host ports, and reads no host env (including `PORTLER_VOLUME_SET`), `.env` files, or `~/.portler/secrets/`.
-- With `--release <path>`, verifies `portler.sha256` (fail closed), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded configs, and pins service images to `images.<service>.ref`.
-- Emits no `Namespace` or `Secret` objects, no `app.kubernetes.io/managed-by: portler` or directory-hash ownership labels, and omits `metadata.namespace` unless `--namespace` is passed.
-- Uses bare service names (`api`, `postgres`) with selectors scoped by `app` and `app.kubernetes.io/instance`, `enableServiceLinks: false`, `automountServiceAccountToken: false`, and kubelet `$(VAR)` escaping.
+- With `--release <path>`, verifies `portler.sha256` when present (failing closed on mismatch and warning if an external config omits it), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded configs, and pins service images to `images.<service>.ref`.
+- Emits no `Namespace` or `Secret` objects, no `app.kubernetes.io/managed-by: portler` or directory-hash ownership labels, and omits `metadata.namespace` unless `--namespace` is passed. (Emitted `PersistentVolumeClaim` objects are still deleted if you run `kubectl delete -f`, which can delete backing storage under a `Delete` reclaim policy.)
+- Expects a dedicated namespace per app, uses bare service names (`api`, `postgres`) with selectors scoped by `app` and `app.kubernetes.io/instance`, sets `enableServiceLinks: false` and `automountServiceAccountToken: false`, and escapes `$(VAR)` / `$$` for kubelet expansion in env values, `args`, and `exec` readiness probes.
 
 ### Options (`--prod` / `--release` only)
 
@@ -47,13 +47,13 @@ With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, 
 
 | `portler.yml` / `deploy.json` | Kubernetes output |
 | --- | --- |
-| `services.*.image` | `image:` (digest-pinned from `deploy.json` / `--image`; unresolved `build:` services fail closed) |
-| `port`, `transport`, `port_env` | Container `ports:`, ClusterIP `Service`, and `port_env` set to the container port |
+| `services.*.image` / `docker.command` | `image:` (digest-pinned from `deploy.json` / `--image`; unresolved `build:` or missing explicit `image:` fails closed) and `args: ['sh', '-lc', ...]` (preserves image `ENTRYPOINT`) |
+| `port`, `transport`, `port_env` | Container `ports:`, ClusterIP `Service` (RFC 1035 label), and `port_env` set to the container port |
 | `env`, `docker.env`, `k8s.env`, `prod.env` | Code-point-sorted `env:`; literal `$$` / `$(` escaped for kubelet expansion; Portler host `PORTLER_*` vars omitted |
-| `secret: true`, `generate: true`, required prod keys, secret-tainted exports | `valueFrom.secretKeyRef` referencing `--secret` (values are never printed; fails closed if `--secret` is omitted) |
-| `@name` managed volumes | `PersistentVolumeClaim` (`ReadWriteOnce`, size from `--pvc-size` or single-volume `k8s.volume.size`), mounted with `subPath`, forcing `strategy: Recreate` and `replicas: 1`; warns about empty PVCs having no Docker image copy-up |
-| Plain named volumes / bind mounts | Plain named volumes reference an existing PVC (`claimName`, no PVC created); bind mounts fail closed (no `hostPath`) |
-| `healthcheck` | `readinessProbe` only (no `livenessProbe`): native `httpGet`, `tcpSocket`, and `exec` (with `docker exec ${self.container}` unwrapped) |
+| `secret: true`, `generate: true`, secret-named keys, required prod keys, secret-tainted exports | `valueFrom.secretKeyRef` referencing `--secret` (values are never printed; fails closed if `--secret` is omitted, and lists required keys on stderr when `--secret` is given) |
+| `@name` managed volumes & `k8s.volume` | `PersistentVolumeClaim` (`ReadWriteOnce`, size from `--pvc-size` or single-volume `k8s.volume.size`; `k8s.volume.mount_path` is ignored when `@name` volumes exist, otherwise backs the first Docker volume mount path or `/data`), mounted with `subPath`, forcing `strategy: Recreate` and `replicas: 1`; warns about empty PVCs having no Docker image copy-up |
+| Plain named volumes / bind mounts | Plain named volumes reference an existing PVC (`claimName`, validated without rewriting and warned on stderr); bind mounts fail closed (no `hostPath`) |
+| `healthcheck` | `readinessProbe` only (no `livenessProbe`, `failureThreshold: 3`): native `httpGet`, `tcpSocket`, and `exec` (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)` / `$$` escaped) |
 | `proxy:` routes | `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host` is given |
 | `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr |
 

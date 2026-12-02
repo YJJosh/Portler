@@ -1,29 +1,33 @@
 // Pure, deterministic Kubernetes manifest renderer for `portler k8s render --prod` / `--release`.
+import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { compareCodePoint, containsLiteralUrlPassword, unwrapDockerExec } from '../compose/render.ts';
+import { compareCodePoint, unwrapDockerExec } from '../compose/render.ts';
 import { releaseProjectName } from '../compose/release.ts';
 import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName, slug } from '../config/naming.ts';
-import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
-import { PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '../config/volumes.ts';
+import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { k8sServiceNames, type K8sManifest } from './manifests.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const K8S_DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const K8S_RFC1035_LABEL = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const K8S_SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-const INGRESS_HOST = /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-const K8S_QUANTITY = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)(?:Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E|m)?$/;
+const IPV4_LITERAL = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const K8S_STORAGE_QUANTITY = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)(?:Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$/;
+const K8S_MILLI_QUANTITY = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)m$/;
+const K8S_URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:([^\s/@]+)@/i;
 
 const MIN_PROBE_PERIOD_SECONDS = 5;
 const MAX_PROBE_TIMEOUT_SECONDS = 5;
+const READINESS_FAILURE_THRESHOLD = 3;
 
 export interface RenderK8sProdOptions {
   /** Fallback project name from `deploy.json`, used for instance/Ingress naming when `portler.yml` sets no `name:`. */
   releaseName?: string;
-  /** True when the config came from an embedded `deploy.json` rather than a local checkout. */
-  embeddedRelease?: boolean;
   /** Explicit Kubernetes namespace; omitted leaves `metadata.namespace` unset so kubectl/Portainer/kustomize chooses. */
   namespace?: string;
   /** Existing same-namespace Secret referenced via `secretKeyRef` for secrets and deployment-required env vars. */
@@ -49,7 +53,7 @@ export interface RenderedK8sProd {
 }
 
 export function assertValidK8sLabel(value: string, flag: string): string {
-  if (value === '' || value !== k8sName(value)) {
+  if (!K8S_DNS_LABEL.test(value)) {
     throw new Error(`${flag} "${value}" must be a valid Kubernetes name (1-63 lowercase letters, digits, and "-")`);
   }
   return value;
@@ -63,28 +67,64 @@ export function assertValidK8sSubdomain(value: string, flag: string): string {
 }
 
 export function assertValidIngressHost(value: string, flag = '--ingress-host'): string {
-  if (value === '' || value.length > 253 || !INGRESS_HOST.test(value)) {
+  if (value === '' || value.length > 253) {
     throw new Error(`${flag} "${value}" must be a lowercase DNS hostname (optionally prefixed with "*.")`);
   }
-  return value;
-}
-
-export function assertValidK8sQuantity(value: string, flag = '--pvc-size'): string {
-  if (!K8S_QUANTITY.test(value)) {
-    throw new Error(`${flag}: invalid Kubernetes storage size "${value}" (expected e.g. 500Mi, 1Gi, 10Gi)`);
+  const wildcard = value.startsWith('*.');
+  const host = wildcard ? value.slice(2) : value;
+  if (!K8S_SUBDOMAIN.test(host) || IPV4_LITERAL.test(host) || (wildcard && !host.includes('.'))) {
+    throw new Error(
+      wildcard
+        ? `${flag} "${value}" must be a valid wildcard DNS hostname with at least two labels after "*." (e.g. *.example.com)`
+        : `${flag} "${value}" must be a lowercase DNS hostname (not an IP address)`,
+    );
   }
   return value;
 }
 
-// Kubelet's `expansion.Expand` expands `$(VAR)` and reduces `$$` to `$` in `env[].value`, `command`, and `args`.
+function assertValidIngressPath(prefix: string, serviceName: string): void {
+  if (
+    !prefix.startsWith('/') ||
+    prefix.includes('//') ||
+    /[?#\s\x00-\x1f\x7f]/.test(prefix) ||
+    prefix.split('/').some((segment) => segment === '.' || segment === '..')
+  ) {
+    throw new Error(
+      `cannot render Ingress: proxy route "${prefix}" for service "${serviceName}" is not a valid Kubernetes Prefix path (must start with "/" and contain no "//", ".", "..", query, or fragment)`,
+    );
+  }
+}
+
+export function assertValidK8sQuantity(value: string, source = '--pvc-size'): string {
+  if (K8S_MILLI_QUANTITY.test(value)) {
+    throw new Error(
+      `${source}: invalid Kubernetes storage size "${value}" ("m" means millibytes in Kubernetes; use "Mi" or "M" for megabytes)`,
+    );
+  }
+  if (!K8S_STORAGE_QUANTITY.test(value)) {
+    throw new Error(`${source}: invalid Kubernetes storage size "${value}" (expected e.g. 500Mi, 1Gi, 10Gi)`);
+  }
+  return value;
+}
+
+function containsK8sUrlPassword(value: string): boolean {
+  return K8S_URL_CREDENTIALS.test(value);
+}
+
+// Kubelet's `expansion.Expand` expands `$(VAR)` and reduces `$$` to `$` in `env[].value`, `command`, `args`, and exec probes.
 // Escaping runs of `$` before `(` and runs of 2+ `$` preserves single `$` literals (`$10`, `$PORT`) cleanly.
 export function escapeK8sExpansion(value: string): string {
   return value.replaceAll(/\$+(?=\()|\${2,}/g, (match) => '$'.repeat(match.length * 2));
 }
 
-function resolveInstanceName(config: PortlerConfig, options: RenderK8sProdOptions): string {
-  const raw = config.name ?? (options.releaseName !== undefined ? releaseProjectName(options.releaseName) : slug(path.basename(config.projectDir)));
-  return k8sName(raw);
+function resolveInstanceName(config: PortlerConfig, options: RenderK8sProdOptions, warnings: string[]): string {
+  if (config.name !== undefined) return k8sName(config.name);
+  if (options.releaseName !== undefined) return k8sName(releaseProjectName(options.releaseName));
+  const fallback = k8sName(slug(path.basename(config.projectDir)));
+  warnings.push(
+    `no top-level "name" in portler.yml; using directory name "${fallback}" for immutable Deployment selectors and Ingress naming. Set "name:" in portler.yml to keep them stable across checkouts.`,
+  );
+  return fallback;
 }
 
 function clusterAssignments(
@@ -140,17 +180,19 @@ function classifyEnvKey(
 
   const entry = entries[key];
   const explicitSecret = envEntrySecret(entry);
+  const secretByPolicy = isSecretEnvKey(key, entry);
   const mustSupply = requiredProd.has(key);
   const requiredFinal = isEnvSpec(entry) && entry.required === true;
 
   if (mustSupply) return { kind: 'secret', optional: false };
 
-  if (explicitSecret === true) {
+  if (secretByPolicy) {
     const hasHiddenValue =
-      !isEnvSpec(entry) ||
-      entry.generate === true ||
-      entry.value !== undefined ||
-      entry.default !== undefined;
+      entry !== null &&
+      (!isEnvSpec(entry) ||
+        entry.generate === true ||
+        entry.value !== undefined ||
+        entry.default !== undefined);
     return { kind: 'secret', optional: !(requiredFinal || hasHiddenValue) };
   }
 
@@ -189,7 +231,7 @@ function classifyEnvKey(
 
   const resolved = resolveEnvValue(rawValue, assignments, resolveOptions);
   if (readSecret) return { kind: 'secret', optional: false };
-  if (config.production && explicitSecret !== false && containsLiteralUrlPassword(resolved)) {
+  if (explicitSecret !== false && containsK8sUrlPassword(resolved)) {
     return { kind: 'secret', optional: false };
   }
   if (requiredFinal && resolved === '') return { kind: 'secret', optional: false };
@@ -234,6 +276,10 @@ function renderServiceEnv(
   return output;
 }
 
+function normalizeMountPath(rawPath: string): string {
+  return path.posix.normalize(rawPath).replace(/(.)\/+$/, '$1');
+}
+
 function parseMountTarget(entry: string, serviceName: string): { mountPath: string; readOnly: boolean } {
   const parts = entry.split(':');
   const mountPath = parts[1];
@@ -241,11 +287,122 @@ function parseMountTarget(entry: string, serviceName: string): { mountPath: stri
     throw new Error(`service "${serviceName}": volume "${entry}" must specify an absolute container mount path`);
   }
   const opts = parts.slice(2).join(':').split(',').map((opt) => opt.trim());
-  return { mountPath, readOnly: opts.includes('ro') };
+  return { mountPath: normalizeMountPath(mountPath), readOnly: opts.includes('ro') };
+}
+
+function firstDockerVolumeMountPath(dockerVolumes: readonly string[]): string | undefined {
+  for (const volume of dockerVolumes) {
+    const colonIndex = volume.indexOf(':');
+    if (colonIndex === -1) {
+      if (volume.startsWith('/')) return normalizeMountPath(volume);
+      continue;
+    }
+    const mountPath = volume.split(':')[1];
+    if (mountPath && mountPath.startsWith('/')) return normalizeMountPath(mountPath);
+  }
+  return undefined;
 }
 
 function isBindMountSource(source: string): boolean {
-  return source.startsWith('.') || source.startsWith('/') || source.startsWith('~');
+  return (
+    source.startsWith('.') ||
+    source.startsWith('/') ||
+    source.startsWith('~') ||
+    source.includes('/') ||
+    source.includes('\\')
+  );
+}
+
+function managedPvcName(logicalKey: string): string {
+  const sanitized = logicalKey
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (sanitized.length === 0) {
+    throw new Error(`cannot derive a Kubernetes PVC name from "${logicalKey}"`);
+  }
+  if (sanitized.length <= 63) return sanitized;
+  // Deterministic hash suffix preserves full logical identity past Kubernetes' 63-char label limit.
+  const digest = createHash('sha256').update(logicalKey).digest('hex').slice(0, 8);
+  const prefix = sanitized.slice(0, 54).replace(/-+$/, '');
+  return prefix.length > 0 ? `${prefix}-${digest}` : `pvc-${digest}`;
+}
+
+function legacyPvcName(serviceK8sName: string): string {
+  return managedPvcName(`${serviceK8sName}-data`);
+}
+
+function normalizePvcSizesMap(raw: Readonly<Record<string, string>> | undefined): Record<string, string> {
+  const normalized = Object.create(null) as Record<string, string>;
+  if (!raw) return normalized;
+  for (const [key, size] of Object.entries(raw)) {
+    const normKey = normalizePvcSizeKey(key);
+    if (Object.hasOwn(normalized, normKey)) {
+      throw new Error(`--pvc-size given twice for volume "${normKey}"`);
+    }
+    normalized[normKey] = size;
+  }
+  return normalized;
+}
+
+interface PvcRegistration {
+  label: string;
+  service: string;
+}
+
+// Register all managed `@name` and legacy `k8s.volume` claims across the whole config so
+// ReadWriteOnce ownership and PVC name collisions fail closed even on partial renders.
+function collectAppPvcRegistry(
+  config: PortlerConfig,
+  allNames: ReadonlyMap<string, string>,
+): Map<string, PvcRegistration> {
+  const managedOwners = new Map<string, string>();
+  const pvcRegistry = new Map<string, PvcRegistration>();
+
+  for (const [serviceName, service] of Object.entries(config.services)) {
+    const serviceK8sName = allNames.get(serviceName)!;
+    const dockerVolumes = service.docker?.volumes ?? [];
+    let hasManaged = false;
+
+    for (const entry of dockerVolumes) {
+      const rawManaged = managedVolumeName(entry);
+      if (rawManaged === undefined) continue;
+      hasManaged = true;
+      const normalized = normalizeVolumeToken(rawManaged, `services.${serviceName} volume name`);
+      const priorOwner = managedOwners.get(normalized);
+      if (priorOwner !== undefined && priorOwner !== serviceName) {
+        throw new Error(
+          `managed volume "@${rawManaged}" is mounted by both "${priorOwner}" and "${serviceName}"; ReadWriteOnce PVCs cannot be safely shared across Deployments`,
+        );
+      }
+      managedOwners.set(normalized, serviceName);
+
+      const logicalKey = config.volumeSet ? `${normalized}--${config.volumeSet}` : normalized;
+      const pvcName = managedPvcName(logicalKey);
+      const label = `managed volume "${logicalKey}"`;
+      const prior = pvcRegistry.get(pvcName);
+      if (prior !== undefined && !(prior.label === label && prior.service === serviceName)) {
+        throw new Error(
+          `${prior.label} (service "${prior.service}") and ${label} (service "${serviceName}") both map to PVC name "${pvcName}"; rename one`,
+        );
+      }
+      pvcRegistry.set(pvcName, { label, service: serviceName });
+    }
+
+    if (!hasManaged && service.k8s?.volume) {
+      const pvcName = legacyPvcName(serviceK8sName);
+      const label = `k8s.volume on service "${serviceName}"`;
+      const prior = pvcRegistry.get(pvcName);
+      if (prior !== undefined) {
+        throw new Error(
+          `${prior.label} (service "${prior.service}") and ${label} both map to PVC name "${pvcName}"; rename one`,
+        );
+      }
+      pvcRegistry.set(pvcName, { label, service: serviceName });
+    }
+  }
+
+  return pvcRegistry;
 }
 
 interface ServiceStoragePlan {
@@ -261,24 +418,54 @@ function planServiceStorage(
   serviceK8sName: string,
   instanceName: string,
   options: RenderK8sProdOptions,
-  managedOwners: Map<string, string>,
-  pvcNameSources: Map<string, string>,
+  pvcSizes: Readonly<Record<string, string>>,
+  pvcRegistry: ReadonlyMap<string, PvcRegistration>,
+  externalClaims: Set<string>,
   usedPvcSizeKeys: Set<string>,
   warnings: string[],
 ): ServiceStoragePlan {
   const pvcs: K8sManifest[] = [];
   const volumes: UnknownMap[] = [];
   const volumeMounts: UnknownMap[] = [];
-  const pvcSizes = options.pvcSizes ?? {};
 
   const dockerVolumes = service.docker?.volumes ?? [];
-  const managedEntries = dockerVolumes.filter((entry) => managedVolumeName(entry) !== undefined);
+  const uniqueManagedNames = new Set<string>();
+  for (const entry of dockerVolumes) {
+    const rawManaged = managedVolumeName(entry);
+    if (rawManaged !== undefined) {
+      uniqueManagedNames.add(normalizeVolumeToken(rawManaged, `services.${service.name} volume name`));
+    }
+  }
+
+  if (uniqueManagedNames.size > 0 && service.k8s?.volume?.mountPath !== undefined) {
+    warnings.push(
+      `service "${service.name}": k8s.volume.mount_path is ignored because the service declares @name volumes with their own mount paths.`,
+    );
+  }
+
+  const legacyVolumeMountPath =
+    uniqueManagedNames.size === 0 && service.k8s?.volume
+      ? (service.k8s.volume.mountPath ? normalizeMountPath(service.k8s.volume.mountPath) : (firstDockerVolumeMountPath(dockerVolumes) ?? '/data'))
+      : undefined;
+  let replacedByLegacy = false;
+
   const podVolumeByKey = new Map<string, string>();
   const usedPodVolumeNames = new Set<string>();
+  const mountedPaths = new Map<string, string>();
   let hasPvc = false;
 
+  const recordMount = (mountPath: string, sourceDesc: string): void => {
+    const prior = mountedPaths.get(mountPath);
+    if (prior !== undefined) {
+      throw new Error(
+        `service "${service.name}": both ${prior} and ${sourceDesc} mount at "${mountPath}"; container mount paths must be unique`,
+      );
+    }
+    mountedPaths.set(mountPath, sourceDesc);
+  };
+
   const allocPodVolumeName = (preferred: string): string => {
-    let candidate = k8sName(preferred);
+    const candidate = k8sName(preferred);
     if (!usedPodVolumeNames.has(candidate)) {
       usedPodVolumeNames.add(candidate);
       return candidate;
@@ -301,31 +488,22 @@ function planServiceStorage(
     const rawManaged = managedVolumeName(entry);
     if (rawManaged !== undefined) {
       const normalized = normalizeVolumeToken(rawManaged, `services.${service.name} volume name`);
-      const priorOwner = managedOwners.get(normalized);
-      if (priorOwner !== undefined && priorOwner !== service.name) {
-        throw new Error(
-          `managed volume "@${rawManaged}" is mounted by both "${priorOwner}" and "${service.name}"; ReadWriteOnce PVCs cannot be safely shared across Deployments`,
-        );
-      }
-      managedOwners.set(normalized, service.name);
-
       const logicalKey = config.volumeSet ? `${normalized}--${config.volumeSet}` : normalized;
-      const pvcName = k8sName(logicalKey);
-      const priorLogical = pvcNameSources.get(pvcName);
-      if (priorLogical !== undefined && priorLogical !== logicalKey) {
-        throw new Error(`managed volumes "${priorLogical}" and "${logicalKey}" both map to PVC name "${pvcName}"; rename one`);
-      }
-      pvcNameSources.set(pvcName, logicalKey);
+      const pvcName = managedPvcName(logicalKey);
 
       let size: string | undefined;
+      let sizeSource = `--pvc-size ${normalized}`;
       if (Object.hasOwn(pvcSizes, logicalKey)) {
         size = pvcSizes[logicalKey];
+        sizeSource = `--pvc-size ${logicalKey}`;
         usedPvcSizeKeys.add(logicalKey);
       } else if (Object.hasOwn(pvcSizes, normalized)) {
         size = pvcSizes[normalized];
+        sizeSource = `--pvc-size ${normalized}`;
         usedPvcSizeKeys.add(normalized);
-      } else if (managedEntries.length === 1 && service.k8s?.volume?.size !== undefined) {
+      } else if (uniqueManagedNames.size === 1 && service.k8s?.volume?.size !== undefined) {
         size = service.k8s.volume.size;
+        sizeSource = `services.${service.name}.k8s.volume.size`;
       }
 
       if (size === undefined) {
@@ -333,9 +511,10 @@ function planServiceStorage(
           `managed volume "@${rawManaged}" on service "${service.name}" needs a PVC size; pass --pvc-size ${normalized}=<size> (for example --pvc-size ${normalized}=1Gi)`,
         );
       }
-      assertValidK8sQuantity(size, `--pvc-size ${normalized}`);
+      assertValidK8sQuantity(size, sizeSource);
 
       const { mountPath, readOnly } = parseMountTarget(entry, service.name);
+      recordMount(mountPath, `volume "@${rawManaged}"`);
       const claimKey = `managed:${pvcName}`;
       let podVolumeName = podVolumeByKey.get(claimKey);
       if (podVolumeName === undefined) {
@@ -376,9 +555,15 @@ function planServiceStorage(
       if (!entry.startsWith('/')) {
         throw new Error(`service "${service.name}": anonymous volume "${entry}" must be an absolute path`);
       }
+      const mountPath = normalizeMountPath(entry);
+      if (!replacedByLegacy && legacyVolumeMountPath !== undefined && mountPath === legacyVolumeMountPath) {
+        replacedByLegacy = true;
+        continue;
+      }
+      recordMount(mountPath, `anonymous volume "${entry}"`);
       const volName = allocPodVolumeName(`empty-${volumeMounts.length + 1}`);
       volumes.push({ name: volName, emptyDir: {} });
-      volumeMounts.push({ name: volName, mountPath: entry });
+      volumeMounts.push({ name: volName, mountPath });
       continue;
     }
 
@@ -389,8 +574,22 @@ function planServiceStorage(
       );
     }
 
-    const claimName = k8sName(source);
     const { mountPath, readOnly } = parseMountTarget(entry, service.name);
+    if (!replacedByLegacy && legacyVolumeMountPath !== undefined && mountPath === legacyVolumeMountPath) {
+      replacedByLegacy = true;
+      continue;
+    }
+
+    const claimName = assertValidK8sSubdomain(source, `services.${service.name} external PVC name`);
+    const conflictingPvc = pvcRegistry.get(claimName);
+    if (conflictingPvc !== undefined) {
+      throw new Error(
+        `service "${service.name}": plain volume "${claimName}" collides with ${conflictingPvc.label} (PVC "${claimName}"); rename one or mount the managed volume from one service only`,
+      );
+    }
+    recordMount(mountPath, `volume "${claimName}"`);
+    externalClaims.add(claimName);
+
     const claimKey = `plain:${claimName}`;
     let podVolumeName = podVolumeByKey.get(claimKey);
     if (podVolumeName === undefined) {
@@ -407,10 +606,11 @@ function planServiceStorage(
   }
 
   // Legacy `k8s.volume` when the service declares no `@name` volumes.
-  if (managedEntries.length === 0 && service.k8s?.volume) {
+  if (legacyVolumeMountPath !== undefined && service.k8s?.volume) {
     const size = assertValidK8sQuantity(service.k8s.volume.size, `services.${service.name}.k8s.volume.size`);
-    const pvcName = k8sName(`${serviceK8sName}-data`);
-    const mountPath = service.k8s.volume.mountPath ?? '/data';
+    const pvcName = legacyPvcName(serviceK8sName);
+    recordMount(legacyVolumeMountPath, 'k8s.volume');
+    const podVolumeName = allocPodVolumeName('data');
     pvcs.push({
       apiVersion: 'v1',
       kind: 'PersistentVolumeClaim',
@@ -424,8 +624,8 @@ function planServiceStorage(
         resources: { requests: { storage: size } },
       },
     });
-    volumes.push({ name: 'data', persistentVolumeClaim: { claimName: pvcName } });
-    volumeMounts.push({ name: 'data', mountPath, subPath: 'data' });
+    volumes.push({ name: podVolumeName, persistentVolumeClaim: { claimName: pvcName } });
+    volumeMounts.push({ name: podVolumeName, mountPath: legacyVolumeMountPath, subPath: 'data' });
     hasPvc = true;
   }
 
@@ -439,9 +639,11 @@ function resolveProbeTemplate(
   selfAssignments: Assignments,
 ): { value: string; readSecret: boolean } {
   let readSecret = false;
+  // `viewer: 'host'` reads host/urlHost from `selfAssignments`, which maps `self` to 127.0.0.1
+  // (preventing readiness probes from deadlocking on an unready Service) and other services to cluster DNS.
   const value = resolveEnvValue(template, selfAssignments, {
     config,
-    viewer: 'cluster',
+    viewer: 'host',
     self: service.name,
     onSecret: () => {
       readSecret = true;
@@ -470,8 +672,7 @@ function renderReadinessProbe(
 
   const periodSeconds = Math.max(MIN_PROBE_PERIOD_SECONDS, Math.ceil(healthcheck.intervalMs / 1_000));
   const timeoutSeconds = Math.min(MAX_PROBE_TIMEOUT_SECONDS, Math.max(1, Math.ceil(healthcheck.timeoutMs / 1_000)));
-  const failureThreshold = Math.max(3, Math.ceil(healthcheck.timeoutMs / (periodSeconds * 1_000)));
-  const timing = { periodSeconds, timeoutSeconds, failureThreshold };
+  const timing = { periodSeconds, timeoutSeconds, failureThreshold: READINESS_FAILURE_THRESHOLD };
 
   if (healthcheck.type === 'tcp') {
     if (service.port === undefined) return undefined;
@@ -495,7 +696,7 @@ function renderReadinessProbe(
     if (healthcheck.url) {
       const selfAssignments = clusterAssignments(config, selectedNames, names, service.name);
       const { value: resolvedUrl, readSecret } = resolveProbeTemplate(healthcheck.url, config, service, selfAssignments);
-      if (readSecret || containsLiteralUrlPassword(resolvedUrl)) {
+      if (readSecret || containsK8sUrlPassword(resolvedUrl)) {
         warnings.push(
           `service "${service.name}": healthcheck.url contains secret credentials and cannot be written into a readinessProbe; omitted.`,
         );
@@ -548,11 +749,6 @@ function renderReadinessProbe(
     );
     return undefined;
   }
-  if (unwrapped.kind === 'plain') {
-    warnings.push(
-      `service "${service.name}": healthcheck.command runs inside the container as a Kubernetes exec readinessProbe; verify it works without host tools.`,
-    );
-  }
 
   const selfAssignments = clusterAssignments(config, selectedNames, names, service.name);
   const { value: resolvedCommand, readSecret } = resolveProbeTemplate(
@@ -561,14 +757,19 @@ function renderReadinessProbe(
     service,
     selfAssignments,
   );
-  if (readSecret || (config.production && containsLiteralUrlPassword(resolvedCommand))) {
+  if (readSecret || containsK8sUrlPassword(resolvedCommand)) {
     warnings.push(
       `service "${service.name}": healthcheck.command references a secret and cannot be written into a readinessProbe; omitted.`,
     );
     return undefined;
   }
+  if (unwrapped.kind === 'plain') {
+    warnings.push(
+      `service "${service.name}": healthcheck.command runs inside the container as a Kubernetes exec readinessProbe; verify it works without host tools.`,
+    );
+  }
   return {
-    exec: { command: ['sh', '-c', resolvedCommand] },
+    exec: { command: ['sh', '-c', escapeK8sExpansion(resolvedCommand)] },
     ...timing,
   };
 }
@@ -624,6 +825,7 @@ function renderIngress(
   }
 
   const paths = config.proxy.routes.map((route) => {
+    assertValidIngressPath(route.prefix, route.service);
     const target = config.services[route.service]!;
     const protocols = transportProtocols(serviceTransport(target));
     const backendPort = protocols.length > 1 ? { name: 'tcp' } : { number: target.port };
@@ -683,11 +885,24 @@ export function renderK8sProd(
     throw new Error('--ingress-class and --tls-secret require --ingress-host');
   }
 
+  const pvcSizes = normalizePvcSizesMap(options.pvcSizes);
+
   // Validate sanitized names across the whole project so a later partial render cannot collide.
   const allNames = k8sServiceNames(Object.keys(config.services));
   const names = new Map(selectedNames.map((name) => [name, allNames.get(name)!]));
-  const instanceName = resolveInstanceName(config, options);
+  for (const serviceName of selectedNames) {
+    const service = config.services[serviceName];
+    const k8sServiceName = names.get(serviceName)!;
+    if (service?.port !== undefined && !K8S_RFC1035_LABEL.test(k8sServiceName)) {
+      throw new Error(
+        `service "${serviceName}" maps to Kubernetes Service name "${k8sServiceName}", which must start with a lowercase letter (RFC 1035 label); rename the service`,
+      );
+    }
+  }
+
+  const pvcRegistry = collectAppPvcRegistry(config, allNames);
   const warnings: string[] = [];
+  const instanceName = resolveInstanceName(config, options, warnings);
 
   if ((config.setup?.length ?? 0) > 0) {
     const count = config.setup!.length;
@@ -698,8 +913,7 @@ export function renderK8sProd(
 
   const assignments = clusterAssignments(config, selectedNames, names);
   const selectedSet = new Set(selectedNames);
-  const managedOwners = new Map<string, string>();
-  const pvcNameSources = new Map<string, string>();
+  const externalClaims = new Set<string>();
   const usedPvcSizeKeys = new Set<string>();
   const neededSecretKeys = new Set<string>();
   const documents: K8sManifest[] = [];
@@ -728,8 +942,9 @@ export function renderK8sProd(
       serviceK8sName,
       instanceName,
       options,
-      managedOwners,
-      pvcNameSources,
+      pvcSizes,
+      pvcRegistry,
+      externalClaims,
       usedPvcSizeKeys,
       warnings,
     );
@@ -749,7 +964,8 @@ export function renderK8sProd(
       image: docker.image,
     };
     if (docker.command !== undefined) {
-      container.command = ['sh', '-lc', escapeK8sExpansion(docker.command)];
+      // `args` replaces CMD while preserving the image's ENTRYPOINT (matching `docker run` and Compose `command:`).
+      container.args = ['sh', '-lc', escapeK8sExpansion(docker.command)];
     }
     if (service.port !== undefined) {
       const protocols = transportProtocols(serviceTransport(service));
@@ -819,10 +1035,16 @@ export function renderK8sProd(
     }
   }
 
-  for (const key of Object.keys(options.pvcSizes ?? {})) {
+  for (const key of Object.keys(pvcSizes)) {
     if (!usedPvcSizeKeys.has(key)) {
       throw new Error(`--pvc-size: "${key}" does not match any @name volume of the rendered services`);
     }
+  }
+
+  for (const claimName of [...externalClaims].sort(compareCodePoint)) {
+    warnings.push(
+      `plain volume "${claimName}" references an existing PersistentVolumeClaim (not created by Portler); ensure PVC "${claimName}" exists in the target namespace.`,
+    );
   }
 
   const secretKeys = [...neededSecretKeys].sort(compareCodePoint);
@@ -833,7 +1055,7 @@ export function renderK8sProd(
   }
 
   if (hasDependsOn) {
-    warnings.push('depends_on has no Kubernetes equivalent; pods start concurrently in dependency order and should retry until dependencies are ready.');
+    warnings.push('depends_on has no Kubernetes equivalent; pods start concurrently and should retry until dependencies are ready.');
   }
 
   const ingress = renderIngress(config, selectedNames, names, instanceName, options, warnings);

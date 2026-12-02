@@ -1,5 +1,7 @@
 import { didYouMean } from '../util/suggest.ts';
 
+import { normalizePvcSizeKey } from '../config/volumes.ts';
+
 export interface ParsedArgs {
   file?: string;
   /** `compose render` / `k8s render`: render from a Cloudler-style `deploy.json` release manifest. */
@@ -88,21 +90,22 @@ function addImageOverride(parsed: ParsedArgs, spec: string): void {
   if (!service || !image) throw new Error(`--image expects <service>=<image>, got "${spec}"`);
   if (/\s/.test(image)) throw new Error(`--image ${service}: image reference "${image}" must not contain whitespace`);
 
-  parsed.images ??= {};
-  if (parsed.images[service] !== undefined) throw new Error(`--image given twice for service "${service}"`);
+  parsed.images ??= Object.create(null) as Record<string, string>;
+  if (Object.hasOwn(parsed.images, service)) throw new Error(`--image given twice for service "${service}"`);
   parsed.images[service] = image;
 }
 
 function addPvcSize(parsed: ParsedArgs, spec: string): void {
   const separator = spec.indexOf('=');
   const rawVolume = separator > 0 ? spec.slice(0, separator) : '';
-  const volume = rawVolume.startsWith('@') ? rawVolume.slice(1) : rawVolume;
+  const strippedVolume = rawVolume.startsWith('@') ? rawVolume.slice(1) : rawVolume;
   const size = separator >= 0 ? spec.slice(separator + 1) : '';
-  if (!volume || !size) throw new Error(`--pvc-size expects <volume>=<size>, got "${spec}"`);
-  if (/\s/.test(volume) || /\s/.test(size)) throw new Error(`--pvc-size "${spec}" must not contain whitespace`);
+  if (!strippedVolume || !size) throw new Error(`--pvc-size expects <volume>=<size>, got "${spec}"`);
+  if (/\s/.test(strippedVolume) || /\s/.test(size)) throw new Error(`--pvc-size "${spec}" must not contain whitespace`);
+  const volume = normalizePvcSizeKey(strippedVolume);
 
-  parsed.pvcSizes ??= {};
-  if (parsed.pvcSizes[volume] !== undefined) throw new Error(`--pvc-size given twice for volume "${volume}"`);
+  parsed.pvcSizes ??= Object.create(null) as Record<string, string>;
+  if (Object.hasOwn(parsed.pvcSizes, volume)) throw new Error(`--pvc-size given twice for volume "${volume}"`);
   parsed.pvcSizes[volume] = size;
 }
 

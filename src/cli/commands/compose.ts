@@ -20,7 +20,10 @@ export async function commandCompose(args: ParsedArgs): Promise<number> {
 
   let modeConfig = configForRunMode(scopedConfig, 'docker');
   if (input.release) {
-    const releaseRefs = Object.fromEntries(Object.entries(input.release.images).map(([name, entry]) => [name, entry.ref]));
+    const releaseRefs = Object.assign(
+      Object.create(null) as Record<string, string>,
+      Object.fromEntries(Object.entries(input.release.images).map(([name, entry]) => [name, entry.ref])),
+    );
     modeConfig = applyPinnedImages(modeConfig, releaseRefs, selectedNames);
   }
   if (args.images) {

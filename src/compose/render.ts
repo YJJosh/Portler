@@ -60,7 +60,7 @@ function hasBalancedBraces(value: string): boolean {
   return depth === 0;
 }
 
-export function containsLiteralUrlPassword(value: string): boolean {
+function containsLiteralUrlPassword(value: string): boolean {
   const masked = value.replaceAll(COMPOSE_PLACEHOLDER, '\u0001');
   for (const match of masked.matchAll(URL_CREDENTIALS)) {
     if (match[1] !== '\u0001') return true;

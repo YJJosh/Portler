@@ -47,7 +47,10 @@ async function renderProdK8s(args: ParsedArgs, requested: string[]): Promise<num
 
   let modeConfig = mergeK8sEnv(configForRunMode(scopedConfig, 'docker'));
   if (input.release) {
-    const releaseRefs = Object.fromEntries(Object.entries(input.release.images).map(([name, entry]) => [name, entry.ref]));
+    const releaseRefs = Object.assign(
+      Object.create(null) as Record<string, string>,
+      Object.fromEntries(Object.entries(input.release.images).map(([name, entry]) => [name, entry.ref])),
+    );
     modeConfig = applyPinnedImages(modeConfig, releaseRefs, selectedNames);
   }
   if (args.images) {
@@ -63,7 +66,6 @@ async function renderProdK8s(args: ParsedArgs, requested: string[]): Promise<num
 
   const rendered = renderK8sProd(finalConfig, selectedNames, {
     ...(input.release ? { releaseName: input.release.name } : {}),
-    embeddedRelease: input.embeddedRelease,
     namespace: args.namespace,
     secretName: args.secret,
     pvcSizes: args.pvcSizes,
@@ -75,6 +77,9 @@ async function renderProdK8s(args: ParsedArgs, requested: string[]): Promise<num
 
   for (const warning of [...input.warnings, ...endOfLifeWarnings(finalConfig, selectedNames), ...rendered.warnings]) {
     process.stderr.write(`[portler] warning: ${warning}\n`);
+  }
+  if (rendered.secretKeys.length > 0 && args.secret !== undefined) {
+    process.stderr.write(`[portler] Secret "${args.secret}" must define keys: ${rendered.secretKeys.join(', ')}\n`);
   }
 
   process.stdout.write(rendered.yaml);
