@@ -85,4 +85,41 @@ describe('parseArgs', () => {
     assert.equal(parseArgs(['render', '--release=deploy.json'], 'compose').release, 'deploy.json');
     assert.throws(() => parseArgs(['render', '--release', 'a.json', '--release', 'b.json'], 'compose'), /--release given twice/);
   });
+
+  it('parses k8s prod render flags and rejects malformed or duplicate values', () => {
+    const parsed = parseArgs(
+      [
+        'render',
+        '--prod',
+        '--namespace=prod',
+        '--secret',
+        'app-env',
+        '--pvc-size',
+        '@website=1Gi',
+        '--pvc-size=data=10Gi',
+        '--ingress-host',
+        'app.example.com',
+        '--ingress-host=www.example.com',
+        '--ingress-class',
+        'nginx',
+        '--tls-secret=app-tls',
+        '--image-pull-secret',
+        'ghcr',
+        '--image-pull-secret=dockerhub',
+      ],
+      'k8s',
+    );
+    assert.equal(parsed.namespace, 'prod');
+    assert.equal(parsed.secret, 'app-env');
+    assert.deepEqual(parsed.pvcSizes, { website: '1Gi', data: '10Gi' });
+    assert.deepEqual(parsed.ingressHosts, ['app.example.com', 'www.example.com']);
+    assert.equal(parsed.ingressClass, 'nginx');
+    assert.equal(parsed.tlsSecret, 'app-tls');
+    assert.deepEqual(parsed.imagePullSecrets, ['ghcr', 'dockerhub']);
+
+    assert.throws(() => parseArgs(['render', '--pvc-size', 'bad'], 'k8s'), /--pvc-size expects <volume>=<size>/);
+    assert.throws(() => parseArgs(['render', '--pvc-size', 'a=1Gi', '--pvc-size', 'a=2Gi'], 'k8s'), /--pvc-size given twice/);
+    assert.throws(() => parseArgs(['render', '--namespace', 'a', '--namespace', 'b'], 'k8s'), /--namespace given twice/);
+    assert.throws(() => parseArgs(['render', '--ingress-host', 'a.com', '--ingress-host', 'a.com'], 'k8s'), /--ingress-host given twice/);
+  });
 });
