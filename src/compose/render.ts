@@ -454,8 +454,8 @@ function renderServiceVolumes(
     if (existing && existing.kind !== 'plain') {
       throw new Error(`plain Docker volume "${source}" collides with managed volume "@${source}" in Compose output; rename one`);
     }
-    // Preserve the literal Docker engine volume name so Compose does not prefix it with `<project>_`.
-    if (!existing) topLevelVolumes.set(source, { kind: 'plain', definition: { name: escapeComposeInterpolation(source) } });
+    // Preserve the literal engine volume name and mark external so `docker compose down -v` never removes user-managed volumes.
+    if (!existing) topLevelVolumes.set(source, { kind: 'plain', definition: { name: escapeComposeInterpolation(source), external: true } });
     mounts.push(escapeComposeInterpolation(entry));
   }
 

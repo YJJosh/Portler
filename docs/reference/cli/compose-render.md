@@ -39,7 +39,7 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
 | `secret: true`, `generate: true` | Rendered as `${KEY:?required}` (or `${KEY}` for optional entries without a value) — values are never printed; under `--prod`, literal URL passwords are also withheld as `${KEY:?required}` unless `secret: false` |
 | `depends_on` | `depends_on:` (`service_healthy` for `ready` when the target renders a healthcheck, else `service_started`) |
 | `healthcheck` | `command` healthchecks (with `docker exec ${self.container}` unwrapped) and `none` (`disable: true`) render to `healthcheck:`; host-side `http` and `tcp` checks are omitted with a stderr warning |
-| `@name` managed volumes | Named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod`/`--release`) and `portler.*` labels; plain named volumes preserve their literal engine `name:` |
+| `@name` managed volumes | Named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod`/`--release`) and `portler.*` labels; plain named volumes preserve their literal engine `name:` with `external: true` so `docker compose down -v` never deletes them |
 | `proxy:` routes | Service labels on routed services (`portler.proxy.routes`, `portler.proxy.target_port`, plus optional `portler.proxy.port`, `portler.proxy.allowed_hosts`, `portler.proxy.trusted_proxies`) |
 | `setup:` steps | Omitted with a warning on stderr (Docker Compose cannot run host setup steps) |
 

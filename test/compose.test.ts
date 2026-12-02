@@ -387,11 +387,11 @@ describe('compose mapping and secrets', () => {
     assert.ok(rendered.warnings.some((w) => w.includes('healthcheck.command runs inside the container')));
     assert.ok(rendered.warnings.some((w) => w.includes('UNBALANCED_DEFAULT')));
 
-    // Top-level volumes: managed db-data (project-scoped) + plain shared-cache keeping literal engine name.
+    // Top-level volumes: managed db-data (project-scoped) + plain shared-cache marked external with literal engine name.
     const volumes = parsed.volumes as Record<string, UnknownMap>;
     assert.ok(volumes['db-data']);
     assert.match(String(volumes['db-data']!.name), /^portler-.*-db-data$/);
-    assert.deepEqual(volumes['shared-cache'], { name: 'shared-cache' });
+    assert.deepEqual(volumes['shared-cache'], { name: 'shared-cache', external: true });
   });
 
   it('applies --prod overrides, withholds URL passwords without breaking non-secret names, omits setup with warnings, and uses stable named volumes', async () => {
