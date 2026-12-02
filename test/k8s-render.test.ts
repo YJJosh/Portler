@@ -214,7 +214,7 @@ describe('portler k8s render --prod / --release', () => {
       httpGet: { path: '/', port: 80 },
       periodSeconds: 5,
       timeoutSeconds: 5,
-      failureThreshold: 12,
+      failureThreshold: 3,
     });
 
     const pvc = docs[2]!;
@@ -303,6 +303,11 @@ describe('portler k8s render --prod / --release', () => {
     assert.ok(!result.stdout.includes('hardcoded'));
     assert.ok(!result.stdout.includes('POSTGRES_PASSWORD:\n'));
     assert.match(result.stderr, /top-level setup has 1 step/);
+    assert.match(result.stderr, /plain volume "shared-cache" references an existing PersistentVolumeClaim/);
+    assert.match(
+      result.stderr,
+      /Secret "shop-secrets" must define keys: CONNECT_URL, DATABASE_URL, OPTIONAL_SECRET, POSTGRES_PASSWORD, SESSION_SECRET, STRIPE_KEY/,
+    );
 
     const docs = parseDocuments(result.stdout);
     // No metadata.namespace when --namespace is omitted.
@@ -328,7 +333,8 @@ describe('portler k8s render --prod / --release', () => {
     const apiPod = (((apiDeploy.spec as UnknownMap).template as UnknownMap).spec) as UnknownMap;
     assert.deepEqual(apiPod.volumes, [{ name: 'ext-shared-cache', persistentVolumeClaim: { claimName: 'shared-cache' } }]);
     const apiContainer = (apiPod.containers as UnknownMap[])[0]!;
-    assert.deepEqual(apiContainer.command, ['sh', '-lc', 'node server.js $$(ARG)']);
+    assert.equal(apiContainer.command, undefined);
+    assert.deepEqual(apiContainer.args, ['sh', '-lc', 'node server.js $$(ARG)']);
     assert.deepEqual((apiContainer.readinessProbe as UnknownMap).httpGet, { path: '/healthz', port: 4000 });
 
     const envByName = new Map(
@@ -543,6 +549,262 @@ describe('portler k8s render --prod / --release', () => {
       if (prevVolumeSet === undefined) delete process.env.PORTLER_VOLUME_SET;
       else process.env.PORTLER_VOLUME_SET = prevVolumeSet;
     }
+  });
+
+  it('resolves exec readinessProbes on loopback, escapes kubelet syntax, and classifies secret-named exports and URLs', async () => {
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      [
+        'name: probes',
+        'services:',
+        '  db:',
+        '    image: example/db:1',
+        '    port: 5432',
+        '    env:',
+        '      PASSWORD: dev-secret-password',
+        '      PUBLIC_TOKEN: { value: not-secret, secret: false }',
+        '    exports:',
+        '      dsn: postgres://u:${env.PASSWORD}@${self.address}/app',
+        '      pub: ${env.PUBLIC_TOKEN}',
+        '  api:',
+        '    image: example/api:1',
+        '    port: 8080',
+        '    depends_on: [db]',
+        '    env:',
+        '      DB_DSN: ${db.dsn}',
+        '      PUBLIC_VAL: ${db.pub}',
+        '      FALLBACK_DSN: "postgres://u:${PASSWORD:-fallback}@db:5432/app"',
+        '      LINE_SEP: "a\\u2028b\\u0085c"',
+        '    healthcheck:',
+        '      command: curl -fsS http://${self.address}/ready && nc -z ${db.address_host} ${db.address_port} && test -d /proc/$$ && echo $(PORT)',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const result = await captureMain(['k8s', 'render', '--prod', '--secret', 'app-sec']);
+    assert.equal(result.code, 0);
+    assert.ok(!result.stdout.includes('dev-secret-password'));
+    assert.ok(!result.stdout.includes('fallback'));
+    assert.ok(!result.stdout.includes('\u2028'), 'U+2028 must be escaped in YAML');
+    assert.ok(!result.stdout.includes('\u0085'), 'U+0085 must be escaped in YAML');
+
+    const docs = parseDocuments(result.stdout);
+    const dbDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'db')!;
+    const dbContainer = ((((dbDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
+    const dbEnv = new Map((dbContainer.env as UnknownMap[]).map((entry) => [entry.name as string, entry]));
+    assert.deepEqual(dbEnv.get('PASSWORD'), { name: 'PASSWORD', valueFrom: { secretKeyRef: { name: 'app-sec', key: 'PASSWORD' } } });
+    assert.deepEqual(dbEnv.get('PUBLIC_TOKEN'), { name: 'PUBLIC_TOKEN', value: 'not-secret' });
+
+    const apiDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'api')!;
+    const apiContainer = ((((apiDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
+    const apiEnv = new Map((apiContainer.env as UnknownMap[]).map((entry) => [entry.name as string, entry]));
+    assert.deepEqual(apiEnv.get('DB_DSN'), { name: 'DB_DSN', valueFrom: { secretKeyRef: { name: 'app-sec', key: 'DB_DSN' } } });
+    assert.deepEqual(apiEnv.get('FALLBACK_DSN'), { name: 'FALLBACK_DSN', valueFrom: { secretKeyRef: { name: 'app-sec', key: 'FALLBACK_DSN' } } });
+    assert.deepEqual(apiEnv.get('PUBLIC_VAL'), { name: 'PUBLIC_VAL', value: 'not-secret' });
+
+    assert.deepEqual((apiContainer.readinessProbe as UnknownMap).exec, {
+      command: ['sh', '-c', 'curl -fsS http://127.0.0.1:8080/ready && nc -z db 5432 && test -d /proc/$$$$ && echo $$(PORT)'],
+    });
+  });
+
+  it('handles k8s.volume defaults, external PVC names, long volume sets, overrides, and anonymous emptyDir volumes', async () => {
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      [
+        'name: storage',
+        'services:',
+        '  db:',
+        '    image: postgres:18-alpine',
+        '    port: 5432',
+        '    volumes:',
+        '      - pgdata:/var/lib/postgresql/data',
+        '      - db.backup:/backups:ro',
+        '      - /tmp/scratch',
+        '    k8s:',
+        '      volume: 5Gi',
+        '  web:',
+        '    image: nginx:1.29-alpine',
+        '    volumes:',
+        '      - "@MyData:/data"',
+        '      - "@MyData:/readonly:ro"',
+        '    k8s:',
+        '      volume: { size: 2Gi, mount_path: /ignored }',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const result = await captureMain([
+      'k8s',
+      'render',
+      '--prod',
+      '--image',
+      'web=nginx:1.29.1-alpine',
+      '--volume-set',
+      'staging',
+      '--pvc-size',
+      '@MyData=4Gi',
+    ]);
+    assert.equal(result.code, 0);
+    assert.match(result.stderr, /k8s\.volume\.mount_path is ignored/);
+    assert.match(result.stderr, /plain volume "db\.backup" references an existing PersistentVolumeClaim/);
+
+    const docs = parseDocuments(result.stdout);
+    const dbPvc = docs.find((doc) => doc.kind === 'PersistentVolumeClaim' && (doc.metadata as UnknownMap).name === 'db-data')!;
+    assert.deepEqual(dbPvc.spec, { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '5Gi' } } });
+
+    const dbDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'db')!;
+    const dbPod = ((dbDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap;
+    const dbContainer = (dbPod.containers as UnknownMap[])[0]!;
+    // k8s.volume replaces pgdata at /var/lib/postgresql/data; db.backup preserves dots; /tmp/scratch becomes emptyDir.
+    assert.deepEqual(dbPod.volumes, [
+      { name: 'ext-db-backup', persistentVolumeClaim: { claimName: 'db.backup' } },
+      { name: 'empty-2', emptyDir: {} },
+      { name: 'data', persistentVolumeClaim: { claimName: 'db-data' } },
+    ]);
+    assert.deepEqual(dbContainer.volumeMounts, [
+      { name: 'ext-db-backup', mountPath: '/backups', readOnly: true },
+      { name: 'empty-2', mountPath: '/tmp/scratch' },
+      { name: 'data', mountPath: '/var/lib/postgresql/data', subPath: 'data' },
+    ]);
+
+    const webPvc = docs.find((doc) => doc.kind === 'PersistentVolumeClaim' && (doc.metadata as UnknownMap).name === 'mydata--staging')!;
+    assert.deepEqual(webPvc.spec, { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '4Gi' } } });
+    const webDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'web')!;
+    const webContainer = ((((webDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
+    assert.equal(webContainer.image, 'nginx:1.29.1-alpine');
+
+    // Distinct long volume-set names past 63 chars produce distinct PVC names via hash suffix.
+    const longVol = 'a'.repeat(40);
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      ['name: longset', 'services:', '  app:', '    image: example/app:1', `    volumes: ["@${longVol}:/data"]`, ''].join('\n'),
+      'utf8',
+    );
+    const setOne = await captureMain([
+      'k8s',
+      'render',
+      '--prod',
+      '--volume-set',
+      `${'b'.repeat(25)}1`,
+      '--pvc-size',
+      `${longVol}=1Gi`,
+    ]);
+    const setTwo = await captureMain([
+      'k8s',
+      'render',
+      '--prod',
+      '--volume-set',
+      `${'b'.repeat(25)}2`,
+      '--pvc-size',
+      `${longVol}=1Gi`,
+    ]);
+    const pvcOne = (parseDocuments(setOne.stdout)[0]!.metadata as UnknownMap).name as string;
+    const pvcTwo = (parseDocuments(setTwo.stdout)[0]!.metadata as UnknownMap).name as string;
+    assert.notEqual(pvcOne, pvcTwo);
+    assert.ok(pvcOne.length <= 63 && pvcTwo.length <= 63);
+  });
+
+  it('rejects PVC/mount collisions, unpinned default images, invalid Kubernetes names/Ingress, and warns on directory instance fallback', async () => {
+    // Colliding legacy k8s.volume (`api-data`) and `@api-data`.
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      [
+        'name: collide',
+        'services:',
+        '  api:',
+        '    image: example/api:1',
+        '    k8s: { volume: 2Gi }',
+        '  worker:',
+        '    image: example/worker:1',
+        '    volumes: ["@api-data:/work"]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod', '--pvc-size', 'api-data=1Gi']), /both map to PVC name "api-data"/);
+
+    // Colliding plain volume and `@shared` PVC.
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      [
+        'name: collide-plain',
+        'services:',
+        '  a:',
+        '    image: example/a:1',
+        '    volumes: ["@shared:/a"]',
+        '  b:',
+        '    image: example/b:1',
+        '    volumes: ["shared:/b"]',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod', '--pvc-size', 'shared=1Gi']), /plain volume "shared" collides/);
+
+    // Relative bind mount without leading `./`.
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      ['name: relbind', 'services:', '  web:', '    image: nginx:1', '    volumes: ["config/nginx.conf:/etc/nginx/nginx.conf:ro"]', ''].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod']), /bind mount "config\/nginx\.conf:\/etc\/nginx\/nginx\.conf:ro" cannot be rendered/);
+
+    // Duplicate container mount path and invalid milli storage quantity.
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      ['name: dupmount', 'services:', '  web:', '    image: nginx:1', '    volumes: ["@a:/data", "@b:/data"]', ''].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod', '--pvc-size', 'a=500m', '--pvc-size', 'b=1Gi']), /"m" means millibytes/);
+    await assert.rejects(main(['k8s', 'render', '--prod', '--pvc-size', 'a=1Gi', '--pvc-size', 'b=1Gi']), /mount at "\/data"; container mount paths must be unique/);
+
+    // `docker: true` with no explicit image or build fails closed (never emits checkout-hash `portler-...` image).
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      ['name: noimg', 'services:', '  api:', '    docker: true', '    command: node server.js', ''].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod']), /service "api" has no explicit image for Kubernetes/);
+
+    // Digit-leading Service name rejected (RFC 1035 label).
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      ['name: rfc1035', 'services:', '  2fa:', '    image: example/2fa:1', '    port: 8080', ''].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod']), /Service name "2fa", which must start with a lowercase letter/);
+
+    // Ingress host (IPv4 / single-label wildcard), path (`//`), and `--namespace ---` errors.
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      [
+        'proxy:',
+        '  routes:',
+        '    /a//b: api',
+        'services:',
+        '  api:',
+        '    image: example/api:1',
+        '    port: 80',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+    await assert.rejects(main(['k8s', 'render', '--prod', '--namespace', '---']), /--namespace "---" must be a valid Kubernetes name/);
+    await assert.rejects(main(['k8s', 'render', '--prod', '--ingress-host', '127.0.0.1']), /lowercase DNS hostname \(not an IP address\)/);
+    await assert.rejects(main(['k8s', 'render', '--prod', '--ingress-host', '*.com']), /at least two labels after "\*\."/);
+    await assert.rejects(main(['k8s', 'render', '--prod', '--ingress-host', 'app.example.com']), /not a valid Kubernetes Prefix path/);
+
+    // Missing top-level `name:` warns about directory fallback for immutable selectors.
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      ['services:', '  api:', '    image: example/api:1', '    port: 80', ''].join('\n'),
+      'utf8',
+    );
+    const fallback = await captureMain(['k8s', 'render', '--prod']);
+    assert.equal(fallback.code, 0);
+    assert.match(fallback.stderr, /no top-level "name" in portler\.yml; using directory name/);
   });
 
   it('preserves legacy bare `portler k8s render` local-dev behavior', async () => {

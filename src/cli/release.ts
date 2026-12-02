@@ -11,7 +11,7 @@ import { findConfigFile, loadConfig, loadConfigFromText } from '../config/index.
 import { defaultDockerContainer } from '../config/naming.ts';
 import { pathExists } from '../util/fs.ts';
 import { didYouMean } from '../util/suggest.ts';
-import type { DockerConfig, PortlerConfig } from '../types/index.ts';
+import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 import { noCommandForImage } from './services.ts';
 
 export interface LoadedRenderInput {
@@ -101,11 +101,11 @@ export function applyPinnedImages(
   images: Readonly<Record<string, string>>,
   selectedNames: readonly string[],
 ): PortlerConfig {
-  const services = { ...config.services };
+  const services = Object.assign(Object.create(null) as Record<string, ServiceConfig>, config.services);
   for (const name of selectedNames) {
-    const image = images[name];
+    const image = Object.hasOwn(images, name) ? images[name] : undefined;
     if (image === undefined) continue;
-    const service = services[name];
+    const service = Object.hasOwn(services, name) ? services[name] : undefined;
     if (!service) continue;
 
     const docker: DockerConfig = service.docker
@@ -131,7 +131,7 @@ export function validateRenderImageFlags(
   const selected = new Set(selectedNames);
   const known = Object.keys(config.services);
   for (const name of Object.keys(images)) {
-    if (!config.services[name]) {
+    if (!Object.hasOwn(config.services, name)) {
       throw new Error(`--image: unknown service "${name}"${didYouMean(name, known)}`);
     }
     if (!selected.has(name)) {
@@ -163,12 +163,21 @@ export function validateRenderedContainerServices(
             : `service "${name}" has no container config for ${targetLabel}. Add image, build, dockerfile, or docker: {...}, or pass --release <deploy.json> or --image ${name}=<image>.`,
       );
     }
-    if ((options.releaseLabel !== undefined || options.requirePinnedImages) && service.docker.build) {
+    if (service.docker.build) {
+      if (options.releaseLabel !== undefined || options.requirePinnedImages) {
+        throw new Error(
+          options.releaseLabel !== undefined
+            ? `service "${name}" requires a build, but release manifest "${options.releaseLabel}" has no image entry for "${name}". ` +
+                `Add "${name}" to images in ${options.releaseLabel} or pass --image ${name}=<image>.`
+            : `service "${name}" requires a build, which ${targetLabel} cannot run. Pass --release <deploy.json> or --image ${name}=<image>.`,
+        );
+      }
+    } else if (!service.docker.imageExplicit) {
       throw new Error(
         options.releaseLabel !== undefined
-          ? `service "${name}" requires a build, but release manifest "${options.releaseLabel}" has no image entry for "${name}". ` +
+          ? `service "${name}" has no explicit image in portler.yml and no image entry in release manifest "${options.releaseLabel}". ` +
               `Add "${name}" to images in ${options.releaseLabel} or pass --image ${name}=<image>.`
-          : `service "${name}" requires a build, which ${targetLabel} cannot run. Pass --release <deploy.json> or --image ${name}=<image>.`,
+          : `service "${name}" has no explicit image for ${targetLabel}. Set image in portler.yml, or pass --release <deploy.json> or --image ${name}=<image>.`,
       );
     }
     if (options.checkContainerNames && service.docker.containerNameExplicit) {
