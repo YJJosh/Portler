@@ -630,6 +630,12 @@ describe('portler k8s render --prod / --release', () => {
         '      - "@MyData:/readonly:ro"',
         '    k8s:',
         '      volume: { size: 2Gi, mount_path: /ignored }',
+        '  assets:',
+        '    image: nginx:1.29-alpine',
+        '    volumes:',
+        '      - content:/usr/share/nginx/html:ro',
+        '    k8s:',
+        '      volume: 1Gi',
         '',
       ].join('\n'),
       'utf8',
@@ -674,6 +680,12 @@ describe('portler k8s render --prod / --release', () => {
     const webDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'web')!;
     const webContainer = ((((webDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
     assert.equal(webContainer.image, 'nginx:1.29.1-alpine');
+
+    const assetsDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'assets')!;
+    const assetsContainer = ((((assetsDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
+    assert.deepEqual(assetsContainer.volumeMounts, [
+      { name: 'data', mountPath: '/usr/share/nginx/html', subPath: 'data', readOnly: true },
+    ]);
 
     // Distinct long volume-set names past 63 chars produce distinct PVC names via hash suffix.
     const longVol = 'a'.repeat(40);

@@ -448,6 +448,7 @@ function planServiceStorage(
       ? (service.k8s.volume.mountPath ? normalizeMountPath(service.k8s.volume.mountPath) : (firstDockerVolumeMountPath(dockerVolumes) ?? '/data'))
       : undefined;
   let replacedByLegacy = false;
+  let legacyReadOnly = false;
 
   const podVolumeByKey = new Map<string, string>();
   const usedPodVolumeNames = new Set<string>();
@@ -577,6 +578,7 @@ function planServiceStorage(
     const { mountPath, readOnly } = parseMountTarget(entry, service.name);
     if (!replacedByLegacy && legacyVolumeMountPath !== undefined && mountPath === legacyVolumeMountPath) {
       replacedByLegacy = true;
+      legacyReadOnly = readOnly;
       continue;
     }
 
@@ -625,7 +627,12 @@ function planServiceStorage(
       },
     });
     volumes.push({ name: podVolumeName, persistentVolumeClaim: { claimName: pvcName } });
-    volumeMounts.push({ name: podVolumeName, mountPath: legacyVolumeMountPath, subPath: 'data' });
+    volumeMounts.push({
+      name: podVolumeName,
+      mountPath: legacyVolumeMountPath,
+      subPath: 'data',
+      ...(legacyReadOnly ? { readOnly: true } : {}),
+    });
     hasPvc = true;
   }
 
