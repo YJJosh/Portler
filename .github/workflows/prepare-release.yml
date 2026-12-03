@@ -1,7 +1,9 @@
 name: prepare release
 
 # Merge the package version bump through a PR first. This workflow only tags
-# the verified main commit and creates a draft; it never writes to main.
+# the verified main commit and creates a draft; it never writes to main. The
+# standalone binaries are built and tested from that commit before the tag
+# exists, and the draft is created with them attached.
 on:
   workflow_dispatch:
     inputs:
@@ -11,29 +13,27 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: prepare-release
   cancel-in-progress: false
 
+# Every job works on github.sha, the commit the run was started on, which the build provenance names; main may move
+# while it runs. No job takes the commit from another job's output.
 jobs:
-  prepare:
+  request:
     runs-on: ubuntu-latest
+    # Write access lets the check below see an existing draft release. This job runs no code from npm packages.
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: main
-          fetch-depth: 0
+          ref: ${{ github.sha }}
           persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
 
       - name: Validate release request
         env:
@@ -70,13 +70,34 @@ jobs:
           NODE
 
           tag="v${RELEASE_VERSION}"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          # Listing fails closed on API/auth errors, rather than treating them
+          # as proof that a release does not exist. Include drafts and all pages.
+          releases="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name')"
+          if grep -Fxq "$tag" <<< "$releases"; then
             echo "::error::a GitHub Release for ${tag} already exists; review/publish its draft or delete it before retrying"
             exit 1
           fi
 
+  # Runs the dependencies' code (npm ci, tests, docs build), so it only gets the read-only token.
+  verify:
+    needs: request
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify release contents
         run: |
@@ -84,19 +105,65 @@ jobs:
           npm run docs:build
           npm pack --dry-run
 
+      - name: Check that verification changed no tracked file
+        run: |
+          set -euo pipefail
+          git diff --exit-code
+          git diff --cached --exit-code
+
+  binaries:
+    needs: verify
+    uses: ./.github/workflows/binaries.yml
+
+  release:
+    needs: [verify, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout the verified commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # One folder per artifact: release/ gets the four expected files by full path, and nothing else that a job of
+      # this run may have uploaded under a portler-* name.
+      - name: Download the binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: portler-*
+          path: artifacts
+
+      - name: Collect the release assets
+        run: |
+          set -euo pipefail
+          mkdir release
+          for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            cp "artifacts/portler-${target}/portler-${target}.tar.gz" release/
+          done
+          cp install.sh release/
+          (cd release && sha256sum portler-*.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: release/*
+
       - name: Tag the verified main commit
         id: release_tag
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Verification must not change the tracked contents being released.
-          git diff --exit-code
-          git diff --cached --exit-code
-
           gh auth setup-git
-          release_sha="$(git rev-parse HEAD)"
+          release_sha="$RELEASE_SHA"
           tag="v${RELEASE_VERSION}"
           existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq .object.sha 2>/dev/null)" || existing_sha=""
           if [ -n "$existing_sha" ]; then
@@ -121,13 +188,29 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${RELEASE_VERSION}"
-          gh release create "$tag" \
+          # gh creates the draft before it uploads the files; a draft with missing files would block the next run.
+          # --target: if the tag is deleted before the draft is published, GitHub creates it again at this commit.
+          if ! gh release create "$tag" \
             --verify-tag \
+            --target "$RELEASE_SHA" \
             --title "Portler ${tag}" \
             --notes "<!-- release-sha:${RELEASE_SHA} -->" \
             --generate-notes \
-            --draft
+            --draft \
+            release/*; then
+            marker="<!-- release-sha:${RELEASE_SHA} -->"
+            if gh release view "$tag" --json isDraft,body --jq '.isDraft and (.body | contains("'"$marker"'"))' 2>/dev/null | grep -qx true \
+              && gh release delete "$tag" --yes; then
+              echo "::error::creating the draft release failed; the partial draft was removed, run the workflow again"
+            else
+              echo "::error::creating the draft release failed; check the release for ${tag} before running the workflow again"
+            fi
+            exit 1
+          fi
 
           url="$(gh release view "$tag" --json url --jq .url)"
-          echo "Draft release: ${url}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Review the generated notes without removing the hidden release-sha comment, then publish the release to start npm publishing." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Draft release: ${url}"
+            echo "Review the generated notes without removing the hidden release-sha comment, then publish the release to start npm publishing."
+            echo "Keep the attached binaries, install.sh and SHA256SUMS: npm publish checks them."
+          } >> "$GITHUB_STEP_SUMMARY"

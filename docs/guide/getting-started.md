@@ -2,12 +2,13 @@
 
 ## Install
 
-Portler needs Node.js `>= 22.6`.
+Install the standalone binary, which needs no Node.js:
 
 ```bash
-npm install -g portler
-portler --help
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 ```
+
+Or, with Node.js `>= 22.6`, the npm package: `npm install -g portler`. [Install](/guide/install) has the details.
 
 Docker is only required if you use Docker services, and `kubectl` plus a local cluster only for [Kubernetes mode](/guide/kubernetes).
 

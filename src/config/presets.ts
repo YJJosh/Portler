@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../parse/yaml.ts';
+import { standalone } from '../standalone.ts';
 import { isObject } from '../util/guards.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
@@ -17,6 +18,8 @@ export function builtInPresetDir(): string {
 }
 
 export function builtInPresetNames(): string[] {
+  // The binary never looks on disk: next to ~/.local/bin/portler, ../presets is whatever happens to be there.
+  if (standalone) return Object.keys(standalone.presets).sort();
   try {
     return readdirSync(builtInPresetDir())
       .filter((file) => file.endsWith('.yml'))
@@ -98,6 +101,7 @@ async function readPreset(
 ): Promise<{ keys: UnknownMap; override: UnknownMap }> {
   const field = `services.${serviceName}.use`;
   let filePath: string;
+  let embedded: string | undefined;
   if (isPresetPath(use)) {
     if (!allowFilePresets) {
       throw new Error(`${field}: file preset "${use}" is not allowed inside an embedded release manifest (only built-in presets are self-contained)`);
@@ -111,12 +115,13 @@ async function readPreset(
           'A path such as ./presets/db.yml uses a file of your own.',
       );
     }
-    filePath = path.join(builtInPresetDir(), `${use}.yml`);
+    embedded = standalone?.presets[use];
+    filePath = embedded === undefined ? path.join(builtInPresetDir(), `${use}.yml`) : `presets/${use}.yml`;
   }
 
   let text: string;
   try {
-    text = await fs.readFile(filePath, 'utf8');
+    text = embedded ?? (await fs.readFile(filePath, 'utf8'));
   } catch (error) {
     throw new Error(`${field}: cannot read preset file ${filePath}: ${(error as Error).message}. Paths are relative to the project root (${projectDir}).`);
   }

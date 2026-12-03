@@ -69,11 +69,11 @@ See [Setup & production](/guide/setup-and-production) and [Docker](/guide/docker
 
 ## Requirements
 
-- Node.js `>= 22.6`
+- Linux or macOS. The [standalone binary](/guide/install) needs nothing else; the npm package needs Node.js `>= 22.6`
 - Docker — only if you use Docker services
 - `kubectl` and a local cluster (kind, minikube, or Docker Desktop Kubernetes) — only if you use Kubernetes mode
 
-The CLI is written in TypeScript and runs directly on modern Node.js type stripping.
+The CLI is written in TypeScript and runs directly on modern Node.js type stripping. The standalone binary carries its own Node.js.
 
 ## Next steps
 

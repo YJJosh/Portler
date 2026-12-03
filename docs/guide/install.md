@@ -1,0 +1,74 @@
+# Install
+
+Portler comes in two forms that work the same way:
+
+| | Standalone binary | npm package |
+| --- | --- | --- |
+| Needs | glibc 2.28+ and libstdc++ on Linux; Node.js is built in | Node.js `>= 22.6` |
+| Install | `curl … \| sh` (below) | `npm install -g portler` |
+| Runs on | Linux x64/arm64 (glibc 2.28+), macOS 13.5+ (Apple silicon and Intel) | Linux and macOS |
+| Update | Run the install command again | `npm install -g portler` |
+
+On Windows, use WSL2: Portler stops services through POSIX process groups, which Windows does not have.
+
+## Standalone binary
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+```
+
+The script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and puts `portler` in `~/.local/bin`. It never uses `sudo` and never edits your shell profile; it tells you when that folder is not on `PATH`. Settings:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORTLER_VERSION` | latest release | Install this version, for example `0.6.0` |
+| `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout. The script runs what the mirror serves, so use an `https://` mirror you trust |
+| `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary. Use one that only you can write to |
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
+```
+
+The script needs `curl`, `tar`, and `sha256sum` or `shasum`. To read it before you run it, download it first and open it.
+
+### Manual download
+
+Every [release](https://github.com/YJJosh/Portler/releases) has `portler-<os>-<cpu>.tar.gz` for `linux-x64`, `linux-arm64`, `darwin-arm64` and `darwin-x64`, plus `SHA256SUMS`:
+
+```bash
+curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/portler-linux-x64.tar.gz
+curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/SHA256SUMS
+# macOS: shasum -a 256 --check instead of sha256sum --check
+grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf portler-linux-x64.tar.gz portler
+```
+
+The archive holds `portler`, its `LICENSE`, and `LICENSE.node` for the built-in Node.js.
+
+`SHA256SUMS` comes from the same place as the archive, so it catches a broken download, not a replaced file. For that, the release workflow signs a record of where each file was built. With the GitHub CLI you can check that a file, `install.sh` and `SHA256SUMS` included, was built by this repository's release workflow on `main`:
+
+```bash
+gh attestation verify portler-linux-x64.tar.gz --repo YJJosh/Portler \
+  --cert-identity https://github.com/YJJosh/Portler/.github/workflows/prepare-release.yml@refs/heads/main \
+  --deny-self-hosted-runners
+```
+
+### What to know
+
+- **Alpine and other musl systems** can't run the binary. Use the npm package there, with Node.js from the system's packages.
+- **macOS and browser downloads.** The binary is signed ad hoc, not notarized by Apple. `curl` downloads work as they are. A file downloaded in a browser is quarantined, and macOS refuses to open it until you remove the quarantine flag: `xattr -d com.apple.quarantine portler`.
+- **macOS firewall.** With the macOS firewall on, the first `portler up --share` asks whether `portler` may accept incoming connections. Each new version asks again.
+- **Your services still need their own tools.** The built-in Node.js runs Portler only; it is not on `PATH` for your services. A service that runs `npm run dev` on a machine without Node needs [`runtime: node@24`](/guide/runtimes) in `portler.yml`, which makes Portler install that Node for the project.
+- **`NODE_OPTIONS`** does not change the binary's own Node.js. Your services still get it.
+
+## npm package
+
+```bash
+npm install -g portler
+portler --help
+```
+
+Use this when Node.js is already there, or on a system the binary does not cover.
+
+## Uninstall
+
+Delete the binary (`rm ~/.local/bin/portler`) or run `npm uninstall -g portler`. Portler keeps its port registry and generated secrets in `~/.portler`; delete that folder too to remove everything.

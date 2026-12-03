@@ -12,15 +12,19 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: npm-publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  verify-and-publish:
+  # Runs the dependencies' code (npm ci, tests, build), so it gets no token that can publish: it hands the packed
+  # tarball to the publish job.
+  verify:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      attestations: read
 
     steps:
       - name: Checkout
@@ -32,8 +36,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
-          cache: npm
 
       # Check both the version and the commit recorded when the draft release
       # was prepared. Moving a release tag after review must never change what
@@ -44,9 +46,8 @@ jobs:
           RELEASE_ID: ${{ github.event.release.id }}
         run: |
           set -euo pipefail
-          tag_version="${GITHUB_REF_NAME#v}"
           pkg_version="$(node -p "require('./package.json').version")"
-          if [ "$tag_version" != "$pkg_version" ]; then
+          if [ "$GITHUB_REF_NAME" != "v${pkg_version}" ]; then
             echo "::error::release tag ${GITHUB_REF_NAME} does not match package.json version ${pkg_version}"
             exit 1
           fi
@@ -69,11 +70,18 @@ jobs:
           fi
           echo "publishing portler ${pkg_version} from ${GITHUB_REF_NAME} at ${actual_sha}"
 
-      - name: Install npm with trusted publishing support
-        run: npm install -g npm@11.15.0
+      # The draft was created with the standalone binaries; a release that lost one, or whose files are not the ones
+      # prepare-release built from this commit, must not reach npm either.
+      - name: Verify the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/assets"
+          scripts/verify-release-assets.sh "$RUNNER_TEMP/assets" "$GITHUB_REPOSITORY" "$(git rev-parse 'HEAD^{commit}')"
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # Full verification, not a subset: typecheck (including tests), the test
       # suite, a real build, and a smoke run of the built binary.
@@ -89,8 +97,57 @@ jobs:
       - name: Smoke test
         run: npm run smoke
 
-      - name: Check package contents
-        run: npm pack --dry-run
+      - name: Pack
+        run: npm pack
+
+      - name: Hand the package to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          path: portler-*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the OIDC token npm trusted publishing needs, so it runs npm itself and nothing from the repository or its
+  # dependencies. A tarball is published as it is: npm runs no lifecycle script for it.
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          # Its bundled npm 11.21.3 supports trusted publishing, so nothing else is installed in this job.
+          node-version: 24.23.0
+          registry-url: https://registry.npmjs.org
+
+      # Into its own folder: npm reads an .npmrc in the folder it runs in, and the artifact comes from a job that ran
+      # dependency code.
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package
+
+      # The tarball's manifest decides the name, version and registry npm publishes to. It is read with npm's own
+      # reader (pacote): tar can be made to show another package.json than the one npm uses.
+      - name: Check the package
+        working-directory: ${{ runner.temp }}/package
+        run: |
+          set -euo pipefail
+          tarball="portler-${GITHUB_REF_NAME#v}.tgz"
+          if [ "$(ls -A)" != "$tarball" ] || [ ! -f "$tarball" ]; then
+            echo "::error::the npm-package artifact must hold only ${tarball}"
+            exit 1
+          fi
+          pacote="$(npm root -g)/npm/node_modules/pacote"
+          node -e 'require(process.argv[1]).manifest(`file:${process.argv[2]}`, { fullMetadata: true }).then((m) => console.log(JSON.stringify(m)))' \
+            "$pacote" "$PWD/$tarball" \
+            | jq -e --arg version "${GITHUB_REF_NAME#v}" '.name == "portler" and .version == $version and .publishConfig == { access: "public" }'
 
       - name: Publish to npm
-        run: npm publish --access public
+        run: npm publish "$RUNNER_TEMP/package/portler-${GITHUB_REF_NAME#v}.tgz" --access public
