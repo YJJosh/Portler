@@ -1,0 +1,133 @@
+// Builds the standalone `portler` executable: Portler bundled into one CommonJS file and injected into an official
+// Node.js binary as a single executable application (https://nodejs.org/api/single-executable-applications.html).
+// Usage: node --experimental-strip-types scripts/build-binary.ts [--out dir] [target ...]
+// Targets: linux-x64, linux-arm64, darwin-arm64, darwin-x64 (default: this machine). Writes portler-<target>.tar.gz.
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { parseArgs } from 'node:util';
+import { build } from 'esbuild';
+import { inject } from 'postject';
+
+const root = path.resolve(import.meta.dirname, '..');
+const pinned = JSON.parse(await fs.readFile(path.join(import.meta.dirname, 'binary-node.json'), 'utf8')) as {
+  version: string;
+  sha256: Record<string, string>;
+};
+const targets = Object.keys(pinned.sha256);
+
+const { values, positionals } = parseArgs({ options: { out: { type: 'string', default: 'dist-bin' } }, allowPositionals: true });
+const hostTarget = `${process.platform}-${process.arch}`;
+const wanted = positionals.length > 0 ? positionals : [hostTarget];
+for (const target of wanted) {
+  if (!targets.includes(target)) throw new Error(`unknown target "${target}"; known: ${targets.join(', ')}`);
+  if (target.startsWith('darwin-') && process.platform !== 'darwin') throw new Error(`${target} must be built on macOS, which signs it`);
+}
+
+const outDir = path.resolve(root, values.out!);
+const cacheDir = path.join(root, 'node_modules', '.cache', 'portler-binary');
+const workDir = path.join(outDir, '.work');
+await fs.rm(workDir, { recursive: true, force: true });
+await fs.mkdir(workDir, { recursive: true });
+await fs.mkdir(cacheDir, { recursive: true });
+
+function run(file: string, args: string[]): void {
+  execFileSync(file, args, { stdio: 'inherit' });
+}
+
+async function sha256(file: string): Promise<string> {
+  return createHash('sha256').update(await fs.readFile(file)).digest('hex');
+}
+
+/** The official Node.js release for `target`, checked against the hash pinned in binary-node.json. */
+async function nodeRelease(target: string): Promise<{ node: string; license: string }> {
+  const name = `node-v${pinned.version}-${target}`;
+  const archive = path.join(cacheDir, `${name}.tar.gz`);
+  if (!existsSync(archive) || (await sha256(archive)) !== pinned.sha256[target]) {
+    const url = `https://nodejs.org/dist/v${pinned.version}/${name}.tar.gz`;
+    process.stdout.write(`downloading ${url}\n`);
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`download failed: ${url}: HTTP ${response.status}`);
+    await fs.writeFile(`${archive}.part`, Buffer.from(await response.arrayBuffer()));
+    await fs.rename(`${archive}.part`, archive);
+  }
+  const actual = await sha256(archive);
+  if (actual !== pinned.sha256[target]) throw new Error(`${name}.tar.gz has SHA-256 ${actual}, expected ${pinned.sha256[target]}`);
+  const dir = path.join(workDir, 'node', target);
+  await fs.mkdir(dir, { recursive: true });
+  run('tar', ['-xzf', archive, '-C', dir, `${name}/bin/node`, `${name}/LICENSE`]);
+  return { node: path.join(dir, name, 'bin', 'node'), license: path.join(dir, name, 'LICENSE') };
+}
+
+const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')) as { version: string };
+const presetDir = path.join(root, 'presets');
+const presets: Record<string, string> = {};
+for (const file of (await fs.readdir(presetDir)).filter((name) => name.endsWith('.yml')).sort()) {
+  presets[file.slice(0, -'.yml'.length)] = await fs.readFile(path.join(presetDir, file), 'utf8');
+}
+
+// Node 24 runs a single executable's main only as CommonJS. import.meta is empty there, which is fine: every
+// import.meta.url read sits behind a `standalone` or isSea() check.
+const bundle = path.join(workDir, 'portler.cjs');
+await build({
+  absWorkingDir: root,
+  entryPoints: ['bin/portler.ts'],
+  bundle: true,
+  platform: 'node',
+  format: 'cjs',
+  target: `node${pinned.version.split('.')[0]}`,
+  outfile: bundle,
+  legalComments: 'none',
+  define: { PORTLER_STANDALONE: JSON.stringify({ version: pkg.version, presets }) },
+  logOverride: { 'empty-import-meta': 'silent' },
+  logLevel: 'warning',
+});
+
+// The blob comes from the same Node version it is injected into. Without a code cache or snapshot it is the same on
+// every platform, so one blob serves all targets.
+const builder = process.version === `v${pinned.version}` ? process.execPath : (await nodeRelease(hostTarget)).node;
+const blob = path.join(workDir, 'portler.blob');
+const seaConfig = path.join(workDir, 'sea-config.json');
+await fs.writeFile(
+  seaConfig,
+  JSON.stringify({
+    main: bundle,
+    output: blob,
+    disableExperimentalSEAWarning: true,
+    useSnapshot: false,
+    useCodeCache: false,
+    // NODE_OPTIONS on a machine without Node belongs to the user's services, not to Portler's embedded Node.
+    execArgvExtension: 'none',
+  }),
+);
+run(builder, ['--experimental-sea-config', seaConfig]);
+const blobData = await fs.readFile(blob);
+
+await fs.mkdir(outDir, { recursive: true });
+for (const target of wanted) {
+  const release = await nodeRelease(target);
+  const stage = path.join(workDir, 'stage', target);
+  await fs.mkdir(stage, { recursive: true });
+  const executable = path.join(stage, 'portler');
+  await fs.copyFile(release.node, executable);
+  await fs.chmod(executable, 0o755);
+  const darwin = target.startsWith('darwin-');
+  // macOS kills an arm64 binary whose signature no longer matches, so the injected file is signed again (ad hoc).
+  if (darwin) run('codesign', ['--remove-signature', executable]);
+  await inject(executable, 'NODE_SEA_BLOB', blobData, {
+    sentinelFuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
+    ...(darwin ? { machoSegmentName: 'NODE_SEA' } : {}),
+  });
+  if (darwin) run('codesign', ['--sign', '-', '--force', executable]);
+
+  await fs.copyFile(path.join(root, 'LICENSE'), path.join(stage, 'LICENSE'));
+  await fs.copyFile(release.license, path.join(stage, 'LICENSE.node'));
+  const archive = path.join(outDir, `portler-${target}.tar.gz`);
+  // macOS tar stores extended attributes that GNU tar warns about when it unpacks the archive.
+  const noMetadata = process.platform === 'darwin' ? ['--no-xattrs', '--no-mac-metadata'] : [];
+  run('tar', ['-czf', archive, ...noMetadata, '-C', stage, 'portler', 'LICENSE', 'LICENSE.node']);
+  process.stdout.write(`built ${path.relative(root, archive)} (portler ${pkg.version}, Node ${pinned.version})\n`);
+}
+await fs.rm(workDir, { recursive: true, force: true });

@@ -69,6 +69,20 @@ jobs:
           fi
           echo "publishing portler ${pkg_version} from ${GITHUB_REF_NAME} at ${actual_sha}"
 
+      # The draft was created with the standalone binaries; a release that lost one, or whose files no longer match
+      # SHA256SUMS, must not reach npm either.
+      - name: Verify the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/assets"
+          cd "$RUNNER_TEMP/assets"
+          for file in portler-linux-x64.tar.gz portler-linux-arm64.tar.gz portler-darwin-arm64.tar.gz portler-darwin-x64.tar.gz install.sh; do
+            grep -q "  ${file}\$" SHA256SUMS || { echo "::error::SHA256SUMS has no entry for ${file}"; exit 1; }
+          done
+          sha256sum --check --strict SHA256SUMS
+
       - name: Install npm with trusted publishing support
         run: npm install -g npm@11.15.0
 

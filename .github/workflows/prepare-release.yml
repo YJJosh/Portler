@@ -1,7 +1,9 @@
 name: prepare release
 
 # Merge the package version bump through a PR first. This workflow only tags
-# the verified main commit and creates a draft; it never writes to main.
+# the verified main commit and creates a draft; it never writes to main. The
+# standalone binaries are built and tested from that commit before the tag
+# exists, and the draft is created with them attached.
 on:
   workflow_dispatch:
     inputs:
@@ -11,15 +13,20 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: prepare-release
   cancel-in-progress: false
 
 jobs:
-  prepare:
+  verify:
     runs-on: ubuntu-latest
+    # Write access lets the check below see an existing draft release.
+    permissions:
+      contents: write
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
 
     steps:
       - name: Checkout main
@@ -84,19 +91,68 @@ jobs:
           npm run docs:build
           npm pack --dry-run
 
-      - name: Tag the verified main commit
-        id: release_tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ inputs.version }}
+      - name: Record the verified commit
+        id: commit
         run: |
           set -euo pipefail
           # Verification must not change the tracked contents being released.
           git diff --exit-code
           git diff --cached --exit-code
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  binaries:
+    needs: verify
+    uses: ./.github/workflows/binaries.yml
+    with:
+      ref: ${{ needs.verify.outputs.sha }}
+
+  release:
+    needs: [verify, binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout the verified commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download the binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: portler-*
+          path: release
+          merge-multiple: true
+
+      - name: Collect the release assets
+        run: |
+          set -euo pipefail
+          cp install.sh release/
+          for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+            test -f "release/portler-${target}.tar.gz"
+          done
+          (cd release && sha256sum portler-*.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: release/*
+
+      - name: Tag the verified main commit
+        id: release_tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
           gh auth setup-git
-          release_sha="$(git rev-parse HEAD)"
+          release_sha="$RELEASE_SHA"
           tag="v${RELEASE_VERSION}"
           existing_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --jq .object.sha 2>/dev/null)" || existing_sha=""
           if [ -n "$existing_sha" ]; then
@@ -126,8 +182,12 @@ jobs:
             --title "Portler ${tag}" \
             --notes "<!-- release-sha:${RELEASE_SHA} -->" \
             --generate-notes \
-            --draft
+            --draft \
+            release/*
 
           url="$(gh release view "$tag" --json url --jq .url)"
-          echo "Draft release: ${url}" >> "$GITHUB_STEP_SUMMARY"
-          echo "Review the generated notes without removing the hidden release-sha comment, then publish the release to start npm publishing." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Draft release: ${url}"
+            echo "Review the generated notes without removing the hidden release-sha comment, then publish the release to start npm publishing."
+            echo "Keep the attached binaries, install.sh and SHA256SUMS: npm publish checks them."
+          } >> "$GITHUB_STEP_SUMMARY"
