@@ -57,6 +57,7 @@ sha256_of() {
 main() {
   releases="${PORTLER_RELEASES_URL:-https://github.com/YJJosh/Portler/releases}"
   install_dir="${PORTLER_INSTALL_DIR:-$HOME/.local/bin}"
+  [ "$install_dir" = / ] || install_dir="${install_dir%/}"
   target="$(detect_target)"
   # GitHub serves the newest release's files under /releases/latest/download/.
   if [ -n "${PORTLER_VERSION:-}" ]; then

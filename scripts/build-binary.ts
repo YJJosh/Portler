@@ -41,7 +41,11 @@ async function sha256(file: string): Promise<string> {
 }
 
 /** The official Node.js release for `target`, checked against the hash pinned in binary-node.json. */
+const releases = new Map<string, { node: string; license: string }>();
+
 async function nodeRelease(target: string): Promise<{ node: string; license: string }> {
+  const known = releases.get(target);
+  if (known) return known;
   const name = `node-v${pinned.version}-${target}`;
   const archive = path.join(cacheDir, `${name}.tar.gz`);
   if (!existsSync(archive) || (await sha256(archive)) !== pinned.sha256[target]) {
@@ -49,15 +53,18 @@ async function nodeRelease(target: string): Promise<{ node: string; license: str
     process.stdout.write(`downloading ${url}\n`);
     const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
     if (!response.ok) throw new Error(`download failed: ${url}: HTTP ${response.status}`);
-    await fs.writeFile(`${archive}.part`, Buffer.from(await response.arrayBuffer()));
+    const data = Buffer.from(await response.arrayBuffer());
+    const actual = createHash('sha256').update(data).digest('hex');
+    if (actual !== pinned.sha256[target]) throw new Error(`${name}.tar.gz has SHA-256 ${actual}, expected ${pinned.sha256[target]}`);
+    await fs.writeFile(`${archive}.part`, data);
     await fs.rename(`${archive}.part`, archive);
   }
-  const actual = await sha256(archive);
-  if (actual !== pinned.sha256[target]) throw new Error(`${name}.tar.gz has SHA-256 ${actual}, expected ${pinned.sha256[target]}`);
   const dir = path.join(workDir, 'node', target);
   await fs.mkdir(dir, { recursive: true });
   run('tar', ['-xzf', archive, '-C', dir, `${name}/bin/node`, `${name}/LICENSE`]);
-  return { node: path.join(dir, name, 'bin', 'node'), license: path.join(dir, name, 'LICENSE') };
+  const release = { node: path.join(dir, name, 'bin', 'node'), license: path.join(dir, name, 'LICENSE') };
+  releases.set(target, release);
+  return release;
 }
 
 const pkg = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')) as { version: string };

@@ -38,11 +38,11 @@ Every [release](https://github.com/YJJosh/Portler/releases) has `portler-<os>-<c
 ```bash
 curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/portler-linux-x64.tar.gz
 curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/SHA256SUMS
-sha256sum --check --ignore-missing SHA256SUMS     # macOS: shasum -a 256 --check --ignore-missing SHA256SUMS
-tar -xzf portler-linux-x64.tar.gz                 # portler, LICENSE, and LICENSE.node for the built-in Node.js
+# macOS: shasum -a 256 --check instead of sha256sum --check
+grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf portler-linux-x64.tar.gz
 ```
 
-The release workflow also records where each file was built. With the GitHub CLI you can check that a file came from this repository's workflow:
+The archive holds `portler`, its `LICENSE`, and `LICENSE.node` for the built-in Node.js. The release workflow also records where each file was built. With the GitHub CLI you can check that a file came from this repository's workflow:
 
 ```bash
 gh attestation verify portler-linux-x64.tar.gz --repo YJJosh/Portler
