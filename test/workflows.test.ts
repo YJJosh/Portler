@@ -82,6 +82,16 @@ describe('release workflows', () => {
     assert.equal(privileged, 3);
   });
 
+  it('install dependencies without their install scripts', () => {
+    for (const file of releaseWorkflows) {
+      for (const { id, job } of jobs(file)) {
+        for (const step of job.steps ?? []) {
+          if (/\bnpm (ci|install)\b(?! -g npm@)/.test(step.run ?? '')) assert.equal(step.run, 'npm ci --ignore-scripts', `${id}: ${step.name}`);
+        }
+      }
+    }
+  });
+
   it('restore no dependency cache, which less trusted jobs on main can write', () => {
     for (const file of releaseWorkflows) {
       for (const { id, job } of jobs(file)) {
@@ -109,7 +119,7 @@ describe('release workflows', () => {
   it('check the release files against their build provenance before anything is packed for npm', () => {
     const steps = load('npm-publish.yml').jobs.verify?.steps ?? [];
     const checked = steps.findIndex((step) => step.run?.includes('scripts/verify-release-assets.sh "$RUNNER_TEMP/assets" "$GITHUB_REPOSITORY"'));
-    const installed = steps.findIndex((step) => step.run === 'npm ci');
+    const installed = steps.findIndex((step) => step.run === 'npm ci --ignore-scripts');
     assert.ok(checked >= 0 && installed > checked, `verify-release-assets.sh at step ${checked}, npm ci at step ${installed}`);
   });
 });

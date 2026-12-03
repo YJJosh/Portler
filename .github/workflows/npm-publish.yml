@@ -81,7 +81,7 @@ jobs:
           scripts/verify-release-assets.sh "$RUNNER_TEMP/assets" "$GITHUB_REPOSITORY" "$(git rev-parse 'HEAD^{commit}')"
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       # Full verification, not a subset: typecheck (including tests), the test
       # suite, a real build, and a smoke run of the built binary.

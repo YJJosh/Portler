@@ -40,6 +40,13 @@ version="$("$portler" --version)"
 
 # Runtime flags meant for the user's own Node must not reach the embedded one.
 NODE_OPTIONS='--require /nonexistent.js' "$portler" --version >/dev/null || fail "NODE_OPTIONS broke the binary"
+if "$portler" --node-options=--version --version >/dev/null 2>&1; then fail "--node-options reached the embedded Node"; fi
+
+if [ "$(uname -s)" = Darwin ]; then
+  codesign --verify --strict "$portler" || fail "the signature is not valid"
+  # Without the hardened runtime dyld loads the library and Node then crashes looking for its injected code.
+  DYLD_INSERT_LIBRARIES=/usr/lib/libz.dylib "$portler" --version >/dev/null || fail "DYLD_INSERT_LIBRARIES broke the binary"
+fi
 
 step "built-in preset"
 cd "$project"
@@ -110,13 +117,24 @@ services:
     port: 4000
     port_env: PORT
     healthcheck: none
+  # An http check runs fetch, whose HTTP parser is WebAssembly: it needs the JIT the macOS signature allows.
+  web:
+    command: |
+      echo $$ >> children.pids
+      exec "$PORTLER_BIN" __proxy '{"host":"127.0.0.1","port":'"$PORT"',"allowedHosts":[],"trustedProxies":[],"routes":[{"prefix":"/x","service":"x","host":"127.0.0.1","port":9}]}'
+    port: 4100
+    port_env: PORT
+    healthcheck:
+      url: http://127.0.0.1:${self.port}/
+      accept: [404]
   worker:
     command: echo $$ >> children.pids; exec sleep 300
 proxy:
   routes:
     /api: api
 YAML
-step "up -d, proxy, ps, env, down"
+export PORTLER_BIN="$portler"
+step "up -d, proxy, http readiness, ps, env, down"
 lifecycle
 if [ -n "$share_address" ]; then
   step "the same with --share $share_address"

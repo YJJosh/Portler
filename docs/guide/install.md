@@ -39,7 +39,7 @@ Every [release](https://github.com/YJJosh/Portler/releases) has `portler-<os>-<c
 curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/portler-linux-x64.tar.gz
 curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/SHA256SUMS
 # macOS: shasum -a 256 --check instead of sha256sum --check
-grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf portler-linux-x64.tar.gz
+grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf portler-linux-x64.tar.gz portler
 ```
 
 The archive holds `portler`, its `LICENSE`, and `LICENSE.node` for the built-in Node.js.

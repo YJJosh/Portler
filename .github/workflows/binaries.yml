@@ -35,7 +35,7 @@ jobs:
           node-version: 24
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Build the binary
         env:
@@ -49,7 +49,10 @@ jobs:
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
           mkdir -p "$RUNNER_TEMP/portler"
-          tar -xzf "dist-bin/portler-${TARGET}.tar.gz" -C "$RUNNER_TEMP/portler"
+          # Exactly these files, none writable by others: a root tar -x keeps their modes, as -p does here.
+          [ "$(tar -tzf "dist-bin/portler-${TARGET}.tar.gz" | sort | tr '\n' ' ')" = "LICENSE LICENSE.node portler " ]
+          tar -xpzf "dist-bin/portler-${TARGET}.tar.gz" -C "$RUNNER_TEMP/portler"
+          [ "$(cd "$RUNNER_TEMP/portler" && ls -l LICENSE LICENSE.node portler | cut -c1-10 | tr '\n' ' ')" = "-rw-r--r-- -rw-r--r-- -rwxr-xr-x " ]
           if [ "$RUNNER_OS" = Linux ]; then
             docker run --rm --init -v "$RUNNER_TEMP/portler:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
               bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\""
