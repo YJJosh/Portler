@@ -41,7 +41,7 @@ export {
 export type { DeleteK8sOptions, K8sDeleteResult, NamespaceOwnership, NamespaceRead } from './kubectl.ts';
 export { forgetLaunchContext, launchCluster, launchContextPath, readLaunchContext, recordLaunchContext } from './launch-context.ts';
 export type { LaunchCluster } from './launch-context.ts';
-export { k8sServiceNames } from './manifests.ts';
+export { escapeK8sExpansion, k8sServiceNames } from './manifests.ts';
 export { k8sManifestDir, NAMESPACE_MANIFEST_FILE, renderManifests, writeManifestFiles } from './render.ts';
 export type { RenderedManifests } from './render.ts';
 export {
@@ -49,7 +49,6 @@ export {
   assertValidK8sLabel,
   assertValidK8sQuantity,
   assertValidK8sSubdomain,
-  escapeK8sExpansion,
   renderK8sProd,
 } from './render-prod.ts';
 export type { RenderedK8sProd, RenderK8sProdOptions } from './render-prod.ts';

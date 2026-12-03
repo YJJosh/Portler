@@ -9,7 +9,7 @@ import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '..
 import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
-import { k8sServiceNames, type K8sManifest } from './manifests.ts';
+import { escapeK8sExpansion, k8sServiceNames, type K8sManifest } from './manifests.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -109,12 +109,6 @@ export function assertValidK8sQuantity(value: string, source = '--pvc-size'): st
 
 function containsK8sUrlPassword(value: string): boolean {
   return K8S_URL_CREDENTIALS.test(value);
-}
-
-// Kubelet's `expansion.Expand` expands `$(VAR)` and reduces `$$` to `$` in `env[].value`, `command`, `args`, and exec probes.
-// Escaping runs of `$` before `(` and runs of 2+ `$` preserves single `$` literals (`$10`, `$PORT`) cleanly.
-export function escapeK8sExpansion(value: string): string {
-  return value.replaceAll(/\$+(?=\()|\${2,}/g, (match) => '$'.repeat(match.length * 2));
 }
 
 function resolveInstanceName(config: PortlerConfig, options: RenderK8sProdOptions, warnings: string[]): string {

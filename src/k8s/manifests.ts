@@ -39,6 +39,12 @@ export function k8sServiceNames(serviceNames: string[]): Map<string, string> {
   return names;
 }
 
+// Kubelet's `expansion.Expand` expands `$(VAR)` and reduces `$$` to `$` in `env[].value`, `command`, `args`, and exec probes.
+// Escaping runs of `$` before `(` and runs of 2+ `$` preserves single `$` literals (`$10`, `$PORT`) cleanly.
+export function escapeK8sExpansion(value: string): string {
+  return value.replaceAll(/\$+(?=\()|\${2,}/g, (match) => '$'.repeat(match.length * 2));
+}
+
 /** As in Docker mode, only keys Portler composed are forwarded, never the inherited host env or PORTLER_INTERNAL_ENV_KEYS. */
 export function containerEnvEntries(env: EnvMap, explicitEnvKeys: ReadonlySet<string>): Array<{ name: string; value: string }> {
   const entries: Array<{ name: string; value: string }> = [];
@@ -47,7 +53,7 @@ export function containerEnvEntries(env: EnvMap, explicitEnvKeys: ReadonlySet<st
     if (PORTLER_INTERNAL_ENV_KEYS.has(key)) continue;
 
     // Not by PORTLER_ prefix: inherited PORTLER_* controls and secrets must not reach a manifest.
-    if (explicitEnvKeys.has(key)) entries.push({ name: key, value });
+    if (explicitEnvKeys.has(key)) entries.push({ name: key, value: escapeK8sExpansion(value) });
   }
 
   return entries.sort((left, right) => left.name.localeCompare(right.name));
@@ -116,7 +122,7 @@ function deploymentManifest(
     imagePullPolicy: 'IfNotPresent',
   };
 
-  if (docker.command) container.command = ['sh', '-lc', docker.command];
+  if (docker.command) container.command = ['sh', '-lc', escapeK8sExpansion(docker.command)];
   if (service.port !== undefined) {
     const protocols = transportProtocols(serviceTransport(service));
     // TCP is Kubernetes' default, so a TCP-only port needs no name or protocol.

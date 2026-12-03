@@ -390,6 +390,13 @@ describe('metadata-only overrides and the winning env value', () => {
     });
   });
 
+  it('refuses a service whose manifest file would replace the namespace manifest', async () => {
+    const cfg = applyK8sMode(await config(`services:
+  00-namespace: { image: node }
+`));
+    await assert.rejects(renderManifests(cfg, ['00-namespace'], {}), /would overwrite 00-namespace\.yml/);
+  });
+
   it('does not let secret:false unmask a value derived from an exported secret', async () => {
     const cfg = await config(`services:
   db:

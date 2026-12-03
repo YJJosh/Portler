@@ -131,6 +131,17 @@ describe('containerEnvEntries', () => {
   });
 });
 
+describe('development manifests and kubelet expansion', () => {
+  it('escapes $(VAR) and $$ so the container gets the value Portler resolved', () => {
+    const entries = containerEnvEntries({ PASSWORD: 'pa$$w0rd', REF: '$(HOME)/x', PRICE: '$10' }, new Set(['PASSWORD', 'REF', 'PRICE']));
+    assert.deepEqual(entries, [
+      { name: 'PASSWORD', value: 'pa$$$$w0rd' },
+      { name: 'PRICE', value: '$10' },
+      { name: 'REF', value: '$$(HOME)/x' },
+    ]);
+  });
+});
+
 describe('classifyContext', () => {
   it('recognizes the local cluster flavors', () => {
     assert.deepEqual(classifyContext('kind-dev'), { type: 'kind', context: 'kind-dev', name: 'dev' });

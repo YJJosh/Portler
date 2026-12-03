@@ -3,7 +3,7 @@ import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
-import { portlerDir } from '../state/index.ts';
+import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 import { containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests } from './manifests.ts';
 import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
@@ -46,6 +46,9 @@ export async function renderManifests(
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
     const name = names.get(serviceName)!;
+    if (`${name}.yml` === NAMESPACE_MANIFEST_FILE) {
+      throw new Error(`service "${serviceName}" would overwrite ${NAMESPACE_MANIFEST_FILE} in Kubernetes mode; rename the service`);
+    }
     const { env, explicitKeys } = environments.get(serviceName)!;
     const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys));
     files.push({ fileName: `${name}.yml`, text: formatYamlDocuments(manifests) });
@@ -59,10 +62,11 @@ export async function writeManifestFiles(projectDir: string, rendered: RenderedM
   const dir = k8sManifestDir(projectDir);
 
   await fs.rm(dir, { recursive: true, force: true });
-  await fs.mkdir(dir, { recursive: true });
+  await fs.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
+  // Owner-only: development manifests carry env values, generated secrets included, in plain text.
   for (const file of rendered.files) {
-    await fs.writeFile(path.join(dir, file.fileName), file.text, 'utf8');
+    await fs.writeFile(path.join(dir, file.fileName), file.text, { encoding: 'utf8', mode: PRIVATE_FILE_MODE, flag: 'wx' });
   }
 
   return dir;
