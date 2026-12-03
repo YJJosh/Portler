@@ -114,6 +114,31 @@ function sameOwner(a: LockOwner, b: LockOwner): boolean {
 /** A guard without a provably dead owner is only cleared after this: the work it guards takes milliseconds. */
 const TAKEOVER_GUARD_STALE_MS = 10_000;
 
+// Two waiters can judge the same abandoned guard; the one that clears it late would delete the fresh guard the other
+// took since. A claim made inside the guard lets one waiter per guard directory through, and it clears only the
+// directory, with the owner, it judged.
+async function clearAbandonedGuard(guard: string, seen: { dev: number; ino: number; owner: LockOwner | null }): Promise<boolean> {
+  const claim = path.join(guard, 'clearing');
+  try {
+    await fs.mkdir(claim);
+  } catch (error) {
+    // A waiter that died while clearing leaves its claim; after the guard limit the claim goes.
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+    const age = await fs.stat(claim).then((stat) => Date.now() - stat.mtimeMs, () => 0);
+    if (age > TAKEOVER_GUARD_STALE_MS) await fs.rm(claim, { recursive: true, force: true });
+    return false;
+  }
+  const now = await fs.stat(guard).catch(() => null);
+  const owner = await readOwner(guard);
+  const same = owner === null || seen.owner === null ? owner === seen.owner : sameOwner(owner, seen.owner);
+  if (now === null || now.dev !== seen.dev || now.ino !== seen.ino || !same) {
+    await fs.rmdir(claim).catch(() => {});
+    return false;
+  }
+  await fs.rm(guard, { recursive: true, force: true });
+  return true;
+}
+
 // Two waiters can judge the same lock stale; without the guard the second one's rename could move the lock the first
 // just took. Under the guard, `stillStale` re-reads the lock, so a replacement is never moved. The guard names its
 // owner like the lock does: a taker that is only slow (a suspended laptop) keeps it, one that died loses it.
@@ -125,6 +150,8 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
     await fs.mkdir(guard);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return error as NodeJS.ErrnoException;
+    // Busy, not failed: the caller sleeps and keeps its deadline.
+    const busy = Object.assign(new Error('another process is taking it over'), { code: 'EBUSY' });
     // Unreadable (gone since our mkdir, or a dangling link) counts as busy: one poll later, or the deadline.
     const seen = await readLockSnapshot(guard, (target) => fs.stat(target)).catch(() => 'changed' as const);
     const host = os.hostname();
@@ -132,11 +159,9 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
       seen === 'changed' ||
       !(ownerProvablyDead(seen.owner, host) || isTakeoverAllowed(seen.owner, Date.now() - seen.mtimeMs, TAKEOVER_GUARD_STALE_MS, host))
     ) {
-      // Busy, not failed: the caller sleeps and keeps its deadline.
-      return Object.assign(new Error('another process is taking it over'), { code: 'EBUSY' });
+      return busy;
     }
-    await fs.rm(guard, { recursive: true, force: true });
-    return null;
+    return (await clearAbandonedGuard(guard, seen)) ? null : busy;
   }
 
   try {
