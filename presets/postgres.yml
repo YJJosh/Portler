@@ -32,8 +32,10 @@ env:
   POSTGRES_DB: { default: app }
 healthcheck:
   # Over TCP: while the image creates the database on first start, its
-  # temporary server only listens on the Unix socket.
-  command: docker exec ${self.container} pg_isready -h 127.0.0.1 -p 5432
+  # temporary server only listens on the Unix socket. A query on POSTGRES_DB,
+  # not pg_isready: a first start cut short leaves a server without that
+  # database, which must not count as ready.
+  command: docker exec ${self.container} sh -c 'psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtAc "select 1" >/dev/null'
   timeout_ms: 120000
 exports:
   database_url: postgres://${env.POSTGRES_USER}:${env.POSTGRES_PASSWORD}@${self.address}/${env.POSTGRES_DB}

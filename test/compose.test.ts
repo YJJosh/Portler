@@ -324,7 +324,7 @@ describe('compose mapping and secrets', () => {
     assert.equal(dbEnv.POSTGRES_PASSWORD, '${POSTGRES_PASSWORD:?required}');
     assert.equal(dbEnv.POSTGRES_DB, '${POSTGRES_DB:-app}');
     const dbHc = db.healthcheck as UnknownMap;
-    assert.deepEqual(dbHc.test, ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -p 5432']);
+    assert.deepEqual(dbHc.test, ['CMD-SHELL', `sh -c 'psql -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -qtAc "select 1" >/dev/null'`]);
     assert.equal(dbHc.interval, '5s');
     assert.equal(dbHc.retries, 24);
 
