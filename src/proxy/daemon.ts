@@ -1,5 +1,5 @@
-// Proxy process spawned by `up`, tracked and stopped like a service. argv[2] is the
-// JSON-encoded ProxyServerOptions.
+// Proxy process spawned by `up` as the hidden `portler __proxy <options>`, tracked and stopped like a service.
+// Its one argument is the JSON-encoded ProxyServerOptions.
 import { urlHostForm } from '../share/tailnet.ts';
 import { isProxyServerOptions, startProxyServer, startProxyShareServers } from './server.ts';
 
@@ -17,21 +17,23 @@ function parseOptions(rawOptions: string | undefined): unknown {
   }
 }
 
-const options = parseOptions(process.argv[2]);
-if (!isProxyServerOptions(options)) fail('invalid proxy options');
+export async function runProxyDaemon(rawOptions: string | undefined): Promise<void> {
+  const options = parseOptions(rawOptions);
+  if (!isProxyServerOptions(options)) fail('invalid proxy options');
 
-try {
-  const server = await startProxyServer(options);
-  server.on('error', (error) => fail(error.message));
-  process.stdout.write(`listening on http://${options.host}:${options.port}\n`);
-  for (const shared of await startProxyShareServers(options)) {
-    shared.on('error', (error) => fail(error.message));
-    const address = shared.address();
-    if (address && typeof address === 'object') process.stdout.write(`shared on ${urlHostForm(address.address)}:${address.port}\n`);
+  try {
+    const server = await startProxyServer(options);
+    server.on('error', (error) => fail(error.message));
+    process.stdout.write(`listening on http://${options.host}:${options.port}\n`);
+    for (const shared of await startProxyShareServers(options)) {
+      shared.on('error', (error) => fail(error.message));
+      const address = shared.address();
+      if (address && typeof address === 'object') process.stdout.write(`shared on ${urlHostForm(address.address)}:${address.port}\n`);
+    }
+    for (const route of options.routes) {
+      process.stdout.write(`route ${route.prefix} -> ${route.service} (${route.host}:${route.port})\n`);
+    }
+  } catch (error) {
+    fail((error as Error).message);
   }
-  for (const route of options.routes) {
-    process.stdout.write(`route ${route.prefix} -> ${route.service} (${route.host}:${route.port})\n`);
-  }
-} catch (error) {
-  fail((error as Error).message);
 }

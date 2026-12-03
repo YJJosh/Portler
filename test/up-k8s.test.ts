@@ -17,7 +17,6 @@ let tempDir: string;
 let projectDir: string;
 let previousCwd: string;
 let previousPath: string;
-let previousEntrypoint: string | undefined;
 let previousGlobalDir: string | undefined;
 
 async function canConnect(port: number): Promise<boolean> {
@@ -106,14 +105,10 @@ if (args.includes('port-forward')) {
 
   previousCwd = process.cwd();
   previousPath = process.env.PATH ?? '';
-  previousEntrypoint = process.argv[1];
   previousGlobalDir = process.env.PORTLER_GLOBAL_DIR;
   process.chdir(projectDir);
   process.env.PATH = `${binDir}${path.delimiter}${previousPath}`;
   process.env.PORTLER_GLOBAL_DIR = path.join(tempDir, 'global');
-  // spawnPortForward re-execs the active Portler entrypoint. Tests normally put
-  // the test file here, so point it at the real (TypeScript) CLI explicitly.
-  process.argv[1] = path.resolve(previousCwd, 'bin/portler.ts');
 });
 
 afterEach(async () => {
@@ -124,8 +119,6 @@ afterEach(async () => {
   } finally {
     process.chdir(previousCwd);
     process.env.PATH = previousPath;
-    if (previousEntrypoint === undefined) delete process.argv[1];
-    else process.argv[1] = previousEntrypoint;
     if (previousGlobalDir === undefined) delete process.env.PORTLER_GLOBAL_DIR;
     else process.env.PORTLER_GLOBAL_DIR = previousGlobalDir;
     await fs.rm(tempDir, { recursive: true, force: true });

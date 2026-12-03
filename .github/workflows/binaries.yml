@@ -1,0 +1,71 @@
+name: binaries
+
+# Builds the standalone binary for every target (scripts/build-binary.ts) and runs it where Node.js is not
+# installed: in a slim Debian container on Linux, and with Node off PATH on macOS. CI and prepare-release call it;
+# each archive is uploaded as the artifact portler-<target>.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to build, by default the caller's
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: linux-x64 }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: macos-latest, target: darwin-arm64 }
+          - { os: macos-15-intel, target: darwin-x64 }
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the binary
+        run: npm run build:binary -- --out dist-bin ${{ matrix.target }}
+
+      - name: Smoke test without Node.js
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          mkdir -p "$RUNNER_TEMP/portler"
+          tar -xzf "dist-bin/portler-${TARGET}.tar.gz" -C "$RUNNER_TEMP/portler"
+          if [ "$RUNNER_OS" = Linux ]; then
+            docker run --rm --init -v "$RUNNER_TEMP/portler:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
+              bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\""
+          else
+            env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              bash scripts/smoke-binary.sh "$RUNNER_TEMP/portler/portler" "$version"
+          fi
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: portler-${{ matrix.target }}
+          path: dist-bin/portler-${{ matrix.target }}.tar.gz
+          retention-days: 7

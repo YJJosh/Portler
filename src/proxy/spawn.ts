@@ -1,23 +1,13 @@
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import type { ChildProcess } from 'node:child_process';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { readProcessStartToken } from '../process/identity.ts';
 import { prefixStream } from '../process/logs.ts';
+import { selfCommand } from '../process/self.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
 import { isWildcardHost } from '../share/tailnet.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
 import type { ProxyServerOptions } from './server.ts';
-
-// Only the type-stripping flags a dev checkout needs: flags like --inspect must not be inherited.
-export function typeStrippingArgs(): string[] {
-  return process.execArgv.filter((arg) => arg.includes('strip-types') || arg.includes('transform-types'));
-}
-
-function daemonPath(): string {
-  const daemonFile = import.meta.url.endsWith('.ts') ? './daemon.ts' : './daemon.js';
-  return fileURLToPath(new URL(daemonFile, import.meta.url));
-}
 
 // A proxy host that is a shared address, or every address, already listens there: a second bind would fail.
 function shareListeners(share: ShareSettings, host: string): Pick<ProxyServerOptions, 'shareAddresses' | 'sharedAddresses' | 'tailnetOnly'> {
@@ -51,7 +41,8 @@ export function buildProxyServerOptions(proxy: ProxyConfig, assignments: Assignm
 
 export function spawnProxy(proxy: ProxyConfig, assignments: Assignments, attachLogs: boolean, share?: ShareSettings): ChildProcess {
   const options = buildProxyServerOptions(proxy, assignments, share);
-  const child = spawn(process.execPath, [...typeStrippingArgs(), daemonPath(), JSON.stringify(options)], {
+  const self = selfCommand('__proxy', [JSON.stringify(options)]);
+  const child = spawn(self.file, self.args, {
     // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).
     detached: true,
     stdio: attachLogs ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'ignore'],

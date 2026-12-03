@@ -7,3 +7,4 @@ docs/.vitepress/cache/
 pnpm-lock.yaml
 *.log
 .DS_Store
+dist-bin/

@@ -8,12 +8,20 @@ Portler runs multi-service projects with automatic port assignment and environme
 
 ## Install
 
-Portler requires Node.js 22.6 or newer.
+As a standalone binary, with no Node.js needed (Linux x64/arm64 with glibc, macOS):
+
+```sh
+curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+```
+
+Or from npm, with Node.js 22.6 or newer:
 
 ```sh
 npm install -g portler
 portler --help
 ```
+
+See [Install](https://yjjosh.github.io/Portler/guide/install) for versions, manual downloads and checksums.
 
 Portler supports **Linux and macOS**. On Windows, use **WSL2**; native Windows is intentionally unsupported because safe process teardown relies on POSIX process groups. Docker and Kubernetes tooling are only required when using those modes.
 
