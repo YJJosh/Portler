@@ -163,7 +163,7 @@ required env is missing or empty (required: true):
 Set it in your shell or in a use_env file such as .env.
 ```
 
-`required: prod` makes a key one the deployment must supply under `--prod`, like [`prod.require`](/guide/setup-and-production#required-values-and-external-services). For a value that only has to be random, such as a session secret, write `generate: true`: Portler generates it once on your machine and keeps it, and under `--prod` the deployment supplies it (Cloudler generates one for you). All keys are in [env entries](/reference/configuration#env-entries).
+`required: prod` makes a key one the deployment must supply under `--prod`, like [`prod.require`](/guide/setup-and-production#required-values-and-external-services). For a value that only has to be random, such as a session secret, write `generate: true`: Portler generates it once on your machine and keeps it, and under `--prod` the deployment supplies it (a deployment platform such as Cloudler can generate one). All keys are in [env entries](/reference/configuration#env-entries).
 
 ## Selecting services
 

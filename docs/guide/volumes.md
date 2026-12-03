@@ -21,6 +21,8 @@ The built-in [presets](/guide/databases) (`use: postgres@18`) declare one for yo
 
 ::: tip Stable across git worktrees
 Linked worktrees of the same repository resolve `@` volumes to the **main repository's** volumes, so a worktree sees the same data as the main checkout. Containers and networks stay per-directory — only volumes are shared.
+
+Two databases on one data directory corrupt it, so `up` refuses to mount a volume that a running container of another checkout or tool uses. Stop that stack first, or give the worktree its own data with a [volume set](#volume-sets) or [`volumes fork`](#the-worktree-flow).
 :::
 
 ## Listing volumes

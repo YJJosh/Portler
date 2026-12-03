@@ -50,10 +50,10 @@ services:
       VITE_API_URL: backend.url
 ```
 
-Adapt it to your project: each entry under `services:` is one process (or container) with a `command`, an `image` or a [preset](/guide/databases) (`use: postgres@18`), an optional preferred `port`, and its environment.
+Adapt it to your project: each entry under `services:` is one process (or container) with a `command`, an `image` or a [preset](/guide/databases) (`use: postgres@18`), a `port` (the port inside a container; on this machine Portler picks a free one unless [`prefer_declared_port`](/guide/ports) is set), and its environment.
 
-::: warning Env files must exist
-The sample lists `use_env: .env`, and every file listed in `use_env` is required — `portler up` fails with an error when one is missing. Create it first (`touch .env`) or remove the `use_env` line if you don't need it.
+::: warning Env files and folders must exist
+The sample lists `use_env: .env`, and every file listed in `use_env` is required — `portler up` fails with an error when one is missing. Create it first (`touch .env`) or remove the `use_env` line if you don't need it. The same goes for each service's `cwd:` folder (`backend/`, `frontend/` here): `init` does not create them.
 :::
 
 ## Start the stack
@@ -98,7 +98,7 @@ portler down        # stop everything
 | `portler ps` | Show running services with pid, port, URL |
 | `portler logs [service] [--follow]` | Show captured output of detached services |
 | `portler ports` | Show assigned ports |
-| `portler env <service>` | Print the resolved env for one service |
+| `portler env <service>` | Print the resolved env for one service (secrets, such as the password in `DATABASE_URL`, show as `***`; add `--reveal`) |
 | `portler clean` | Remove `.portler/` runtime files and release ports |
 
 See the [CLI reference](/reference/cli/) for every command and flag.

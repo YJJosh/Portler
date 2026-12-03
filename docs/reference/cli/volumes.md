@@ -3,10 +3,12 @@
 Manage this project's Portler-managed Docker volumes. See the [Volumes guide](/guide/volumes) for concepts and the worktree workflow.
 
 ```bash
-portler volumes [list] [--prod] [--json]
-portler volumes fork <volume> <new-set> [--force] [--prod]
-portler volumes remove <volume> [--force] [--prod]
+portler volumes [list] [--prod] [--json] [--volume-set <name>]
+portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
+portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 ```
+
+`ls` and `rm` work as short forms of `list` and `remove`. `--volume-set <name>` (or `PORTLER_VOLUME_SET`) picks the active [volume set](/guide/volumes): `list` names it, and a short `<volume>` name means that set's variant.
 
 All volume commands need the Docker daemon; when it is not running they fail with a clear error. With `--prod` they work on the production volumes of a project that sets `name:` (`portler-<name>--<volume>`, listed by their owner label); see [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server).
 

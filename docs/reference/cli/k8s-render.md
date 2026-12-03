@@ -3,8 +3,8 @@
 Generate Kubernetes manifests without applying anything.
 
 ```bash
-portler k8s render [service...]
-portler k8s render [service...] --prod [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] \
+portler k8s render [service...] [--file <path>]
+portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] \
   [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] \
   [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
 ```

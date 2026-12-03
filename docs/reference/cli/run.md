@@ -4,8 +4,8 @@ Run a task, or any command, on this machine with a service's environment.
 
 ```bash
 portler run                                  # list the tasks
-portler run [docker|k8s] <task> [-- <args>...] [--prod] [--volume-set <name>]
-portler run [docker|k8s] <service> -- <command>... [--prod] [--volume-set <name>]
+portler run [docker|k8s] <task> [--prod] [-- <args>...]
+portler run [docker|k8s] <service> [--prod] -- <command>...
 ```
 
 ```yaml
