@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
@@ -28,9 +29,7 @@ for (const target of wanted) {
 
 const outDir = path.resolve(root, values.out!);
 const cacheDir = path.join(root, 'node_modules', '.cache', 'portler-binary');
-const workDir = path.join(outDir, '.work');
-await fs.rm(workDir, { recursive: true, force: true });
-await fs.mkdir(workDir, { recursive: true });
+const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-binary-'));
 await fs.mkdir(cacheDir, { recursive: true });
 
 function run(file: string, args: string[]): void {
@@ -48,7 +47,7 @@ async function nodeRelease(target: string): Promise<{ node: string; license: str
   if (!existsSync(archive) || (await sha256(archive)) !== pinned.sha256[target]) {
     const url = `https://nodejs.org/dist/v${pinned.version}/${name}.tar.gz`;
     process.stdout.write(`downloading ${url}\n`);
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(300_000) });
     if (!response.ok) throw new Error(`download failed: ${url}: HTTP ${response.status}`);
     await fs.writeFile(`${archive}.part`, Buffer.from(await response.arrayBuffer()));
     await fs.rename(`${archive}.part`, archive);
@@ -125,9 +124,12 @@ for (const target of wanted) {
   await fs.copyFile(path.join(root, 'LICENSE'), path.join(stage, 'LICENSE'));
   await fs.copyFile(release.license, path.join(stage, 'LICENSE.node'));
   const archive = path.join(outDir, `portler-${target}.tar.gz`);
-  // macOS tar stores extended attributes that GNU tar warns about when it unpacks the archive.
-  const noMetadata = process.platform === 'darwin' ? ['--no-xattrs', '--no-mac-metadata'] : [];
-  run('tar', ['-czf', archive, ...noMetadata, '-C', stage, 'portler', 'LICENSE', 'LICENSE.node']);
+  // Owned by root, so a root `tar -x` does not leave the binary writable by the build user's uid. macOS tar also
+  // stores extended attributes that GNU tar warns about when it unpacks the archive.
+  const tarOptions = process.platform === 'darwin'
+    ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-xattrs', '--no-mac-metadata']
+    : ['--owner=0', '--group=0', '--numeric-owner'];
+  run('tar', ['-czf', archive, ...tarOptions, '-C', stage, 'portler', 'LICENSE', 'LICENSE.node']);
   process.stdout.write(`built ${path.relative(root, archive)} (portler ${pkg.version}, Node ${pinned.version})\n`);
 }
 await fs.rm(workDir, { recursive: true, force: true });

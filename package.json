@@ -29,7 +29,7 @@
     "dev:link": "npm run build --silent && chmod +x ./dist/bin/portler.js && ln -sfn \"$PWD/dist/bin/portler.js\" \"$(npm prefix --global)/bin/devportler\"",
     "dev:watch": "tsc --watch",
     "test": "node --experimental-strip-types --test \"test/*.test.ts\"",
-    "smoke": "node ./dist/bin/portler.js --help",
+    "smoke": "node ./dist/bin/portler.js --help && node ./scripts/smoke-dist.mjs",
     "build:binary": "node --experimental-strip-types scripts/build-binary.ts",
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",

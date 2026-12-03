@@ -29,10 +29,11 @@ jobs:
       sha: ${{ steps.commit.outputs.sha }}
 
     steps:
+      # The commit the run was started on, which the build provenance names; main may move while it runs.
       - name: Checkout main
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -177,13 +178,18 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${RELEASE_VERSION}"
-          gh release create "$tag" \
+          # gh creates the draft before it uploads the files; a draft with missing files would block the next run.
+          if ! gh release create "$tag" \
             --verify-tag \
             --title "Portler ${tag}" \
             --notes "<!-- release-sha:${RELEASE_SHA} -->" \
             --generate-notes \
             --draft \
-            release/*
+            release/*; then
+            gh release delete "$tag" --yes || true
+            echo "::error::creating the draft release failed; it was removed, run the workflow again"
+            exit 1
+          fi
 
           url="$(gh release view "$tag" --json url --jq .url)"
           {

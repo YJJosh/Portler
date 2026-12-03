@@ -20,22 +20,6 @@ download() {
   fi
 }
 
-# GitHub answers /releases/latest with a redirect to /releases/tag/<tag>.
-latest_tag() {
-  if command -v curl >/dev/null 2>&1; then
-    url="$(curl -fsSLI --proto-redir '=https' -o /dev/null -w '%{url_effective}' "$1/latest")"
-  elif command -v wget >/dev/null 2>&1; then
-    url="$(wget -q --max-redirect=0 -S -O /dev/null "$1/latest" 2>&1 | sed -n 's/^ *[Ll]ocation: *//p' | tr -d '\r' | tail -n 1)"
-  else
-    fail "needs curl or wget"
-  fi
-  tag="${url##*/}"
-  case "$tag" in
-    v[0-9]*) echo "$tag" ;;
-    *) fail "could not find the latest release at $1/latest (got '$url'); set PORTLER_VERSION" ;;
-  esac
-}
-
 detect_target() {
   os="$(uname -s)"
   arch="$(uname -m)"
@@ -53,7 +37,8 @@ detect_target() {
   if [ "$os" = darwin ] && [ "$arch" = x64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ]; then
     arch=arm64
   fi
-  if [ "$os" = linux ] && { ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; }; then
+  # A glibc system can have musl installed next to it; only a system without glibc can't run the binary.
+  if [ "$os" = linux ] && ! getconf GNU_LIBC_VERSION >/dev/null 2>&1 && { ls /lib/ld-musl-* >/dev/null 2>&1 || ldd --version 2>&1 | grep -qi musl; }; then
     fail "the binary needs glibc 2.28 or newer, and this system uses musl (Alpine?). Install Node.js 22.6+ and run: npm install -g portler"
   fi
   echo "$os-$arch"
@@ -73,19 +58,24 @@ main() {
   releases="${PORTLER_RELEASES_URL:-https://github.com/YJJosh/Portler/releases}"
   install_dir="${PORTLER_INSTALL_DIR:-$HOME/.local/bin}"
   target="$(detect_target)"
+  # GitHub serves the newest release's files under /releases/latest/download/.
   if [ -n "${PORTLER_VERSION:-}" ]; then
     tag="v${PORTLER_VERSION#v}"
+    base="$releases/download/$tag"
   else
-    tag="$(latest_tag "$releases")"
+    tag=latest
+    base="$releases/latest/download"
   fi
   archive="portler-$target.tar.gz"
 
+  [ -d "$install_dir/portler" ] && fail "$install_dir/portler is a directory"
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' EXIT
+  staged="$install_dir/.portler.$$"
+  trap 'rm -rf "$tmp" "$staged"' EXIT
   trap 'exit 1' INT TERM
   echo "Downloading portler $tag for $target"
-  download "$releases/download/$tag/$archive" "$tmp/$archive" || fail "download failed: $releases/download/$tag/$archive"
-  download "$releases/download/$tag/SHA256SUMS" "$tmp/SHA256SUMS" || fail "download failed: $releases/download/$tag/SHA256SUMS"
+  download "$base/$archive" "$tmp/$archive" || fail "download failed: $base/$archive"
+  download "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "download failed: $base/SHA256SUMS"
 
   expected="$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$tmp/SHA256SUMS")"
   [ "$(printf '%s\n' "$expected" | grep -c .)" = 1 ] || fail "SHA256SUMS has no single entry for $archive"
@@ -94,14 +84,15 @@ main() {
 
   mkdir -p "$tmp/unpacked"
   tar -xzf "$tmp/$archive" -C "$tmp/unpacked" portler
-  version="$("$tmp/unpacked/portler" --version)" || fail "the downloaded binary does not run on this system"
 
-  # A new file renamed over the old one: processes still running the old binary keep it, and a failed copy leaves
-  # the old install in place.
+  # Staged next to its final place, then renamed over the old one: processes still running the old binary keep it,
+  # and a failure leaves the old install in place. It runs from there too, as /tmp may be mounted noexec.
   mkdir -p "$install_dir"
-  cp "$tmp/unpacked/portler" "$install_dir/.portler.$$"
-  chmod 755 "$install_dir/.portler.$$"
-  mv -f "$install_dir/.portler.$$" "$install_dir/portler"
+  cp "$tmp/unpacked/portler" "$staged"
+  chmod 755 "$staged"
+  version="$("$staged" --version)" || fail "the downloaded binary does not run on this system (Linux needs glibc 2.28 or newer)"
+  [ "$tag" = latest ] || [ "v$version" = "$tag" ] || fail "the $tag download contains portler $version"
+  mv -f "$staged" "$install_dir/portler"
   echo "Installed portler $version to $install_dir/portler"
 
   case ":$PATH:" in

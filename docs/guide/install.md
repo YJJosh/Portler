@@ -4,7 +4,7 @@ Portler comes in two forms that work the same way:
 
 | | Standalone binary | npm package |
 | --- | --- | --- |
-| Needs | Nothing: Node.js is built in | Node.js `>= 22.6` |
+| Needs | glibc 2.28+ and libstdc++ on Linux; Node.js is built in | Node.js `>= 22.6` |
 | Install | `curl … \| sh` (below) | `npm install -g portler` |
 | Runs on | Linux x64/arm64 (glibc 2.28+), macOS 13.5+ (Apple silicon and Intel) | Linux and macOS |
 | Update | Run the install command again | `npm install -g portler` |
@@ -22,6 +22,7 @@ The script picks the build for your OS and CPU, checks it against the release's 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORTLER_VERSION` | latest release | Install this version, for example `0.6.0` |
+| `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout |
 | `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary |
 
 ```bash
