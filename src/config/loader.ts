@@ -142,6 +142,26 @@ function normalizeEndOfLife(value: unknown, serviceName: string): string | undef
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
 const TASK_KEYS = ['run', 'service', 'description'];
 
+/** The keys portler.yml may use; `x-` keys are free for the user's own notes. schema/portler.schema.json lists the same. */
+export const TOP_LEVEL_KEYS = [
+  'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'name', 'port_end', 'port_range', 'port_start',
+  'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host', 'use_env',
+] as const;
+export const SERVICE_KEYS = [
+  'build', 'command', 'containerName', 'container_name', 'cwd', 'dependsOn', 'depends_on', 'docker', 'dockerfile',
+  'end_of_life', 'env', 'environment', 'exports', 'healthcheck', 'host', 'image', 'k8s', 'port', 'portEnv', 'port_env',
+  'prefer_declared_port', 'prod', 'protocol', 'ready', 'runtime', 'setup', 'share', 'transport', 'type', 'url_host', 'use',
+  'volumes',
+] as const;
+
+// A typo such as `comand:` or `prot:` would otherwise be ignored, and the service start without it.
+function assertKnownKeys(value: UnknownMap, allowed: readonly string[], field: string): void {
+  for (const key of Object.keys(value)) {
+    if (key.startsWith('x-') || allowed.includes(key)) continue;
+    throw new Error(`unknown key "${field}${key}"${didYouMean(key, allowed)}; allowed keys: ${allowed.join(', ')} (or x-<anything> for notes)`);
+  }
+}
+
 function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>): Record<string, TaskConfig> | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isObject(value)) throw new Error('tasks must be a mapping of name: command');
@@ -217,6 +237,7 @@ export async function loadConfigFromText(
   options: LoadConfigOptions = {},
 ): Promise<PortlerConfig> {
   const root = parseYaml(rawText, path.basename(filePath));
+  assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
   const servicesRoot = root.services;
   if (!isObject(servicesRoot)) {
@@ -269,6 +290,7 @@ export async function loadConfigFromText(
     serviceByEnvPrefix.set(envPrefix, serviceName);
 
     if (!isObject(writtenService)) throw new Error(`services.${serviceName} must be an object`);
+    assertKnownKeys(writtenService, SERVICE_KEYS, `services.${serviceName}.`);
     if (serviceName === 'self' || serviceName === 'env') {
       const meaning = serviceName === 'self' ? '${self.port} names the service itself' : '${env.KEY} reads a service\'s own env in its exports';
       throw new Error(`service name "${serviceName}" is reserved (${meaning}); rename the service`);

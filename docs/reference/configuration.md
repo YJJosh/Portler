@@ -17,7 +17,7 @@ Portler ships a JSON schema for `portler.yml` (`schema/portler.schema.json` in t
 # yaml-language-server: $schema=https://raw.githubusercontent.com/YJJosh/Portler/main/schema/portler.schema.json
 ```
 
-It completes keys and flags typos such as `healtcheck:`, which Portler itself ignores.
+It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key at the top level or in a service too, and suggests the closest one; a key starting with `x-` is free for your own notes there.
 :::
 
 ## Top-level options
