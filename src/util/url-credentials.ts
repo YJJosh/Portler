@@ -3,7 +3,7 @@
 // authority, so an `@` in a query is no login. A port before `,scheme://` is a list of URLs; `[` starts an IPv6 host.
 const URL_PASSWORD = /\b([a-z][a-z0-9+.-]*:\/\/[^\s/@:?#[\]]*:)(?!\d+(?:[/?#]|,[a-z][a-z0-9+.-]*:\/\/))([^\s@?#]+)@/gi;
 // A user part alone is how a token goes in an https URL (`https://ghp_x@github.com`).
-const HTTP_TOKEN = /\b(https?:\/\/)([^\s/@:?#]+)@/gi;
+const HTTP_TOKEN = /\b(https?:\/\/)([^\s/@:?#,;'"]+)@/gi;
 
 /** The passwords and https user tokens written in URLs inside `value`. */
 export function urlCredentials(value: string): string[] {

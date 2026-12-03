@@ -22,6 +22,7 @@ describe('URL credentials', () => {
       'https://example.com?to=a@b.c',
       'http://a:3000,http://b:3000/x@y',
       'http://[::1]:3000/@scope/pkg',
+      'https://a.com,alice@example.com',
     ]) {
       assert.deepEqual(urlCredentials(plain), [], plain);
       assert.equal(maskUrlCredentials(plain), plain);

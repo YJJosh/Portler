@@ -246,7 +246,24 @@ function ensureNetwork(config: PortlerConfig): string {
 }
 
 /** Names `sh` (dash, or bash as sh) overwrites in its own environment, whatever it inherited. */
-const SHELL_SET_NAMES: ReadonlySet<string> = new Set(['IFS', 'OPTERR', 'OPTIND', 'PPID', 'PWD', 'SHELLOPTS', 'SHLVL', '_']);
+const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
+  'EPOCHREALTIME',
+  'EPOCHSECONDS',
+  'IFS',
+  'LINENO',
+  'OLDPWD',
+  'OPTERR',
+  'OPTIND',
+  'PPID',
+  'PS1',
+  'PS2',
+  'PWD',
+  'RANDOM',
+  'SHELLOPTS',
+  'SHLVL',
+  'SRANDOM',
+  '_',
+]);
 
 function isShellSetName(key: string): boolean {
   return SHELL_SET_NAMES.has(key) || key.startsWith('BASH');

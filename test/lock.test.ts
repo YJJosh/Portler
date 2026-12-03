@@ -265,7 +265,11 @@ describe('withDirLock', () => {
     await fs.utimes(guard, old, old);
 
     const options = { staleMs: 1_000, waitMs: 300, description: 'test' };
-    await assert.rejects(withDirLock(lockDir, options, async () => {}), LockTimeoutError);
+    await assert.rejects(withDirLock(lockDir, options, async () => {}), (error: Error) => {
+      assert.ok(error instanceof LockTimeoutError);
+      assert.doesNotMatch(error.message, /could not be moved/, 'a busy guard is no stuck takeover');
+      return true;
+    });
     assert.equal(JSON.parse(await fs.readFile(path.join(guard, 'owner'), 'utf8')).token, 'suspended');
 
     await fs.writeFile(path.join(guard, 'owner'), owner(dead.pid!, 'crashed-taker'));

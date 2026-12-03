@@ -125,8 +125,14 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
     await fs.mkdir(guard);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return error as NodeJS.ErrnoException;
-    const age = await fs.stat(guard).then((stat) => Date.now() - stat.mtimeMs, () => 0);
-    if (!isTakeoverAllowed(await readOwner(guard), age, TAKEOVER_GUARD_STALE_MS, os.hostname())) {
+    const seen = await readLockSnapshot(guard, (target) => fs.stat(target)).catch(() => null);
+    // Gone since our mkdir: try again now.
+    if (seen === null) return null;
+    const host = os.hostname();
+    if (
+      seen === 'changed' ||
+      !(ownerProvablyDead(seen.owner, host) || isTakeoverAllowed(seen.owner, Date.now() - seen.mtimeMs, TAKEOVER_GUARD_STALE_MS, host))
+    ) {
       // Busy, not failed: the caller sleeps and keeps its deadline.
       return Object.assign(new Error('another process is taking it over'), { code: 'EBUSY' });
     }
@@ -264,8 +270,9 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         // a future mtime cannot push the deadline out or slide it on every poll).
         const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : seenAt);
 
+        takeoverError = null;
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
-          takeoverError = await takeOverStaleLock(lockDir, async () => {
+          const failed = await takeOverStaleLock(lockDir, async () => {
             const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
             return (
               again !== 'changed' && again.dev === snapshot.dev && again.ino === snapshot.ino && again.mtimeMs === snapshot.mtimeMs &&
@@ -274,7 +281,9 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
           });
           // A takeover that keeps failing falls through to the sleep and the
           // deadline, so it ends in a timeout, not a busy loop.
-          if (takeoverError === null) continue;
+          if (failed === null) continue;
+          // EBUSY: another waiter is taking it over, which is no reason to touch the lock by hand.
+          if (failed.code !== 'EBUSY') takeoverError = failed;
         }
 
         // A dead owner's lock becomes takeable once staleMs old, so wait for
