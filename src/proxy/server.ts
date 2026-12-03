@@ -95,7 +95,8 @@ export function followAssignments(
       const assignment = Object.hasOwn(state.services, route.service) ? state.services[route.service] : undefined;
       if (!isObject(assignment) || !isPort(assignment.port)) continue;
       // As buildProxyServerOptions decides it: a service restarted with `share: false` is local from now on.
-      const local = follow.shared && assignment.localUrlHost === undefined;
+      // Never back: `portler env` writes state.json from an edited config before the service restarts.
+      const local = route.local === true || (follow.shared && assignment.localUrlHost === undefined);
       if (assignment.port === route.port && local === (route.local === true)) continue;
       route.port = assignment.port;
       if (local) route.local = true;

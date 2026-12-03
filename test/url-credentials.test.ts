@@ -7,6 +7,7 @@ describe('URL credentials', () => {
     assert.deepEqual(urlCredentials('postgres://app:s3cret@db:5432/app'), ['s3cret']);
     assert.deepEqual(urlCredentials('redis://:pa/ss@cache:6379'), ['pa/ss']);
     assert.deepEqual(urlCredentials('https://ghp_token@github.com/org/repo.git'), ['ghp_token']);
+    assert.deepEqual(urlCredentials('https://user:123,abc@example.com/'), ['123,abc']);
     assert.equal(maskUrlCredentials('redis://:pa/ss@cache:6379 and https://ghp_token@github.com/x'), 'redis://:***@cache:6379 and https://***@github.com/x');
   });
 

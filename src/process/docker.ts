@@ -152,7 +152,7 @@ function dockerRunCommand(
   // command line would show in `ps` and /proc/<pid>/cmdline to every local user while the container runs.
   // The few names the wrapper shell sets itself go with their value.
   for (const [key, value] of dockerEnvEntries(env, explicitEnvKeys)) {
-    args.push('-e', SHELL_SET_NAMES.has(key) ? `${key}=${value}` : key);
+    args.push('-e', isShellSetName(key) ? `${key}=${value}` : key);
   }
 
   for (const volume of docker.volumes) {
@@ -245,9 +245,14 @@ function ensureNetwork(config: PortlerConfig): string {
   );
 }
 
-/** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */
 /** Names `sh` (dash, or bash as sh) overwrites in its own environment, whatever it inherited. */
-const SHELL_SET_NAMES: ReadonlySet<string> = new Set(['IFS', 'OPTIND', 'PPID', 'PWD', 'SHLVL', '_']);
+const SHELL_SET_NAMES: ReadonlySet<string> = new Set(['IFS', 'OPTERR', 'OPTIND', 'PPID', 'PWD', 'SHELLOPTS', 'SHLVL', '_']);
+
+function isShellSetName(key: string): boolean {
+  return SHELL_SET_NAMES.has(key) || key.startsWith('BASH');
+}
+
+/** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */
 
 export function dockerShellCommand(
   config: PortlerConfig,

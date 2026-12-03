@@ -530,6 +530,11 @@ describe('followAssignments on a shared proxy', () => {
       await writeState({ host: '127.0.0.1', port: 4000 });
       for (let tries = 0; tries < 200 && routes[0]!.local !== true; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal(routes[0]!.local, true);
+      // state.json written from a config without `share: false` does not open the route again.
+      await writeState({ host: '127.0.0.1', port: 4001, localUrlHost: 'localhost' });
+      for (let tries = 0; tries < 200 && routes[0]!.port !== 4001; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(routes[0]!.port, 4001);
+      assert.equal(routes[0]!.local, true);
     } finally {
       stop();
       await fs.rm(dir, { recursive: true, force: true });
