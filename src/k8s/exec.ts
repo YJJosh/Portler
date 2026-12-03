@@ -5,8 +5,11 @@ import { stopChildOnAbort } from '../util/exec.ts';
 export { runCommand } from '../util/exec.ts';
 export type { CommandResult, CommandRunner } from '../util/exec.ts';
 
-function commandLine(command: string, args: string[]): string {
-  return [command, ...args].join(' ');
+// Build args and env values can hold secrets: an error names the key, never the value.
+const VALUE_FLAGS = new Set(['--build-arg', '-e', '--env']);
+
+export function commandLine(command: string, args: string[]): string {
+  return [command, ...args.map((arg, index) => (VALUE_FLAGS.has(args[index - 1] ?? '') ? arg.replace(/=.*$/s, '=***') : arg))].join(' ');
 }
 
 /**
