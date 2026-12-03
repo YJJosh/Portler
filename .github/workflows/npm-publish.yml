@@ -133,13 +133,20 @@ jobs:
           name: npm-package
           path: ${{ runner.temp }}/package
 
-      # The tarball's manifest decides the name, version and registry npm publishes to.
+      # The tarball's manifest decides the name, version and registry npm publishes to. It is read with npm's own
+      # reader (pacote): tar can be made to show another package.json than the one npm uses.
       - name: Check the package
         working-directory: ${{ runner.temp }}/package
         run: |
           set -euo pipefail
-          [ "$(ls -A)" = "portler-${GITHUB_REF_NAME#v}.tgz" ] && [ -f "portler-${GITHUB_REF_NAME#v}.tgz" ]
-          tar -xzOf "portler-${GITHUB_REF_NAME#v}.tgz" package/package.json \
+          tarball="portler-${GITHUB_REF_NAME#v}.tgz"
+          if [ "$(ls -A)" != "$tarball" ] || [ ! -f "$tarball" ]; then
+            echo "::error::the npm-package artifact must hold only ${tarball}"
+            exit 1
+          fi
+          pacote="$(npm root -g)/npm/node_modules/pacote"
+          node -e 'require(process.argv[1]).manifest(`file:${process.argv[2]}`, { fullMetadata: true }).then((m) => console.log(JSON.stringify(m)))' \
+            "$pacote" "$PWD/$tarball" \
             | jq -e --arg version "${GITHUB_REF_NAME#v}" '.name == "portler" and .version == $version and .publishConfig == { access: "public" }'
 
       - name: Publish to npm

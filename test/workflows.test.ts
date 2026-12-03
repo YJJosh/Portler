@@ -118,7 +118,9 @@ describe('release workflows', () => {
 
   it('publish only a tarball whose manifest names portler at the release version, for the public registry', () => {
     const steps = load('npm-publish.yml').jobs.publish?.steps ?? [];
-    const checked = steps.findIndex((step) => step.run?.includes(`.name == "portler" and .version == $version and .publishConfig == { access: "public" }`));
+    const checked = steps.findIndex(
+      (step) => step.run?.includes('npm/node_modules/pacote') && step.run.includes(`.name == "portler" and .version == $version and .publishConfig == { access: "public" }`),
+    );
     const published = steps.findIndex((step) => step.run?.startsWith('npm publish '));
     assert.ok(checked >= 0 && published > checked, `manifest check at step ${checked}, publish at step ${published}`);
   });
