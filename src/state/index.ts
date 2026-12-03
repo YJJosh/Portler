@@ -69,7 +69,14 @@ export async function writeState(projectDir: string, assignments: Assignments): 
   await writeJsonFile(statePath(projectDir), state);
 }
 
+/** Owner-only: `.portler/` holds resolved env values, service logs and rendered manifests, which carry secrets. */
+export const PRIVATE_DIR_MODE = 0o700;
+export const PRIVATE_FILE_MODE = 0o600;
+
 export async function writeRuntimeEnv(projectDir: string, env: EnvMap): Promise<void> {
-  await fs.mkdir(portlerDir(projectDir), { recursive: true });
-  await fs.writeFile(runtimeEnvPath(projectDir), formatDotEnv(env), 'utf8');
+  await fs.mkdir(portlerDir(projectDir), { recursive: true, mode: PRIVATE_DIR_MODE });
+  const file = runtimeEnvPath(projectDir);
+  await fs.writeFile(file, formatDotEnv(env), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
+  // The mode above applies only when the file is created.
+  await fs.chmod(file, PRIVATE_FILE_MODE);
 }

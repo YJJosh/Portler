@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { portlerDir } from '../state/index.ts';
+import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 
 export function logsDir(projectDir: string): string {
   return path.join(portlerDir(projectDir), 'logs');
@@ -16,9 +16,10 @@ export function serviceLogPath(projectDir: string, serviceName: string): string 
  * never goes missing. The caller owns the returned descriptor.
  */
 export function openServiceLog(filePath: string): number {
-  mkdirSync(path.dirname(filePath), { recursive: true });
+  mkdirSync(path.dirname(filePath), { recursive: true, mode: PRIVATE_DIR_MODE });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
-  const fd = openSync(tempPath, 'wx');
+  // Owner-only: services print secrets (connection strings, tokens) to their logs.
+  const fd = openSync(tempPath, 'wx', PRIVATE_FILE_MODE);
   try {
     renameSync(tempPath, filePath);
     return fd;

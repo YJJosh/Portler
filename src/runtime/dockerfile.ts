@@ -206,7 +206,7 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   }
   for (const service of generated) {
     const dockerfile = generatedDockerfilePath(config.projectDir, service.name);
-    await fs.mkdir(path.dirname(dockerfile), { recursive: true });
+    await fs.mkdir(path.dirname(dockerfile), { recursive: true, mode: 0o700 });
     await fs.writeFile(dockerfile, renderDockerfile(config, service, runtimes));
     await fs.writeFile(dockerfileIgnorePath(config.projectDir, service.name), renderDockerignore(config, service, existing));
   }

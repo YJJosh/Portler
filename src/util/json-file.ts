@@ -64,14 +64,16 @@ export async function readValidatedJsonFileOrNull<T>(
  * (rename(2) is atomic within one filesystem), so no reader or crash sees a half-written file. */
 export async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
   const directory = path.dirname(filePath);
-  await fs.mkdir(directory, { recursive: true });
+  // Owner-only when it creates `.portler/` or the global dir; an existing directory keeps its mode.
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
 
   const tempPath = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomSuffix()}.tmp`);
   const contents = `${JSON.stringify(value, null, 2)}\n`;
 
   // Any failure after the temp file exists removes it, or temp files pile up in .portler/.
   try {
-    const handle = await fs.open(tempPath, 'w');
+    // `wx`: never write through a file or link someone placed at the temp name.
+    const handle = await fs.open(tempPath, 'wx');
     try {
       await handle.writeFile(contents, 'utf8');
       await handle.sync();

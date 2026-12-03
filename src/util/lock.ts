@@ -198,7 +198,7 @@ function timeoutError(
 }
 
 async function acquire(lockDir: string, options: LockOptions): Promise<() => Promise<void>> {
-  await fs.mkdir(path.dirname(lockDir), { recursive: true });
+  await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const host = os.hostname();
   const token = randomToken();
