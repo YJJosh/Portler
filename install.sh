@@ -12,7 +12,7 @@ fail() {
 
 # curl only: BusyBox wget does not check TLS certificates, and no wget refuses a redirect from https to http.
 download() {
-  curl -fsSL --proto-redir '=https' --tlsv1.2 -o "$2" "$1"
+  curl -fsSL --proto '=https,file' --proto-redir '=https' --tlsv1.2 -o "$2" "$1"
 }
 
 detect_target() {
@@ -40,10 +40,11 @@ detect_target() {
 }
 
 sha256_of() {
+  # From stdin: with a file name, GNU sha256sum puts a "\\" before the hash when the path holds a backslash.
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum <"$1" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 <"$1" | cut -d' ' -f1
   else
     fail "needs sha256sum or shasum to verify the download"
   fi

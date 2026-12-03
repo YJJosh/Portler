@@ -127,17 +127,22 @@ jobs:
       - name: Install npm with trusted publishing support
         run: npm install -g npm@11.15.0
 
+      # Into its own folder: npm reads an .npmrc in the folder it runs in, and the artifact comes from a job that ran
+      # dependency code.
       - name: Download the package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm-package
+          path: ${{ runner.temp }}/package
 
-      # The tarball comes from a job that ran dependency code: its manifest decides the name, version and registry.
-      - name: Check the package manifest
+      # The tarball's manifest decides the name, version and registry npm publishes to.
+      - name: Check the package
+        working-directory: ${{ runner.temp }}/package
         run: |
           set -euo pipefail
+          [ "$(ls -A)" = "portler-${GITHUB_REF_NAME#v}.tgz" ] && [ -f "portler-${GITHUB_REF_NAME#v}.tgz" ]
           tar -xzOf "portler-${GITHUB_REF_NAME#v}.tgz" package/package.json \
             | jq -e --arg version "${GITHUB_REF_NAME#v}" '.name == "portler" and .version == $version and .publishConfig == { access: "public" }'
 
       - name: Publish to npm
-        run: npm publish "portler-${GITHUB_REF_NAME#v}.tgz" --access public
+        run: npm publish "$RUNNER_TEMP/package/portler-${GITHUB_REF_NAME#v}.tgz" --access public

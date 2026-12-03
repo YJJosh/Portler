@@ -63,7 +63,7 @@ describe('release workflows', () => {
   it('give no write permission and no OIDC token to a job that runs code from npm packages', () => {
     // A command that makes npm run a package's or the repository's scripts. Installing npm itself and publishing a
     // packed tarball do not.
-    const runsPackageCode = /(^|[;&|(])\s*(npx\b|npm (ci|run|test|exec|pack|start)\b|npm install(?! -g npm@\d+\.\d+\.\d+$)|npm publish(?! "portler-[^" ]*\.tgz"))/m;
+    const runsPackageCode = /(^|[;&|(])\s*(npx\b|npm (ci|run|test|exec|pack|start)\b|npm install(?! -g npm@\d+\.\d+\.\d+$)|npm publish(?! "[^" ]*portler-[^" ]*\.tgz"))/m;
     for (const command of ['npm ci', 'x && npm run build', 'npm publish --access public', 'npm install -g npm@11 && npx x', '$(npm test)']) {
       assert.match(command, runsPackageCode);
     }

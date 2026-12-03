@@ -22,7 +22,7 @@ export function bundleOptions(root: string, outfile: string, nodeMajor: string, 
 /** Loads the bundle would make from disk at run time. A single executable resolves them next to the path the bundle
  * was built at (a temp folder another local user could create) or in the current folder, so there must be none. */
 export function bundleDiskLoads(code: string): string[] {
-  const dynamicImports = code.match(/\bimport\s*\(/g) ?? [];
+  const loaders = code.match(/\bimport\s*\(|\bcreateRequire\b|\brequire\.resolve\b|\bdlopen\b/g) ?? [];
   const requires = (code.match(/\brequire\s*\([^)]*\)/g) ?? []).filter((call) => !/^require\s*\(\s*"node:[\w/]+"\s*\)$/.test(call));
-  return [...dynamicImports, ...requires];
+  return [...loaders, ...requires];
 }

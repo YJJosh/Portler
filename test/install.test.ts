@@ -193,7 +193,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.equal(result.status, 0, result.stderr);
     const calls = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
     assert.equal(calls.length, 2);
-    for (const call of calls) assert.match(call, /^-fsSL --proto-redir =https --tlsv1\.2 -o /);
+    for (const call of calls) assert.match(call, /^-fsSL --proto =https,file --proto-redir =https --tlsv1\.2 -o /);
 
     // BusyBox wget does not check certificates, so a machine with only wget gets an error, not a download.
     const wgetRan = path.join(box.root, 'wget-ran');
@@ -213,6 +213,23 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.ok(result.stdout.includes(`Installed portler 1.2.3 to ${box.root}/-bin/portler`), result.stdout);
     assert.ok(result.stdout.includes(`export PATH="${box.root}/-bin:$PATH"`), result.stdout);
     assert.equal(installedVersion(box, path.join(box.root, '-bin')), '1.2.3');
+  });
+
+  it('refuses a plain http mirror before it connects', () => {
+    const box = sandbox();
+    const result = install(box, { PORTLER_RELEASES_URL: 'http://127.0.0.1:9/releases' });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /download failed/);
+    assert.match(result.stderr, /Protocol "?http"? .*disabled/);
+  });
+
+  it('installs into a folder whose path holds a backslash', () => {
+    const box = sandbox();
+    publish(box.releases, '1.2.3', { latest: true });
+    const binDir = path.join(box.root, 'back\\slash');
+    const result = install(box, { PORTLER_INSTALL_DIR: binDir });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(installedVersion(box, binDir), '1.2.3');
   });
 
   it('stops when HOME is empty and no install folder is given', () => {

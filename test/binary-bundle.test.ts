@@ -20,7 +20,17 @@ describe('standalone bundle', () => {
   });
 
   it('reports dynamic imports and requires of anything but a node: built-in', () => {
-    const code = 'require("node:fs"); require("node:fs/promises"); import("./x.js"); require("./y.cjs"); require(name); require("fs");';
-    assert.deepEqual(bundleDiskLoads(code), ['import(', 'require("./y.cjs")', 'require(name)', 'require("fs")']);
+    const code =
+      'require("node:fs"); require("node:fs/promises"); import("./x.js"); require("./y.cjs"); require(name); require("fs");' +
+      ' (0, m.createRequire)(__filename)("./z.js"); require.resolve("./r"); process.dlopen(m, "./a.node");';
+    assert.deepEqual(bundleDiskLoads(code), [
+      'import(',
+      'createRequire',
+      'require.resolve',
+      'dlopen',
+      'require("./y.cjs")',
+      'require(name)',
+      'require("fs")',
+    ]);
   });
 });
