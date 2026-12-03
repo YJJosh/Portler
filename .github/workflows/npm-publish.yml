@@ -121,11 +121,9 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          # Its bundled npm 11.21.3 supports trusted publishing, so nothing else is installed in this job.
+          node-version: 24.23.0
           registry-url: https://registry.npmjs.org
-
-      - name: Install npm with trusted publishing support
-        run: npm install -g npm@11.15.0
 
       # Into its own folder: npm reads an .npmrc in the folder it runs in, and the artifact comes from a job that ran
       # dependency code.

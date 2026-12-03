@@ -98,7 +98,7 @@ lifecycle() {
   "$portler" env api | grep -q '^PORT=' || fail "env api has no PORT"
   local pids
   pids="$(service_pids)"
-  [ "$(echo "$pids" | wc -l | tr -d ' ')" -ge 5 ] || fail "expected pids for api, worker, proxy and both shells, got: $pids"
+  [ "$(echo "$pids" | wc -l | tr -d ' ')" -ge 7 ] || fail "expected pids for api, worker, web, proxy and the three shells, got: $pids"
 
   "$portler" down >/dev/null || fail "down $* failed"
   sleep 1

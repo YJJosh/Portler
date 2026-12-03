@@ -61,10 +61,10 @@ describe('release workflows', () => {
   });
 
   it('give no write permission and no OIDC token to a job that runs code from npm packages', () => {
-    // A command that makes npm run a package's or the repository's scripts. Installing npm itself and publishing a
-    // packed tarball do not.
-    const runsPackageCode = /(^|[;&|(])\s*(npx\b|npm (ci|run|test|exec|pack|start)\b|npm install(?! -g npm@\d+\.\d+\.\d+$)|npm publish(?! "[^" ]*portler-[^" ]*\.tgz"))/m;
-    for (const command of ['npm ci', 'x && npm run build', 'npm publish --access public', 'npm install -g npm@11 && npx x', '$(npm test)']) {
+    // A command that makes npm install packages or run a package's or the repository's scripts. Publishing a packed
+    // tarball does not.
+    const runsPackageCode = /(^|[;&|(])\s*(npx\b|npm (ci|run|test|exec|pack|start|install|i)\b|npm publish(?! "[^" ]*portler-[^" ]*\.tgz"))/m;
+    for (const command of ['npm ci', 'x && npm run build', 'npm publish --access public', 'npm install -g npm@11', '$(npm test)']) {
       assert.match(command, runsPackageCode);
     }
     let privileged = 0;
@@ -86,7 +86,7 @@ describe('release workflows', () => {
     for (const file of releaseWorkflows) {
       for (const { id, job } of jobs(file)) {
         for (const step of job.steps ?? []) {
-          if (/\bnpm (ci|install)\b(?! -g npm@)/.test(step.run ?? '')) assert.equal(step.run, 'npm ci --ignore-scripts', `${id}: ${step.name}`);
+          if (/\bnpm (ci|install|i)\b/.test(step.run ?? '')) assert.equal(step.run, 'npm ci --ignore-scripts', `${id}: ${step.name}`);
         }
       }
     }
