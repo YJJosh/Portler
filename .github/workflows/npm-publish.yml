@@ -132,5 +132,12 @@ jobs:
         with:
           name: npm-package
 
+      # The tarball comes from a job that ran dependency code: its manifest decides the name, version and registry.
+      - name: Check the package manifest
+        run: |
+          set -euo pipefail
+          tar -xzOf "portler-${GITHUB_REF_NAME#v}.tgz" package/package.json \
+            | jq -e --arg version "${GITHUB_REF_NAME#v}" '.name == "portler" and .version == $version and .publishConfig == { access: "public" }'
+
       - name: Publish to npm
         run: npm publish "portler-${GITHUB_REF_NAME#v}.tgz" --access public

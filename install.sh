@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the standalone portler binary, which needs no Node.js:
-#   curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+#   curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 # PORTLER_VERSION=0.6.0 picks a release (default: the latest), PORTLER_INSTALL_DIR the folder (default: ~/.local/bin).
 # PORTLER_RELEASES_URL points at a mirror of the GitHub releases page.
 set -eu
@@ -52,8 +52,8 @@ sha256_of() {
 # The version becomes part of the download URL, where a "/", "?" or "%" would fetch, and then run, another repository's file.
 is_version() {
   case "$1" in
-    *[!0-9A-Za-z.-]*) return 1 ;;
-    [0-9]*.[0-9]*.[0-9]*) return 0 ;;
+    *[!0-9.]* | *.*.*.* | .* | *. | *..*) return 1 ;;
+    *.*.*) return 0 ;;
     *) return 1 ;;
   esac
 }

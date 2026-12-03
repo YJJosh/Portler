@@ -14,7 +14,7 @@ On Windows, use WSL2: Portler stops services through POSIX process groups, which
 ## Standalone binary
 
 ```bash
-curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 ```
 
 The script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and puts `portler` in `~/.local/bin`. It never uses `sudo` and never edits your shell profile; it tells you when that folder is not on `PATH`. Settings:
@@ -26,7 +26,7 @@ The script picks the build for your OS and CPU, checks it against the release's 
 | `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary. Use one that only you can write to |
 
 ```bash
-curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
 ```
 
 The script needs `curl`, `tar`, and `sha256sum` or `shasum`. To read it before you run it, download it first and open it.

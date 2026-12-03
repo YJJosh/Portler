@@ -116,6 +116,13 @@ describe('release workflows', () => {
     assert.match(text, /cp "artifacts\/portler-\$\{target\}\/portler-\$\{target\}\.tar\.gz" release\//);
   });
 
+  it('publish only a tarball whose manifest names portler at the release version, for the public registry', () => {
+    const steps = load('npm-publish.yml').jobs.publish?.steps ?? [];
+    const checked = steps.findIndex((step) => step.run?.includes(`.name == "portler" and .version == $version and .publishConfig == { access: "public" }`));
+    const published = steps.findIndex((step) => step.run?.startsWith('npm publish '));
+    assert.ok(checked >= 0 && published > checked, `manifest check at step ${checked}, publish at step ${published}`);
+  });
+
   it('check the release files against their build provenance before anything is packed for npm', () => {
     const steps = load('npm-publish.yml').jobs.verify?.steps ?? [];
     const checked = steps.findIndex((step) => step.run?.includes('scripts/verify-release-assets.sh "$RUNNER_TEMP/assets" "$GITHUB_REPOSITORY"'));

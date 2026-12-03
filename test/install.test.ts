@@ -154,7 +154,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     const ran = path.join(box.root, 'foreign-binary-ran');
     // Another repository's release, three folders up from releases/download/v1.2.3: curl resolves ".." in a URL.
     publish(path.join(box.root, 'foreign'), '1.2.3', { binary: `#!/bin/sh\ntouch '${ran}'\necho 1.2.3\n` });
-    const versions = ['1.2.3/../../../foreign/download/v1.2.3', '../1.2.3', '1.2.3?x', '1.2.3#x', '1.2.3%2f..', 'latest', 'v', ' 1.2.3', '1.2.3\n', '-1.2.3', '1.2'];
+    const versions = ['1.2.3/../../../foreign/download/v1.2.3', '../1.2.3', '1.2.3?x', '1.2.3#x', '1.2.3%2f..', 'latest', 'v', ' 1.2.3', '1.2.3\n', '-1.2.3', '1.2', '1x.2.3', '1.2.3.4', '1..2.3', '.1.2.3', '1.2.3.', '1.2.3-rc.1'];
     for (const version of versions) {
       const result = install(box, { PORTLER_VERSION: version });
       assert.equal(result.status, 1, JSON.stringify(version));
