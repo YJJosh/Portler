@@ -33,7 +33,7 @@ interface ComposeVolumeEntry {
   definition: UnknownMap;
 }
 
-function compareCodePoint(left: string, right: string): number {
+export function compareCodePoint(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
@@ -272,7 +272,7 @@ function renderServiceEnvironment(
 }
 
 // Unwraps `docker exec [simple flags] ${self.container} <inner>` so preset and Docker healthchecks run inside the container.
-function unwrapDockerExec(command: string, service: ServiceConfig): { kind: 'unwrapped'; inner: string } | { kind: 'host-only' } | { kind: 'plain' } {
+export function unwrapDockerExec(command: string, service: ServiceConfig): { kind: 'unwrapped'; inner: string } | { kind: 'host-only' } | { kind: 'plain' } {
   const trimmed = command.trim();
   const dockerExec = /^docker\s+exec\s+(.+)$/.exec(trimmed);
   if (!dockerExec) return { kind: 'plain' };

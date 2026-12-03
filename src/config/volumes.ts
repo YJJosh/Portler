@@ -41,6 +41,18 @@ export function normalizeVolumeSet(raw: string | undefined): string | undefined 
   return normalizeVolumeToken(raw, 'volume set');
 }
 
+/** Normalize a `--pvc-size` volume key (`@name`, `name`, or `name--set`) to match Portler's normalized managed volume keys. */
+export function normalizePvcSizeKey(raw: string): string {
+  const stripped = raw.startsWith('@') ? raw.slice(1) : raw;
+  const separatorIndex = stripped.indexOf(VOLUME_SET_SEPARATOR);
+  if (separatorIndex === -1) {
+    return normalizeVolumeToken(stripped, '--pvc-size volume name');
+  }
+  const volumePart = stripped.slice(0, separatorIndex);
+  const setPart = stripped.slice(separatorIndex + VOLUME_SET_SEPARATOR.length);
+  return `${normalizeVolumeToken(volumePart, '--pvc-size volume name')}${VOLUME_SET_SEPARATOR}${normalizeVolumeToken(setPart, '--pvc-size volume set')}`;
+}
+
 /** Every `@name` volume of all services, `docker:` overrides included. Throws on names that collide. */
 export function collectDeclaredVolumes(services: Record<string, ServiceConfig>): DeclaredVolume[] {
   const servicesByVolume = new Map<string, Set<string>>();

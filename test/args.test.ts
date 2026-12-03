@@ -56,7 +56,8 @@ describe('parseArgs', () => {
 
   it('parses --image <service>=<image> in both forms, repeatable', () => {
     const args = parseArgs(['--image', 'api=ghcr.io/org/api@sha256:abc', '--image=web=org/web:1.2.3', 'docker'], 'up');
-    assert.deepEqual(args.images, { api: 'ghcr.io/org/api@sha256:abc', web: 'org/web:1.2.3' });
+    assert.equal(Object.getPrototypeOf(args.images), null);
+    assert.deepEqual({ ...args.images }, { api: 'ghcr.io/org/api@sha256:abc', web: 'org/web:1.2.3' });
     assert.deepEqual(args.positionals, ['docker']);
     assert.equal(parseArgs([], 'up').images, undefined);
   });
@@ -84,5 +85,52 @@ describe('parseArgs', () => {
     assert.equal(parseArgs(['render', '--release', 'deploy.json'], 'compose').release, 'deploy.json');
     assert.equal(parseArgs(['render', '--release=deploy.json'], 'compose').release, 'deploy.json');
     assert.throws(() => parseArgs(['render', '--release', 'a.json', '--release', 'b.json'], 'compose'), /--release given twice/);
+  });
+
+  it('parses k8s prod render flags and rejects malformed or duplicate values', () => {
+    const parsed = parseArgs(
+      [
+        'render',
+        '--prod',
+        '--namespace=prod',
+        '--secret',
+        'app-env',
+        '--pvc-size',
+        '@website=1Gi',
+        '--pvc-size=data=10Gi',
+        '--ingress-host',
+        'app.example.com',
+        '--ingress-host=www.example.com',
+        '--ingress-class',
+        'nginx',
+        '--tls-secret=app-tls',
+        '--image-pull-secret',
+        'ghcr',
+        '--image-pull-secret=dockerhub',
+      ],
+      'k8s',
+    );
+    assert.equal(parsed.namespace, 'prod');
+    assert.equal(parsed.secret, 'app-env');
+    assert.equal(Object.getPrototypeOf(parsed.pvcSizes), null);
+    assert.deepEqual({ ...parsed.pvcSizes }, { website: '1Gi', data: '10Gi' });
+    assert.deepEqual(parsed.ingressHosts, ['app.example.com', 'www.example.com']);
+    assert.equal(parsed.ingressClass, 'nginx');
+    assert.equal(parsed.tlsSecret, 'app-tls');
+    assert.deepEqual(parsed.imagePullSecrets, ['ghcr', 'dockerhub']);
+
+    assert.throws(() => parseArgs(['render', '--pvc-size', 'bad'], 'k8s'), /--pvc-size expects <volume>=<size>/);
+    assert.throws(() => parseArgs(['render', '--pvc-size', 'a=1Gi', '--pvc-size', 'a=2Gi'], 'k8s'), /--pvc-size given twice/);
+    assert.throws(() => parseArgs(['render', '--pvc-size', 'MyData=1Gi', '--pvc-size', '@mydata=2Gi'], 'k8s'), /--pvc-size given twice/);
+    assert.throws(() => parseArgs(['render', '--namespace', 'a', '--namespace', 'b'], 'k8s'), /--namespace given twice/);
+    assert.throws(() => parseArgs(['render', '--ingress-host', 'a.com', '--ingress-host', 'a.com'], 'k8s'), /--ingress-host given twice/);
+
+    const protoSafe = parseArgs(
+      ['render', '--prod', '--pvc-size', 'constructor=1Gi', '--pvc-size', '@MyData=2Gi', '--image', 'constructor=example/app:1'],
+      'k8s',
+    );
+    assert.equal(protoSafe.pvcSizes?.constructor, '1Gi');
+    assert.equal(protoSafe.pvcSizes?.mydata, '2Gi');
+    assert.equal(protoSafe.images?.constructor, 'example/app:1');
   });
 });

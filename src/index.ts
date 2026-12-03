@@ -6,4 +6,6 @@ export type { ReleaseImage, ReleaseManifest, ReleasePortlerSection, ReleaseSourc
 export { parseYaml } from './parse/yaml.ts';
 export { YamlParseError } from './parse/errors.ts';
 export { applyK8sMode } from './config/k8s.ts';
+export { renderK8sProd } from './k8s/render-prod.ts';
+export type { RenderedK8sProd, RenderK8sProdOptions } from './k8s/render-prod.ts';
 export type * from './types/index.ts';

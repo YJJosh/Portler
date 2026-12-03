@@ -1,10 +1,26 @@
 import { didYouMean } from '../util/suggest.ts';
 
+import { normalizePvcSizeKey } from '../config/volumes.ts';
+
 export interface ParsedArgs {
   file?: string;
-  /** `compose render --release <path>`: render from a Cloudler-style `deploy.json` release manifest. */
+  /** `compose render` / `k8s render`: render from a Cloudler-style `deploy.json` release manifest. */
   release?: string;
   prod?: boolean;
+  /** `k8s render --prod/--release`: target Kubernetes namespace. */
+  namespace?: string;
+  /** `k8s render --prod/--release`: existing Secret name for secretKeyRef env entries. */
+  secret?: string;
+  /** `k8s render --prod/--release`: storage sizes for `@name` managed volumes (`<volume>=<size>`). */
+  pvcSizes?: Record<string, string>;
+  /** `k8s render --prod/--release`: Ingress hostname(s) for `proxy.routes`. */
+  ingressHosts?: string[];
+  /** `k8s render --prod/--release`: optional Ingress class name. */
+  ingressClass?: string;
+  /** `k8s render --prod/--release`: optional TLS Secret name for Ingress. */
+  tlsSecret?: string;
+  /** `k8s render --prod/--release`: existing imagePullSecret name(s). */
+  imagePullSecrets?: string[];
   setup?: boolean;
   detach: boolean;
   /** `env --prod`: print secret-looking values instead of masking them. */
@@ -49,6 +65,13 @@ const KNOWN_FLAGS = [
   '--release',
   '--image',
   '--share',
+  '--namespace',
+  '--secret',
+  '--pvc-size',
+  '--ingress-host',
+  '--ingress-class',
+  '--tls-secret',
+  '--image-pull-secret',
 ];
 
 // The longest delay a Node timer accepts.
@@ -67,9 +90,30 @@ function addImageOverride(parsed: ParsedArgs, spec: string): void {
   if (!service || !image) throw new Error(`--image expects <service>=<image>, got "${spec}"`);
   if (/\s/.test(image)) throw new Error(`--image ${service}: image reference "${image}" must not contain whitespace`);
 
-  parsed.images ??= {};
-  if (parsed.images[service] !== undefined) throw new Error(`--image given twice for service "${service}"`);
+  parsed.images ??= Object.create(null) as Record<string, string>;
+  if (Object.hasOwn(parsed.images, service)) throw new Error(`--image given twice for service "${service}"`);
   parsed.images[service] = image;
+}
+
+function addPvcSize(parsed: ParsedArgs, spec: string): void {
+  const separator = spec.indexOf('=');
+  const rawVolume = separator > 0 ? spec.slice(0, separator) : '';
+  const strippedVolume = rawVolume.startsWith('@') ? rawVolume.slice(1) : rawVolume;
+  const size = separator >= 0 ? spec.slice(separator + 1) : '';
+  if (!strippedVolume || !size) throw new Error(`--pvc-size expects <volume>=<size>, got "${spec}"`);
+  if (/\s/.test(strippedVolume) || /\s/.test(size)) throw new Error(`--pvc-size "${spec}" must not contain whitespace`);
+  const volume = normalizePvcSizeKey(strippedVolume);
+
+  parsed.pvcSizes ??= Object.create(null) as Record<string, string>;
+  if (Object.hasOwn(parsed.pvcSizes, volume)) throw new Error(`--pvc-size given twice for volume "${volume}"`);
+  parsed.pvcSizes[volume] = size;
+}
+
+function addUniqueValue(list: string[] | undefined, value: string, flag: string): string[] {
+  const next = list ?? [];
+  if (next.includes(value)) throw new Error(`${flag} given twice for "${value}"`);
+  next.push(value);
+  return next;
 }
 
 /** `args` is the argv after the command. */
@@ -234,6 +278,66 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       const value = arg.slice('--image='.length);
       if (!value) throw new Error('--image requires <service>=<image>');
       addImageOverride(parsed, value);
+      continue;
+    }
+
+    if (arg === '--namespace' || arg.startsWith('--namespace=')) {
+      const value = arg === '--namespace' ? args[index + 1] : arg.slice('--namespace='.length);
+      if (!value) throw new Error('--namespace requires a name');
+      if (parsed.namespace !== undefined) throw new Error('--namespace given twice');
+      parsed.namespace = value;
+      if (arg === '--namespace') index += 1;
+      continue;
+    }
+
+    if (arg === '--secret' || arg.startsWith('--secret=')) {
+      const value = arg === '--secret' ? args[index + 1] : arg.slice('--secret='.length);
+      if (!value) throw new Error('--secret requires a name');
+      if (parsed.secret !== undefined) throw new Error('--secret given twice');
+      parsed.secret = value;
+      if (arg === '--secret') index += 1;
+      continue;
+    }
+
+    if (arg === '--pvc-size' || arg.startsWith('--pvc-size=')) {
+      const value = arg === '--pvc-size' ? args[index + 1] : arg.slice('--pvc-size='.length);
+      if (!value) throw new Error('--pvc-size requires <volume>=<size>');
+      addPvcSize(parsed, value);
+      if (arg === '--pvc-size') index += 1;
+      continue;
+    }
+
+    if (arg === '--ingress-host' || arg.startsWith('--ingress-host=')) {
+      const value = arg === '--ingress-host' ? args[index + 1] : arg.slice('--ingress-host='.length);
+      if (!value) throw new Error('--ingress-host requires a hostname');
+      parsed.ingressHosts = addUniqueValue(parsed.ingressHosts, value, '--ingress-host');
+      if (arg === '--ingress-host') index += 1;
+      continue;
+    }
+
+    if (arg === '--ingress-class' || arg.startsWith('--ingress-class=')) {
+      const value = arg === '--ingress-class' ? args[index + 1] : arg.slice('--ingress-class='.length);
+      if (!value) throw new Error('--ingress-class requires a class name');
+      if (parsed.ingressClass !== undefined) throw new Error('--ingress-class given twice');
+      parsed.ingressClass = value;
+      if (arg === '--ingress-class') index += 1;
+      continue;
+    }
+
+    if (arg === '--tls-secret' || arg.startsWith('--tls-secret=')) {
+      const value = arg === '--tls-secret' ? args[index + 1] : arg.slice('--tls-secret='.length);
+      if (!value) throw new Error('--tls-secret requires a Secret name');
+      if (parsed.tlsSecret !== undefined) throw new Error('--tls-secret given twice');
+      parsed.tlsSecret = value;
+      if (arg === '--tls-secret') index += 1;
+      continue;
+    }
+
+    if (arg === '--image-pull-secret' || arg.startsWith('--image-pull-secret=')) {
+      const value = arg === '--image-pull-secret' ? args[index + 1] : arg.slice('--image-pull-secret='.length);
+      if (!value) throw new Error('--image-pull-secret requires a Secret name');
+      parsed.imagePullSecrets = addUniqueValue(parsed.imagePullSecrets, value, '--image-pull-secret');
+      if (arg === '--image-pull-secret') index += 1;
       continue;
     }
 

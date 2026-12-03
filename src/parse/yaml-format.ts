@@ -12,7 +12,12 @@ function formatScalar(value: unknown): string {
 
   if (SAFE_PLAIN.test(value) && !LOOKS_TYPED.test(value) && !value.endsWith(':')) return value;
   // Single-quoted YAML cannot safely preserve control chars or Unicode line breaks (NEL/LS/PS); JSON style can.
-  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029"\\]/.test(value)) return JSON.stringify(value);
+  if (/[\x00-\x1f\x7f-\x9f\u2028\u2029"\\]/.test(value)) {
+    return JSON.stringify(value).replaceAll(
+      /[\x7f-\x9f\u2028\u2029]/g,
+      (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    );
+  }
   return `'${value.replaceAll("'", "''")}'`;
 }
 

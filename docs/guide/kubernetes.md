@@ -164,7 +164,29 @@ When a top-level [`proxy:`](/guide/proxy) is configured, it runs as a host proce
 
 A service with `transport: udp` renders its container port and Service port as UDP (`tcp+udp` renders both, named `tcp` and `udp`). `up k8s` refuses a UDP-only service, since `kubectl port-forward` only carries TCP, and forwards only the TCP half of a `tcp+udp` service.
 
-`command` healthchecks are **ignored** in Kubernetes mode (they usually shell into Docker containers); readiness uses the Deployment rollout plus a TCP check through the port-forward.
+`command` healthchecks are **ignored** in local Kubernetes mode (they usually shell into Docker containers); readiness uses the Deployment rollout plus a TCP check through the port-forward.
+
+## Rendering production & release manifests
+
+To deploy a Portler app or a Cloudler-style `deploy.json` release onto a remote Kubernetes cluster (for example through `kubectl apply -f -` or GitOps), pass `--prod` or `--release` to `portler k8s render`:
+
+```bash
+portler k8s render --prod --release deploy.json \
+  --pvc-size website=1Gi \
+  --ingress-host app.example.com \
+  --tls-secret app-tls > manifests.yaml
+```
+
+Unlike bare `portler k8s render` (which previews local `up k8s` manifests and writes `.portler/k8s/`), `--prod` and `--release` run a **pure, deterministic stdout renderer**:
+
+- **Verified release input:** `--release` verifies `portler.sha256` when present (failing closed on mismatch and warning when an external config omits `portler.sha256`), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded configs, and pins service images to `images.<service>.ref`. Services with unpinned `build:` or no explicit `image:` fail closed (use `--release` or `--image`).
+- **Dedicated namespace, no `Namespace` or `Secret` objects:** Portler expects one app per dedicated namespace, omits `metadata.namespace` unless you pass `--namespace <name>`, ignores `k8s_namespace:` from embedded releases, and never emits `kind: Namespace` or `kind: Secret` (so applying or deleting the file cannot adopt or delete your Namespace or Secret). Note that rendered manifests **do** include `PersistentVolumeClaim` objects for `@name` and `k8s.volume` storage — running `kubectl delete -f` deletes those PVCs and may delete their backing storage under a `Delete` reclaim policy.
+- **Secrets via `secretKeyRef`:** entries marked `secret: true` or `generate: true`, secret-named keys (unless `secret: false`), required production keys, secret-tainted exports (such as `DATABASE_URL: ${db.database_url}`), and literal URL passwords render as `valueFrom.secretKeyRef` pointing at `--secret <name>`. If any service needs a secret and `--secret` is omitted, rendering fails closed and lists the required keys; when `--secret` is passed, Portler prints the required key list to stderr.
+- **Storage & PVCs:** each `@name` managed volume needs an explicit size via `--pvc-size <name>=<size>` (or an unambiguous single-volume `k8s.volume.size`; `k8s.volume.mount_path` is ignored when `@name` volumes are declared). When no `@name` volumes are declared, `k8s.volume` defaults its mount path to the first Docker volume's mount path (or `/data`) and backs that path. PVCs use `ReadWriteOnce`, mount with `subPath` (avoiding ext4 `lost+found` errors in Postgres), and force `strategy: Recreate` with `replicas: 1`. Plain named volumes reference an existing PVC (`claimName`, validated as a Kubernetes resource name with a warning); bind mounts are rejected (no `hostPath`). Unlike Docker named volumes, a fresh Kubernetes PVC mounts **empty** without copying files from the image, so Portler warns on every `@name` mount.
+- **Ingress (`proxy:`):** `proxy.routes` become a `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host <fqdn>` is passed (with optional `--ingress-class` and `--tls-secret`). Partial service renders that omit a routed target fail closed so `/` cannot swallow omitted prefixes.
+- **Commands, probes, `depends_on`, and `setup:`:** `docker.command` renders as `container.args` (replacing `CMD` while keeping the image's `ENTRYPOINT`). `http`, `tcp`, and `command` healthchecks (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)`/`$$` escaped) map to `readinessProbe` only (no `livenessProbe`). `depends_on` orders the emitted documents and `setup:` steps are omitted with warnings.
+
+See [`portler k8s render`](/reference/cli/k8s-render) for the full flag and mapping reference.
 
 ::: warning
 `k8s` is a reserved word on the command line (`portler up k8s`) and cannot be used as a service name.
