@@ -181,8 +181,8 @@ describe('dockerShellCommand', () => {
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments);
     const parts = command.split(' && ');
 
-    assert.ok(parts[0]?.startsWith('if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[0]}`);
-    assert.ok(parts[1]?.startsWith('if info=$(docker inspect'), `expected ownership preflight, got: ${parts[1]}`);
+    assert.ok(parts[0]?.startsWith('( if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[0]}`);
+    assert.ok(parts[1]?.startsWith('( if info=$(docker inspect'), `expected ownership preflight, got: ${parts[1]}`);
     assert.ok(parts[2]?.startsWith('trap '), `expected trap, got: ${parts[2]}`);
     assert.equal(
       parts[3],
@@ -385,6 +385,38 @@ describe('dockerShellCommand', () => {
       assert.equal(unlabelled.code, 1);
       assert.match(unlabelled.stderr, /hand-made/);
     });
+  });
+
+  it("passes a service's env values unchanged, even with names the script's checks or the shell use", () => {
+    const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
+    const env = { info: 'i', net_owner: 'n', cid: 'c', owner: 'o', volume_owner: 'v', volume_users: 'u', n: '7', PWD: '/svc' };
+    const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), undefined, assignments);
+    const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
+    // Owned network, volume and a leftover container (gone after its removal); `run` prints what it would get.
+    writeFileSync(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        'case "$1 $2" in',
+        `  "network inspect"|"volume inspect") echo ${PROJECT_DIR} ;;`,
+        '  "ps --filter") ;;',
+        `  "inspect --type") [ -e "${bin}/removed" ] && exit 1; echo "sha256:old ${PROJECT_DIR}" ;;`,
+        `  "rm -f") touch "${bin}/removed" ;;`,
+        '  run*) printf \'%s|\' "$info" "$net_owner" "$cid" "$owner" "$volume_owner" "$volume_users" "$n"; printf \'%s\\n\' "$*" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    try {
+      const result = spawnSync('sh', ['-c', command], { env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /^i\|n\|c\|o\|v\|u\|7\|/);
+      assert.match(result.stdout, / -e PWD=\/svc /, 'a name the shell sets itself goes with its value');
+      assert.match(result.stdout, / -e info /, 'any other goes by name');
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it('shell-quotes user-controlled names even in diagnostic branches', () => {

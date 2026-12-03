@@ -11,7 +11,15 @@ describe('URL credentials', () => {
   });
 
   it('leaves a port and an @ in the path alone', () => {
-    for (const plain of ['http://localhost:4873/@scope/pkg', 'https://unpkg.com/@scope/pkg', 'https://example.com/a:b@c', 'ssh://git@github.com/org/repo']) {
+    for (const plain of [
+      'http://localhost:4873/@scope/pkg',
+      'https://unpkg.com/@scope/pkg',
+      'https://example.com/a:b@c',
+      'ssh://git@github.com/org/repo',
+      'http://localhost:8080?email=alice@example.com',
+      'https://api.example.com:8443#user@host',
+      'https://example.com?to=a@b.c',
+    ]) {
       assert.deepEqual(urlCredentials(plain), [], plain);
       assert.equal(maskUrlCredentials(plain), plain);
     }

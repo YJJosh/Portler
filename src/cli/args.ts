@@ -116,13 +116,13 @@ function addUniqueValue(list: string[] | undefined, value: string, flag: string)
   return next;
 }
 
-/** `args` is the argv after the command. */
 // `--namespace --prod` would otherwise take `--prod` as the name; `--namespace=-x` still can.
 function flagValue(args: string[], index: number): string | undefined {
   const value = args[index + 1];
   return value !== undefined && value.startsWith('-') && value !== '-' ? undefined : value;
 }
 
+/** `args` is the argv after the command. */
 export function parseArgs(args: string[], command = ''): ParsedArgs {
   const positionals: string[] = [];
   const parsed: ParsedArgs = {

@@ -12,9 +12,7 @@ import { portLabel, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
 
 export async function commandPs(args: ParsedArgs): Promise<number> {
-  const loaded = await loadConfigOrRecord(args.file, 'ps');
-  const { config, projectDir } = loaded;
-  if (config === null && args.positionals.length > 0) throw loaded.error;
+  const { config, projectDir } = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
   // Only filter when names were requested: pids.json may hold entries for
   // services that were since renamed or removed from portler.yml.
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;

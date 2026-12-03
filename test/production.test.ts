@@ -288,6 +288,13 @@ services:
     assert.match(result.stdout, /^PLAIN="?shown"?$/m);
     assert.doesNotMatch(result.stdout, /^DATABASE_URL=/m);
     assert.match(result.stderr, /DATABASE_URL is not shown: in export "db\.database_url": .*no env value for DB_PASSWORD/);
+
+    // The development view too, with a key only required, and so without a value.
+    await fs.writeFile(path.join(cfg.projectDir, 'portler.yml'), (await fs.readFile(path.join(cfg.projectDir, 'portler.yml'), 'utf8')).replace('required: prod', 'required: true'));
+    const dev = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env', 'api'], { cwd: cfg.projectDir, env, encoding: 'utf8' });
+    assert.equal(dev.status, 0, dev.stderr);
+    assert.match(dev.stdout, /^PLAIN="?shown"?$/m);
+    assert.match(dev.stderr, /DATABASE_URL is not shown/);
   });
 
   it('setup --prod fails before running when a key blanked in prod.env is not supplied', async () => {

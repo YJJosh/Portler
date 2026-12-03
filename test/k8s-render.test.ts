@@ -325,7 +325,7 @@ describe('portler k8s render --prod / --release', () => {
     const dbContainer = ((((dbDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
     // Postgres preset healthcheck unwraps `docker exec ${self.container} sh -c '...'` to native exec probe.
     assert.deepEqual((dbContainer.readinessProbe as UnknownMap).exec, {
-      command: ['sh', '-c', `sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtAc "select 1" >/dev/null'`],
+      command: ['sh', '-c', `sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -w -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtAc "select 1" >/dev/null'`],
     });
 
     const apiDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'api')!;

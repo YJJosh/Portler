@@ -75,6 +75,8 @@ export function isProxyServerOptions(value: unknown): value is ProxyServerOption
 
 // A partial `up` can start a routed service on a new port while this proxy keeps running;
 // state.json then has the new one. The routes change in place, so the next request uses it.
+// Only the port: state.json gives a running service the bind host of the current portler.yml, which
+// it started before; its port stays until it restarts.
 export function followAssignments(
   routes: ProxyTarget[],
   follow: FollowedState,
@@ -91,11 +93,10 @@ export function followAssignments(
     if (!isObject(state) || state.project !== follow.project || !isObject(state.services)) return;
     for (const route of routes) {
       const assignment = Object.hasOwn(state.services, route.service) ? state.services[route.service] : undefined;
-      if (!isObject(assignment) || !isString(assignment.host) || !isPort(assignment.port)) continue;
+      if (!isObject(assignment) || !isPort(assignment.port)) continue;
       // As buildProxyServerOptions decides it: a service restarted with `share: false` is local from now on.
       const local = follow.shared && assignment.localUrlHost === undefined;
-      if (assignment.host === route.host && assignment.port === route.port && local === (route.local === true)) continue;
-      route.host = assignment.host;
+      if (assignment.port === route.port && local === (route.local === true)) continue;
       route.port = assignment.port;
       if (local) route.local = true;
       else delete route.local;

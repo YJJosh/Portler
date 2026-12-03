@@ -223,11 +223,15 @@ export function buildPrintableEnv(
   assignments: Assignments,
   baseEnv: EnvMap = {},
   secrets?: Map<string, boolean>,
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
 ): EnvMap {
   const entries = service ? mergeEnvMaps(config.env, service.env) : config.env;
-  const options: ResolveOptions = service
-    ? serviceResolveOptions(config, service, baseEnv, generatedEnv, assignments, {})
-    : hostResolveOptions(config, null, baseEnv, generatedEnv, assignments);
+  const options: ResolveOptions = {
+    ...(service
+      ? serviceResolveOptions(config, service, baseEnv, generatedEnv, assignments, {})
+      : hostResolveOptions(config, null, baseEnv, generatedEnv, assignments)),
+    ...(onMissingExportValue ? { onMissingExportValue } : {}),
+  };
   const supplied = { ...processEnvAsMap(), ...baseEnv };
   // As in buildServiceEnv, a root key the service's env replaces is not resolved.
   const layers = resolveConfigLayers(false, entries, assignments, new Set(Object.keys(supplied)), [], options);

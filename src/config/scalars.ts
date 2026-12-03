@@ -61,6 +61,8 @@ export function normalizeEnvObject(value: unknown, name: string): UnknownMap {
       if (equals <= 0) {
         throw new Error(`${name} list entries must look like "KEY=value", got "${item}"`);
       }
+      // Assigned, it would replace the map's prototype instead of adding a key.
+      if (item.slice(0, equals) === '__proto__') throw new Error(`${name}: "__proto__" cannot be an env key`);
       output[item.slice(0, equals)] = item.slice(equals + 1);
     }
 

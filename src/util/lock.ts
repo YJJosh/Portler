@@ -111,25 +111,32 @@ function sameOwner(a: LockOwner, b: LockOwner): boolean {
   return a.pid === b.pid && a.host === b.host && a.at === b.at && a.token === b.token;
 }
 
-/** A guard held longer than this belongs to a taker that crashed: the work it guards takes milliseconds. */
+/** A guard without a provably dead owner is only cleared after this: the work it guards takes milliseconds. */
 const TAKEOVER_GUARD_STALE_MS = 10_000;
 
 // Two waiters can judge the same lock stale; without the guard the second one's rename could move the lock the first
-// just took. Under the guard, `stillStale` re-reads the lock, so a replacement is never moved.
+// just took. Under the guard, `stillStale` re-reads the lock, so a replacement is never moved. The guard names its
+// owner like the lock does: a taker that is only slow (a suspended laptop) keeps it, one that died loses it.
 // Returns null to retry now, else the error that kept the lock (wait, then time out).
 async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<boolean>): Promise<NodeJS.ErrnoException | null> {
   const guard = `${lockDir}.takeover`;
+  const token = randomToken();
   try {
     await fs.mkdir(guard);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return error as NodeJS.ErrnoException;
     const age = await fs.stat(guard).then((stat) => Date.now() - stat.mtimeMs, () => 0);
-    if (age > TAKEOVER_GUARD_STALE_MS) await fs.rm(guard, { recursive: true, force: true });
-    else await sleep(10);
+    if (!isTakeoverAllowed(await readOwner(guard), age, TAKEOVER_GUARD_STALE_MS, os.hostname())) {
+      // Busy, not failed: the caller sleeps and keeps its deadline.
+      return Object.assign(new Error('another process is taking it over'), { code: 'EBUSY' });
+    }
+    await fs.rm(guard, { recursive: true, force: true });
     return null;
   }
 
   try {
+    const owner: LockOwner = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token };
+    await fs.writeFile(path.join(guard, OWNER_FILE), JSON.stringify(owner), 'utf8');
     if (!(await stillStale())) return null;
     const abandoned = `${lockDir}.stale.${process.pid}.${randomToken()}`;
     try {
@@ -141,7 +148,7 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
     await fs.rm(abandoned, { recursive: true, force: true });
     return null;
   } finally {
-    await fs.rm(guard, { recursive: true, force: true });
+    if ((await readOwner(guard))?.token === token) await fs.rm(guard, { recursive: true, force: true });
   }
 }
 

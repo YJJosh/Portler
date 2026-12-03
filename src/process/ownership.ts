@@ -158,10 +158,6 @@ async function removeOwned(
   return { status: 'failed', message: result.stderr.trim().split('\n')[0] || `docker rm exited ${result.code}` };
 }
 
-/**
- * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
- * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
- */
 /** Ten seconds in 100 ms steps: removing a container with a large anonymous volume can take a while. */
 const REMOVAL_WAIT_ATTEMPTS = 100;
 
@@ -173,6 +169,10 @@ async function waitUntilGone(kind: ResourceKind, id: string, run: CommandRunner)
   return false;
 }
 
+/**
+ * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
+ * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
+ */
 export function removeOwnedContainer(name: string, projectDir: string, run: CommandRunner = runCommand): Promise<RemovalOutcome> {
   return removeOwned('container', name, projectDir, (id) => ['rm', '-f', '-v', id], run);
 }

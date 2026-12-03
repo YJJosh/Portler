@@ -249,6 +249,35 @@ describe('withDirLock', () => {
     assert.ok(Date.now() - started >= options.staleMs - 50, 'the lock is only taken once it is stale');
   });
 
+  it('leaves a takeover guard to a live owner however old, and clears one whose owner died', async () => {
+    const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.once('exit', resolve));
+    const owner = (pid: number, token: string) => JSON.stringify({ pid, host: os.hostname(), at: new Date().toISOString(), token });
+    const lockDir = path.join(dir, 'guarded.lock');
+    const guard = `${lockDir}.takeover`;
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), owner(dead.pid!, 'crashed'));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+    // A taker that is only suspended: alive, its guard long past the age limit.
+    await fs.mkdir(guard);
+    await fs.writeFile(path.join(guard, 'owner'), owner(process.pid, 'suspended'));
+    await fs.utimes(guard, old, old);
+
+    const options = { staleMs: 1_000, waitMs: 300, description: 'test' };
+    await assert.rejects(withDirLock(lockDir, options, async () => {}), LockTimeoutError);
+    assert.equal(JSON.parse(await fs.readFile(path.join(guard, 'owner'), 'utf8')).token, 'suspended');
+
+    await fs.writeFile(path.join(guard, 'owner'), owner(dead.pid!, 'crashed-taker'));
+    await fs.utimes(guard, old, old);
+    let ran = false;
+    await withDirLock(lockDir, options, async () => {
+      ran = true;
+    });
+    assert.equal(ran, true);
+    await assert.rejects(fs.stat(guard), 'the guard is released');
+  });
+
   it('keeps waiting when another waiter takes over the dead owner\'s lock first', async () => {
     // One waiter takes the dead owner's lock over; the others then see a live owner.
     const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });

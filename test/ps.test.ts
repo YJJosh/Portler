@@ -356,7 +356,9 @@ describe('a broken or missing portler.yml', () => {
     assert.equal(ps.status, 0, ps.stderr);
     assert.match(ps.stdout, /worker\s+local\s+\d+\s+running/);
     assert.match(ps.stderr, /"ps" goes by \.portler\/ alone/);
-    assert.notEqual(run('down', 'worker').status, 0, 'a name needs the config');
+    const named = run('down', 'worker');
+    assert.notEqual(named.status, 0, 'a name needs the config');
+    assert.doesNotMatch(named.stderr, /goes by \.portler/);
 
     // A reservation without a PID entry, as `portler env` leaves one.
     const registryPath = path.join(dir, 'global', 'ports.json');
@@ -369,6 +371,8 @@ describe('a broken or missing portler.yml', () => {
     assert.equal(down.status, 0, down.stderr);
     assert.match(down.stdout, /stopped: worker/);
     assert.equal(isPidAlive(pid), false);
+    // Stopped: its group id may belong to something else from now on.
+    pid = 0;
     const registry = JSON.parse(await fs.readFile(path.join(dir, 'global', 'ports.json'), 'utf8'));
     assert.deepEqual(Object.values(registry.ports).filter((entry) => (entry as { project: string }).project === dir), []);
 

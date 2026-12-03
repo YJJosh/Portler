@@ -79,7 +79,7 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
         // Git worktrees share volumes (volumeScope): only one checkout's containers may run on one at a time.
         `volume_users=$(docker ps --filter volume=${fullName} --format ${usersTemplate}) || exit 1; ` +
         `volume_others=$(printf '%s\\n' "$volume_users" | while IFS= read -r user; do ` +
-        `case "$user" in '' | *' '${shellQuote(config.projectDir)}) ;; *) printf '%s\\n' "\${user%% *}" ;; esac; done); ` +
+        `[ -z "$user" ] || [ "\${user#* }" = ${shellQuote(config.projectDir)} ] || printf '%s\\n' "\${user%% *}"; done); ` +
         `if [ -n "$volume_others" ]; then printf '%s %s\\n' ${inUseMessage} "$volume_others" >&2; exit 1; fi`,
     );
   }
@@ -150,8 +150,9 @@ function dockerRunCommand(
 
   // Names only: Docker copies each value from the environment Portler spawns this command with. A value on the
   // command line would show in `ps` and /proc/<pid>/cmdline to every local user while the container runs.
-  for (const [key] of dockerEnvEntries(env, explicitEnvKeys)) {
-    args.push('-e', key);
+  // The few names the wrapper shell sets itself go with their value.
+  for (const [key, value] of dockerEnvEntries(env, explicitEnvKeys)) {
+    args.push('-e', SHELL_SET_NAMES.has(key) ? `${key}=${value}` : key);
   }
 
   for (const volume of docker.volumes) {
@@ -241,6 +242,9 @@ function ensureNetwork(config: PortlerConfig): string {
 }
 
 /** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */
+/** Names `sh` (dash, or bash as sh) overwrites in its own environment, whatever it inherited. */
+const SHELL_SET_NAMES: ReadonlySet<string> = new Set(['IFS', 'OPTIND', 'PPID', 'PWD', 'SHLVL', '_']);
+
 export function dockerShellCommand(
   config: PortlerConfig,
   service: ServiceConfig,
@@ -255,11 +259,12 @@ export function dockerShellCommand(
 
   const build = dockerBuildCommand(config, service, assignments, baseEnv);
   const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment);
+  // Each check in a subshell: `docker run` takes env values by name from this shell, so a variable a check
+  // sets (`info`, `net_owner`) must not replace a service's env value of that name.
+  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), preflightRemoveContainer(config, docker.containerName)];
   const commands = [
     build,
-    ensureNetwork(config),
-    ...ensureVolumeCommands(config, docker),
-    preflightRemoveContainer(config, docker.containerName),
+    ...checks.map((check) => `( ${check} )`),
     `trap ${shellQuote(trapRemoveContainer(config, docker.containerName))} EXIT INT TERM`,
     run,
   ].filter((command): command is string => Boolean(command));

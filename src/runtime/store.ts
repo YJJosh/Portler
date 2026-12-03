@@ -107,7 +107,8 @@ async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, ref
   try {
     const text = await fetchText(url, signal);
     const releases = tool.parseIndex(text);
-    await fs.mkdir(path.dirname(file), { recursive: true });
+    // Owner-only, like the rest of the global dir this may be the first to create.
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
     await fs.writeFile(temp, text);
     await fs.rename(temp, file);
@@ -230,7 +231,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
   const dir = installDir(tool.name, release.version, target);
   if (await readMarker(dir)) return dir;
   const artifact = await release.artifact(target, signal);
-  await fs.mkdir(path.dirname(dir), { recursive: true });
+  await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
 
   const lock = `${dir}.lock`;
   if (await fs.stat(lock).then(() => true, () => false)) log(`waiting for another Portler to finish installing ${tool.name} ${release.version}`);

@@ -271,8 +271,7 @@ async function reportStop(result: StopResult, deletedFromCluster: boolean, befor
 }
 
 // Without a config only the whole recorded set can be stopped: names, k8s and --volumes need portler.yml.
-async function downFromRecord(projectDir: string, args: ParsedArgs, error: Error): Promise<number> {
-  if (args.positionals.length > 0 || args.volumes) throw error;
+async function downFromRecord(projectDir: string, args: ParsedArgs): Promise<number> {
   return withLifecycleLock(projectDir, async () => {
     const pids = await readPids(projectDir);
     const result = await stopServices(projectDir, undefined, { force: args.force });
@@ -286,8 +285,8 @@ async function downFromRecord(projectDir: string, args: ParsedArgs, error: Error
 }
 
 export async function commandDown(args: ParsedArgs): Promise<number> {
-  const loaded = await loadConfigOrRecord(args.file, 'down');
-  if (loaded.config === null) return downFromRecord(loaded.projectDir, args, loaded.error);
+  const loaded = await loadConfigOrRecord(args.file, 'down', args.positionals.length === 0 && !args.volumes);
+  if (loaded.config === null) return downFromRecord(loaded.projectDir, args);
   const config = loaded.config;
   const { mode, requested } = parseRunMode(args.positionals);
 
