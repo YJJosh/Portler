@@ -22,6 +22,12 @@ export function findUnquoted(input: string, predicate: (char: string, index: num
         continue;
       }
 
+      // YAML writes a quote inside single quotes as `''` (formatYaml does too).
+      if (quote === "'" && char === "'" && input[index + 1] === "'") {
+        index += 1;
+        continue;
+      }
+
       if (char === quote && !escaped) quote = null;
       escaped = false;
       continue;
