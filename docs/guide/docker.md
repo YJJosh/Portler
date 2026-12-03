@@ -131,7 +131,7 @@ A pin is recorded in `pids.json` and replayed: a `restart` of that service witho
 
 ## Rendering Docker Compose
 
-When a server or orchestrator deploys ordinary Docker Compose stacks (for example Vessel HQ, Portainer, or plain `docker compose`), render a portable `compose.yaml` directly from `portler.yml` or from a Cloudler-style `deploy.json` release manifest:
+When a server or orchestrator deploys ordinary Docker Compose stacks, render a portable `compose.yaml` directly from `portler.yml` or from a Cloudler-style `deploy.json` release manifest:
 
 ```bash
 portler compose render --prod --release deploy.json > compose.yaml
