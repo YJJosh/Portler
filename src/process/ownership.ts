@@ -70,9 +70,10 @@ export function inspectArgs(kind: ResourceKind, name: string): string[] {
     : ['network', 'inspect', '--format', template, name];
 }
 
-/** docker's "no such object" wording, across versions and resource kinds. */
+/** docker's "no such object" wording, across versions and resource kinds. A bare "not found" is not enough: docker
+ * also says "context … not found" when it cannot reach any daemon. */
 export function isNotFoundError(stderr: string): boolean {
-  return /no such (container|network|object)|not found/i.test(stderr);
+  return /no such (container|network|object)|network \S+ not found/i.test(stderr);
 }
 
 export function parseInspection(code: number, stdout: string, stderr: string): Inspection {
@@ -117,6 +118,9 @@ export type RemovalOutcome =
   /** Could not inspect it (daemon or permission error). */
   | { status: 'error'; message: string };
 
+/** How long `docker stop` waits before it kills; Docker's own default. */
+export const CONTAINER_STOP_SECONDS = 10;
+
 async function removeOwned(
   kind: ResourceKind,
   name: string,
@@ -131,6 +135,12 @@ async function removeOwned(
 
   if (ownershipVerdict(inspection.labels, projectDir) !== 'owned') return { status: 'foreign' };
 
+  // `docker rm -f` sends SIGKILL: a database gets no clean shutdown (Redis drops unsaved writes, Postgres
+  // recovers on the next start). A failed stop still falls through to the removal.
+  if (kind === 'container' && inspection.running === true) {
+    await run('docker', ['stop', '--time', String(CONTAINER_STOP_SECONDS), inspection.id]);
+  }
+
   // By ID: the name may already point at a different resource.
   const result = await run('docker', removeArgs(inspection.id));
   if (result.code === 0) {
@@ -144,7 +154,7 @@ async function removeOwned(
 }
 
 /**
- * Removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
+ * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
  * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
  */
 export function removeOwnedContainer(name: string, projectDir: string, run: CommandRunner = runCommand): Promise<RemovalOutcome> {

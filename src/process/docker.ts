@@ -2,7 +2,7 @@ import path from 'node:path';
 import { managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
 import { buildGeneratedEnv, exportEnvReader, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
-import { dockerLabelArgs, PROJECT_LABEL } from './ownership.ts';
+import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
 export function shellQuote(value: string): string {
@@ -62,6 +62,12 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
     const foreignMessage = shellQuote(
       `[portler] error: Docker volume "${fullNameValue}" exists but is not managed by this project; refusing to mount it`,
     );
+    const inUseMessage = shellQuote(
+      `[portler] error: Docker volume "${fullNameValue}" is in use by a running container of another checkout or tool; ` +
+        'two servers on one data directory corrupt it. Stop that stack first, or give this checkout its own data ' +
+        'with --volume-set <name> or "portler volumes fork". In use by:',
+    );
+    const usersTemplate = shellQuote(`{{.Names}} {{.Label "${PROJECT_LABEL}"}}`);
 
     // `docker volume create <existing>` exits zero, so a create can lose a race to
     // a foreign creator unnoticed. Re-inspect and check the label before mounting.
@@ -69,7 +75,12 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
       `if ! volume_owner=$(docker volume inspect --format ${template} ${fullName} 2>/dev/null); then ` +
         `docker volume create ${labels} ${fullName} >/dev/null || exit 1; ` +
         `volume_owner=$(docker volume inspect --format ${template} ${fullName}) || exit 1; fi; ` +
-        `if [ "$volume_owner" != ${expectedOwner} ]; then printf '%s\\n' ${foreignMessage} >&2; exit 1; fi`,
+        `if [ "$volume_owner" != ${expectedOwner} ]; then printf '%s\\n' ${foreignMessage} >&2; exit 1; fi; ` +
+        // Git worktrees share volumes (volumeScope): only one checkout's containers may run on one at a time.
+        `volume_users=$(docker ps --filter volume=${fullName} --format ${usersTemplate}) || exit 1; ` +
+        `volume_others=$(printf '%s\\n' "$volume_users" | while IFS= read -r user; do ` +
+        `case "$user" in '' | *' '${shellQuote(config.projectDir)}) ;; *) printf '%s\\n' "\${user%% *}" ;; esac; done); ` +
+        `if [ -n "$volume_others" ]; then printf '%s %s\\n' ${inUseMessage} "$volume_others" >&2; exit 1; fi`,
     );
   }
 
@@ -137,8 +148,10 @@ function dockerRunCommand(
     }
   }
 
-  for (const [key, value] of dockerEnvEntries(env, explicitEnvKeys)) {
-    args.push('-e', `${key}=${value}`);
+  // Names only: Docker copies each value from the environment Portler spawns this command with. A value on the
+  // command line would show in `ps` and /proc/<pid>/cmdline to every local user while the container runs.
+  for (const [key] of dockerEnvEntries(env, explicitEnvKeys)) {
+    args.push('-e', key);
   }
 
   for (const volume of docker.volumes) {
@@ -188,7 +201,7 @@ function preflightRemoveContainer(config: PortlerConfig, containerName: string):
   );
 }
 
-// Exit trap: removes our own container by ID, never a foreign one.
+// Exit trap: stops, then removes our own container by ID, never a foreign one.
 function trapRemoveContainer(config: PortlerConfig, containerName: string): string {
   const name = shellQuote(containerName);
   const project = shellQuote(config.projectDir);
@@ -197,7 +210,8 @@ function trapRemoveContainer(config: PortlerConfig, containerName: string): stri
   return (
     `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
     `${SPLIT_IDENTITY}; ` +
-    `if [ "$owner" = ${project} ]; then docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi`
+    `if [ "$owner" = ${project} ]; then docker stop --time ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    'docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi'
   );
 }
 

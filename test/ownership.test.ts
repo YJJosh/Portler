@@ -9,6 +9,7 @@ import {
   parseInspection,
   parseInspectLabels,
   PROJECT_LABEL,
+  isNotFoundError,
   removeOwnedContainer,
   removeOwnedNetwork,
   SERVICE_LABEL,
@@ -135,6 +136,19 @@ describe('parseInspection', () => {
   });
 });
 
+describe('isNotFoundError', () => {
+  it('reads docker\'s missing-object wording as absent', () => {
+    assert.ok(isNotFoundError('Error: No such container: portler-api'));
+    assert.ok(isNotFoundError('Error response from daemon: network portler-net not found'));
+    assert.ok(isNotFoundError('Error: No such object: x'));
+  });
+
+  it('never reads an unreachable docker context as absent', () => {
+    assert.ok(!isNotFoundError('unable to resolve docker endpoint: context "remote": context not found: open /x/meta.json: no such file or directory'));
+    assert.ok(!isNotFoundError(DAEMON_DOWN.stderr));
+  });
+});
+
 describe('removeOwnedContainer', () => {
   it('removes by IMMUTABLE ID, never by the (mutable) name', () => {
     // The name can point at a new container between inspect and rm; `docker rm -f <name>` would destroy it.
@@ -145,6 +159,18 @@ describe('removeOwnedContainer', () => {
       assert.deepEqual(docker.calls[1], ['docker', 'rm', '-f', '-v', 'sha256:deadbeef'], '-v drops the anonymous volumes with it');
       assert.ok(!docker.calls[1]!.includes('portler-api'), 'the rm must not reference the name at all');
     });
+  });
+
+  it('stops a running container by ID before removing it, so a database shuts down cleanly', async () => {
+    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+    // The stop fails (daemon hiccup): the removal still runs.
+    const docker = fakeDocker([running, { code: 1, stdout: '', stderr: 'timeout' }, { code: 0, stdout: '', stderr: '' }]);
+
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
+    assert.deepEqual(docker.calls.slice(1), [
+      ['docker', 'stop', '--time', '10', 'sha256:live'],
+      ['docker', 'rm', '-f', '-v', 'sha256:live'],
+    ]);
   });
 
   it('refuses a foreign container and never runs rm', async () => {

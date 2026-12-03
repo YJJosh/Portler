@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyDockerMode, applyImageOverrides, normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from '../src/config/docker.ts';
 import { defaultDockerContainer, defaultDockerImage } from '../src/config/naming.ts';
@@ -253,6 +257,9 @@ describe('dockerShellCommand', () => {
     assert.ok(trap.includes('{{.Id}}'), trap);
     assert.ok(trap.includes('docker rm -f -v "$cid"'), trap);
     assert.ok(!trap.includes('docker rm -f db-container'), 'the trap must not remove by name either');
+    // A clean stop first: `rm -f` alone kills a database before it can flush.
+    assert.ok(trap.includes('docker stop --time 10 "$cid"'), trap);
+    assert.ok(trap.indexOf('docker stop') < trap.indexOf('docker rm'), trap);
   });
 
   it('takes the stale container\'s anonymous volumes with it', () => {
@@ -309,17 +316,20 @@ describe('dockerShellCommand', () => {
       'PORTLER_INHERITED_SECRET',
       'pnpm_config_verify_deps_before_run',
     ]) {
-      assert.ok(!command.includes(`${inheritedKey}=`), `${inheritedKey} must not be forwarded`);
+      assert.ok(!new RegExp(`-e ${inheritedKey}( |$)`).test(command), `${inheritedKey} must not be forwarded`);
     }
 
     const run = command.split(' && ').at(-1)!;
-    assert.ok(
-      run.includes(
-        "-e APP_KEY=secret -e PORTLER_API_URL=http://localhost:52001 -e PORTLER_DECLARED_FLAG=kept " +
-          "-e PORTLER_SERVICE_NAME=api -e 'ZED=z value'",
-      ),
-      run,
-    );
+    assert.ok(run.includes('-e APP_KEY -e PORTLER_API_URL -e PORTLER_DECLARED_FLAG -e PORTLER_SERVICE_NAME -e ZED '), run);
+  });
+
+  it('passes env values through the environment, never on the command line', () => {
+    const service = makeService({ port: 5432, docker: { image: 'img', containerName: 'c', volumes: [], env: {} } });
+    const env = { APP_KEY: 'super-secret-value', DATABASE_URL: 'postgres://u:pw-in-url@db:5432/app' };
+    const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), assignment, assignments);
+
+    assert.ok(command.includes('-e APP_KEY -e DATABASE_URL '), command);
+    assert.ok(!command.includes('super-secret-value') && !command.includes('pw-in-url'), command);
   });
 
   it('verifies managed-volume ownership after create so a foreign race winner is never mounted', () => {
@@ -335,6 +345,44 @@ describe('dockerShellCommand', () => {
     assert.match(volumeCheck, /\[ "\$volume_owner" != \/project \]/);
     assert.match(volumeCheck, /refusing to mount it/);
     assert.match(volumeCheck, /exit 1/);
+  });
+
+  describe('a managed volume another checkout is running on', () => {
+    // Runs the generated volume step against a fake `docker` whose `ps` lists `users` as "<name> <project label>".
+    function runVolumeStep(users: string[]): { code: number; stderr: string } {
+      const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
+      const step = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments).split(' && ')[1]!;
+      const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
+      const usersFile = path.join(bin, 'users');
+      writeFileSync(usersFile, users.map((user) => `${user}\n`).join(''));
+      writeFileSync(
+        path.join(bin, 'docker'),
+        `#!/bin/sh\ncase "$1 $2" in\n  "volume inspect") echo ${PROJECT_DIR} ;;\n  "ps --filter") cat ${usersFile} ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      try {
+        const result = spawnSync('sh', ['-c', step], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+        return { code: result.status ?? -1, stderr: result.stderr };
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    }
+
+    it('mounts it when only this checkout\'s containers use it', () => {
+      assert.equal(runVolumeStep([]).code, 0);
+      assert.equal(runVolumeStep([`portler-old-db ${PROJECT_DIR}`]).code, 0);
+    });
+
+    it('refuses while a container of another checkout or an unlabelled one runs on it', () => {
+      const other = runVolumeStep([`portler-feature-db ${PROJECT_DIR}-feature`, `portler-own-db ${PROJECT_DIR}`]);
+      assert.equal(other.code, 1);
+      assert.match(other.stderr, /in use by a running container of another checkout.*portler-feature-db/s);
+      assert.doesNotMatch(other.stderr, /portler-own-db/);
+
+      const unlabelled = runVolumeStep(['hand-made ']);
+      assert.equal(unlabelled.code, 1);
+      assert.match(unlabelled.stderr, /hand-made/);
+    });
   });
 
   it('shell-quotes user-controlled names even in diagnostic branches', () => {
