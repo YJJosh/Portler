@@ -118,7 +118,8 @@ async function deployedInCluster(config: PortlerConfig, serviceName: string): Pr
   try {
     const launch = await launchCluster(config.projectDir);
     if (launch.source === 'gone') return undefined;
-    const deployed = await deployedK8sServices(launch.cluster, config);
+    const target = launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config;
+    const deployed = await deployedK8sServices(launch.cluster, target);
     return deployed === undefined ? undefined : deployed.includes(serviceName);
   } catch {
     return undefined;

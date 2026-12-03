@@ -242,6 +242,31 @@ describe('the kubectl context up k8s deployed to', () => {
     assert.equal(await readLaunchContext(projectDir), 'kind-a');
   });
 
+  it('down k8s deletes in the namespace up k8s deployed to, even once portler.yml names another', async () => {
+    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
+    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']), 'utf8');
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
+    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
+    const down = portler('down', 'k8s');
+    assert.equal(down.status, 0, down.output);
+    assert.match(down.stdout, /namespace: old-ns, where "portler up k8s" started this project/);
+    const calls = await takeCalls();
+    assert.ok(calls.some((call) => call.includes('delete') && call.includes('old-ns')), JSON.stringify(calls));
+    assert.ok(!calls.some((call) => call.includes('new-ns')), JSON.stringify(calls));
+    assert.deepEqual(await deployedIn('kind-a'), []);
+  });
+
+  it('up k8s will not move to another namespace of the same context while the old one still runs', async () => {
+    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
+    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']), 'utf8');
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
+    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
+    const up = portler('up', 'k8s', '-d', 'cron');
+    assert.equal(up.status, 1, up.output);
+    assert.match(up.stderr, /still runs in namespace "old-ns" \(worker\)/);
+    assert.deepEqual(mutating(await takeCalls()), []);
+  });
+
   it('keeps up k8s from starting elsewhere while that cluster cannot be asked', async () => {
     await writeRecord('kind-a');
     await setContexts(['kind-a', 'kind-b'], 'kind-b');

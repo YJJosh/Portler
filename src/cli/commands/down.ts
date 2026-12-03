@@ -276,10 +276,15 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
         await forgetLaunchContext(config.projectDir);
       } else {
         cluster = launch.cluster;
+        let target = config;
         if (launch.source === 'recorded') {
           process.stdout.write(`[portler] kubectl context: ${cluster.context} (${cluster.type}), where "portler up k8s" started this project\n`);
+          if (launch.namespace !== config.k8sNamespace) {
+            process.stdout.write(`[portler] namespace: ${launch.namespace}, where "portler up k8s" started this project\n`);
+            target = { ...config, k8sNamespace: launch.namespace };
+          }
         }
-        deletedFromCluster = await deleteK8sResources(cluster, config, {
+        deletedFromCluster = await deleteK8sResources(cluster, target, {
           serviceNames: selectedNames,
           deleteVolumes: args.volumes,
           awaitNamespace: true,
