@@ -35,7 +35,8 @@ export function parseDotEnv(text: string, sourceName = '.env'): EnvMap {
     const key = line.slice(0, equalsIndex).trim();
     const rawValue = line.slice(equalsIndex + 1);
 
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    // `__proto__` would replace the map's prototype instead of adding a key.
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key === '__proto__') {
       // A line like `TOKEN: sk-live-...=x` holds a secret before its first `=`: only a short single word is shown.
       const shown = /^[^\s:]{1,64}$/.test(key) ? ` "${key}"` : '';
       throw new Error(`${sourceName}:${lineNumber + 1}: invalid env key${shown} (expected KEY=value, KEY made of letters, digits and _)`);

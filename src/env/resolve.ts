@@ -139,10 +139,19 @@ function missingAssignment(reference: string, serviceName: string, assignments: 
   );
 }
 
+// Own keys only: a reference such as `${toString.port}` or a value `constructor.js` must not reach Object.prototype.
+function serviceOf(config: PortlerConfig | undefined, name: string): ServiceConfig | undefined {
+  return config && Object.hasOwn(config.services, name) ? config.services[name] : undefined;
+}
+
+function assignmentOf(assignments: Assignments, name: string): ServiceAssignment | undefined {
+  return Object.hasOwn(assignments, name) ? assignments[name] : undefined;
+}
+
 function addressOf(reference: string, serviceName: string, assignments: Assignments, options: ResolveOptions): { host: string; port: number } {
   const config = options.config;
   const viewer = config ? options.viewer ?? 'host' : 'host';
-  const service = config?.services[serviceName];
+  const service = serviceOf(config, serviceName);
   if (viewer === 'cluster' || (viewer === 'container' && service?.docker)) {
     if (!service) throw missingAssignment(reference, serviceName, assignments);
     if (service.port === undefined) {
@@ -150,7 +159,7 @@ function addressOf(reference: string, serviceName: string, assignments: Assignme
     }
     return { host: viewer === 'cluster' ? k8sName(serviceName) : serviceName, port: service.port };
   }
-  const assignment = assignments[serviceName];
+  const assignment = assignmentOf(assignments, serviceName);
   if (!assignment) throw missingAssignment(reference, serviceName, assignments);
   return { host: viewer === 'container' ? 'host.docker.internal' : (assignment.localUrlHost ?? assignment.urlHost), port: assignment.port };
 }
@@ -163,8 +172,8 @@ function propertyValue(reference: string, serviceName: string, property: Referen
     return `${host.includes(':') ? `[${host}]` : host}:${port}`;
   }
   // A service's name needs no port.
-  if (property === 'name' && options.config?.services[serviceName]) return serviceName;
-  const assignment = assignments[serviceName];
+  if (property === 'name' && serviceOf(options.config, serviceName)) return serviceName;
+  const assignment = assignmentOf(assignments, serviceName);
   if (!assignment) throw missingAssignment(reference, serviceName, assignments);
   return assignmentValue(assignment, property);
 }
@@ -210,7 +219,7 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
   if (isReferenceProperty(property)) return propertyValue(reference, serviceName, property, assignments, options);
 
-  const exports = options.config?.services[serviceName]?.exports;
+  const exports = serviceOf(options.config, serviceName)?.exports;
   if (exports && Object.hasOwn(exports, property)) {
     const name = `${serviceName}.${property}`;
     if (options.exportOf !== undefined) throw new Error(`export "${options.exportOf}" cannot use another export ("${name}")`);
@@ -233,8 +242,8 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
 function isBareReference(serviceName: string, property: string, assignments: Assignments, options: ResolveOptions): boolean {
   if (serviceName === 'env') return options.exportOf !== undefined;
-  if (serviceName === 'self' || isReferenceProperty(property) || assignments[serviceName]) return true;
-  const exports = options.config?.services[serviceName]?.exports;
+  if (serviceName === 'self' || isReferenceProperty(property) || assignmentOf(assignments, serviceName)) return true;
+  const exports = serviceOf(options.config, serviceName)?.exports;
   return exports !== undefined && Object.hasOwn(exports, property);
 }
 

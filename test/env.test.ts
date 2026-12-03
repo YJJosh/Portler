@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildGeneratedEnv } from '../src/env/generate.ts';
 import { resolveEnvMap, resolveEnvValue } from '../src/env/resolve.ts';
+import { normalizeEnvSpecs } from '../src/config/env-spec.ts';
+import { parseDotEnv } from '../src/parse/dotenv.ts';
 import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
 import type { Assignments, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
@@ -396,5 +398,19 @@ describe('buildServiceEnv', () => {
     const { env } = buildServiceEnv(config, service, {}, {}, assignments);
     // The -p mapping translates the host port, so the container sees 5432.
     assert.equal(env.PGPORT, '5432');
+  });
+});
+
+describe('names that exist on Object.prototype', () => {
+  it('are not services or assignments', () => {
+    const assignments = makeAssignments();
+    assert.equal(resolveEnvValue('toString.txt', assignments), 'toString.txt');
+    assert.equal(resolveEnvValue('constructor.js', assignments), 'constructor.js');
+    assert.throws(() => resolveEnvValue('${toString.port}', assignments), /toString/);
+  });
+
+  it('refuses __proto__ as an env key instead of dropping it', () => {
+    assert.throws(() => parseDotEnv('__proto__=x\n'), /invalid env key "__proto__"/);
+    assert.throws(() => normalizeEnvSpecs(JSON.parse('{"__proto__": {"value": "x"}}') as Record<string, unknown>, 'env'), /env\.__proto__ is not a valid env key/);
   });
 });
