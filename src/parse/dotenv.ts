@@ -4,11 +4,11 @@ import type { EnvMap } from '../types/index.ts';
 function parseEnvValue(raw: string): string {
   const value = stripComment(raw.trim());
 
-  if (value.startsWith('"') && value.endsWith('"')) {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
     return unquoteDoubleQuoted(value);
   }
 
-  if (value.startsWith("'") && value.endsWith("'")) {
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
     return value.slice(1, -1);
   }
 
@@ -36,7 +36,9 @@ export function parseDotEnv(text: string, sourceName = '.env'): EnvMap {
     const rawValue = line.slice(equalsIndex + 1);
 
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      throw new Error(`${sourceName}:${lineNumber + 1}: invalid env key "${key}"`);
+      // A line like `TOKEN: sk-live-...=x` holds a secret before its first `=`: only a short single word is shown.
+      const shown = /^[^\s:]{1,64}$/.test(key) ? ` "${key}"` : '';
+      throw new Error(`${sourceName}:${lineNumber + 1}: invalid env key${shown} (expected KEY=value, KEY made of letters, digits and _)`);
     }
 
     env[key] = parseEnvValue(rawValue);
@@ -53,7 +55,9 @@ export function formatDotEnv(env: EnvMap): string {
   return `${lines.join('\n')}\n`;
 }
 
+// Double-quoted with `$` and backticks escaped as well, so a POSIX shell that sources the output reads the value
+// as written instead of expanding `$VAR` or running `$(...)`.
 function formatDotEnvValue(value: string): string {
   if (/^[A-Za-z0-9_./:@-]*$/.test(value)) return value;
-  return JSON.stringify(value);
+  return JSON.stringify(value).replaceAll(/[$`]/g, '\\$&');
 }

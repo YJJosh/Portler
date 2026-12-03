@@ -47,7 +47,8 @@ export function stripComment(input: string): string {
 /** Unquote a `"..."` value, tolerating invalid escapes by falling back to a plain slice. */
 export function unquoteDoubleQuoted(value: string): string {
   try {
-    return JSON.parse(value) as string;
+    // `\$` and `\``, as a shell reads them inside double quotes (formatDotEnv writes them); `\\` pairs stay for JSON.
+    return JSON.parse(value.replaceAll(/\\([\\$`])/g, (escape, char: string) => (char === '\\' ? escape : char))) as string;
   } catch {
     return value.slice(1, -1);
   }
