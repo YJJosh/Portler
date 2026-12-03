@@ -7,7 +7,7 @@ import { prefixStream } from '../process/logs.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
 import { isWildcardHost } from '../share/tailnet.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
-import type { ProxyServerOptions } from './server.ts';
+import type { FollowedState, ProxyServerOptions } from './server.ts';
 
 // Only the type-stripping flags a dev checkout needs: flags like --inspect must not be inherited.
 export function typeStrippingArgs(): string[] {
@@ -29,7 +29,12 @@ function shareListeners(share: ShareSettings, host: string): Pick<ProxyServerOpt
   };
 }
 
-export function buildProxyServerOptions(proxy: ProxyConfig, assignments: Assignments, share?: ShareSettings): ProxyServerOptions {
+export function buildProxyServerOptions(
+  proxy: ProxyConfig,
+  assignments: Assignments,
+  share?: ShareSettings,
+  follow?: FollowedState,
+): ProxyServerOptions {
   const assignment = assignments[PROXY_SERVICE_NAME];
   if (!assignment) throw new Error('proxy has no assigned port');
 
@@ -46,11 +51,18 @@ export function buildProxyServerOptions(proxy: ProxyConfig, assignments: Assignm
     allowedHosts: [assignment.urlHost, ...(assignment.localUrlHost ? [assignment.localUrlHost] : []), ...(share?.hostNames ?? []), ...proxy.allowedHosts],
     trustedProxies: proxy.trustedProxies,
     ...(share ? shareListeners(share, assignment.host) : {}),
+    ...(follow ? { follow } : {}),
   };
 }
 
-export function spawnProxy(proxy: ProxyConfig, assignments: Assignments, attachLogs: boolean, share?: ShareSettings): ChildProcess {
-  const options = buildProxyServerOptions(proxy, assignments, share);
+export function spawnProxy(
+  proxy: ProxyConfig,
+  assignments: Assignments,
+  attachLogs: boolean,
+  share?: ShareSettings,
+  follow?: FollowedState,
+): ChildProcess {
+  const options = buildProxyServerOptions(proxy, assignments, share, follow);
   const child = spawn(process.execPath, [...typeStrippingArgs(), daemonPath(), JSON.stringify(options)], {
     // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).
     detached: true,

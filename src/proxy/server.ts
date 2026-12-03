@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import { pipeline } from 'node:stream';
@@ -32,6 +33,13 @@ export interface ProxyServerOptions {
   sharedAddresses?: string[];
   /** Refuse peers outside the tailnet on shared connections. */
   tailnetOnly?: boolean;
+  /** Take route ports from this project's state.json as it changes; see followAssignments. */
+  follow?: FollowedState;
+}
+
+export interface FollowedState {
+  stateFile: string;
+  project: string;
 }
 
 function isProxyTarget(value: unknown): value is ProxyTarget {
@@ -57,8 +65,39 @@ export function isProxyServerOptions(value: unknown): value is ProxyServerOption
       (Array.isArray(value.shareAddresses) && value.shareAddresses.every((ip) => isString(ip) && normalizeIpAddress(ip) !== undefined))) &&
     (value.sharedAddresses === undefined ||
       (Array.isArray(value.sharedAddresses) && value.sharedAddresses.every((ip) => isString(ip) && normalizeIpAddress(ip) !== undefined))) &&
-    (value.tailnetOnly === undefined || typeof value.tailnetOnly === 'boolean')
+    (value.tailnetOnly === undefined || typeof value.tailnetOnly === 'boolean') &&
+    (value.follow === undefined || (isObject(value.follow) && isString(value.follow.stateFile) && isString(value.follow.project)))
   );
+}
+
+// A partial `up` can start a routed service on a new port while this proxy keeps running;
+// state.json then has the new one. The routes change in place, so the next request uses it.
+export function followAssignments(
+  routes: ProxyTarget[],
+  follow: FollowedState,
+  onChange: (route: ProxyTarget) => void = () => {},
+  intervalMs = 500,
+): () => void {
+  const reload = async (): Promise<void> => {
+    let state: unknown;
+    try {
+      state = JSON.parse(await fs.promises.readFile(follow.stateFile, 'utf8'));
+    } catch {
+      return;
+    }
+    if (!isObject(state) || state.project !== follow.project || !isObject(state.services)) return;
+    for (const route of routes) {
+      const assignment = Object.hasOwn(state.services, route.service) ? state.services[route.service] : undefined;
+      if (!isObject(assignment) || !isString(assignment.host) || !isPort(assignment.port)) continue;
+      if (assignment.host === route.host && assignment.port === route.port) continue;
+      route.host = assignment.host;
+      route.port = assignment.port;
+      onChange(route);
+    }
+  };
+  const listener = (): void => void reload();
+  fs.watchFile(follow.stateFile, { interval: intervalMs, persistent: false }, listener);
+  return () => fs.unwatchFile(follow.stateFile, listener);
 }
 
 /** Strip the `:port` from a Host header, handling bracketed IPv6 literals. */

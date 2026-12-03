@@ -40,6 +40,7 @@ Requests to `http://localhost:52000/api/...` go to `backend`; everything else go
 - By default **no peer is trusted**, not even loopback: incoming forwarding metadata is stripped. Portler sets `X-Forwarded-For` to the socket peer's IP, `X-Forwarded-Proto` to `http` (Portler's listener is plain HTTP), and `X-Forwarded-Host` to the checked request `Host` when present.
 - WebSocket upgrades are proxied transparently, so dev-server HMR works through the project URL.
 - When a routed service is down, the proxy answers `502 Bad Gateway` with a message naming the service.
+- When `portler up api` or `portler restart api` starts a routed service on a new port (its old one was taken), a proxy that is already running follows it within a second.
 
 ### Behind a TLS edge
 

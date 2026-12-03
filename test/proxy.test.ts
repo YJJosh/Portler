@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
+import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
 
 describe('hostnameOf', () => {
@@ -480,5 +483,35 @@ describe('proxy body framing and broken upstreams', () => {
       setTimeout(() => resolve('still waiting'), 2_000);
     });
     assert.notEqual(outcome, 'still waiting');
+  });
+});
+
+describe('followAssignments', () => {
+  it("moves a route to its service's new port in state.json, and ignores another project's file", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-follow-'));
+    const stateFile = path.join(dir, 'state.json');
+    const writeState = (project: string, port: number) =>
+      fs.writeFile(stateFile, JSON.stringify({ version: 1, project, services: { api: { host: '127.0.0.1', port } } }));
+    const routes: ProxyTarget[] = [{ prefix: '/', service: 'api', host: '127.0.0.1', port: 4000 }];
+    const changed: number[] = [];
+    await writeState('/project', 4000);
+    const stop = followAssignments(routes, { stateFile, project: '/project' }, (route) => changed.push(route.port), 20);
+    const waitFor = async (check: () => boolean) => {
+      for (let tries = 0; tries < 200 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await writeState('/project', 4100);
+      await waitFor(() => routes[0]!.port === 4100);
+      assert.equal(routes[0]!.port, 4100);
+      assert.deepEqual(changed, [4100]);
+
+      await writeState('/elsewhere', 4200);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(routes[0]!.port, 4100);
+    } finally {
+      stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
