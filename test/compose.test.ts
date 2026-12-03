@@ -394,7 +394,7 @@ describe('compose mapping and secrets', () => {
     assert.deepEqual(volumes['shared-cache'], { name: 'shared-cache', external: true });
   });
 
-  it('applies --prod overrides, withholds URL passwords without breaking non-secret names, omits setup with warnings, and uses stable named volumes', async () => {
+  it('applies --prod overrides, withholds URL passwords and secret-looking names unless secret: false, omits setup with warnings, and uses stable named volumes', async () => {
     const yaml = [
       'name: myapp',
       'setup:',
@@ -402,6 +402,7 @@ describe('compose mapping and secrets', () => {
       'env:',
       '  NODE_ENV: development',
       '  TOKEN_TTL: "3600"',
+      '  SESSION_TOKEN_TTL: {value: "60", secret: false}',
       '  CONNECT_URL: postgres://app:literal-secret@db:5432/app',
       'prod:',
       '  services: [api]',
@@ -448,7 +449,8 @@ describe('compose mapping and secrets', () => {
     assert.equal(apiEnv.NODE_ENV, 'production');
     assert.equal(apiEnv.LOG_LEVEL, 'info');
     assert.equal(apiEnv.PORT, '4000');
-    assert.equal(apiEnv.TOKEN_TTL, '3600', 'non-secret key matching TOKEN regex is preserved');
+    assert.equal(apiEnv.TOKEN_TTL, '${TOKEN_TTL:?required}', 'a secret-looking name is withheld under --prod, like k8s render --prod');
+    assert.equal(apiEnv.SESSION_TOKEN_TTL, '60', 'secret: false keeps a secret-looking name');
     assert.equal(apiEnv.CONNECT_URL, '${CONNECT_URL:?required}', 'literal URL password withheld under --prod');
     assert.equal(apiEnv.DATABASE_URL, '${DATABASE_URL:?required}');
     assert.equal(apiEnv.STRIPE_SECRET, '${STRIPE_SECRET:?required}');

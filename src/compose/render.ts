@@ -2,7 +2,7 @@
 import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
-import { PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { releaseProjectName } from './release.ts';
@@ -194,8 +194,9 @@ function renderSingleEnvKey(
     return { value: `\${${key}:?required}`, hasInterpolation: true };
   }
 
-  // `secret: true` and `generate: true` never print their values; fail loudly when a value was withheld.
-  if (explicitSecret === true) {
+  // `secret: true` and `generate: true` never print their values, nor does --prod a secret-looking name (like
+  // k8s render --prod); fail loudly when a value was withheld.
+  if (explicitSecret === true || (config.production && isSecretEnvKey(key, entry))) {
     const hasHiddenValue =
       !isEnvSpec(entry) ||
       entry.generate === true ||
