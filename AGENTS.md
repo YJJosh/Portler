@@ -20,6 +20,13 @@ user documentation lives in [`docs/`](docs/).
   ```
 
 - One test file: `node --experimental-strip-types --test test/stop.test.ts`.
+- The standalone binary (Node 24 single executable, pinned in
+  `scripts/binary-node.json`): `npm run build:binary` writes
+  `dist-bin/portler-<os>-<cpu>.tar.gz` for this machine, and
+  `scripts/smoke-binary.sh <binary> <version>` runs a lifecycle with it. It
+  refuses to run where `node` is on `PATH`; on macOS run it under
+  `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin`, for Linux in a
+  `debian:13-slim` container. CI does both (`.github/workflows/binaries.yml`).
 - `npm run dev -- <args>` runs the CLI from source (Node 23.6+; on Node 22 use
   `node --experimental-strip-types bin/portler.ts`). `npm run dev:link`
   installs the build as `devportler`, leaving an installed `portler` alone.
@@ -46,7 +53,13 @@ user documentation lives in [`docs/`](docs/).
 
 ## Layout
 
-- `bin/portler.ts`: entry point. `src/index.ts`: the public library API.
+- `bin/portler.ts`: entry point (`src/cli/entry.ts` also runs the hidden
+  `__proxy` and `__share` daemons). `src/index.ts`: the public library API.
+- The binary has no files next to its code: read package data through
+  `src/standalone.ts` (version, presets), and start Portler's own processes
+  with `selfCommand` (`src/process/self.ts`), never from `process.argv[1]` or a
+  path built from `import.meta.url`. `bin/portler.ts` has no top-level await,
+  because the binary bundles it as CommonJS.
 - `src/cli/`: argument parsing (`args.ts`), help text (`help.ts`), the
   `portler init` sample (`sample.ts`) and one file per command in `commands/`.
 - `src/config/`: loading and validating `portler.yml`.
@@ -146,4 +159,7 @@ out any breaking change in the PR description so it reaches the release notes.
 - A maintainer runs the GitHub Actions in order: **1. Prepare version PR**
   opens the version bump, then after it is merged **prepare release** tags
   `main` and drafts the notes, and publishing that draft runs **npm publish**
-  and **deploy docs**. Feature PRs don't change the version in `package.json`.
+  and **deploy docs**. **prepare release** builds and smoke-tests the four
+  binaries before it tags, and creates the draft with them, `install.sh` and
+  `SHA256SUMS`; **npm publish** checks those files before it publishes.
+  Feature PRs don't change the version in `package.json`.
