@@ -5,7 +5,7 @@
 Install the standalone binary, which needs no Node.js:
 
 ```bash
-curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 ```
 
 Or, with Node.js `>= 22.6`, the npm package: `npm install -g portler`. [Install](/guide/install) has the details.

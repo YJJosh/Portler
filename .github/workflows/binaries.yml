@@ -5,11 +5,6 @@ name: binaries
 # each archive is uploaded as the artifact portler-<target>.
 on:
   workflow_call:
-    inputs:
-      ref:
-        description: Commit to build, by default the caller's
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -30,22 +25,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Build the binary
-        run: npm run build:binary -- --out dist-bin ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: npm run build:binary -- --out dist-bin "$TARGET"
 
       - name: Smoke test without Node.js
         env:
@@ -54,7 +49,10 @@ jobs:
           set -euo pipefail
           version="$(node -p "require('./package.json').version")"
           mkdir -p "$RUNNER_TEMP/portler"
-          tar -xzf "dist-bin/portler-${TARGET}.tar.gz" -C "$RUNNER_TEMP/portler"
+          # Exactly these files, none writable by others: a root tar -x keeps their modes, as -p does here.
+          [ "$(tar -tzf "dist-bin/portler-${TARGET}.tar.gz" | sort | tr '\n' ' ')" = "LICENSE LICENSE.node portler " ]
+          tar -xpzf "dist-bin/portler-${TARGET}.tar.gz" -C "$RUNNER_TEMP/portler"
+          [ "$(cd "$RUNNER_TEMP/portler" && ls -l LICENSE LICENSE.node portler | cut -c1-10 | tr '\n' ' ')" = "-rw-r--r-- -rw-r--r-- -rwxr-xr-x " ]
           if [ "$RUNNER_OS" = Linux ]; then
             docker run --rm --init -v "$RUNNER_TEMP/portler:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
               bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\""
@@ -64,7 +62,7 @@ jobs:
           fi
 
       - name: Upload the binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: portler-${{ matrix.target }}
           path: dist-bin/portler-${{ matrix.target }}.tar.gz

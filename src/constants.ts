@@ -1,15 +1,16 @@
-import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { standalone } from './standalone.ts';
 import type { PortRange } from './types/index.ts';
 
 // Read at runtime so --version cannot drift from package.json, which is one level
-// up from src/ in dev and two from dist/src/ when published.
+// up from src/ in dev and two from dist/src/ when published. Read as JSON, not
+// required: the standalone bundle must contain no module loader (scripts/binary-bundle.ts).
 function readPackageVersion(): string {
-  const requireJson = createRequire(import.meta.url);
+  const read = (relative: string) => (JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8')) as { version: string }).version;
   try {
-    return (requireJson('../package.json') as { version: string }).version;
+    return read('../package.json');
   } catch {
-    return (requireJson('../../package.json') as { version: string }).version;
+    return read('../../package.json');
   }
 }
 

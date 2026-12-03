@@ -11,7 +11,7 @@ Portler runs multi-service projects with automatic port assignment and environme
 As a standalone binary, with no Node.js needed (Linux x64/arm64 with glibc, macOS):
 
 ```sh
-curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 ```
 
 Or from npm, with Node.js 22.6 or newer:

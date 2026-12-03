@@ -14,7 +14,7 @@ On Windows, use WSL2: Portler stops services through POSIX process groups, which
 ## Standalone binary
 
 ```bash
-curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 ```
 
 The script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and puts `portler` in `~/.local/bin`. It never uses `sudo` and never edits your shell profile; it tells you when that folder is not on `PATH`. Settings:
@@ -22,14 +22,14 @@ The script picks the build for your OS and CPU, checks it against the release's 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORTLER_VERSION` | latest release | Install this version, for example `0.6.0` |
-| `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout |
-| `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary |
+| `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout. The script runs what the mirror serves, so use an `https://` mirror you trust |
+| `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary. Use one that only you can write to |
 
 ```bash
-curl -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
 ```
 
-The script needs `curl` or `wget`, `tar`, and `sha256sum` or `shasum`. To read it before you run it, download it first and open it.
+The script needs `curl`, `tar`, and `sha256sum` or `shasum`. To read it before you run it, download it first and open it.
 
 ### Manual download
 
@@ -39,13 +39,17 @@ Every [release](https://github.com/YJJosh/Portler/releases) has `portler-<os>-<c
 curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/portler-linux-x64.tar.gz
 curl -fsSLO https://github.com/YJJosh/Portler/releases/latest/download/SHA256SUMS
 # macOS: shasum -a 256 --check instead of sha256sum --check
-grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf portler-linux-x64.tar.gz
+grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf portler-linux-x64.tar.gz portler
 ```
 
-The archive holds `portler`, its `LICENSE`, and `LICENSE.node` for the built-in Node.js. The release workflow also records where each file was built. With the GitHub CLI you can check that a file came from this repository's workflow:
+The archive holds `portler`, its `LICENSE`, and `LICENSE.node` for the built-in Node.js.
+
+`SHA256SUMS` comes from the same place as the archive, so it catches a broken download, not a replaced file. For that, the release workflow signs a record of where each file was built. With the GitHub CLI you can check that a file, `install.sh` and `SHA256SUMS` included, was built by this repository's release workflow on `main`:
 
 ```bash
-gh attestation verify portler-linux-x64.tar.gz --repo YJJosh/Portler
+gh attestation verify portler-linux-x64.tar.gz --repo YJJosh/Portler \
+  --cert-identity https://github.com/YJJosh/Portler/.github/workflows/prepare-release.yml@refs/heads/main \
+  --deny-self-hosted-runners
 ```
 
 ### What to know

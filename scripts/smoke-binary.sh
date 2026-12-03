@@ -40,6 +40,9 @@ version="$("$portler" --version)"
 
 # Runtime flags meant for the user's own Node must not reach the embedded one.
 NODE_OPTIONS='--require /nonexistent.js' "$portler" --version >/dev/null || fail "NODE_OPTIONS broke the binary"
+if "$portler" --node-options=--version --version >/dev/null 2>&1; then fail "--node-options reached the embedded Node"; fi
+
+if [ "$(uname -s)" = Darwin ]; then codesign --verify --strict "$portler" || fail "the signature is not valid"; fi
 
 step "built-in preset"
 cd "$project"
@@ -95,7 +98,7 @@ lifecycle() {
   "$portler" env api | grep -q '^PORT=' || fail "env api has no PORT"
   local pids
   pids="$(service_pids)"
-  [ "$(echo "$pids" | wc -l | tr -d ' ')" -ge 5 ] || fail "expected pids for api, worker, proxy and both shells, got: $pids"
+  [ "$(echo "$pids" | wc -l | tr -d ' ')" -ge 7 ] || fail "expected pids for api, worker, web, proxy and the three shells, got: $pids"
 
   "$portler" down >/dev/null || fail "down $* failed"
   sleep 1
@@ -110,13 +113,24 @@ services:
     port: 4000
     port_env: PORT
     healthcheck: none
+  # An http check runs fetch, whose HTTP parser is WebAssembly.
+  web:
+    command: |
+      echo $$ >> children.pids
+      exec "$PORTLER_BIN" __proxy '{"host":"127.0.0.1","port":'"$PORT"',"allowedHosts":[],"trustedProxies":[],"routes":[{"prefix":"/x","service":"x","host":"127.0.0.1","port":9}]}'
+    port: 4100
+    port_env: PORT
+    healthcheck:
+      url: http://127.0.0.1:${self.port}/
+      accept: [404]
   worker:
     command: echo $$ >> children.pids; exec sleep 300
 proxy:
   routes:
     /api: api
 YAML
-step "up -d, proxy, ps, env, down"
+export PORTLER_BIN="$portler"
+step "up -d, proxy, http readiness, ps, env, down"
 lifecycle
 if [ -n "$share_address" ]; then
   step "the same with --share $share_address"

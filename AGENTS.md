@@ -161,5 +161,9 @@ out any breaking change in the PR description so it reaches the release notes.
   `main` and drafts the notes, and publishing that draft runs **npm publish**
   and **deploy docs**. **prepare release** builds and smoke-tests the four
   binaries before it tags, and creates the draft with them, `install.sh` and
-  `SHA256SUMS`; **npm publish** checks those files before it publishes.
+  `SHA256SUMS`; **npm publish** checks those files against their build
+  provenance (`scripts/verify-release-assets.sh`) before it publishes.
   Feature PRs don't change the version in `package.json`.
+- `test/workflows.test.ts` holds the rules for these workflows: actions pinned
+  to a commit SHA, no dependency cache, and no write permission or OIDC token
+  in a job that runs code from npm packages (`npm ci`, tests, builds).
