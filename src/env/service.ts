@@ -33,6 +33,7 @@ export interface BuildEnvOptions {
   only?: string;
   /** false: the env an export reads, which must not use exports itself. */
   exports?: boolean;
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'];
 }
 
 interface ConfigLayers {
@@ -91,6 +92,7 @@ function serviceResolveOptions(
     self: service.name,
     exports: options.exports,
     exportEnv: exportEnvReader(config, baseEnv, generatedEnv, assignments, options),
+    ...(options.onMissingExportValue ? { onMissingExportValue: options.onMissingExportValue } : {}),
   };
 }
 
@@ -191,11 +193,17 @@ export function buildServiceEnv(
 }
 
 /** The env top-level setup steps get: buildServiceEnv's layering without a service, keeping the whole process env. */
-export function composeProjectEnv(config: PortlerConfig, baseEnv: EnvMap, assignments: Assignments, generatedEnv: EnvMap = {}): ServiceEnv {
+export function composeProjectEnv(
+  config: PortlerConfig,
+  baseEnv: EnvMap,
+  assignments: Assignments,
+  generatedEnv: EnvMap = {},
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
+): ServiceEnv {
   const processEnv = processEnvAsMap();
   const required = config.production ? requiredEnvKeys(config) : [];
   const supplied = new Set([...Object.keys(baseEnv), ...Object.keys(processEnv)]);
-  const options = hostResolveOptions(config, null, baseEnv, generatedEnv, assignments);
+  const options = { ...hostResolveOptions(config, null, baseEnv, generatedEnv, assignments), ...(onMissingExportValue ? { onMissingExportValue } : {}) };
   const layers = resolveConfigLayers(config.production === true, config.env, assignments, supplied, required, options);
   const env: EnvMap = config.production
     ? { ...layers.defaults, ...layers.values, ...baseEnv, ...processEnv }
@@ -504,9 +512,12 @@ export function buildEffectiveEnv(
   generatedEnv: EnvMap,
   assignments: Assignments,
   secrets?: Map<string, boolean>,
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
 ): EnvMap {
   const output: EnvMap = {};
-  const built = service ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments) : composeProjectEnv(config, baseEnv, assignments, generatedEnv);
+  const built = service
+    ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, onMissingExportValue ? { onMissingExportValue } : {})
+    : composeProjectEnv(config, baseEnv, assignments, generatedEnv, onMissingExportValue);
   for (const [key, secret] of built.secrets) secrets?.set(key, secret);
   const env = service ? built.env : { ...built.env, ...generatedEnv };
   const keys = service ? built.explicitKeys : new Set([...built.explicitKeys, ...Object.keys(generatedEnv)]);

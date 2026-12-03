@@ -216,7 +216,9 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
     // (process env, then the use_env file, then config) and only the keys it forwards.
-    const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets);
+    const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets, (key, message) => {
+      process.stderr.write(`[portler] ${key} is not shown: ${message}\n`);
+    });
     process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets)));
     return 0;
   });

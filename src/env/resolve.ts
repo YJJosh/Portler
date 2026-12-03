@@ -22,7 +22,11 @@ export interface ResolveOptions {
   exports?: boolean;
   /** Internal: the export being resolved, as `service.name`. */
   exportOf?: string;
+  /** resolveEnvMap leaves out a key whose export reads a value its service lacks, and reports it here, instead of failing. */
+  onMissingExportValue?: (key: string, message: string) => void;
 }
+
+export class MissingExportValueError extends Error {}
 
 type ReferenceProperty =
   | 'url'
@@ -204,7 +208,9 @@ function exportEnvValue(reference: string, key: string, assignments: Assignments
     : options.config
       ? configEnvValue(options.config, exporter, key, assignments, options)
       : undefined;
-  if (found === undefined) throw new Error(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}`);
+  if (found === undefined) {
+    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}`);
+  }
   if (found.secret) options.onSecret?.();
   return found.value;
 }
@@ -229,7 +235,8 @@ function resolveReference(reference: string, assignments: Assignments, options: 
     try {
       return resolveEnvValue(exports[property], assignments, { ...options, self: serviceName, exportOf: name });
     } catch (error) {
-      throw new Error(`in export "${name}": ${(error as Error).message}`);
+      const message = `in export "${name}": ${(error as Error).message}`;
+      throw error instanceof MissingExportValueError ? new MissingExportValueError(message) : new Error(message);
     }
   }
 
@@ -286,7 +293,12 @@ export function resolveEnvMap(
     if (skip?.has(key)) continue;
     const entry = envEntryValue(value);
     if (entry === undefined) continue;
-    output[key] = resolveEnvValue(entry.value, assignments, secrets ? { ...options, onSecret: () => secrets.add(key) } : options);
+    try {
+      output[key] = resolveEnvValue(entry.value, assignments, secrets ? { ...options, onSecret: () => secrets.add(key) } : options);
+    } catch (error) {
+      if (!(error instanceof MissingExportValueError) || !options.onMissingExportValue) throw error;
+      options.onMissingExportValue(key, error.message);
+    }
   }
 
   return output;
