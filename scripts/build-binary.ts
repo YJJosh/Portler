@@ -75,7 +75,7 @@ for (const file of (await fs.readdir(presetDir)).filter((name) => name.endsWith(
 }
 
 // Node 24 runs a single executable's main only as CommonJS. import.meta is empty there, which is fine: every
-// import.meta.url read sits behind a `standalone` or isSea() check.
+// import.meta.url read sits behind a `standalone` check.
 const bundle = path.join(workDir, 'portler.cjs');
 await build({
   absWorkingDir: root,

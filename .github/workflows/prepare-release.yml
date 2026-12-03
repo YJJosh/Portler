@@ -186,8 +186,13 @@ jobs:
             --generate-notes \
             --draft \
             release/*; then
-            gh release delete "$tag" --yes || true
-            echo "::error::creating the draft release failed; it was removed, run the workflow again"
+            marker="<!-- release-sha:${RELEASE_SHA} -->"
+            if gh release view "$tag" --json isDraft,body --jq '.isDraft and (.body | contains("'"$marker"'"))' 2>/dev/null | grep -qx true \
+              && gh release delete "$tag" --yes; then
+              echo "::error::creating the draft release failed; the partial draft was removed, run the workflow again"
+            else
+              echo "::error::creating the draft release failed; check the release for ${tag} before running the workflow again"
+            fi
             exit 1
           fi
 
