@@ -276,8 +276,8 @@ async function downFromRecord(projectDir: string, args: ParsedArgs, error: Error
   return withLifecycleLock(projectDir, async () => {
     const pids = await readPids(projectDir);
     const result = await stopServices(projectDir, undefined, { force: args.force });
-    const remaining = new Set(result.remaining);
-    await releasePorts(projectDir, result.completed.filter((name) => !remaining.has(name)));
+    // Also what `env` or `ports` reserved without starting it: only a service still running keeps its port.
+    await releasePorts(projectDir, undefined, new Set(result.remaining));
     if (Object.values(pids?.services ?? {}).some((info) => info.runMode === 'k8s')) {
       process.stderr.write('[portler] warning: what "portler up k8s" deployed stays in the cluster; fix portler.yml and run "portler down k8s"\n');
     }
@@ -309,6 +309,8 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
     // every reservation: freeing ports after a half-done teardown is a false all-clear.
     let deletedFromCluster: K8sDeleteResult = { deleted: false, services: [] };
     let cluster: ClusterInfo | undefined;
+    // The namespace `up k8s` deployed to, for the deletes and for the dependents check after them.
+    let target = config;
     if (mode === 'k8s') {
       const launch = await launchCluster(config.projectDir);
       if (launch.source === 'gone') {
@@ -320,7 +322,6 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
         await forgetLaunchContext(config.projectDir);
       } else {
         cluster = launch.cluster;
-        let target = config;
         if (launch.source === 'recorded') {
           process.stdout.write(`[portler] kubectl context: ${cluster.context} (${cluster.type}), where "portler up k8s" started this project\n`);
           if (launch.namespace !== config.k8sNamespace) {
@@ -353,7 +354,7 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
       if (!selectedNames || takenAway.length === 0) return;
       // A Kubernetes service without a port has no port-forward, and so no entry to find it
       // by: the cluster says whether it still runs.
-      const deployed = cluster ? ((await deployedK8sServices(cluster, config)) ?? []) : [];
+      const deployed = cluster ? ((await deployedK8sServices(cluster, target)) ?? []) : [];
       await warnAboutDependents(config, takenAway, before, mode, args.file, new Set(result.remaining), deployed);
     });
   });

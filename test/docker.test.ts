@@ -252,6 +252,8 @@ describe('dockerShellCommand', () => {
     assert.ok(preflight.includes('{{.Id}}'), preflight);
     assert.ok(preflight.includes('docker rm -f -v "$cid"'), preflight);
     assert.ok(!preflight.includes('docker rm -f db-container'), 'must not remove by name');
+    assert.ok(preflight.indexOf('docker stop --time 10 "$cid"') < preflight.indexOf('docker rm'), 'a leftover database also stops cleanly');
+    assert.ok(preflight.indexOf('docker rm') < preflight.indexOf('while'), 'and the name is free before docker run');
 
     // The exit trap removes our own container the same way.
     assert.ok(trap.includes('{{.Id}}'), trap);

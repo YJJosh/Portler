@@ -33,8 +33,10 @@ describe('files under .portler/ that hold secrets are owner-only', () => {
     assert.equal(await mode(runtimeEnvPath(projectDir)), 0o600);
 
     await fs.chmod(runtimeEnvPath(projectDir), 0o644);
+    await fs.chmod(portlerDir(projectDir), 0o775);
     await writeRuntimeEnv(projectDir, { TOKEN: 'secret' });
     assert.equal(await mode(runtimeEnvPath(projectDir)), 0o600);
+    assert.equal(await mode(portlerDir(projectDir)), 0o700, 'and the folder, which guards the logs and manifests in it');
   });
 
   it('service logs', async () => {

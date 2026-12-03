@@ -75,5 +75,12 @@ export function normalizeEnvFiles(value: unknown): string[] {
 }
 
 export function normalizePortEnv(value: unknown): string[] {
-  return normalizeStringArray(value, 'port_env');
+  const names = normalizeStringArray(value, 'port_env');
+  // `portler env` prints `NAME=port`: anything but an env name would be shell text, not an assignment.
+  for (const name of names) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || name === '__proto__') {
+      throw new Error(`port_env "${name}" is not an env variable name (letters, digits and _, not starting with a digit)`);
+    }
+  }
+  return names;
 }

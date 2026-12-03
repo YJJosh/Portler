@@ -211,7 +211,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
       // (also through an export) and secret-looking values from the shell or a use_env file.
       const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets);
       const marked = new Map([...secrets].filter(([, secret]) => secret));
-      process.stdout.write(formatDotEnv(args.reveal ? printable : maskConfigSecrets(printable, marked)));
+      process.stdout.write(formatDotEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), { shell: true }));
       return 0;
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
@@ -219,7 +219,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets, (key, message) => {
       process.stderr.write(`[portler] ${key} is not shown: ${message}\n`);
     });
-    process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets)));
+    process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets), { shell: true }));
     return 0;
   });
 }

@@ -256,6 +256,18 @@ describe('the kubectl context up k8s deployed to', () => {
     assert.deepEqual(await deployedIn('kind-a'), []);
   });
 
+  it('a targeted down k8s also checks for dependents in that namespace', async () => {
+    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
+    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker', 'cron']), 'utf8');
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
+    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
+    const down = portler('down', 'k8s', 'worker');
+    assert.equal(down.status, 0, down.output);
+    const calls = await takeCalls();
+    assert.ok(calls.some((call) => call.includes('get') && call.includes('old-ns')), JSON.stringify(calls));
+    assert.ok(!calls.some((call) => call.includes('new-ns')), JSON.stringify(calls));
+  });
+
   it('up k8s will not move to another namespace of the same context while the old one still runs', async () => {
     await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
     await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']), 'utf8');

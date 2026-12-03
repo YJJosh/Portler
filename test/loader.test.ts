@@ -309,3 +309,15 @@ describe('unknown keys', () => {
     }
   });
 });
+
+describe('port_env names', () => {
+  it('refuses a name that is not an env variable', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-portenv-'));
+    try {
+      await fs.writeFile(path.join(dir, 'portler.yml'), 'services:\n  api:\n    command: x\n    port: 3000\n    port_env: [app.port]\n');
+      await assert.rejects(loadConfig(dir), /port_env "app\.port" is not an env variable name/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

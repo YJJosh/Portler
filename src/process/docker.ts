@@ -181,8 +181,9 @@ function networkOwnerTemplate(): string {
 // Splits containerIdentityTemplate's output; owner may be empty.
 const SPLIT_IDENTITY = 'cid=${info%% *}; owner=${info#* }';
 
-// Removes a leftover container of our name by ID, only if labelled ours; a foreign one aborts
-// the start. `-v` drops its anonymous volumes, as `--rm` would.
+// Stops, then removes a leftover container of our name by ID, only if labelled ours; a foreign one aborts
+// the start. `-v` drops its anonymous volumes, as `--rm` would. A stopped `--rm` container removes itself,
+// so the name is only free once it is gone (up to 10 s).
 function preflightRemoveContainer(config: PortlerConfig, containerName: string): string {
   const name = shellQuote(containerName);
   const project = shellQuote(config.projectDir);
@@ -197,7 +198,9 @@ function preflightRemoveContainer(config: PortlerConfig, containerName: string):
         'Rename it, remove it yourself, or set container_name.',
     )} >&2; ` +
     'exit 1; fi; ' +
-    'docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi'
+    `docker stop --time ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    'docker rm -f -v "$cid" >/dev/null 2>&1; ' +
+    'n=0; while [ "$n" -lt 100 ]; do docker inspect --type container "$cid" >/dev/null 2>&1 || break; sleep 0.1; n=$((n + 1)); done; fi'
   );
 }
 

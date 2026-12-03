@@ -75,6 +75,8 @@ export const PRIVATE_FILE_MODE = 0o600;
 
 export async function writeRuntimeEnv(projectDir: string, env: EnvMap): Promise<void> {
   await fs.mkdir(portlerDir(projectDir), { recursive: true, mode: PRIVATE_DIR_MODE });
+  // Also one an older Portler made: the directory's mode alone keeps other users out of all it holds.
+  await fs.chmod(portlerDir(projectDir), PRIVATE_DIR_MODE);
   const file = runtimeEnvPath(projectDir);
   await fs.writeFile(file, formatDotEnv(env), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
   // The mode above applies only when the file is created.

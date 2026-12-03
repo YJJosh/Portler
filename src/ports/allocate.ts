@@ -201,7 +201,8 @@ export async function pruneGlobalRegistry(force = false): Promise<number> {
   });
 }
 
-export async function releasePorts(projectDir: string, serviceNames?: string[]): Promise<void> {
+/** `serviceNames` undefined: all of the project's reservations, except those of the `keep` services. */
+export async function releasePorts(projectDir: string, serviceNames?: string[], keep: ReadonlySet<string> = new Set()): Promise<void> {
   await withRegistryLock(async () => {
     const registry = await readRegistry();
     const serviceSet = serviceNames ? new Set(serviceNames) : null;
@@ -209,6 +210,7 @@ export async function releasePorts(projectDir: string, serviceNames?: string[]):
     for (const [portText, entry] of Object.entries(registry.ports)) {
       if (entry.project !== projectDir) continue;
       if (serviceSet && !serviceSet.has(entry.service)) continue;
+      if (keep.has(entry.service)) continue;
       delete registry.ports[portText];
     }
 

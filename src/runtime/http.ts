@@ -69,9 +69,10 @@ async function open(url: string, signal: AbortSignal, json?: unknown): Promise<R
     ? get
     : { signal, redirect: 'manual', method: 'POST', headers: { 'user-agent': 'portler', 'content-type': 'application/json' }, body: JSON.stringify(json) };
   let current = url;
-  const secure = checkUrl(url).protocol === 'https:';
+  // Once any hop was https, every later one must be too.
+  let secure = false;
   for (let hop = 0; ; hop += 1) {
-    checkUrl(current, secure);
+    secure = checkUrl(current, secure).protocol === 'https:' || secure;
     let response: Response;
     try {
       response = await fetch(current, init);
@@ -98,14 +99,20 @@ function bodyError(error: unknown, url: string): unknown {
   return error instanceof TypeError ? new UnreachableError(`${url}: the connection broke (${error.message})`) : error;
 }
 
+/** Release indexes and checksum lists are a few MiB at most. */
+const MAX_TEXT_BYTES = 64 * 1024 ** 2;
+
 /** GET, or POST of `json` when given. */
 export async function fetchText(url: string, signal?: AbortSignal, json?: unknown): Promise<string> {
   const idle = idleController(signal, url);
   try {
     const response = await open(url, idle.signal, json);
     const chunks: Buffer[] = [];
+    let size = 0;
     for await (const chunk of response.body ?? []) {
       idle.touch();
+      size += (chunk as Uint8Array).byteLength;
+      if (size > MAX_TEXT_BYTES) throw new Error(`${displayUrl(url)}: more than ${MAX_TEXT_BYTES / 1024 ** 2} MiB, which no release list or checksum file is`);
       chunks.push(Buffer.from(chunk as Uint8Array));
     }
     return Buffer.concat(chunks).toString('utf8');

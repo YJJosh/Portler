@@ -37,9 +37,8 @@ export function parseDotEnv(text: string, sourceName = '.env'): EnvMap {
 
     // `__proto__` would replace the map's prototype instead of adding a key.
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || key === '__proto__') {
-      // A line like `TOKEN: sk-live-...=x` holds a secret before its first `=`: only a short single word is shown.
-      const shown = /^[^\s:]{1,64}$/.test(key) ? ` "${key}"` : '';
-      throw new Error(`${sourceName}:${lineNumber + 1}: invalid env key${shown} (expected KEY=value, KEY made of letters, digits and _)`);
+      // Not echoed: a line like `TOKEN: sk-live-...=x`, or a pasted base64 value, holds a secret before its first `=`.
+      throw new Error(`${sourceName}:${lineNumber + 1}: invalid env key (expected KEY=value, KEY made of letters, digits and _)`);
     }
 
     env[key] = parseEnvValue(rawValue);
@@ -48,17 +47,20 @@ export function parseDotEnv(text: string, sourceName = '.env'): EnvMap {
   return env;
 }
 
-export function formatDotEnv(env: EnvMap): string {
+/** `shell`: for a POSIX shell to source, so a line break stays one instead of becoming `\n`, which only .env readers turn back. */
+export function formatDotEnv(env: EnvMap, options: { shell?: boolean } = {}): string {
   const lines = Object.keys(env)
     .sort()
-    .map((key) => `${key}=${formatDotEnvValue(env[key] ?? '')}`);
+    .map((key) => `${key}=${formatDotEnvValue(env[key] ?? '', options.shell === true)}`);
 
   return `${lines.join('\n')}\n`;
 }
 
 // Double-quoted with `$` and backticks escaped as well, so a POSIX shell that sources the output reads the value
 // as written instead of expanding `$VAR` or running `$(...)`.
-function formatDotEnvValue(value: string): string {
+function formatDotEnvValue(value: string, shell: boolean): string {
   if (/^[A-Za-z0-9_./:@-]*$/.test(value)) return value;
+  // Inside double quotes a shell only treats these four specially.
+  if (shell) return `"${value.replaceAll(/[\\"$`]/g, '\\$&')}"`;
   return JSON.stringify(value).replaceAll(/[$`]/g, '\\$&');
 }

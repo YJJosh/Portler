@@ -183,6 +183,12 @@ describe('removeOwnedContainer', () => {
     assert.equal(docker.calls.length, 5, 'inspected by ID until it was gone');
   });
 
+  it('counts a running container that removed itself after the stop as removed', async () => {
+    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+    const docker = fakeDocker([running, { code: 0, stdout: '', stderr: '' }, NOT_FOUND]);
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
+  });
+
   it('refuses a foreign container and never runs rm', async () => {
     const docker = fakeDocker([inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' })]);
 

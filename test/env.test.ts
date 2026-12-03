@@ -412,7 +412,7 @@ describe('names that exist on Object.prototype', () => {
   });
 
   it('refuses __proto__ as an env key instead of dropping it', () => {
-    assert.throws(() => parseDotEnv('__proto__=x\n'), /invalid env key "__proto__"/);
+    assert.throws(() => parseDotEnv('__proto__=x\n'), /invalid env key/);
     assert.throws(() => normalizeEnvSpecs(JSON.parse('{"__proto__": {"value": "x"}}') as Record<string, unknown>, 'env'), /env\.__proto__ is not a valid env key/);
   });
 });

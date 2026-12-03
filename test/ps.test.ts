@@ -358,6 +358,12 @@ describe('a broken or missing portler.yml', () => {
     assert.match(ps.stderr, /"ps" goes by \.portler\/ alone/);
     assert.notEqual(run('down', 'worker').status, 0, 'a name needs the config');
 
+    // A reservation without a PID entry, as `portler env` leaves one.
+    const registryPath = path.join(dir, 'global', 'ports.json');
+    const before = JSON.parse(await fs.readFile(registryPath, 'utf8'));
+    before.ports['4998'] = { ...Object.values(before.ports)[0] as object, service: 'idle', port: 4998 };
+    await fs.writeFile(registryPath, JSON.stringify(before));
+
     await fs.rm(path.join(dir, 'portler.yml'));
     const down = run('down');
     assert.equal(down.status, 0, down.stderr);

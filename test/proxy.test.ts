@@ -495,7 +495,7 @@ describe('followAssignments', () => {
     const routes: ProxyTarget[] = [{ prefix: '/', service: 'api', host: '127.0.0.1', port: 4000 }];
     const changed: number[] = [];
     await writeState('/project', 4000);
-    const stop = followAssignments(routes, { stateFile, project: '/project' }, (route) => changed.push(route.port), 20);
+    const stop = followAssignments(routes, { stateFile, project: '/project', shared: false }, (route) => changed.push(route.port), 20);
     const waitFor = async (check: () => boolean) => {
       for (let tries = 0; tries < 200 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     };
@@ -509,6 +509,27 @@ describe('followAssignments', () => {
       await writeState('/elsewhere', 4200);
       await new Promise((resolve) => setTimeout(resolve, 150));
       assert.equal(routes[0]!.port, 4100);
+    } finally {
+      stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('followAssignments on a shared proxy', () => {
+  it('makes a route local-only once its service runs with share: false', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-follow-share-'));
+    const stateFile = path.join(dir, 'state.json');
+    const writeState = (api: Record<string, unknown>) =>
+      fs.writeFile(stateFile, JSON.stringify({ version: 1, project: '/project', services: { api } }));
+    const routes: ProxyTarget[] = [{ prefix: '/', service: 'api', host: '127.0.0.1', port: 4000 }];
+    await writeState({ host: '127.0.0.1', port: 4000, localUrlHost: 'localhost' });
+    const stop = followAssignments(routes, { stateFile, project: '/project', shared: true }, () => {}, 20);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await writeState({ host: '127.0.0.1', port: 4000 });
+      for (let tries = 0; tries < 200 && routes[0]!.local !== true; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(routes[0]!.local, true);
     } finally {
       stop();
       await fs.rm(dir, { recursive: true, force: true });

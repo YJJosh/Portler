@@ -644,7 +644,7 @@ export async function startPhase(
     options.signal?.throwIfAborted();
     if (proxy && startProxy) {
       let proxyExited = false;
-      const follow = { stateFile: statePath(config.projectDir), project: config.projectDir };
+      const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
       const child = spawnProxy(proxy, assignments, !options.detach, config.share, follow);
       child.once('exit', () => {
         proxyExited = true;

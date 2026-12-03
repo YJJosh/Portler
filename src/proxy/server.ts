@@ -40,6 +40,8 @@ export interface ProxyServerOptions {
 export interface FollowedState {
   stateFile: string;
   project: string;
+  /** The proxy shares its port (`--share`): a route is local-only when its service is not shared. */
+  shared: boolean;
 }
 
 function isProxyTarget(value: unknown): value is ProxyTarget {
@@ -66,7 +68,8 @@ export function isProxyServerOptions(value: unknown): value is ProxyServerOption
     (value.sharedAddresses === undefined ||
       (Array.isArray(value.sharedAddresses) && value.sharedAddresses.every((ip) => isString(ip) && normalizeIpAddress(ip) !== undefined))) &&
     (value.tailnetOnly === undefined || typeof value.tailnetOnly === 'boolean') &&
-    (value.follow === undefined || (isObject(value.follow) && isString(value.follow.stateFile) && isString(value.follow.project)))
+    (value.follow === undefined ||
+      (isObject(value.follow) && isString(value.follow.stateFile) && isString(value.follow.project) && typeof value.follow.shared === 'boolean'))
   );
 }
 
@@ -89,9 +92,13 @@ export function followAssignments(
     for (const route of routes) {
       const assignment = Object.hasOwn(state.services, route.service) ? state.services[route.service] : undefined;
       if (!isObject(assignment) || !isString(assignment.host) || !isPort(assignment.port)) continue;
-      if (assignment.host === route.host && assignment.port === route.port) continue;
+      // As buildProxyServerOptions decides it: a service restarted with `share: false` is local from now on.
+      const local = follow.shared && assignment.localUrlHost === undefined;
+      if (assignment.host === route.host && assignment.port === route.port && local === (route.local === true)) continue;
       route.host = assignment.host;
       route.port = assignment.port;
+      if (local) route.local = true;
+      else delete route.local;
       onChange(route);
     }
   };

@@ -89,9 +89,18 @@ describe('parseDotEnv', () => {
     assert.equal(sourced.stdout, `${env.CMD}\n${env.PASSWORD}\n${env.QUOTE}\n${env.PLAIN}\n`);
   });
 
+  it('keeps line breaks and tabs exact in the shell form', () => {
+    const env = { CERT: '-----BEGIN-----\n\tabc$x"`\\\n-----END-----', PLAIN: 'p' };
+    const sourced = spawnSync('sh', ['-c', `set -a; eval "$(cat)"; printf '%s|%s' "$CERT" "$PLAIN"`], {
+      input: formatDotEnv(env, { shell: true }),
+      encoding: 'utf8',
+    });
+    assert.equal(sourced.stdout, `${env.CERT}|${env.PLAIN}`);
+  });
+
   it('throws for invalid env keys', () => {
-    assert.throws(() => parseDotEnv('1BAD=x'), /invalid env key "1BAD"/);
-    assert.throws(() => parseDotEnv('BAD-KEY=x'), /invalid env key "BAD-KEY"/);
+    assert.throws(() => parseDotEnv('1BAD=x'), /^Error: \.env:1: invalid env key \(expected KEY=value/);
+    assert.throws(() => parseDotEnv('A=1\nQUJD/RA+=x'), (error: Error) => /\.env:2: invalid env key/.test(error.message) && !error.message.includes('QUJD'));
   });
 });
 

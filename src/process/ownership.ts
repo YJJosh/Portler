@@ -147,8 +147,9 @@ async function removeOwned(
   const removed: RemovalOutcome = { status: 'removed', id: inspection.id, ...(inspection.running !== undefined ? { running: inspection.running } : {}) };
   if (result.code === 0) return removed;
 
-  // Removed by someone else since the inspect: a success.
-  if (isNotFoundError(result.stderr)) return { status: 'absent' };
+  // Gone since the inspect: a success. A running one this call stopped (a `--rm` container then removes
+  // itself) still counts as removed, so `down` reports it.
+  if (isNotFoundError(result.stderr)) return kind === 'container' && inspection.running === true ? removed : { status: 'absent' };
   // A `docker run --rm` container removes itself once stopped, and Docker refuses a second removal meanwhile.
   if (/removal of container \S+ is already in progress/i.test(result.stderr) && (await waitUntilGone(kind, inspection.id, run))) {
     return removed;
