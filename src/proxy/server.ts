@@ -1,5 +1,6 @@
 import http from 'node:http';
 import net from 'node:net';
+import { pipeline } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isObject, isPort, isString } from '../util/guards.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
@@ -203,6 +204,9 @@ function forwardedRequestHeaders(req: IncomingMessage, options: ProxyServerOptio
   // Keep the checked Host even when Connection lists it; otherwise http.request
   // sends the upstream's own address.
   if (req.headers.host !== undefined) headers.host = req.headers.host;
+  // Node decoded the client's chunked body, and http.request chunk-encodes only some methods by itself: without
+  // this, a chunked DELETE or OPTIONS body would reach the upstream unframed and read as the next request.
+  if (req.headers['transfer-encoding'] !== undefined) headers['transfer-encoding'] = 'chunked';
   return { ...headers, ...forwardingHeaders(req, options) };
 }
 
@@ -218,7 +222,9 @@ function forwardedResponseHeaders(upstreamRes: IncomingMessage): http.OutgoingHt
   return headers;
 }
 
-function badGatewayMessage(route: ProxyTarget, error: Error): string {
+// A shared visitor learns only the service name; the address and socket error stay with this machine.
+function badGatewayMessage(route: ProxyTarget, error: Error, shared: boolean): string {
+  if (shared) return `portler proxy: service "${route.service}" is not reachable\n`;
   return `portler proxy: service "${route.service}" is not reachable at ${route.host}:${route.port} (${error.message})\n`;
 }
 
@@ -254,7 +260,8 @@ function handleRequest(options: ProxyServerOptions, shared: boolean, req: Incomi
 
   upstream.on('response', (upstreamRes) => {
     res.writeHead(upstreamRes.statusCode ?? 502, forwardedResponseHeaders(upstreamRes));
-    upstreamRes.pipe(res);
+    // pipeline, not pipe: a backend that drops mid-response must end the client's response too, not leave it waiting.
+    pipeline(upstreamRes, res, () => {});
   });
 
   upstream.on('error', (error) => {
@@ -263,7 +270,7 @@ function handleRequest(options: ProxyServerOptions, shared: boolean, req: Incomi
       return;
     }
     res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end(badGatewayMessage(route, error));
+    res.end(badGatewayMessage(route, error, shared));
   });
 
   res.on('close', () => upstream.destroy());
@@ -323,7 +330,7 @@ function handleUpgrade(options: ProxyServerOptions, shared: boolean, req: Incomi
       return;
     }
     socket.end(
-      `HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${badGatewayMessage(route, error)}`,
+      `HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${badGatewayMessage(route, error, shared)}`,
     );
   });
 
