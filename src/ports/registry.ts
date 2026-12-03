@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
 import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
 import { registryPath } from './locations.ts';
@@ -16,8 +17,26 @@ function isRegistryEntry(value: unknown): value is RegistryEntry {
     isOptionalPort(value.desiredPort) &&
     isOptionalString(value.host) &&
     (value.transport === undefined || isPortTransport(value.transport)) &&
-    isString(value.assignedAt)
+    isString(value.assignedAt) &&
+    (value.reservedBy === undefined || (isObject(value.reservedBy) && Number.isInteger(value.reservedBy.pid) && isString(value.reservedBy.host)))
   );
+}
+
+/** Stamped on a new reservation: it stays while this process runs, however long its builds and setup take. */
+export function reservationOwner(): { pid: number; host: string } {
+  return { pid: process.pid, host: os.hostname() };
+}
+
+// EPERM: the pid exists under another user. A reused pid only keeps a free port reserved longer, never more.
+function reserverRunning(entry: RegistryEntry): boolean {
+  const owner = entry.reservedBy;
+  if (owner === undefined || owner.host !== os.hostname() || owner.pid <= 0) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 function isRegistryFile(value: unknown): value is RegistryFile {
@@ -50,7 +69,8 @@ function parseAssignedAt(value: string | undefined): number {
   return Number.isFinite(time) ? time : 0;
 }
 
-/** Mutates `registry`: drops malformed entries, and ones whose port is free and too old for an `up` to still be binding it. */
+/** Mutates `registry`: drops malformed entries, and ones whose port is free, too old for an `up` to still be binding it,
+ * and whose reserving process has exited. */
 export async function pruneRegistry(registry: RegistryFile): Promise<void> {
   const now = Date.now();
 
@@ -64,7 +84,7 @@ export async function pruneRegistry(registry: RegistryFile): Promise<void> {
     const age = now - parseAssignedAt(entry.assignedAt);
     // Probe the entry's own host: a live service on ::1 or a LAN address looks free on
     // 127.0.0.1. Entries without a host are probed on loopback.
-    if (age > REGISTRY_FREE_STALE_MS && (await isPortFree(port, entry.host ?? '127.0.0.1', entry.transport))) {
+    if (age > REGISTRY_FREE_STALE_MS && !reserverRunning(entry) && (await isPortFree(port, entry.host ?? '127.0.0.1', entry.transport))) {
       delete registry.ports[portText];
     }
   }

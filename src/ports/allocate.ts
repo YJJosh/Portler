@@ -5,7 +5,7 @@ import { CorruptStateFileError } from '../util/json-file.ts';
 import { withRegistryLock } from './lock.ts';
 import { isPortFree } from './probe.ts';
 import { serviceTransport } from './transport.ts';
-import { pruneRegistry, readRegistry, writeRegistry } from './registry.ts';
+import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from './registry.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, RegistryFile, ServiceAssignment, ServiceConfig, StateFile } from '../types/index.ts';
 
 function formatHostForUrl(host: string): string {
@@ -168,6 +168,7 @@ export async function allocateAssignments(
         host: assignment.host,
         ...(assignment.transport === undefined ? {} : { transport: assignment.transport }),
         assignedAt: new Date().toISOString(),
+        reservedBy: reservationOwner(),
       };
     }
 

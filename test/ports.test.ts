@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -8,7 +9,7 @@ import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
-import { pruneRegistry, readRegistry, writeRegistry } from '../src/ports/registry.ts';
+import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
 import type { PortlerConfig, RegistryFile, ServiceConfig, StateFile } from '../src/types/index.ts';
 
 const NO_RUNNING = new Set<string>();
@@ -331,6 +332,26 @@ describe('pruneRegistry', () => {
     } finally {
       await close();
     }
+  });
+
+  it('keeps an old reservation on a free port while the Portler process that made it still runs', async () => {
+    const port = await findFreePort();
+    let other = await findFreePort();
+    while (other === port) other = await findFreePort();
+    const staleTime = new Date(Date.now() - 10 * 60_000).toISOString();
+    const exited = spawnSync(process.execPath, ['-e', '0']).pid!;
+    const registry: RegistryFile = {
+      version: 1,
+      ports: {
+        [String(port)]: { project: '/a', service: 'building', port, assignedAt: staleTime, reservedBy: reservationOwner() },
+        [String(other)]: { project: '/a', service: 'gone', port: other, assignedAt: staleTime, reservedBy: { pid: exited, host: os.hostname() } },
+      },
+    };
+
+    await pruneRegistry(registry);
+
+    assert.equal(registry.ports[String(port)]?.service, 'building', 'a slow build or setup must not lose its port');
+    assert.equal(registry.ports[String(other)], undefined, 'an exited reserver does not keep it');
   });
 
   it('probes the recorded bind host instead of assuming every reservation is on IPv4 loopback', async () => {
