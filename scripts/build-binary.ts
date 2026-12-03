@@ -122,10 +122,7 @@ for (const target of wanted) {
     sentinelFuse: 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
     ...(darwin ? { machoSegmentName: 'NODE_SEA' } : {}),
   });
-  // The hardened runtime makes dyld ignore DYLD_INSERT_LIBRARIES, which otherwise crashes Node's lookup of the
-  // injected code; V8 still needs JIT memory.
-  const entitlements = path.join(import.meta.dirname, 'binary-entitlements.plist');
-  if (darwin) run('codesign', ['--sign', '-', '--force', '--options', 'runtime', '--entitlements', entitlements, executable]);
+  if (darwin) run('codesign', ['--sign', '-', '--force', executable]);
 
   for (const [from, to] of [[path.join(root, 'LICENSE'), 'LICENSE'], [release.license, 'LICENSE.node']] as const) {
     await fs.copyFile(from, path.join(stage, to));

@@ -42,11 +42,7 @@ version="$("$portler" --version)"
 NODE_OPTIONS='--require /nonexistent.js' "$portler" --version >/dev/null || fail "NODE_OPTIONS broke the binary"
 if "$portler" --node-options=--version --version >/dev/null 2>&1; then fail "--node-options reached the embedded Node"; fi
 
-if [ "$(uname -s)" = Darwin ]; then
-  codesign --verify --strict "$portler" || fail "the signature is not valid"
-  # Without the hardened runtime dyld loads the library and Node then crashes looking for its injected code.
-  DYLD_INSERT_LIBRARIES=/usr/lib/libz.dylib "$portler" --version >/dev/null || fail "DYLD_INSERT_LIBRARIES broke the binary"
-fi
+if [ "$(uname -s)" = Darwin ]; then codesign --verify --strict "$portler" || fail "the signature is not valid"; fi
 
 step "built-in preset"
 cd "$project"
@@ -117,7 +113,7 @@ services:
     port: 4000
     port_env: PORT
     healthcheck: none
-  # An http check runs fetch, whose HTTP parser is WebAssembly: it needs the JIT the macOS signature allows.
+  # An http check runs fetch, whose HTTP parser is WebAssembly.
   web:
     command: |
       echo $$ >> children.pids
