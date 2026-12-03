@@ -74,7 +74,7 @@ Linux (glibc, and musl where Node.js publishes a build) and macOS are supported,
 
 ### What is checked, and what is not
 
-The archive's checksum comes from the same site as the archive, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Portler does not check the Node.js release signatures (GPG). `PORTLER_NODE_MIRROR` and `PORTLER_GO_MIRROR` point at a mirror with the same layout, such as a company proxy; plain `http` is only accepted for `localhost`.
+The archive's checksum comes from the same site as the archive, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Portler does not check the Node.js release signatures (GPG). `PORTLER_NODE_MIRROR` and `PORTLER_GO_MIRROR` point at a mirror with the same layout, such as a company proxy. Plain `http` is only accepted for `localhost`, never as a redirect from `https`, and a mirror URL cannot carry a login (`https://user:pass@…`). An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
 
 Portler's downloads do not use `HTTPS_PROXY`. Behind a proxy that requires it, use a mirror.
 

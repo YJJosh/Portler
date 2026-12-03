@@ -89,10 +89,15 @@ async function advisories(plan: Plan, signal?: AbortSignal): Promise<RuntimeAdvi
   return [...byId.values()];
 }
 
+const refreshedIndexes = new Set<string>();
+
 /** The newest later release of the same major line that the index marks as a security release. */
 async function securityRelease(plan: Plan, signal?: AbortSignal): Promise<string | undefined> {
   const line = plan.version.split('.')[0];
-  const { releases, stale } = await releaseIndex(plan.tool, signal);
+  // Never the day-old cached list `up` uses: a security release from the last hours is the one `check` must report.
+  const refresh = !refreshedIndexes.has(plan.tool.indexUrl());
+  const { releases, stale } = await releaseIndex(plan.tool, signal, refresh);
+  refreshedIndexes.add(plan.tool.indexUrl());
   // An old list can miss the release that matters.
   if (stale) throw new Error(`could not refresh the ${plan.tool.name} release list: ${stale}`);
   return releases

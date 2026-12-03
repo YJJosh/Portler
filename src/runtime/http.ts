@@ -9,15 +9,33 @@ const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 /** The server could not be reached or did not answer with the file, as opposed to a file that failed a check. */
 export class UnreachableError extends Error {}
 
-export function checkUrl(url: string): URL {
+/** `url` without a login, for messages. */
+export function displayUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.username === '' && parsed.password === '') return url;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.href;
+  } catch {
+    return url.replace(/\/\/[^/@]*@/, '//');
+  }
+}
+
+/** `secure`: the download started on https, so no hop may fall back to plain http. */
+export function checkUrl(url: string, secure = false): URL {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error(`"${url}" is not a URL`);
+    throw new Error(`"${displayUrl(url)}" is not a URL`);
   }
-  if (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && LOOPBACK.has(parsed.hostname))) return parsed;
-  throw new Error(`${url}: runtime downloads use https (plain http only to localhost)`);
+  // fetch refuses such a URL anyway, and its error would print the password.
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error(`${displayUrl(url)}: runtime download URLs cannot carry a login; use a mirror that needs none`);
+  }
+  if (parsed.protocol === 'https:' || (!secure && parsed.protocol === 'http:' && LOOPBACK.has(parsed.hostname))) return parsed;
+  throw new Error(`${url}: runtime downloads use https (plain http only to localhost, and never after https)`);
 }
 
 /** Aborts when `signal` does, or after IDLE_TIMEOUT_MS without `touch()`. */
@@ -51,8 +69,9 @@ async function open(url: string, signal: AbortSignal, json?: unknown): Promise<R
     ? get
     : { signal, redirect: 'manual', method: 'POST', headers: { 'user-agent': 'portler', 'content-type': 'application/json' }, body: JSON.stringify(json) };
   let current = url;
+  const secure = checkUrl(url).protocol === 'https:';
   for (let hop = 0; ; hop += 1) {
-    checkUrl(current);
+    checkUrl(current, secure);
     let response: Response;
     try {
       response = await fetch(current, init);
@@ -98,6 +117,9 @@ export async function fetchText(url: string, signal?: AbortSignal, json?: unknow
   }
 }
 
+/** Larger than any Node.js or Go archive: a server that keeps sending fails instead of filling the disk. */
+const MAX_DOWNLOAD_BYTES = 1024 ** 3;
+
 /** Streams `url` into `file` and throws unless its SHA-256 is `sha256`. `onSize` gets the length once the server says it. */
 export async function downloadVerified(url: string, file: string, sha256: string, signal?: AbortSignal, onSize?: (bytes: number | undefined) => void): Promise<void> {
   const handle = await fs.open(file, 'w');
@@ -107,9 +129,13 @@ export async function downloadVerified(url: string, file: string, sha256: string
     const response = await open(url, idle.signal);
     const length = Number(response.headers.get('content-length'));
     onSize?.(Number.isFinite(length) && length > 0 ? length : undefined);
+    // fetch already stops at a declared Content-Length; a chunked answer has no end of its own.
+    let received = 0;
     for await (const chunk of response.body ?? []) {
       idle.touch();
       const bytes = chunk as Uint8Array;
+      received += bytes.length;
+      if (received > MAX_DOWNLOAD_BYTES) throw new Error(`${url} sent more than ${MAX_DOWNLOAD_BYTES} bytes; nothing was installed`);
       hash.update(bytes);
       await handle.write(bytes);
     }
