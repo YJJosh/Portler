@@ -168,7 +168,7 @@ A service with `transport: udp` renders its container port and Service port as U
 
 ## Rendering production & release manifests
 
-To deploy a Portler app or a Cloudler-style `deploy.json` release onto a remote Kubernetes cluster (for example through `kubectl apply -f -`, Portainer, Vessel HQ, or GitOps), pass `--prod` or `--release` to `portler k8s render`:
+To deploy a Portler app or a Cloudler-style `deploy.json` release onto a remote Kubernetes cluster (for example through `kubectl apply -f -` or GitOps), pass `--prod` or `--release` to `portler k8s render`:
 
 ```bash
 portler k8s render --prod --release deploy.json \

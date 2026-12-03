@@ -69,7 +69,7 @@ Options:
                           Docker service from this image instead of building it (repeatable;
                           e.g. the digest reference CI pushed)
       --namespace <name>  For "k8s render --prod/--release": set metadata.namespace on all
-                          rendered manifests (omitted by default so kubectl/Portainer chooses)
+                          rendered manifests (omitted by default so kubectl/kustomize chooses)
       --secret <name>     For "k8s render --prod/--release": existing Secret name for
                           secretKeyRef env entries (required when services need secrets)
       --pvc-size <vol>=<size>

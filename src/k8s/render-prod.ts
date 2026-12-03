@@ -28,7 +28,7 @@ const READINESS_FAILURE_THRESHOLD = 3;
 export interface RenderK8sProdOptions {
   /** Fallback project name from `deploy.json`, used for instance/Ingress naming when `portler.yml` sets no `name:`. */
   releaseName?: string;
-  /** Explicit Kubernetes namespace; omitted leaves `metadata.namespace` unset so kubectl/Portainer/kustomize chooses. */
+  /** Explicit Kubernetes namespace; omitted leaves `metadata.namespace` unset so kubectl/kustomize chooses. */
   namespace?: string;
   /** Existing same-namespace Secret referenced via `secretKeyRef` for secrets and deployment-required env vars. */
   secretName?: string;

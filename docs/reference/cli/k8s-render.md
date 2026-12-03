@@ -20,7 +20,7 @@ Without `--prod` or `--release`, `portler k8s render` generates the same manifes
 
 ## Production & release mode (`--prod` / `--release`)
 
-With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, deterministic stdout renderer** suitable for `kubectl apply -f -`, Portainer, Vessel HQ, or GitOps:
+With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, deterministic stdout renderer** suitable for `kubectl apply -f -`, kustomize, or GitOps:
 
 - Writes no `.portler/` state, allocates no host ports, and reads no host env (including `PORTLER_VOLUME_SET`), `.env` files, or `~/.portler/secrets/`.
 - With `--release <path>`, verifies `portler.sha256` when present (failing closed on mismatch and warning if an external config omits it), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded configs, and pins service images to `images.<service>.ref`.
