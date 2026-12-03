@@ -1,11 +1,11 @@
 import { createRequire } from 'node:module';
+import { standalone } from './standalone.ts';
 import type { PortRange } from './types/index.ts';
-
-const requireJson = createRequire(import.meta.url);
 
 // Read at runtime so --version cannot drift from package.json, which is one level
 // up from src/ in dev and two from dist/src/ when published.
 function readPackageVersion(): string {
+  const requireJson = createRequire(import.meta.url);
   try {
     return (requireJson('../package.json') as { version: string }).version;
   } catch {
@@ -13,7 +13,7 @@ function readPackageVersion(): string {
   }
 }
 
-export const VERSION: string = readPackageVersion();
+export const VERSION: string = standalone?.version ?? readPackageVersion();
 
 export const PACKAGE_NAME = 'portler';
 

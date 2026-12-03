@@ -1,4 +1,5 @@
 #!/usr/bin/env node
-import { runCli } from '../src/cli/index.ts';
+import { runPortler } from '../src/cli/entry.ts';
 
-await runCli();
+// No top-level await: the standalone binary bundles this file as CommonJS (scripts/build-binary.ts).
+void runPortler();

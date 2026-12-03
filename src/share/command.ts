@@ -1,5 +1,4 @@
-import { fileURLToPath } from 'node:url';
-import { typeStrippingArgs } from '../proxy/spawn.ts';
+import { selfCommand } from '../process/self.ts';
 import { sharesPort } from './settings.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
 import { isWildcardHost } from './tailnet.ts';
@@ -21,11 +20,6 @@ export function shareForwardSpec(
   return { service: service.name, port: assignment.port, upstream: assignment.host, addresses, tailnetOnly: share.tailnetOnly };
 }
 
-function daemonPath(): string {
-  const daemonFile = import.meta.url.endsWith('.ts') ? './daemon.ts' : './daemon.js';
-  return fileURLToPath(new URL(daemonFile, import.meta.url));
-}
-
 /** How to start a shared service: a Portler wrapper that leads the process group, runs `command` in a shell as its
  * child and listens on the shared addresses until the shell exits. Whatever stops the service stops the forwarder. */
 export function shareWrapperSpawn(spec: ShareForwardSpec, command: string, env: EnvMap): { file: string; args: string[]; env: EnvMap } {
@@ -33,5 +27,5 @@ export function shareWrapperSpawn(spec: ShareForwardSpec, command: string, env: 
   const wrapperEnv: EnvMap = { ...env };
   delete wrapperEnv.NODE_OPTIONS;
   const nodeOptions = env.NODE_OPTIONS !== undefined ? [env.NODE_OPTIONS] : [];
-  return { file: process.execPath, args: [...typeStrippingArgs(), daemonPath(), JSON.stringify(spec), command, ...nodeOptions], env: wrapperEnv };
+  return { ...selfCommand('__share', [JSON.stringify(spec), command, ...nodeOptions]), env: wrapperEnv };
 }

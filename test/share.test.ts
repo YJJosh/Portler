@@ -224,7 +224,8 @@ describe('applyShare', () => {
     const spec = { service: 'api', port: 52400, upstream: '127.0.0.1', addresses: ['100.64.0.4'], tailnetOnly: true };
     const wrapper = shareWrapperSpawn(spec, 'npm run dev', { PATH: '/bin', NODE_OPTIONS: '--require ./otel.js' });
     assert.equal(wrapper.file, process.execPath);
-    assert.match(wrapper.args.at(-4)!, /share[/\\]daemon\.(ts|js)$/);
+    assert.equal(wrapper.args.at(-4), '__share');
+    assert.match(wrapper.args.at(-5)!, /bin[/\\]portler\.(ts|js)$/);
     assert.deepEqual(wrapper.args.slice(-3), [JSON.stringify(spec), 'npm run dev', '--require ./otel.js']);
     assert.equal(wrapper.env.NODE_OPTIONS, undefined);
     assert.equal(shareWrapperSpawn(spec, 'x', { PATH: '/bin' }).args.at(-1), 'x');
@@ -481,10 +482,10 @@ describe('share forwarder', { skip: process.platform !== 'linux' }, () => {
 });
 
 describe('share wrapper', () => {
-  const daemon = path.join(import.meta.dirname, '..', 'src', 'share', 'daemon.ts');
+  const entry = path.join(import.meta.dirname, '..', 'bin', 'portler.ts');
   const spec = JSON.stringify({ service: 'api', port: 52499, upstream: '127.0.0.1', addresses: ['127.0.0.1'], tailnetOnly: false });
   const run = (command: string, env: NodeJS.ProcessEnv = process.env, extra: string[] = []) =>
-    spawn(process.execPath, ['--experimental-strip-types', daemon, spec, command, ...extra], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env });
+    spawn(process.execPath, ['--experimental-strip-types', entry, '__share', spec, command, ...extra], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env });
   const exit = (child: ReturnType<typeof run>) =>
     new Promise<{ code: number | null; signal: NodeJS.Signals | null; out: string }>((resolve) => {
       let out = '';
