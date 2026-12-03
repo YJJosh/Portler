@@ -89,10 +89,19 @@ function applyPresetVersion(preset: UnknownMap, use: string, version: string | u
   return { keys, override, values: { version } };
 }
 
-async function readPreset(use: string, version: string | undefined, serviceName: string, projectDir: string): Promise<{ keys: UnknownMap; override: UnknownMap }> {
+async function readPreset(
+  use: string,
+  version: string | undefined,
+  serviceName: string,
+  projectDir: string,
+  allowFilePresets = true,
+): Promise<{ keys: UnknownMap; override: UnknownMap }> {
   const field = `services.${serviceName}.use`;
   let filePath: string;
   if (isPresetPath(use)) {
+    if (!allowFilePresets) {
+      throw new Error(`${field}: file preset "${use}" is not allowed inside an embedded release manifest (only built-in presets are self-contained)`);
+    }
     filePath = path.resolve(projectDir, use);
   } else {
     const names = builtInPresetNames();
@@ -143,14 +152,19 @@ function layerServiceKeys(lower: UnknownMap, upper: UnknownMap, lowerLabel: stri
 }
 
 /** A service with `use:` layers the preset's keys, then the version's, then its own. */
-export async function applyServicePreset(rawService: UnknownMap, serviceName: string, projectDir: string): Promise<UnknownMap> {
+export async function applyServicePreset(
+  rawService: UnknownMap,
+  serviceName: string,
+  projectDir: string,
+  options: { allowFilePresets?: boolean } = {},
+): Promise<UnknownMap> {
   const use = rawService.use;
   if (use === undefined || use === null) return rawService;
   if (typeof use !== 'string' || use.trim() === '') throw new Error(`services.${serviceName}.use must be a preset name or a path to a preset file`);
   const own = Object.fromEntries(Object.entries(rawService).filter(([key]) => key !== 'use'));
 
   const { use: target, version } = parseUse(use);
-  const { keys, override } = await readPreset(target, version, serviceName, projectDir);
+  const { keys, override } = await readPreset(target, version, serviceName, projectDir, options.allowFilePresets ?? true);
   // Labels carry their own separator: "preset ./db.yml@2.env" would read as a file name.
   const preset = layerServiceKeys(keys, override, `preset ${target} `, `preset ${use} `);
   return layerServiceKeys(preset, own, `preset ${use} `, `services.${serviceName}.`);
