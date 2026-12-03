@@ -152,7 +152,7 @@ function dockerRunCommand(
   // command line would show in `ps` and /proc/<pid>/cmdline to every local user while the container runs.
   // The few names the wrapper shell sets itself go with their value.
   for (const [key, value] of dockerEnvEntries(env, explicitEnvKeys)) {
-    args.push('-e', isShellSetName(key) ? `${key}=${value}` : key);
+    args.push('-e', SHELL_SET_NAMES.has(key) ? `${key}=${value}` : key);
   }
 
   for (const volume of docker.volumes) {
@@ -245,10 +245,23 @@ function ensureNetwork(config: PortlerConfig): string {
   );
 }
 
-/** Names `sh` (dash, or bash as sh) overwrites in its own environment, whatever it inherited. */
+/** Names `sh` (dash, or bash as sh) overwrites in its own environment, whatever it inherited. Exact names only:
+ * any other one, a `BASH_API_TOKEN` too, keeps its value off the command line. */
 const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
+  'BASH',
+  'BASHOPTS',
+  'BASHPID',
+  'BASH_ARGV0',
+  'BASH_COMMAND',
+  'BASH_EXECUTION_STRING',
+  'BASH_MONOSECONDS',
+  'BASH_SUBSHELL',
+  'BASH_VERSINFO',
+  'BASH_VERSION',
+  'COMP_WORDBREAKS',
   'EPOCHREALTIME',
   'EPOCHSECONDS',
+  'HISTCMD',
   'IFS',
   'LINENO',
   'OLDPWD',
@@ -264,10 +277,6 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   'SRANDOM',
   '_',
 ]);
-
-function isShellSetName(key: string): boolean {
-  return SHELL_SET_NAMES.has(key) || key.startsWith('BASH');
-}
 
 /** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */
 

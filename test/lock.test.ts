@@ -249,6 +249,19 @@ describe('withDirLock', () => {
     assert.ok(Date.now() - started >= options.staleMs - 50, 'the lock is only taken once it is stale');
   });
 
+  it('times out on a takeover guard it cannot read, instead of retrying forever', async () => {
+    const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.once('exit', resolve));
+    const lockDir = path.join(dir, 'dangling.lock');
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: dead.pid, host: os.hostname(), at: '', token: 'crashed' }));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+    await fs.symlink(path.join(dir, 'missing'), `${lockDir}.takeover`);
+
+    await assert.rejects(withDirLock(lockDir, { staleMs: 1_000, waitMs: 300, description: 'test' }, async () => {}), LockTimeoutError);
+  });
+
   it('leaves a takeover guard to a live owner however old, and clears one whose owner died', async () => {
     const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
     await new Promise((resolve) => dead.once('exit', resolve));

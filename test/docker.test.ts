@@ -389,7 +389,7 @@ describe('dockerShellCommand', () => {
 
   it("passes a service's env values unchanged, even with names the script's checks or the shell use", () => {
     const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
-    const env = { info: 'i', net_owner: 'n', cid: 'c', owner: 'o', volume_owner: 'v', volume_users: 'u', n: '7', PWD: '/svc', BASH_VERSION: 'app', OPTERR: '0' };
+    const env = { info: 'i', net_owner: 'n', cid: 'c', owner: 'o', volume_owner: 'v', volume_users: 'u', n: '7', PWD: '/svc', BASH_VERSION: 'app', OPTERR: '0', BASH_API_TOKEN: 'secret' };
     const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), undefined, assignments);
     const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
     // Owned network, volume and a leftover container (gone after its removal); `run` prints what it would get.
@@ -414,6 +414,7 @@ describe('dockerShellCommand', () => {
       assert.match(result.stdout, /^i\|n\|c\|o\|v\|u\|7\|/);
       assert.match(result.stdout, / -e PWD=\/svc /, 'a name the shell sets itself goes with its value');
       assert.match(result.stdout, / -e BASH_VERSION=app .* -e OPTERR=0 /, 'also the ones bash as sh sets');
+      assert.match(result.stdout, / -e BASH_API_TOKEN /, 'a name that only starts like one stays off the command line');
       assert.match(result.stdout, / -e info /, 'any other goes by name');
     } finally {
       rmSync(bin, { recursive: true, force: true });

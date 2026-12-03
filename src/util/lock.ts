@@ -125,9 +125,8 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
     await fs.mkdir(guard);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return error as NodeJS.ErrnoException;
-    const seen = await readLockSnapshot(guard, (target) => fs.stat(target)).catch(() => null);
-    // Gone since our mkdir: try again now.
-    if (seen === null) return null;
+    // Unreadable (gone since our mkdir, or a dangling link) counts as busy: one poll later, or the deadline.
+    const seen = await readLockSnapshot(guard, (target) => fs.stat(target)).catch(() => 'changed' as const);
     const host = os.hostname();
     if (
       seen === 'changed' ||
@@ -249,6 +248,8 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
 
   for (;;) {
     options.signal?.throwIfAborted();
+    // Only this poll's takeover error: the lock it was about may have changed owner since.
+    takeoverError = null;
     try {
       await fs.mkdir(lockDir);
     } catch (error) {
@@ -270,7 +271,6 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         // a future mtime cannot push the deadline out or slide it on every poll).
         const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : seenAt);
 
-        takeoverError = null;
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
           const failed = await takeOverStaleLock(lockDir, async () => {
             const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
