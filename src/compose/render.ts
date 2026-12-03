@@ -5,6 +5,7 @@ import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
 import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
+import { urlCredentials } from '../util/url-credentials.ts';
 import { releaseProjectName } from './release.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -13,7 +14,6 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
 const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
 const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
-const URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:([^\s/@]+)@/gi;
 
 export interface RenderComposeOptions {
   /** Fallback project name from `deploy.json`, used for managed volumes when `portler.yml` sets no `name:`. */
@@ -62,10 +62,7 @@ function hasBalancedBraces(value: string): boolean {
 
 function containsLiteralUrlPassword(value: string): boolean {
   const masked = value.replaceAll(COMPOSE_PLACEHOLDER, '\u0001');
-  for (const match of masked.matchAll(URL_CREDENTIALS)) {
-    if (match[1] !== '\u0001') return true;
-  }
-  return false;
+  return urlCredentials(masked).some((credential) => credential !== '\u0001');
 }
 
 // Synthetic assignments using fixed container ports and Compose DNS names: no host port allocation.

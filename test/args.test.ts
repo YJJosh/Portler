@@ -134,3 +134,14 @@ describe('parseArgs', () => {
     assert.equal(protoSafe.images?.constructor, 'example/app:1');
   });
 });
+
+describe('value flags', () => {
+  it('do not take the next flag as their value', () => {
+    assert.throws(() => parseArgs(['--namespace', '--prod'], 'up'), /--namespace requires a name/);
+    assert.throws(() => parseArgs(['--volume-set', '-d'], 'up'), /--volume-set requires a name/);
+    assert.throws(() => parseArgs(['--file', '--prod'], 'up'), /--file requires a path/);
+    assert.throws(() => parseArgs(['--drain-ms', '-5'], 'start'), /--drain-ms requires a number/);
+    assert.equal(parseArgs(['--namespace=-odd'], 'up').namespace, '-odd');
+    assert.equal(parseArgs(['--file', '-'], 'k8s').file, '-');
+  });
+});

@@ -1,0 +1,19 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { maskUrlCredentials, urlCredentials } from '../src/util/url-credentials.ts';
+
+describe('URL credentials', () => {
+  it('finds passwords, also with a slash, and https user tokens', () => {
+    assert.deepEqual(urlCredentials('postgres://app:s3cret@db:5432/app'), ['s3cret']);
+    assert.deepEqual(urlCredentials('redis://:pa/ss@cache:6379'), ['pa/ss']);
+    assert.deepEqual(urlCredentials('https://ghp_token@github.com/org/repo.git'), ['ghp_token']);
+    assert.equal(maskUrlCredentials('redis://:pa/ss@cache:6379 and https://ghp_token@github.com/x'), 'redis://:***@cache:6379 and https://***@github.com/x');
+  });
+
+  it('leaves a port and an @ in the path alone', () => {
+    for (const plain of ['http://localhost:4873/@scope/pkg', 'https://unpkg.com/@scope/pkg', 'https://example.com/a:b@c', 'ssh://git@github.com/org/repo']) {
+      assert.deepEqual(urlCredentials(plain), [], plain);
+      assert.equal(maskUrlCredentials(plain), plain);
+    }
+  });
+});

@@ -1,4 +1,5 @@
 import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
+import { maskUrlCredentials } from '../util/url-credentials.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -484,16 +485,13 @@ export function assertProductionRequirements(
   assertEnvRequirements(config, serviceNames, baseEnv, options);
 }
 
-// The user part may be empty: `redis://:password@host` is the usual form for a password-only server.
-const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:)[^\s/@]+@/gi;
-
 /** Hide secret values and URL passwords for printing. A key is secret when `secrets` says so, else when its name looks like one. */
 export function maskSecrets(env: EnvMap, reveal = false, secrets: ReadonlyMap<string, boolean> = new Map()): EnvMap {
   if (reveal) return env;
   const output: EnvMap = {};
   for (const [key, value] of Object.entries(env)) {
     const secret = secrets.get(key) ?? isSecretEnvKey(key);
-    output[key] = secret && value !== '' ? '***' : value.replace(URL_PASSWORD, '$1***@');
+    output[key] = secret && value !== '' ? '***' : maskUrlCredentials(value);
   }
   return output;
 }

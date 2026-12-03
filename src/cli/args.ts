@@ -117,6 +117,12 @@ function addUniqueValue(list: string[] | undefined, value: string, flag: string)
 }
 
 /** `args` is the argv after the command. */
+// `--namespace --prod` would otherwise take `--prod` as the name; `--namespace=-x` still can.
+function flagValue(args: string[], index: number): string | undefined {
+  const value = args[index + 1];
+  return value !== undefined && value.startsWith('-') && value !== '-' ? undefined : value;
+}
+
 export function parseArgs(args: string[], command = ''): ParsedArgs {
   const positionals: string[] = [];
   const parsed: ParsedArgs = {
@@ -174,7 +180,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--drain-ms' || arg.startsWith('--drain-ms=')) {
-      const value = arg === '--drain-ms' ? args[index + 1] : arg.slice('--drain-ms='.length);
+      const value = arg === '--drain-ms' ? flagValue(args, index) : arg.slice('--drain-ms='.length);
       if (value === undefined || !/^\d+$/.test(value)) throw new Error('--drain-ms requires a number of milliseconds');
       // Enough digits make Number() Infinity, a deadline never reached, so start
       // would never kill what the shell leaves behind.
@@ -211,7 +217,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--volume-set') {
-      const value = args[index + 1];
+      const value = flagValue(args, index);
       if (!value) throw new Error(`${arg} requires a name`);
       parsed.volumeSet = value;
       index += 1;
@@ -226,7 +232,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--share' || arg.startsWith('--share=')) {
-      const value = arg === '--share' ? args[index + 1] : arg.slice('--share='.length);
+      const value = arg === '--share' ? flagValue(args, index) : arg.slice('--share='.length);
       if (!value || value.startsWith('-')) throw new Error('--share requires a target: tailscale, tailscale-dns, an IP address or none');
       if (parsed.share !== undefined) throw new Error('--share given twice');
       parsed.share = value;
@@ -235,7 +241,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '-f' || arg === '--file') {
-      const value = args[index + 1];
+      const value = flagValue(args, index);
       if (!value) throw new Error(`${arg} requires a path`);
       parsed.file = value;
       index += 1;
@@ -250,7 +256,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--release') {
-      const value = args[index + 1];
+      const value = flagValue(args, index);
       if (!value) throw new Error('--release requires a path');
       if (parsed.release !== undefined) throw new Error('--release given twice');
       parsed.release = value;
@@ -267,7 +273,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--image') {
-      const value = args[index + 1];
+      const value = flagValue(args, index);
       if (!value) throw new Error('--image requires <service>=<image>');
       addImageOverride(parsed, value);
       index += 1;
@@ -282,7 +288,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--namespace' || arg.startsWith('--namespace=')) {
-      const value = arg === '--namespace' ? args[index + 1] : arg.slice('--namespace='.length);
+      const value = arg === '--namespace' ? flagValue(args, index) : arg.slice('--namespace='.length);
       if (!value) throw new Error('--namespace requires a name');
       if (parsed.namespace !== undefined) throw new Error('--namespace given twice');
       parsed.namespace = value;
@@ -291,7 +297,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--secret' || arg.startsWith('--secret=')) {
-      const value = arg === '--secret' ? args[index + 1] : arg.slice('--secret='.length);
+      const value = arg === '--secret' ? flagValue(args, index) : arg.slice('--secret='.length);
       if (!value) throw new Error('--secret requires a name');
       if (parsed.secret !== undefined) throw new Error('--secret given twice');
       parsed.secret = value;
@@ -300,7 +306,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--pvc-size' || arg.startsWith('--pvc-size=')) {
-      const value = arg === '--pvc-size' ? args[index + 1] : arg.slice('--pvc-size='.length);
+      const value = arg === '--pvc-size' ? flagValue(args, index) : arg.slice('--pvc-size='.length);
       if (!value) throw new Error('--pvc-size requires <volume>=<size>');
       addPvcSize(parsed, value);
       if (arg === '--pvc-size') index += 1;
@@ -308,7 +314,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--ingress-host' || arg.startsWith('--ingress-host=')) {
-      const value = arg === '--ingress-host' ? args[index + 1] : arg.slice('--ingress-host='.length);
+      const value = arg === '--ingress-host' ? flagValue(args, index) : arg.slice('--ingress-host='.length);
       if (!value) throw new Error('--ingress-host requires a hostname');
       parsed.ingressHosts = addUniqueValue(parsed.ingressHosts, value, '--ingress-host');
       if (arg === '--ingress-host') index += 1;
@@ -316,7 +322,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--ingress-class' || arg.startsWith('--ingress-class=')) {
-      const value = arg === '--ingress-class' ? args[index + 1] : arg.slice('--ingress-class='.length);
+      const value = arg === '--ingress-class' ? flagValue(args, index) : arg.slice('--ingress-class='.length);
       if (!value) throw new Error('--ingress-class requires a class name');
       if (parsed.ingressClass !== undefined) throw new Error('--ingress-class given twice');
       parsed.ingressClass = value;
@@ -325,7 +331,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--tls-secret' || arg.startsWith('--tls-secret=')) {
-      const value = arg === '--tls-secret' ? args[index + 1] : arg.slice('--tls-secret='.length);
+      const value = arg === '--tls-secret' ? flagValue(args, index) : arg.slice('--tls-secret='.length);
       if (!value) throw new Error('--tls-secret requires a Secret name');
       if (parsed.tlsSecret !== undefined) throw new Error('--tls-secret given twice');
       parsed.tlsSecret = value;
@@ -334,7 +340,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     }
 
     if (arg === '--image-pull-secret' || arg.startsWith('--image-pull-secret=')) {
-      const value = arg === '--image-pull-secret' ? args[index + 1] : arg.slice('--image-pull-secret='.length);
+      const value = arg === '--image-pull-secret' ? flagValue(args, index) : arg.slice('--image-pull-secret='.length);
       if (!value) throw new Error('--image-pull-secret requires a Secret name');
       parsed.imagePullSecrets = addUniqueValue(parsed.imagePullSecrets, value, '--image-pull-secret');
       if (arg === '--image-pull-secret') index += 1;
