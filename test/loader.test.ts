@@ -290,3 +290,34 @@ describe('proxy bind and trust configuration', () => {
     }
   });
 });
+
+describe('unknown keys', () => {
+  it('refuses a typo at the top level or in a service, with a suggestion, and allows x- notes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-keys-'));
+    try {
+      const load = async (text: string) => {
+        await fs.writeFile(path.join(dir, 'portler.yml'), text);
+        return loadConfig(dir);
+      };
+      await assert.rejects(load('services:\n  api:\n    comand: echo hi\n'), /unknown key "services\.api\.comand" \(did you mean "command"\?\)/);
+      await assert.rejects(load('services:\n  api:\n    command: x\n    helthcheck: x\n'), /unknown key "services\.api\.helthcheck" \(did you mean "healthcheck"\?\)/);
+      await assert.rejects(load('servics:\n  api: {command: x}\nservices:\n  api: {command: x}\n'), /unknown key "servics" \(did you mean "services"\?\)/);
+      const config = await load('x-owner: team-a\nservices:\n  api:\n    command: x\n    x-note: kept out\n');
+      assert.equal(config.services.api!.command, 'x');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('port_env names', () => {
+  it('refuses a name that is not an env variable', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-portenv-'));
+    try {
+      await fs.writeFile(path.join(dir, 'portler.yml'), 'services:\n  api:\n    command: x\n    port: 3000\n    port_env: [app.port]\n');
+      await assert.rejects(loadConfig(dir), /port_env "app\.port" is not an env variable name/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

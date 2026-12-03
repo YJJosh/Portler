@@ -14,14 +14,17 @@ export class CorruptStateFileError extends Error {
   }
 }
 
-// Null when the file does not exist; CorruptStateFileError, not a raw SyntaxError, when malformed.
-async function readJsonFile(filePath: string, description: string, recoveryCommand?: string): Promise<unknown | null> {
+const MISSING = Symbol('missing');
+
+// MISSING when the file does not exist (a file holding `null` is corrupt, not absent); CorruptStateFileError,
+// not a raw SyntaxError, when malformed.
+async function readJsonFile(filePath: string, description: string, recoveryCommand?: string): Promise<unknown> {
   let text: string;
 
   try {
     text = await fs.readFile(filePath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return MISSING;
     throw error;
   }
 
@@ -40,7 +43,7 @@ export async function readValidatedJsonFile<T>(
   recoveryCommand?: string,
 ): Promise<T | null> {
   const value = await readJsonFile(filePath, description, recoveryCommand);
-  if (value === null) return null;
+  if (value === MISSING) return null;
   if (!validate(value)) throw new CorruptStateFileError(filePath, description, 'unexpected shape', recoveryCommand);
   return value;
 }
@@ -64,14 +67,16 @@ export async function readValidatedJsonFileOrNull<T>(
  * (rename(2) is atomic within one filesystem), so no reader or crash sees a half-written file. */
 export async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
   const directory = path.dirname(filePath);
-  await fs.mkdir(directory, { recursive: true });
+  // Owner-only when it creates `.portler/` or the global dir; an existing directory keeps its mode.
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
 
   const tempPath = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomSuffix()}.tmp`);
   const contents = `${JSON.stringify(value, null, 2)}\n`;
 
   // Any failure after the temp file exists removes it, or temp files pile up in .portler/.
   try {
-    const handle = await fs.open(tempPath, 'w');
+    // `wx`: never write through a file or link someone placed at the temp name.
+    const handle = await fs.open(tempPath, 'wx');
     try {
       await handle.writeFile(contents, 'utf8');
       await handle.sync();

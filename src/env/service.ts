@@ -1,4 +1,5 @@
 import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
+import { maskUrlCredentials } from '../util/url-credentials.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -32,6 +33,7 @@ export interface BuildEnvOptions {
   only?: string;
   /** false: the env an export reads, which must not use exports itself. */
   exports?: boolean;
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'];
 }
 
 interface ConfigLayers {
@@ -90,6 +92,7 @@ function serviceResolveOptions(
     self: service.name,
     exports: options.exports,
     exportEnv: exportEnvReader(config, baseEnv, generatedEnv, assignments, options),
+    ...(options.onMissingExportValue ? { onMissingExportValue: options.onMissingExportValue } : {}),
   };
 }
 
@@ -190,11 +193,17 @@ export function buildServiceEnv(
 }
 
 /** The env top-level setup steps get: buildServiceEnv's layering without a service, keeping the whole process env. */
-export function composeProjectEnv(config: PortlerConfig, baseEnv: EnvMap, assignments: Assignments, generatedEnv: EnvMap = {}): ServiceEnv {
+export function composeProjectEnv(
+  config: PortlerConfig,
+  baseEnv: EnvMap,
+  assignments: Assignments,
+  generatedEnv: EnvMap = {},
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
+): ServiceEnv {
   const processEnv = processEnvAsMap();
   const required = config.production ? requiredEnvKeys(config) : [];
   const supplied = new Set([...Object.keys(baseEnv), ...Object.keys(processEnv)]);
-  const options = hostResolveOptions(config, null, baseEnv, generatedEnv, assignments);
+  const options = { ...hostResolveOptions(config, null, baseEnv, generatedEnv, assignments), ...(onMissingExportValue ? { onMissingExportValue } : {}) };
   const layers = resolveConfigLayers(config.production === true, config.env, assignments, supplied, required, options);
   const env: EnvMap = config.production
     ? { ...layers.defaults, ...layers.values, ...baseEnv, ...processEnv }
@@ -214,11 +223,15 @@ export function buildPrintableEnv(
   assignments: Assignments,
   baseEnv: EnvMap = {},
   secrets?: Map<string, boolean>,
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
 ): EnvMap {
   const entries = service ? mergeEnvMaps(config.env, service.env) : config.env;
-  const options: ResolveOptions = service
-    ? serviceResolveOptions(config, service, baseEnv, generatedEnv, assignments, {})
-    : hostResolveOptions(config, null, baseEnv, generatedEnv, assignments);
+  const options: ResolveOptions = {
+    ...(service
+      ? serviceResolveOptions(config, service, baseEnv, generatedEnv, assignments, {})
+      : hostResolveOptions(config, null, baseEnv, generatedEnv, assignments)),
+    ...(onMissingExportValue ? { onMissingExportValue } : {}),
+  };
   const supplied = { ...processEnvAsMap(), ...baseEnv };
   // As in buildServiceEnv, a root key the service's env replaces is not resolved.
   const layers = resolveConfigLayers(false, entries, assignments, new Set(Object.keys(supplied)), [], options);
@@ -484,16 +497,13 @@ export function assertProductionRequirements(
   assertEnvRequirements(config, serviceNames, baseEnv, options);
 }
 
-// The user part may be empty: `redis://:password@host` is the usual form for a password-only server.
-const URL_PASSWORD = /(\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:)[^\s/@]+@/gi;
-
 /** Hide secret values and URL passwords for printing. A key is secret when `secrets` says so, else when its name looks like one. */
 export function maskSecrets(env: EnvMap, reveal = false, secrets: ReadonlyMap<string, boolean> = new Map()): EnvMap {
   if (reveal) return env;
   const output: EnvMap = {};
   for (const [key, value] of Object.entries(env)) {
     const secret = secrets.get(key) ?? isSecretEnvKey(key);
-    output[key] = secret && value !== '' ? '***' : value.replace(URL_PASSWORD, '$1***@');
+    output[key] = secret && value !== '' ? '***' : maskUrlCredentials(value);
   }
   return output;
 }
@@ -506,9 +516,12 @@ export function buildEffectiveEnv(
   generatedEnv: EnvMap,
   assignments: Assignments,
   secrets?: Map<string, boolean>,
+  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
 ): EnvMap {
   const output: EnvMap = {};
-  const built = service ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments) : composeProjectEnv(config, baseEnv, assignments, generatedEnv);
+  const built = service
+    ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, onMissingExportValue ? { onMissingExportValue } : {})
+    : composeProjectEnv(config, baseEnv, assignments, generatedEnv, onMissingExportValue);
   for (const [key, secret] of built.secrets) secrets?.set(key, secret);
   const env = service ? built.env : { ...built.env, ...generatedEnv };
   const keys = service ? built.explicitKeys : new Set([...built.explicitKeys, ...Object.keys(generatedEnv)]);

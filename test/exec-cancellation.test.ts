@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
-import { captureOutput, runStreaming } from '../src/k8s/exec.ts';
+import { captureOutput, commandLine, runStreaming } from '../src/k8s/exec.ts';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { isPidAlive } from '../src/process/pids.ts';
 import { drainOwnedProcessGroup, signalOwnedProcessGroup } from '../src/process/shell.ts';
@@ -96,4 +96,16 @@ it('drains an owned group left holding only an unreaped zombie', { timeout: 15_0
     }
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+it('names build args and env keys in a failed command, never their values', async () => {
+  assert.equal(
+    commandLine('docker', ['build', '--build-arg', 'NPM_TOKEN=s3cret', '-e', 'A=b=c', '--target', 'prod', '.']),
+    'docker build --build-arg NPM_TOKEN=*** -e A=*** --target prod .',
+  );
+  await assert.rejects(runStreaming('sh', ['-c', 'exit 3', '--build-arg', 'TOKEN=s3cret'], 'test'), (error: Error) => {
+    assert.match(error.message, /exit 3/);
+    assert.doesNotMatch(error.message, /s3cret/);
+    return true;
+  });
 });

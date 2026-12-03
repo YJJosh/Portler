@@ -92,8 +92,8 @@ export async function forgetLaunchContext(projectDir: string): Promise<void> {
 
 /** Where this project's Kubernetes services run, as far as Portler can tell. */
 export type LaunchCluster =
-  /** The context `up k8s` recorded, checked like an active one. */
-  | { source: 'recorded'; cluster: ClusterInfo }
+  /** The context `up k8s` recorded, checked like an active one, and the namespace it deployed to. */
+  | { source: 'recorded'; cluster: ClusterInfo; namespace: string }
   /** Nothing recorded (no `up k8s` since the last full `down k8s`, or an older Portler): the active context. */
   | { source: 'active'; cluster: ClusterInfo }
   /** The recorded context is no longer in the kubeconfig `up k8s` read it from. */
@@ -110,7 +110,7 @@ export async function launchCluster(projectDir: string, run: CommandRunner = run
     return { source: 'gone', context };
   }
   try {
-    return { source: 'recorded', cluster: await clusterForContext(context, run) };
+    return { source: 'recorded', cluster: await clusterForContext(context, run), namespace: record.namespace };
   } catch (error) {
     throw new Error(`could not use kubectl context "${context}", where "portler up k8s" started this project: ${(error as Error).message}`);
   }
@@ -164,6 +164,23 @@ export async function recordLaunchContext(
     }
   }
 
+  if (record !== null && record.context === cluster.context && record.namespace !== config.k8sNamespace) {
+    const deployed = await projectDeploymentNames(cluster, config, run, record.namespace);
+    if (deployed === undefined) {
+      throw new Error(
+        `"portler up k8s" started this project in namespace "${record.namespace}", and kubectl could not list its ` +
+          `Deployments there, so Portler will not start it in "${config.k8sNamespace}" as well. Run "portler down k8s" first.`,
+      );
+    }
+    if (deployed.length > 0) {
+      throw new Error(
+        `this project still runs in namespace "${record.namespace}" (${deployed.join(', ')}), where "portler up k8s" ` +
+          `started it, and portler.yml now names "${config.k8sNamespace}". Run "portler down k8s" to stop it there first ` +
+          '(it acts on the recorded namespace).',
+      );
+    }
+  }
+
   const file: LaunchContextFile = {
     version: 1,
     project: config.projectDir,
@@ -174,7 +191,7 @@ export async function recordLaunchContext(
   };
   await writeJsonFile(launchContextPath(config.projectDir), file);
 
-  if (record !== null && record.context === cluster.context) return async () => {};
+  if (record !== null && record.context === cluster.context && record.namespace === config.k8sNamespace) return async () => {};
   return async () => {
     // Best effort: a record left behind only makes later commands more careful.
     const current = await readLaunchRecord(config.projectDir).catch(() => null);

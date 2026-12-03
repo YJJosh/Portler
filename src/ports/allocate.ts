@@ -5,7 +5,7 @@ import { CorruptStateFileError } from '../util/json-file.ts';
 import { withRegistryLock } from './lock.ts';
 import { isPortFree } from './probe.ts';
 import { serviceTransport } from './transport.ts';
-import { pruneRegistry, readRegistry, writeRegistry } from './registry.ts';
+import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from './registry.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, RegistryFile, ServiceAssignment, ServiceConfig, StateFile } from '../types/index.ts';
 
 function formatHostForUrl(host: string): string {
@@ -168,6 +168,7 @@ export async function allocateAssignments(
         host: assignment.host,
         ...(assignment.transport === undefined ? {} : { transport: assignment.transport }),
         assignedAt: new Date().toISOString(),
+        reservedBy: reservationOwner(),
       };
     }
 
@@ -200,7 +201,8 @@ export async function pruneGlobalRegistry(force = false): Promise<number> {
   });
 }
 
-export async function releasePorts(projectDir: string, serviceNames?: string[]): Promise<void> {
+/** `serviceNames` undefined: all of the project's reservations, except those of the `keep` services. */
+export async function releasePorts(projectDir: string, serviceNames?: string[], keep: ReadonlySet<string> = new Set()): Promise<void> {
   await withRegistryLock(async () => {
     const registry = await readRegistry();
     const serviceSet = serviceNames ? new Set(serviceNames) : null;
@@ -208,6 +210,7 @@ export async function releasePorts(projectDir: string, serviceNames?: string[]):
     for (const [portText, entry] of Object.entries(registry.ports)) {
       if (entry.project !== projectDir) continue;
       if (serviceSet && !serviceSet.has(entry.service)) continue;
+      if (keep.has(entry.service)) continue;
       delete registry.ports[portText];
     }
 

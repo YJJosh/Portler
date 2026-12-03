@@ -111,20 +111,77 @@ function sameOwner(a: LockOwner, b: LockOwner): boolean {
   return a.pid === b.pid && a.host === b.host && a.at === b.at && a.token === b.token;
 }
 
-// The rename makes removal exclusive: losing the race gives ENOENT, never deleting a re-acquired lock.
-// Returns null when the lock is gone (retry now), else the error that kept it (wait, then time out).
-async function takeOverStaleLock(lockDir: string): Promise<NodeJS.ErrnoException | null> {
-  const abandoned = `${lockDir}.stale.${process.pid}.${randomToken()}`;
+/** A guard without a provably dead owner is only cleared after this: the work it guards takes milliseconds. */
+const TAKEOVER_GUARD_STALE_MS = 10_000;
 
+// Two waiters can judge the same abandoned guard; the one that clears it late would delete the fresh guard the other
+// took since. A claim made inside the guard lets one waiter per guard directory through, and it clears only the
+// directory, with the owner, it judged.
+async function clearAbandonedGuard(guard: string, seen: { dev: number; ino: number; owner: LockOwner | null }): Promise<boolean> {
+  const claim = path.join(guard, 'clearing');
   try {
-    await fs.rename(lockDir, abandoned);
+    await fs.mkdir(claim);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    return error as NodeJS.ErrnoException;
+    // A waiter that died while clearing leaves its claim; after the guard limit the claim goes.
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false;
+    const age = await fs.stat(claim).then((stat) => Date.now() - stat.mtimeMs, () => 0);
+    if (age > TAKEOVER_GUARD_STALE_MS) await fs.rm(claim, { recursive: true, force: true });
+    return false;
+  }
+  const now = await fs.stat(guard).catch(() => null);
+  const owner = await readOwner(guard);
+  const same = owner === null || seen.owner === null ? owner === seen.owner : sameOwner(owner, seen.owner);
+  if (now === null || now.dev !== seen.dev || now.ino !== seen.ino || !same) {
+    await fs.rmdir(claim).catch(() => {});
+    return false;
+  }
+  await fs.rm(guard, { recursive: true, force: true });
+  return true;
+}
+
+// Two waiters can judge the same lock stale; without the guard the second one's rename could move the lock the first
+// just took. Under the guard, `stillStale` re-reads the lock, so a replacement is never moved. The guard names its
+// owner like the lock does: a taker that is only slow (a suspended laptop) keeps it, one that died loses it.
+// Returns null to retry now, else the error that kept the lock (wait, then time out).
+async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<boolean>): Promise<NodeJS.ErrnoException | null> {
+  const guard = `${lockDir}.takeover`;
+  const token = randomToken();
+  try {
+    await fs.mkdir(guard);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return error as NodeJS.ErrnoException;
+    // Busy, not failed: the caller sleeps and keeps its deadline.
+    const busy = Object.assign(new Error('another process is taking it over'), { code: 'EBUSY' });
+    // Unreadable (gone since our mkdir, or a dangling link) counts as busy: one poll later, or the deadline.
+    const seen = await readLockSnapshot(guard, (target) => fs.stat(target)).catch(() => 'changed' as const);
+    const host = os.hostname();
+    if (
+      seen === 'changed' ||
+      !(ownerProvablyDead(seen.owner, host) || isTakeoverAllowed(seen.owner, Date.now() - seen.mtimeMs, TAKEOVER_GUARD_STALE_MS, host))
+    ) {
+      return busy;
+    }
+    return (await clearAbandonedGuard(guard, seen)) ? null : busy;
   }
 
-  await fs.rm(abandoned, { recursive: true, force: true });
-  return null;
+  try {
+    const owner: LockOwner = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token };
+    await fs.writeFile(path.join(guard, OWNER_FILE), JSON.stringify(owner), 'utf8');
+    if (!(await stillStale())) return null;
+    // Another waiter can have cleared our guard as a dead taker's in the moment we took it.
+    if ((await readOwner(guard))?.token !== token) return null;
+    const abandoned = `${lockDir}.stale.${process.pid}.${randomToken()}`;
+    try {
+      await fs.rename(lockDir, abandoned);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      return error as NodeJS.ErrnoException;
+    }
+    await fs.rm(abandoned, { recursive: true, force: true });
+    return null;
+  } finally {
+    if ((await readOwner(guard))?.token === token) await fs.rm(guard, { recursive: true, force: true });
+  }
 }
 
 // A changed token means another process took the lock over and is in the critical section; deleting it
@@ -164,12 +221,12 @@ async function pathMissing(target: string): Promise<boolean> {
 async function readLockSnapshot(
   lockDir: string,
   stat: (target: string) => Promise<LockDirStat>,
-): Promise<{ mtimeMs: number; owner: LockOwner | null } | 'changed'> {
+): Promise<{ dev: number; ino: number; mtimeMs: number; owner: LockOwner | null } | 'changed'> {
   const before = await stat(lockDir);
   const owner = await readOwner(lockDir);
   const after = await stat(lockDir);
   if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs) return 'changed';
-  return { mtimeMs: after.mtimeMs, owner };
+  return { dev: after.dev, ino: after.ino, mtimeMs: after.mtimeMs, owner };
 }
 
 function timeoutError(
@@ -198,7 +255,7 @@ function timeoutError(
 }
 
 async function acquire(lockDir: string, options: LockOptions): Promise<() => Promise<void>> {
-  await fs.mkdir(path.dirname(lockDir), { recursive: true });
+  await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const host = os.hostname();
   const token = randomToken();
@@ -216,6 +273,8 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
 
   for (;;) {
     options.signal?.throwIfAborted();
+    // Only this poll's takeover error: the lock it was about may have changed owner since.
+    takeoverError = null;
     try {
       await fs.mkdir(lockDir);
     } catch (error) {
@@ -238,10 +297,18 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : seenAt);
 
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
-          takeoverError = await takeOverStaleLock(lockDir);
+          const failed = await takeOverStaleLock(lockDir, async () => {
+            const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
+            return (
+              again !== 'changed' && again.dev === snapshot.dev && again.ino === snapshot.ino && again.mtimeMs === snapshot.mtimeMs &&
+              isTakeoverAllowed(again.owner, Date.now() - again.mtimeMs, options.staleMs, host)
+            );
+          });
           // A takeover that keeps failing falls through to the sleep and the
           // deadline, so it ends in a timeout, not a busy loop.
-          if (takeoverError === null) continue;
+          if (failed === null) continue;
+          // EBUSY: another waiter is taking it over, which is no reason to touch the lock by hand.
+          if (failed.code !== 'EBUSY') takeoverError = failed;
         }
 
         // A dead owner's lock becomes takeable once staleMs old, so wait for

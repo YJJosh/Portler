@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildGeneratedEnv } from '../src/env/generate.ts';
 import { resolveEnvMap, resolveEnvValue } from '../src/env/resolve.ts';
+import { normalizeEnvSpecs } from '../src/config/env-spec.ts';
+import { parseDotEnv } from '../src/parse/dotenv.ts';
 import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
 import type { Assignments, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
@@ -347,18 +349,20 @@ describe('buildServiceEnv', () => {
     assert.deepEqual(masked, { SIGNING_KEY: '***', ENCRYPTION_KEY: '***', SSH_KEY: '***', KEY: '***', PASSPHRASE: '***', TLS_CERT: '***', KEYCLOAK_URL: 'http://kc', PUBLIC_PORT: '80' });
   });
 
-  it('masks the password of a URL whose user is empty, and leaves URLs without credentials alone', () => {
+  it('masks the password of a URL whose user is empty and an http user token, and leaves URLs without credentials alone', () => {
     const masked = maskSecrets({
       REDIS_URL: 'redis://:hunter2@cache:6379/0',
       DATABASE_URL: 'postgres://app:hunter2@db:5432/app',
       PLAIN_URL: 'http://cache:6379/path@v2',
       USER_ONLY: 'http://me@cache',
+      SSH_USER: 'ssh://git@github.com/org/repo',
     });
     assert.deepEqual(masked, {
       REDIS_URL: 'redis://:***@cache:6379/0',
       DATABASE_URL: 'postgres://app:***@db:5432/app',
       PLAIN_URL: 'http://cache:6379/path@v2',
-      USER_ONLY: 'http://me@cache',
+      USER_ONLY: 'http://***@cache',
+      SSH_USER: 'ssh://git@github.com/org/repo',
     });
   });
 
@@ -396,5 +400,19 @@ describe('buildServiceEnv', () => {
     const { env } = buildServiceEnv(config, service, {}, {}, assignments);
     // The -p mapping translates the host port, so the container sees 5432.
     assert.equal(env.PGPORT, '5432');
+  });
+});
+
+describe('names that exist on Object.prototype', () => {
+  it('are not services or assignments', () => {
+    const assignments = makeAssignments();
+    assert.equal(resolveEnvValue('toString.txt', assignments), 'toString.txt');
+    assert.equal(resolveEnvValue('constructor.js', assignments), 'constructor.js');
+    assert.throws(() => resolveEnvValue('${toString.port}', assignments), /toString/);
+  });
+
+  it('refuses __proto__ as an env key instead of dropping it', () => {
+    assert.throws(() => parseDotEnv('__proto__=x\n'), /invalid env key/);
+    assert.throws(() => normalizeEnvSpecs(JSON.parse('{"__proto__": {"value": "x"}}') as Record<string, unknown>, 'env'), /env\.__proto__ is not a valid env key/);
   });
 });

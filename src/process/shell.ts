@@ -67,9 +67,10 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
       if (started.pid && !groupAlive(started.pid)) groupGone = true;
     }, 250).unref();
     await finishRelay(command, relayed, stopped.signal);
-    // Signals keep being forwarded while the rest of the group drains.
+    // Signals keep being forwarded while the rest of the group drains. A group seen empty stays done:
+    // its id may belong to another group by now.
     const drainMs = options.signal?.aborted ? 2000 : options.drainMs;
-    if (drainMs !== undefined && started.pid) await drainOwnedProcessGroup(started.pid, drainMs);
+    if (drainMs !== undefined && started.pid && !groupGone) await drainOwnedProcessGroup(started.pid, drainMs);
     return code;
   } finally {
     clearTimeout(killTimer);

@@ -79,6 +79,11 @@ describe('readValidatedJsonFile', () => {
     await fs.writeFile(file, JSON.stringify({ version: 99 }), 'utf8');
     await assert.rejects(readValidatedJsonFile(file, 'Portler state file', isShape), CorruptStateFileError);
   });
+
+  it('raises for a file holding JSON null, which is not the same as no file', async () => {
+    await fs.writeFile(file, 'null', 'utf8');
+    await assert.rejects(readValidatedJsonFile(file, 'Portler state file', isShape), CorruptStateFileError);
+  });
 });
 
 describe('readValidatedJsonFileOrNull', () => {

@@ -323,9 +323,9 @@ describe('portler k8s render --prod / --release', () => {
     const dbDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'db')!;
     assert.deepEqual((dbDeploy.spec as UnknownMap).strategy, { type: 'Recreate' });
     const dbContainer = ((((dbDeploy.spec as UnknownMap).template as UnknownMap).spec as UnknownMap).containers as UnknownMap[])[0]!;
-    // Postgres preset healthcheck unwraps `docker exec ${self.container} pg_isready ...` to native exec probe.
+    // Postgres preset healthcheck unwraps `docker exec ${self.container} sh -c '...'` to native exec probe.
     assert.deepEqual((dbContainer.readinessProbe as UnknownMap).exec, {
-      command: ['sh', '-c', 'pg_isready -h 127.0.0.1 -p 5432'],
+      command: ['sh', '-c', `sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -w -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtAc "select 1" >/dev/null'`],
     });
 
     const apiDeploy = docs.find((doc) => doc.kind === 'Deployment' && (doc.metadata as UnknownMap).name === 'api')!;
@@ -803,7 +803,7 @@ describe('portler k8s render --prod / --release', () => {
       ].join('\n'),
       'utf8',
     );
-    await assert.rejects(main(['k8s', 'render', '--prod', '--namespace', '---']), /--namespace "---" must be a valid Kubernetes name/);
+    await assert.rejects(main(['k8s', 'render', '--prod', '--namespace=---']), /--namespace "---" must be a valid Kubernetes name/);
     await assert.rejects(main(['k8s', 'render', '--prod', '--ingress-host', '127.0.0.1']), /lowercase DNS hostname \(not an IP address\)/);
     await assert.rejects(main(['k8s', 'render', '--prod', '--ingress-host', '*.com']), /at least two labels after "\*\."/);
     await assert.rejects(main(['k8s', 'render', '--prod', '--ingress-host', 'app.example.com']), /not a valid Kubernetes Prefix path/);

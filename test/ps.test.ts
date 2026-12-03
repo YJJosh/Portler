@@ -333,3 +333,52 @@ for (const container of ['c-running', 'c-unreachable']) {
     assert.equal(await fs.readFile(path.join(dir, '.portler', 'pids.json'), 'utf8'), before);
   });
 }
+
+describe('a broken or missing portler.yml', () => {
+  it('ps, down and clean go by .portler/ alone; named services still need the config', { timeout: 20_000 }, async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-broken-config-')));
+    const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+    });
+    let pid = 0;
+    cleanup.push(async () => {
+      if (pid > 0) try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    await fs.writeFile(path.join(dir, 'server.js'), "require('node:net').createServer().listen(Number(process.env.PORT), '127.0.0.1');\n");
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {worker: {command: "exec node server.js", port: 4999, port_env: PORT}}\n');
+    const started = run('up', '-d');
+    assert.equal(started.status, 0, started.stderr);
+    pid = JSON.parse(await fs.readFile(path.join(dir, '.portler', 'pids.json'), 'utf8')).services.worker.pid;
+
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: [oops\n');
+    const ps = run('ps');
+    assert.equal(ps.status, 0, ps.stderr);
+    assert.match(ps.stdout, /worker\s+local\s+\d+\s+running/);
+    assert.match(ps.stderr, /"ps" goes by \.portler\/ alone/);
+    const named = run('down', 'worker');
+    assert.notEqual(named.status, 0, 'a name needs the config');
+    assert.doesNotMatch(named.stderr, /goes by \.portler/);
+
+    // A reservation without a PID entry, as `portler env` leaves one.
+    const registryPath = path.join(dir, 'global', 'ports.json');
+    const before = JSON.parse(await fs.readFile(registryPath, 'utf8'));
+    before.ports['4998'] = { ...Object.values(before.ports)[0] as object, service: 'idle', port: 4998 };
+    await fs.writeFile(registryPath, JSON.stringify(before));
+
+    await fs.rm(path.join(dir, 'portler.yml'));
+    const down = run('down');
+    assert.equal(down.status, 0, down.stderr);
+    assert.match(down.stdout, /stopped: worker/);
+    assert.equal(isPidAlive(pid), false);
+    // Stopped: its group id may belong to something else from now on.
+    pid = 0;
+    const registry = JSON.parse(await fs.readFile(path.join(dir, 'global', 'ports.json'), 'utf8'));
+    assert.deepEqual(Object.values(registry.ports).filter((entry) => (entry as { project: string }).project === dir), []);
+
+    const clean = run('clean');
+    assert.equal(clean.status, 0, clean.stderr);
+    await assert.rejects(fs.stat(path.join(dir, '.portler')));
+    assert.match(run('down').stderr, /could not find portler\.yml/, 'with nothing recorded, the config error stands');
+  });
+});

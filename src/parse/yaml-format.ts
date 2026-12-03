@@ -39,7 +39,7 @@ function writeValue(value: unknown, indent: number, lines: string[]): void {
       const itemLines: string[] = [];
       writeValue(item, indent + 2, itemLines);
       if (itemLines.length === 0) {
-        lines.push(`${pad}- {}`);
+        lines.push(`${pad}- ${Array.isArray(item) ? '[]' : '{}'}`);
         continue;
       }
       itemLines[0] = `${pad}- ${itemLines[0]!.slice(indent + 2)}`;

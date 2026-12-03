@@ -75,6 +75,8 @@ export interface RegistryEntry {
   /** Transports the reservation was probed on; absent means TCP. */
   transport?: PortTransport;
   assignedAt: string;
+  /** The Portler process that reserved it, kept while that process runs; absent in older files. */
+  reservedBy?: { pid: number; host: string };
 }
 
 export interface RegistryFile {

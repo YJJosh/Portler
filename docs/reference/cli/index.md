@@ -14,11 +14,11 @@ portler ps [service...]
 portler logs [service...] [-f|--follow]
 portler ports
 portler env [docker|k8s] [service] [--prod] [--reveal]
-portler run [docker|k8s] [task|service] [-- <command>...] [--prod] [--volume-set <name>]
+portler run [docker|k8s] [task|service] [--prod] [-- <command>...]
 portler clean [--ports] [--global] [--force]
-portler volumes [list] [--prod] [--json]
-portler volumes fork <volume> <new-set> [--force] [--prod]
-portler volumes remove <volume> [--force] [--prod]
+portler volumes [list] [--prod] [--json] [--volume-set <name>]
+portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
+portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler check
 portler init
 ```
@@ -27,8 +27,11 @@ portler init
 
 | Flag | Description |
 | --- | --- |
-| `-f, --file <path>` | Use a specific portler.yml file (for `logs`, `-f` means `--follow`; use `--file` there) |
-| `-h, --help` | Show help |
+| `-f, --file <path>` | Use a specific portler.yml file (not for `init`; for `logs`, `-f` means `--follow`; use `--file` there) |
+| `-h, --help` | Show help (also `portler help`) |
+| `-v, --version` | Print the version (also `portler version`) |
+
+Portler options go before `--`: everything after it is the command `run` runs.
 
 ## Command options
 
@@ -48,7 +51,7 @@ portler init
 | `--ports` | `clean` | Only release this project's ports |
 | `--global` | `clean` | Prune stale entries from the global registry |
 | `--force` | `clean`, `volumes remove`, `volumes fork`, `down` | Stop running services first (or, with `clean --global`, reset a corrupt registry) / remove or copy a volume in use / **dangerous last resort:** signal a pid `down` cannot identify ([PID safety](/reference/cli/down#pid-safety)) |
-| `--volume-set <name>` | `up`, `restart`, `run`, `volumes`, `compose render`, `k8s render` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`, ignored by `compose render` and `k8s render`) |
+| `--volume-set <name>` | `up`, `restart`, `volumes`, `compose render`, `k8s render` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`, ignored by `compose render` and `k8s render`) |
 | `--namespace <name>` | `k8s render` | Set `metadata.namespace` on rendered production manifests |
 | `--secret <name>` | `k8s render` | Existing Secret name for `secretKeyRef` env entries (`--prod`/`--release`) |
 | `--pvc-size <vol>=<size>` | `k8s render` | Storage size for an `@name` PVC (`--prod`/`--release`, repeatable) |

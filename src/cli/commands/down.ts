@@ -9,6 +9,7 @@ import type { StopResult } from '../../process/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { loadConfigOrRecord } from '../recorded-project.ts';
 import { expandAndOrderServices, parseRunMode, selectServiceTargets, servicesWithPorts } from '../services.ts';
 import { legacyMountCandidates, restartAccepts, type RestartRequest } from './restart.ts';
 
@@ -243,8 +244,50 @@ async function warnAboutDependents(
   process.stderr.write(`[portler] warning: still running and depending on what was stopped: ${dependents.join(', ')}. ${fix}\n`);
 }
 
+// Exit code 1 when something was left running or a resource remains, so a script does not assume down.
+async function reportStop(result: StopResult, deletedFromCluster: boolean, beforeIncomplete?: () => Promise<void>): Promise<number> {
+  const incomplete = result.unverified.length > 0 || result.failures.length > 0;
+  if (result.stopped.length > 0) {
+    process.stdout.write(`[portler] stopped: ${result.stopped.join(', ')}\n`);
+  } else if (!incomplete && !deletedFromCluster) {
+    process.stdout.write('[portler] no running services found\n');
+  }
+  await beforeIncomplete?.();
+
+  // A service is "stopped" only once its process group is confirmed gone, so what is left still runs.
+  if (result.unverified.length > 0) {
+    process.stderr.write(
+      `[portler] down did not stop: ${result.unverified.join(', ')} (identity not verified — see the warnings above). ` +
+        'Their PID entries were kept.\n',
+    );
+  }
+  if (result.failures.length > 0) {
+    for (const failure of result.failures) process.stderr.write(`[portler] ${failure}\n`);
+    process.stderr.write(
+      `[portler] ${result.failures.length} teardown failure(s); re-run "portler down" once the cause is fixed.\n`,
+    );
+  }
+  return incomplete ? 1 : 0;
+}
+
+// Without a config only the whole recorded set can be stopped: names, k8s and --volumes need portler.yml.
+async function downFromRecord(projectDir: string, args: ParsedArgs): Promise<number> {
+  return withLifecycleLock(projectDir, async () => {
+    const pids = await readPids(projectDir);
+    const result = await stopServices(projectDir, undefined, { force: args.force });
+    // Also what `env` or `ports` reserved without starting it: only a service still running keeps its port.
+    await releasePorts(projectDir, undefined, new Set(result.remaining));
+    if (Object.values(pids?.services ?? {}).some((info) => info.runMode === 'k8s')) {
+      process.stderr.write('[portler] warning: what "portler up k8s" deployed stays in the cluster; fix portler.yml and run "portler down k8s"\n');
+    }
+    return reportStop(result, false);
+  });
+}
+
 export async function commandDown(args: ParsedArgs): Promise<number> {
-  const config = await loadConfig(process.cwd(), args.file);
+  const loaded = await loadConfigOrRecord(args.file, 'down', args.positionals.length === 0 && !args.volumes);
+  if (loaded.config === null) return downFromRecord(loaded.projectDir, args);
+  const config = loaded.config;
   const { mode, requested } = parseRunMode(args.positionals);
 
   if (mode !== 'k8s' && args.volumes) {
@@ -265,6 +308,8 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
     // every reservation: freeing ports after a half-done teardown is a false all-clear.
     let deletedFromCluster: K8sDeleteResult = { deleted: false, services: [] };
     let cluster: ClusterInfo | undefined;
+    // The namespace `up k8s` deployed to, for the deletes and for the dependents check after them.
+    let target = config;
     if (mode === 'k8s') {
       const launch = await launchCluster(config.projectDir);
       if (launch.source === 'gone') {
@@ -278,8 +323,12 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
         cluster = launch.cluster;
         if (launch.source === 'recorded') {
           process.stdout.write(`[portler] kubectl context: ${cluster.context} (${cluster.type}), where "portler up k8s" started this project\n`);
+          if (launch.namespace !== config.k8sNamespace) {
+            process.stdout.write(`[portler] namespace: ${launch.namespace}, where "portler up k8s" started this project\n`);
+            target = { ...config, k8sNamespace: launch.namespace };
+          }
         }
-        deletedFromCluster = await deleteK8sResources(cluster, config, {
+        deletedFromCluster = await deleteK8sResources(cluster, target, {
           serviceNames: selectedNames,
           deleteVolumes: args.volumes,
           awaitNamespace: true,
@@ -291,43 +340,21 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
 
     await releasePorts(config.projectDir, releasableTargets(config, selectedNames, result));
 
-    const incomplete = result.unverified.length > 0 || result.failures.length > 0;
-    if (result.stopped.length > 0) {
-      process.stdout.write(`[portler] stopped: ${result.stopped.join(', ')}\n`);
-    } else if (!incomplete && !deletedFromCluster.deleted) {
-      process.stdout.write('[portler] no running services found\n');
-    }
-    // Dependents also lose a port-less k8s service whose Deployment was deleted, and a Docker service
-    // whose container was removed while its entry is kept (a leftover `docker run` client holds the group).
-    const takenAway = [
-      ...new Set([
-        ...result.stopped,
-        ...result.containersRemoved,
-        ...deletedFromCluster.services.filter((name) => name !== PROXY_SERVICE_NAME),
-      ]),
-    ];
-    if (selectedNames && takenAway.length > 0) {
+    return reportStop(result, deletedFromCluster.deleted, async () => {
+      // Dependents also lose a port-less k8s service whose Deployment was deleted, and a Docker service
+      // whose container was removed while its entry is kept (a leftover `docker run` client holds the group).
+      const takenAway = [
+        ...new Set([
+          ...result.stopped,
+          ...result.containersRemoved,
+          ...deletedFromCluster.services.filter((name) => name !== PROXY_SERVICE_NAME),
+        ]),
+      ];
+      if (!selectedNames || takenAway.length === 0) return;
       // A Kubernetes service without a port has no port-forward, and so no entry to find it
       // by: the cluster says whether it still runs.
-      const deployed = cluster ? ((await deployedK8sServices(cluster, config)) ?? []) : [];
+      const deployed = cluster ? ((await deployedK8sServices(cluster, target)) ?? []) : [];
       await warnAboutDependents(config, takenAway, before, mode, args.file, new Set(result.remaining), deployed);
-    }
-
-    // A service is "stopped" only once its process group is confirmed gone, so what is left
-    // still runs (or a Docker resource remains): exit non-zero so a script does not assume down.
-    if (result.unverified.length > 0) {
-      process.stderr.write(
-        `[portler] down did not stop: ${result.unverified.join(', ')} (identity not verified — see the warnings above). ` +
-          'Their PID entries were kept.\n',
-      );
-    }
-    if (result.failures.length > 0) {
-      for (const failure of result.failures) process.stderr.write(`[portler] ${failure}\n`);
-      process.stderr.write(
-        `[portler] ${result.failures.length} teardown failure(s); re-run "portler down" once the cause is fixed.\n`,
-      );
-    }
-
-    return incomplete ? 1 : 0;
+    });
   });
 }

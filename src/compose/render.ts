@@ -2,9 +2,10 @@
 import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
-import { PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
+import { urlCredentials } from '../util/url-credentials.ts';
 import { releaseProjectName } from './release.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -13,7 +14,6 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
 const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
 const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
-const URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:([^\s/@]+)@/gi;
 
 export interface RenderComposeOptions {
   /** Fallback project name from `deploy.json`, used for managed volumes when `portler.yml` sets no `name:`. */
@@ -62,10 +62,7 @@ function hasBalancedBraces(value: string): boolean {
 
 function containsLiteralUrlPassword(value: string): boolean {
   const masked = value.replaceAll(COMPOSE_PLACEHOLDER, '\u0001');
-  for (const match of masked.matchAll(URL_CREDENTIALS)) {
-    if (match[1] !== '\u0001') return true;
-  }
-  return false;
+  return urlCredentials(masked).some((credential) => credential !== '\u0001');
 }
 
 // Synthetic assignments using fixed container ports and Compose DNS names: no host port allocation.
@@ -194,8 +191,9 @@ function renderSingleEnvKey(
     return { value: `\${${key}:?required}`, hasInterpolation: true };
   }
 
-  // `secret: true` and `generate: true` never print their values; fail loudly when a value was withheld.
-  if (explicitSecret === true) {
+  // `secret: true` and `generate: true` never print their values, nor does --prod a secret-looking name (like
+  // k8s render --prod); fail loudly when a value was withheld.
+  if (explicitSecret === true || (config.production && isSecretEnvKey(key, entry))) {
     const hasHiddenValue =
       !isEnvSpec(entry) ||
       entry.generate === true ||
@@ -225,9 +223,11 @@ function renderSingleEnvKey(
     if (requiredFinal && resolvedDefault === '') {
       return { value: `\${${key}:?required}`, hasInterpolation: true };
     }
-    if (!hasBalancedBraces(resolvedDefault)) {
+    // Compose rejects the whole file for unbalanced braces or a line break inside `${KEY:-...}`.
+    const unusable = !hasBalancedBraces(resolvedDefault) ? 'unbalanced braces' : /[\r\n]/.test(resolvedDefault) ? 'a line break' : undefined;
+    if (unusable) {
       warnings.push(
-        `service "${service.name}": env "${key}" default contains unbalanced braces and cannot use Compose \${${key}:-...} fallback; rendered as a fixed value.`,
+        `service "${service.name}": env "${key}" default contains ${unusable} and cannot use Compose \${${key}:-...} fallback; rendered as a fixed value.`,
       );
       return { value: resolvedDefault, hasInterpolation: true };
     }

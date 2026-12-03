@@ -89,7 +89,7 @@ async function installFakeDocker(state: 'running' | 'exited' | 'unreachable'): P
       : `printf '%s\\n' '${inspected}'`;
   await fs.writeFile(
     path.join(bin, 'docker'),
-    ['#!/bin/sh', `printf '%s\\n' "$*" >> '${log}'`, 'case "$1" in', `  inspect) ${inspect} ;;`, '  rm) ;;', '  *) echo "unexpected docker $*" >&2; exit 1 ;;', 'esac', ''].join('\n'),
+    ['#!/bin/sh', `printf '%s\\n' "$*" >> '${log}'`, 'case "$1" in', `  inspect) ${inspect} ;;`, '  rm | stop) ;;', '  *) echo "unexpected docker $*" >&2; exit 1 ;;', 'esac', ''].join('\n'),
     { mode: 0o755 },
   );
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ''}`;

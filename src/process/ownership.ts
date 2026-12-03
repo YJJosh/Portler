@@ -4,6 +4,7 @@
  * since the name can point elsewhere by the time `rm` runs. A failed inspect is an error, never 'absent'.
  */
 import { runCommand } from '../util/exec.ts';
+import { sleep } from '../util/sleep.ts';
 import type { CommandRunner } from '../util/exec.ts';
 
 /** Holds the owning project directory; volumes use the same label. */
@@ -70,9 +71,10 @@ export function inspectArgs(kind: ResourceKind, name: string): string[] {
     : ['network', 'inspect', '--format', template, name];
 }
 
-/** docker's "no such object" wording, across versions and resource kinds. */
+/** docker's "no such object" wording, across versions and resource kinds. A bare "not found" is not enough: docker
+ * also says "context … not found" when it cannot reach any daemon. */
 export function isNotFoundError(stderr: string): boolean {
-  return /no such (container|network|object)|not found/i.test(stderr);
+  return /no such (container|network|object)|network \S+ not found/i.test(stderr);
 }
 
 export function parseInspection(code: number, stdout: string, stderr: string): Inspection {
@@ -117,6 +119,9 @@ export type RemovalOutcome =
   /** Could not inspect it (daemon or permission error). */
   | { status: 'error'; message: string };
 
+/** How long `docker stop` waits before it kills; Docker's own default. */
+export const CONTAINER_STOP_SECONDS = 10;
+
 async function removeOwned(
   kind: ResourceKind,
   name: string,
@@ -131,20 +136,41 @@ async function removeOwned(
 
   if (ownershipVerdict(inspection.labels, projectDir) !== 'owned') return { status: 'foreign' };
 
-  // By ID: the name may already point at a different resource.
-  const result = await run('docker', removeArgs(inspection.id));
-  if (result.code === 0) {
-    return { status: 'removed', id: inspection.id, ...(inspection.running !== undefined ? { running: inspection.running } : {}) };
+  // `docker rm -f` sends SIGKILL: a database gets no clean shutdown (Redis drops unsaved writes, Postgres
+  // recovers on the next start). A failed stop still falls through to the removal.
+  if (kind === 'container' && inspection.running === true) {
+    await run('docker', ['stop', '-t', String(CONTAINER_STOP_SECONDS), inspection.id]);
   }
 
-  // Removed by someone else since the inspect: a success.
-  if (isNotFoundError(result.stderr)) return { status: 'absent' };
+  // By ID: the name may already point at a different resource.
+  const result = await run('docker', removeArgs(inspection.id));
+  const removed: RemovalOutcome = { status: 'removed', id: inspection.id, ...(inspection.running !== undefined ? { running: inspection.running } : {}) };
+  if (result.code === 0) return removed;
+
+  // Gone since the inspect: a success. A running one this call stopped (a `--rm` container then removes
+  // itself) still counts as removed, so `down` reports it.
+  if (isNotFoundError(result.stderr)) return kind === 'container' && inspection.running === true ? removed : { status: 'absent' };
+  // A `docker run --rm` container removes itself once stopped, and Docker refuses a second removal meanwhile.
+  if (/removal of container \S+ is already in progress/i.test(result.stderr) && (await waitUntilGone(kind, inspection.id, run))) {
+    return removed;
+  }
 
   return { status: 'failed', message: result.stderr.trim().split('\n')[0] || `docker rm exited ${result.code}` };
 }
 
+/** Ten seconds in 100 ms steps: removing a container with a large anonymous volume can take a while. */
+const REMOVAL_WAIT_ATTEMPTS = 100;
+
+async function waitUntilGone(kind: ResourceKind, id: string, run: CommandRunner): Promise<boolean> {
+  for (let attempt = 0; attempt < REMOVAL_WAIT_ATTEMPTS; attempt += 1) {
+    if ((await inspectResource(kind, id, run)).status === 'absent') return true;
+    await sleep(100);
+  }
+  return false;
+}
+
 /**
- * Removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
+ * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
  * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
  */
 export function removeOwnedContainer(name: string, projectDir: string, run: CommandRunner = runCommand): Promise<RemovalOutcome> {

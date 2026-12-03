@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { formatDotEnv, parseDotEnv } from '../src/parse/dotenv.ts';
 
@@ -60,9 +61,46 @@ describe('parseDotEnv', () => {
     assert.throws(() => parseDotEnv('FOO=bar\nnot a pair', 'custom.env'), /custom\.env:2: expected KEY=value/);
   });
 
+  it('never repeats a malformed line that may hold a secret', () => {
+    assert.throws(
+      () => parseDotEnv('API_TOKEN: sk-live-abc=def'),
+      (error: Error) => /invalid env key \(/.test(error.message) && !error.message.includes('sk-live'),
+    );
+  });
+
+  it('reads a lone quote as written, not as an empty value', () => {
+    assert.deepEqual(parseDotEnv('A="\nB=\'\n'), { A: '"', B: "'" });
+  });
+
+  it('formats values a POSIX shell sources as written, and reads them back', () => {
+    const env = {
+      CMD: 'a$(echo ran)b`echo ran`$HOME',
+      PASSWORD: 'pa$$w0rd#1',
+      QUOTE: 'say "hi" \\$x',
+      PLAIN: 'simple-value',
+    };
+    const text = formatDotEnv(env);
+    assert.deepEqual(parseDotEnv(text), env);
+
+    const sourced = spawnSync('sh', ['-c', `set -a; eval "$(cat)"; printf '%s\\n' "$CMD" "$PASSWORD" "$QUOTE" "$PLAIN"`], {
+      input: text,
+      encoding: 'utf8',
+    });
+    assert.equal(sourced.stdout, `${env.CMD}\n${env.PASSWORD}\n${env.QUOTE}\n${env.PLAIN}\n`);
+  });
+
+  it('keeps line breaks and tabs exact in the shell form', () => {
+    const env = { CERT: '-----BEGIN-----\n\tabc$x"`\\\n-----END-----', PLAIN: 'p' };
+    const sourced = spawnSync('sh', ['-c', `set -a; eval "$(cat)"; printf '%s|%s' "$CERT" "$PLAIN"`], {
+      input: formatDotEnv(env, { shell: true }),
+      encoding: 'utf8',
+    });
+    assert.equal(sourced.stdout, `${env.CERT}|${env.PLAIN}`);
+  });
+
   it('throws for invalid env keys', () => {
-    assert.throws(() => parseDotEnv('1BAD=x'), /invalid env key "1BAD"/);
-    assert.throws(() => parseDotEnv('BAD-KEY=x'), /invalid env key "BAD-KEY"/);
+    assert.throws(() => parseDotEnv('1BAD=x'), /^Error: \.env:1: invalid env key \(expected KEY=value/);
+    assert.throws(() => parseDotEnv('A=1\nQUJD/RA+=x'), (error: Error) => /\.env:2: invalid env key/.test(error.message) && !error.message.includes('QUJD'));
   });
 });
 

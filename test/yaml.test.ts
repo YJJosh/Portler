@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { formatYaml } from '../src/parse/yaml-format.ts';
+import { YamlParseError } from '../src/parse/errors.ts';
 import { parseYaml } from '../src/parse/yaml.ts';
 
 describe('parseYaml', () => {
@@ -207,5 +208,31 @@ describe('formatYaml', () => {
     assert.match(text, /NEL: "/, 'NEL should use double-quoted JSON escaping');
     assert.match(text, /PLAIN: production/);
     assert.deepEqual(parseYaml(text), input);
+  });
+});
+
+describe('parseYaml edge cases from formatYaml output', () => {
+  it('reads back single-quoted strings with an escaped quote before " #" or ": "', () => {
+    for (const value of ["it's # fine", "a'': b", "'", "x: y 'z' # w"]) {
+      assert.deepEqual(parseYaml(formatYaml({ msg: value })), { msg: value });
+    }
+    assert.deepEqual(parseYaml("'it''s: key': val\n"), { "it's: key": 'val' });
+  });
+
+  it('keeps an apostrophe inside a plain flow item literal', () => {
+    assert.deepEqual(parseYaml("items: [it's fine, b]\n"), { items: ["it's fine", 'b'] });
+    assert.deepEqual(parseYaml("items: [\n  it's,\n  b\n]\n"), { items: ["it's", 'b'] });
+  });
+
+  it('fails with a YamlParseError, not a stack overflow, on absurd nesting', () => {
+    assert.throws(() => parseYaml(`a: ${'['.repeat(10_000)}${']'.repeat(10_000)}\n`), YamlParseError);
+    const block = Array.from({ length: 4_000 }, (_, depth) => `${' '.repeat(depth)}k${depth}:`).join('\n');
+    assert.throws(() => parseYaml(block), YamlParseError);
+    assert.deepEqual(parseYaml(`a: ${'['.repeat(50)}${']'.repeat(50)}\n`).a !== undefined, true);
+  });
+
+  it('writes an empty nested list as []', () => {
+    assert.equal(formatYaml([[]]), '- []\n');
+    assert.deepEqual(parseYaml(formatYaml({ x: [[], {}] })), { x: [[], {}] });
   });
 });

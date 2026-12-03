@@ -1,4 +1,3 @@
-import { loadConfig } from '../../config/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
@@ -8,15 +7,16 @@ import { checkableAddresses } from '../../share/ready.ts';
 import { sharesPort } from '../../share/settings.ts';
 import type { PidServiceInfo, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { loadConfigOrRecord } from '../recorded-project.ts';
 import { portLabel, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
 
 export async function commandPs(args: ParsedArgs): Promise<number> {
-  const config = await loadConfig(process.cwd(), args.file);
+  const { config, projectDir } = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
   // Only filter when names were requested: pids.json may hold entries for
   // services that were since renamed or removed from portler.yml.
-  const selected = args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
-  const pids = await readPids(config.projectDir);
+  const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
+  const pids = await readPids(projectDir);
   const entries = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
 
   if (entries.length === 0) {
@@ -24,7 +24,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
     return 0;
   }
 
-  const liveness = await Promise.all(entries.map(([, info]) => serviceLiveness(config.projectDir, info)));
+  const liveness = await Promise.all(entries.map(([, info]) => serviceLiveness(projectDir, info)));
   const shared = await Promise.all(entries.map(([serviceName, info], index) => sharedLabel(config, serviceName, info, liveness[index]!)));
   const hasDocker = entries.some(([, info]) => info.dockerContainer);
   const hasImage = entries.some(([, info]) => info.image);
@@ -36,7 +36,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const rows = entries.map(([serviceName, info], index) => {
     const mode = modeLabel(info);
     // kubectl port-forward carries TCP only.
-    const transport = mode.startsWith('k8s') ? undefined : config.services[serviceName]?.transport;
+    const transport = mode.startsWith('k8s') ? undefined : config?.services[serviceName]?.transport;
     return [
       serviceName,
       mode,
@@ -64,11 +64,12 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
 }
 
 // Asks the shared address itself, since the forwarder can be missing while the service runs (e.g. a bind it could not make).
-async function sharedLabel(config: PortlerConfig, serviceName: string, info: PidServiceInfo, liveness: ServiceLiveness): Promise<string> {
+async function sharedLabel(config: PortlerConfig | null, serviceName: string, info: PidServiceInfo, liveness: ServiceLiveness): Promise<string> {
   if (!info.share || info.port === undefined || liveness.status === 'dead') return '-';
-  const service = config.services[serviceName];
-  const isProxy = config.proxy !== undefined && serviceName === PROXY_SERVICE_NAME;
-  if (!isProxy && (!service || !sharesPort(service))) return '-';
+  // Without a config the entry's own share record has to do.
+  const service = config?.services[serviceName];
+  const isProxy = config ? config.proxy !== undefined && serviceName === PROXY_SERVICE_NAME : serviceName === PROXY_SERVICE_NAME;
+  if (config && !isProxy && (!service || !sharesPort(service))) return '-';
   const addresses = await checkableAddresses(info.share.addresses);
   if (addresses.length === 0) return 'unknown';
   const answers = await Promise.all(addresses.map((address) => isTcpReady(address, info.port!, SHARE_PROBE_MS)));

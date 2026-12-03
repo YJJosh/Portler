@@ -11,6 +11,7 @@ import { applyProduction } from '../src/config/production.ts';
 import { dockerShellCommand } from '../src/process/docker.ts';
 import { buildServiceImages } from '../src/k8s/build.ts';
 import { renderManifests } from '../src/k8s/render.ts';
+import { waitForServiceReady } from '../src/readiness/index.ts';
 import { buildGeneratedEnv } from '../src/env/generate.ts';
 import { resolveEnvValue } from '../src/env/resolve.ts';
 import {
@@ -19,6 +20,7 @@ import {
   buildPrintableEnv,
   buildServiceEnv,
   envRequirementProblems,
+  hostResolveOptions,
   maskSecrets,
   requiredEnvKeys,
 } from '../src/env/service.ts';
@@ -388,6 +390,33 @@ describe('metadata-only overrides and the winning env value', () => {
       assert.match(error.message, /SECOND/);
       return true;
     });
+  });
+
+  it('never prints a secret a readiness URL reads in the timeout error', async () => {
+    const cfg = await config(`services:
+  api:
+    command: sleep 30
+    port: 4000
+    env: { ADMIN_TOKEN: { value: tok-${'s3cr3t'}, secret: true } }
+    exports: { token: '\${env.ADMIN_TOKEN}' }
+    healthcheck: { url: 'http://127.0.0.1:\${self.port}/health?token=\${self.token}', timeout_ms: 150, interval_ms: 25 }
+`);
+    const service = cfg.services.api!;
+    const assignment = { name: 'api', port: 9, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:9' };
+    const assignments = { api: assignment };
+    const resolve = hostResolveOptions(cfg, service, {}, {}, assignments);
+    await assert.rejects(waitForServiceReady(cfg, service, {}, assignments, assignment, () => false, 0, undefined, undefined, resolve), (error: Error) => {
+      assert.match(error.message, /http check on http:\/\/127\.0\.0\.1:\$\{self\.port\}\/health\?token=\$\{self\.token\}/);
+      assert.doesNotMatch(error.message, /s3cr3t/);
+      return true;
+    });
+  });
+
+  it('refuses a service whose manifest file would replace the namespace manifest', async () => {
+    const cfg = applyK8sMode(await config(`services:
+  00-namespace: { image: node }
+`));
+    await assert.rejects(renderManifests(cfg, ['00-namespace'], {}), /would overwrite 00-namespace\.yml/);
   });
 
   it('does not let secret:false unmask a value derived from an exported secret', async () => {

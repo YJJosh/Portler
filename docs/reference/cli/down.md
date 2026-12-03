@@ -15,6 +15,7 @@ portler down [docker|k8s] [service...] [--volumes] [--force]
 - `portler down k8s` additionally deletes the generated Kubernetes Deployments and Services (for the whole project, or just the selected services) and stops the port-forwards. It deletes in the kubectl context `portler up k8s` deployed to, not in whichever one is active now (see [Kubernetes mode](/guide/kubernetes#later-commands-use-the-context-up-k8s-deployed-to)), and a full `down k8s` clears that record. If the kubeconfig `up k8s` read no longer has that context, it warns that nothing was deleted from a cluster and forgets it; if this command reads another kubeconfig (another `KUBECONFIG`, even with the same context name), it fails and keeps the record and the reservations.
 - With a [proxy](/guide/proxy) configured, `portler down` stops it too; `portler down proxy` stops **just** the proxy.
 - Captured log files in `.portler/logs/` are kept after `down` for post-mortem inspection.
+- If `portler.yml` cannot be loaded (a syntax error, or the file is gone) but `.portler/` exists, a plain `portler down` warns and stops everything `.portler/pids.json` records. Service names, `down k8s` and `--volumes` still need the config; a Kubernetes deployment stays in the cluster until `portler down k8s` runs with a working `portler.yml`.
 - Exits non-zero when it did **not** finish the job — a service it refused to signal is still running, or a Docker resource could not be removed. It never reports success for work it did not do.
 
 ## Options

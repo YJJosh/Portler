@@ -128,10 +128,7 @@
           ]
         }
       },
-      "additionalProperties": false,
-      "patternProperties": {
-        "^x-": {}
-      }
+      "additionalProperties": false
     },
     "proxy": {
       "type": "object",
@@ -223,10 +220,7 @@
             "additionalProperties": false,
             "required": [
               "run"
-            ],
-            "patternProperties": {
-              "^x-": {}
-            }
+            ]
           }
         ]
       }
@@ -410,10 +404,7 @@
           "additionalProperties": false,
           "required": [
             "run"
-          ],
-          "patternProperties": {
-            "^x-": {}
-          }
+          ]
         }
       ]
     },
@@ -919,10 +910,7 @@
               "description": "Env keys the deployment must supply under --prod."
             }
           },
-          "additionalProperties": false,
-          "patternProperties": {
-            "^x-": {}
-          }
+          "additionalProperties": false
         },
         "exports": {
           "type": "object",

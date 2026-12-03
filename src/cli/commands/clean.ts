@@ -1,12 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { loadConfig } from '../../config/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
 import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
 import { portlerDir } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
 import type { ParsedArgs } from '../args.ts';
+import { loadConfigOrRecord } from '../recorded-project.ts';
 import type { PidsFile } from '../../types/index.ts';
 
 // With --force a corrupt pids.json counts as empty, since `clean --force` must recover a
@@ -42,11 +42,11 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
     if (!args.ports) return 0;
   }
 
-  const config = await loadConfig(process.cwd(), args.file);
+  const { projectDir } = await loadConfigOrRecord(args.file, 'clean');
 
   // `clean` reads the running set, then deletes that state: an `up` must not
   // record a pid in between.
-  return withLifecycleLock(config.projectDir, () => cleanProject(config.projectDir, args));
+  return withLifecycleLock(projectDir, () => cleanProject(projectDir, args));
 }
 
 async function cleanProject(projectDir: string, args: ParsedArgs): Promise<number> {

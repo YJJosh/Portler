@@ -22,7 +22,11 @@ export interface ResolveOptions {
   exports?: boolean;
   /** Internal: the export being resolved, as `service.name`. */
   exportOf?: string;
+  /** resolveEnvMap leaves out a key whose export reads a value its service lacks, and reports it here, instead of failing. */
+  onMissingExportValue?: (key: string, message: string) => void;
 }
+
+export class MissingExportValueError extends Error {}
 
 type ReferenceProperty =
   | 'url'
@@ -139,10 +143,19 @@ function missingAssignment(reference: string, serviceName: string, assignments: 
   );
 }
 
+// Own keys only: a reference such as `${toString.port}` or a value `constructor.js` must not reach Object.prototype.
+function serviceOf(config: PortlerConfig | undefined, name: string): ServiceConfig | undefined {
+  return config && Object.hasOwn(config.services, name) ? config.services[name] : undefined;
+}
+
+function assignmentOf(assignments: Assignments, name: string): ServiceAssignment | undefined {
+  return Object.hasOwn(assignments, name) ? assignments[name] : undefined;
+}
+
 function addressOf(reference: string, serviceName: string, assignments: Assignments, options: ResolveOptions): { host: string; port: number } {
   const config = options.config;
   const viewer = config ? options.viewer ?? 'host' : 'host';
-  const service = config?.services[serviceName];
+  const service = serviceOf(config, serviceName);
   if (viewer === 'cluster' || (viewer === 'container' && service?.docker)) {
     if (!service) throw missingAssignment(reference, serviceName, assignments);
     if (service.port === undefined) {
@@ -150,7 +163,7 @@ function addressOf(reference: string, serviceName: string, assignments: Assignme
     }
     return { host: viewer === 'cluster' ? k8sName(serviceName) : serviceName, port: service.port };
   }
-  const assignment = assignments[serviceName];
+  const assignment = assignmentOf(assignments, serviceName);
   if (!assignment) throw missingAssignment(reference, serviceName, assignments);
   return { host: viewer === 'container' ? 'host.docker.internal' : (assignment.localUrlHost ?? assignment.urlHost), port: assignment.port };
 }
@@ -163,8 +176,8 @@ function propertyValue(reference: string, serviceName: string, property: Referen
     return `${host.includes(':') ? `[${host}]` : host}:${port}`;
   }
   // A service's name needs no port.
-  if (property === 'name' && options.config?.services[serviceName]) return serviceName;
-  const assignment = assignments[serviceName];
+  if (property === 'name' && serviceOf(options.config, serviceName)) return serviceName;
+  const assignment = assignmentOf(assignments, serviceName);
   if (!assignment) throw missingAssignment(reference, serviceName, assignments);
   return assignmentValue(assignment, property);
 }
@@ -195,7 +208,9 @@ function exportEnvValue(reference: string, key: string, assignments: Assignments
     : options.config
       ? configEnvValue(options.config, exporter, key, assignments, options)
       : undefined;
-  if (found === undefined) throw new Error(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}`);
+  if (found === undefined) {
+    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}`);
+  }
   if (found.secret) options.onSecret?.();
   return found.value;
 }
@@ -210,7 +225,7 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
   if (isReferenceProperty(property)) return propertyValue(reference, serviceName, property, assignments, options);
 
-  const exports = options.config?.services[serviceName]?.exports;
+  const exports = serviceOf(options.config, serviceName)?.exports;
   if (exports && Object.hasOwn(exports, property)) {
     const name = `${serviceName}.${property}`;
     if (options.exportOf !== undefined) throw new Error(`export "${options.exportOf}" cannot use another export ("${name}")`);
@@ -220,7 +235,8 @@ function resolveReference(reference: string, assignments: Assignments, options: 
     try {
       return resolveEnvValue(exports[property], assignments, { ...options, self: serviceName, exportOf: name });
     } catch (error) {
-      throw new Error(`in export "${name}": ${(error as Error).message}`);
+      const message = `in export "${name}": ${(error as Error).message}`;
+      throw error instanceof MissingExportValueError ? new MissingExportValueError(message) : new Error(message);
     }
   }
 
@@ -233,8 +249,8 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
 function isBareReference(serviceName: string, property: string, assignments: Assignments, options: ResolveOptions): boolean {
   if (serviceName === 'env') return options.exportOf !== undefined;
-  if (serviceName === 'self' || isReferenceProperty(property) || assignments[serviceName]) return true;
-  const exports = options.config?.services[serviceName]?.exports;
+  if (serviceName === 'self' || isReferenceProperty(property) || assignmentOf(assignments, serviceName)) return true;
+  const exports = serviceOf(options.config, serviceName)?.exports;
   return exports !== undefined && Object.hasOwn(exports, property);
 }
 
@@ -277,7 +293,12 @@ export function resolveEnvMap(
     if (skip?.has(key)) continue;
     const entry = envEntryValue(value);
     if (entry === undefined) continue;
-    output[key] = resolveEnvValue(entry.value, assignments, secrets ? { ...options, onSecret: () => secrets.add(key) } : options);
+    try {
+      output[key] = resolveEnvValue(entry.value, assignments, secrets ? { ...options, onSecret: () => secrets.add(key) } : options);
+    } catch (error) {
+      if (!(error instanceof MissingExportValueError) || !options.onMissingExportValue) throw error;
+      options.onMissingExportValue(key, error.message);
+    }
   }
 
   return output;

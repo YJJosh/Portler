@@ -282,7 +282,8 @@ export async function volumeOwnership(fullName: string, volumeRoot: string): Pro
 async function volumeLabels(fullName: string): Promise<Record<string, string> | null> {
   const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName]);
   if (result.code !== 0) {
-    if (/no such volume|not found/i.test(result.stderr)) return null;
+    // Not a bare "not found": docker says "context … not found" when it cannot reach a daemon at all.
+    if (/no such volume/i.test(result.stderr)) return null;
     throw new Error(
       `could not determine ownership of Docker volume ${fullName}: ` +
         (result.stderr.trim().split('\n')[0] || `docker volume inspect exited ${result.code}`),

@@ -22,6 +22,12 @@ export function findUnquoted(input: string, predicate: (char: string, index: num
         continue;
       }
 
+      // YAML writes a quote inside single quotes as `''` (formatYaml does too).
+      if (quote === "'" && char === "'" && input[index + 1] === "'") {
+        index += 1;
+        continue;
+      }
+
       if (char === quote && !escaped) quote = null;
       escaped = false;
       continue;
@@ -47,7 +53,8 @@ export function stripComment(input: string): string {
 /** Unquote a `"..."` value, tolerating invalid escapes by falling back to a plain slice. */
 export function unquoteDoubleQuoted(value: string): string {
   try {
-    return JSON.parse(value) as string;
+    // `\$` and `\``, as a shell reads them inside double quotes (formatDotEnv writes them); `\\` pairs stay for JSON.
+    return JSON.parse(value.replaceAll(/\\([\\$`])/g, (escape, char: string) => (char === '\\' ? escape : char))) as string;
   } catch {
     return value.slice(1, -1);
   }

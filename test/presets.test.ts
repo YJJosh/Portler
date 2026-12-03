@@ -77,7 +77,7 @@ describe('use: presets', () => {
     );
     assert.equal(
       resolveEnvValue(db.healthcheck!.command!, assignments, { config: cfg, self: 'db' }),
-      `docker exec ${db.docker!.containerName} pg_isready -h 127.0.0.1 -p 5432`,
+      `docker exec ${db.docker!.containerName} sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -w -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtAc "select 1" >/dev/null'`,
     );
   });
 

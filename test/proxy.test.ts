@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
+import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
 
 describe('hostnameOf', () => {
@@ -394,4 +397,147 @@ describe('proxy forwarding trust boundary (real HTTP and WebSocket upgrades)', (
       assert.equal(headers['x-forwarded-for'], '198.51.100.7, 2001:db8::8, ::ffff:127.0.0.1');
     });
   }
+});
+
+describe('proxy body framing and broken upstreams', () => {
+  const servers: Array<http.Server | net.Server> = [];
+
+  after(async () => {
+    for (const server of servers) await new Promise((resolve) => server.close(resolve));
+  });
+
+  async function listen(server: http.Server | net.Server): Promise<number> {
+    servers.push(server);
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port)));
+  }
+
+  async function proxyTo(upstreamPort: number): Promise<number> {
+    const proxy = await startProxyServer({
+      host: '127.0.0.1',
+      port: 0,
+      routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: upstreamPort }],
+      allowedHosts: [],
+      trustedProxies: [],
+    });
+    servers.push(proxy);
+    return (proxy.address() as net.AddressInfo).port;
+  }
+
+  function raw(port: number, text: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const socket = net.connect(port, '127.0.0.1', () => socket.write(text));
+      let received = '';
+      socket.on('data', (chunk) => {
+        received += chunk;
+      });
+      socket.on('end', () => resolve(received));
+      socket.on('error', reject);
+      socket.setTimeout(3_000, () => socket.destroy(new Error(`timed out; received so far: ${JSON.stringify(received)}`)));
+    });
+  }
+
+  for (const method of ['DELETE', 'OPTIONS', 'POST']) {
+    it(`forwards a chunked ${method} body framed, so it never reads as a second request`, async () => {
+      const seen: string[] = [];
+      const upstream = http.createServer((request, response) => {
+        let body = '';
+        request.on('data', (chunk) => {
+          body += chunk;
+        });
+        request.on('end', () => {
+          seen.push(`${request.method} ${request.url} ${JSON.stringify(body)}`);
+          response.end('ok');
+        });
+      });
+      const port = await proxyTo(await listen(upstream));
+      const smuggled = 'GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n';
+      const chunk = smuggled.length.toString(16);
+      const reply = await raw(
+        port,
+        `${method} /items HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n` +
+          `${chunk}\r\n${smuggled}\r\n0\r\n\r\n`,
+      );
+
+      assert.match(reply, /^HTTP\/1\.1 200/);
+      assert.deepEqual(seen, [`${method} /items ${JSON.stringify(smuggled)}`]);
+    });
+  }
+
+  it('ends the client response when the upstream drops mid-response', async () => {
+    const upstream = net.createServer((socket) => {
+      socket.once('data', () => {
+        socket.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial');
+        setTimeout(() => socket.destroy(), 50);
+      });
+    });
+    const port = await proxyTo(await listen(upstream));
+
+    const outcome = await new Promise<string>((resolve) => {
+      const request = http.get({ host: '127.0.0.1', port, path: '/', headers: { host: 'localhost' } }, (response) => {
+        response.on('data', () => {});
+        response.on('error', () => resolve('error'));
+        response.on('aborted', () => resolve('aborted'));
+        response.on('end', () => resolve('end'));
+      });
+      request.on('error', () => resolve('error'));
+      setTimeout(() => resolve('still waiting'), 2_000);
+    });
+    assert.notEqual(outcome, 'still waiting');
+  });
+});
+
+describe('followAssignments', () => {
+  it("moves a route to its service's new port in state.json, and ignores another project's file", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-follow-'));
+    const stateFile = path.join(dir, 'state.json');
+    const writeState = (project: string, port: number) =>
+      fs.writeFile(stateFile, JSON.stringify({ version: 1, project, services: { api: { host: '127.0.0.1', port } } }));
+    const routes: ProxyTarget[] = [{ prefix: '/', service: 'api', host: '127.0.0.1', port: 4000 }];
+    const changed: number[] = [];
+    await writeState('/project', 4000);
+    const stop = followAssignments(routes, { stateFile, project: '/project', shared: false }, (route) => changed.push(route.port), 20);
+    const waitFor = async (check: () => boolean) => {
+      for (let tries = 0; tries < 200 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await writeState('/project', 4100);
+      await waitFor(() => routes[0]!.port === 4100);
+      assert.equal(routes[0]!.port, 4100);
+      assert.deepEqual(changed, [4100]);
+
+      await writeState('/elsewhere', 4200);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal(routes[0]!.port, 4100);
+    } finally {
+      stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('followAssignments on a shared proxy', () => {
+  it('makes a route local-only once its service runs with share: false', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-follow-share-'));
+    const stateFile = path.join(dir, 'state.json');
+    const writeState = (api: Record<string, unknown>) =>
+      fs.writeFile(stateFile, JSON.stringify({ version: 1, project: '/project', services: { api } }));
+    const routes: ProxyTarget[] = [{ prefix: '/', service: 'api', host: '127.0.0.1', port: 4000 }];
+    await writeState({ host: '127.0.0.1', port: 4000, localUrlHost: 'localhost' });
+    const stop = followAssignments(routes, { stateFile, project: '/project', shared: true }, () => {}, 20);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await writeState({ host: '127.0.0.1', port: 4000 });
+      for (let tries = 0; tries < 200 && routes[0]!.local !== true; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(routes[0]!.local, true);
+      // state.json written from a config without `share: false` does not open the route again.
+      await writeState({ host: '127.0.0.1', port: 4001, localUrlHost: 'localhost' });
+      for (let tries = 0; tries < 200 && routes[0]!.port !== 4001; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(routes[0]!.port, 4001);
+      assert.equal(routes[0]!.local, true);
+    } finally {
+      stop();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

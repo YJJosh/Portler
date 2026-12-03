@@ -9,6 +9,7 @@ import {
   parseInspection,
   parseInspectLabels,
   PROJECT_LABEL,
+  isNotFoundError,
   removeOwnedContainer,
   removeOwnedNetwork,
   SERVICE_LABEL,
@@ -135,6 +136,19 @@ describe('parseInspection', () => {
   });
 });
 
+describe('isNotFoundError', () => {
+  it('reads docker\'s missing-object wording as absent', () => {
+    assert.ok(isNotFoundError('Error: No such container: portler-api'));
+    assert.ok(isNotFoundError('Error response from daemon: network portler-net not found'));
+    assert.ok(isNotFoundError('Error: No such object: x'));
+  });
+
+  it('never reads an unreachable docker context as absent', () => {
+    assert.ok(!isNotFoundError('unable to resolve docker endpoint: context "remote": context not found: open /x/meta.json: no such file or directory'));
+    assert.ok(!isNotFoundError(DAEMON_DOWN.stderr));
+  });
+});
+
 describe('removeOwnedContainer', () => {
   it('removes by IMMUTABLE ID, never by the (mutable) name', () => {
     // The name can point at a new container between inspect and rm; `docker rm -f <name>` would destroy it.
@@ -145,6 +159,34 @@ describe('removeOwnedContainer', () => {
       assert.deepEqual(docker.calls[1], ['docker', 'rm', '-f', '-v', 'sha256:deadbeef'], '-v drops the anonymous volumes with it');
       assert.ok(!docker.calls[1]!.includes('portler-api'), 'the rm must not reference the name at all');
     });
+  });
+
+  it('stops a running container by ID before removing it, so a database shuts down cleanly', async () => {
+    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+    // The stop fails (daemon hiccup): the removal still runs.
+    const docker = fakeDocker([running, { code: 1, stdout: '', stderr: 'timeout' }, { code: 0, stdout: '', stderr: '' }]);
+
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
+    assert.deepEqual(docker.calls.slice(1), [
+      ['docker', 'stop', '-t', '10', 'sha256:live'],
+      ['docker', 'rm', '-f', '-v', 'sha256:live'],
+    ]);
+  });
+
+  it('waits out the self-removal of a stopped --rm container instead of failing', async () => {
+    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+    const inProgress = { code: 1, stdout: '', stderr: 'Error response from daemon: removal of container sha256:live is already in progress' };
+    const stopped = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: false }), stderr: '' };
+    const docker = fakeDocker([running, { code: 0, stdout: '', stderr: '' }, inProgress, stopped, NOT_FOUND]);
+
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
+    assert.equal(docker.calls.length, 5, 'inspected by ID until it was gone');
+  });
+
+  it('counts a running container that removed itself after the stop as removed', async () => {
+    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+    const docker = fakeDocker([running, { code: 0, stdout: '', stderr: '' }, NOT_FOUND]);
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
   });
 
   it('refuses a foreign container and never runs rm', async () => {

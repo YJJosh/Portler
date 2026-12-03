@@ -17,17 +17,17 @@ Usage:
   ${PACKAGE_NAME} logs [service...] [-f|--follow]
   ${PACKAGE_NAME} ports
   ${PACKAGE_NAME} env [docker|k8s] [service] [--prod] [--reveal]
-  ${PACKAGE_NAME} run [docker|k8s] [task|service] [-- <command>...] [--prod] [--volume-set <name>]
+  ${PACKAGE_NAME} run [docker|k8s] [task|service] [--prod] [-- <command>...]
   ${PACKAGE_NAME} clean [--ports] [--global] [--force]
-  ${PACKAGE_NAME} volumes [list] [--prod] [--json]
-  ${PACKAGE_NAME} volumes fork <volume> <new-set> [--force] [--prod]
-  ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod]
+  ${PACKAGE_NAME} volumes [list] [--prod] [--json] [--volume-set <name>]
+  ${PACKAGE_NAME} volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
+  ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} check
   ${PACKAGE_NAME} init
 
 Options:
-  -f, --file <path>       Use a specific portler.yml file (for "logs", -f means
-                          --follow; use --file there)
+  -f, --file <path>       Use a specific portler.yml file (not for "init"; for "logs",
+                          -f means --follow; use --file there)
   -d, --detach            Start services in the background for "up"
       --share <target>    For "up": also listen on another network, with URLs that
                           work from other machines. <target>: tailscale (Tailscale
@@ -84,6 +84,7 @@ Options:
       --image-pull-secret <name>
                           For "k8s render --prod/--release": imagePullSecret name (repeatable)
   -h, --help              Show help
+  -v, --version           Print the version
 
 Foreground "up": Ctrl-C or SIGTERM during startup cancels setup, image builds and
 readiness waits, stops only this run's services (in k8s mode also deleting what it

@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyDockerMode, applyImageOverrides, normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from '../src/config/docker.ts';
 import { defaultDockerContainer, defaultDockerImage } from '../src/config/naming.ts';
@@ -177,8 +181,8 @@ describe('dockerShellCommand', () => {
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments);
     const parts = command.split(' && ');
 
-    assert.ok(parts[0]?.startsWith('if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[0]}`);
-    assert.ok(parts[1]?.startsWith('if info=$(docker inspect'), `expected ownership preflight, got: ${parts[1]}`);
+    assert.ok(parts[0]?.startsWith('( if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[0]}`);
+    assert.ok(parts[1]?.startsWith('( if info=$(docker inspect'), `expected ownership preflight, got: ${parts[1]}`);
     assert.ok(parts[2]?.startsWith('trap '), `expected trap, got: ${parts[2]}`);
     assert.equal(
       parts[3],
@@ -248,11 +252,16 @@ describe('dockerShellCommand', () => {
     assert.ok(preflight.includes('{{.Id}}'), preflight);
     assert.ok(preflight.includes('docker rm -f -v "$cid"'), preflight);
     assert.ok(!preflight.includes('docker rm -f db-container'), 'must not remove by name');
+    assert.ok(preflight.indexOf('docker stop -t 10 "$cid"') < preflight.indexOf('docker rm'), 'a leftover database also stops cleanly');
+    assert.ok(preflight.indexOf('docker rm') < preflight.indexOf('while'), 'and the name is free before docker run');
 
     // The exit trap removes our own container the same way.
     assert.ok(trap.includes('{{.Id}}'), trap);
     assert.ok(trap.includes('docker rm -f -v "$cid"'), trap);
     assert.ok(!trap.includes('docker rm -f db-container'), 'the trap must not remove by name either');
+    // A clean stop first: `rm -f` alone kills a database before it can flush.
+    assert.ok(trap.includes('docker stop -t 10 "$cid"'), trap);
+    assert.ok(trap.indexOf('docker stop') < trap.indexOf('docker rm'), trap);
   });
 
   it('takes the stale container\'s anonymous volumes with it', () => {
@@ -309,17 +318,20 @@ describe('dockerShellCommand', () => {
       'PORTLER_INHERITED_SECRET',
       'pnpm_config_verify_deps_before_run',
     ]) {
-      assert.ok(!command.includes(`${inheritedKey}=`), `${inheritedKey} must not be forwarded`);
+      assert.ok(!new RegExp(`-e ${inheritedKey}( |$)`).test(command), `${inheritedKey} must not be forwarded`);
     }
 
     const run = command.split(' && ').at(-1)!;
-    assert.ok(
-      run.includes(
-        "-e APP_KEY=secret -e PORTLER_API_URL=http://localhost:52001 -e PORTLER_DECLARED_FLAG=kept " +
-          "-e PORTLER_SERVICE_NAME=api -e 'ZED=z value'",
-      ),
-      run,
-    );
+    assert.ok(run.includes('-e APP_KEY -e PORTLER_API_URL -e PORTLER_DECLARED_FLAG -e PORTLER_SERVICE_NAME -e ZED '), run);
+  });
+
+  it('passes env values through the environment, never on the command line', () => {
+    const service = makeService({ port: 5432, docker: { image: 'img', containerName: 'c', volumes: [], env: {} } });
+    const env = { APP_KEY: 'super-secret-value', DATABASE_URL: 'postgres://u:pw-in-url@db:5432/app' };
+    const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), assignment, assignments);
+
+    assert.ok(command.includes('-e APP_KEY -e DATABASE_URL '), command);
+    assert.ok(!command.includes('super-secret-value') && !command.includes('pw-in-url'), command);
   });
 
   it('verifies managed-volume ownership after create so a foreign race winner is never mounted', () => {
@@ -335,6 +347,78 @@ describe('dockerShellCommand', () => {
     assert.match(volumeCheck, /\[ "\$volume_owner" != \/project \]/);
     assert.match(volumeCheck, /refusing to mount it/);
     assert.match(volumeCheck, /exit 1/);
+  });
+
+  describe('a managed volume another checkout is running on', () => {
+    // Runs the generated volume step against a fake `docker` whose `ps` lists `users` as "<name> <project label>".
+    function runVolumeStep(users: string[]): { code: number; stderr: string } {
+      const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
+      const step = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments).split(' && ')[1]!;
+      const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
+      const usersFile = path.join(bin, 'users');
+      writeFileSync(usersFile, users.map((user) => `${user}\n`).join(''));
+      writeFileSync(
+        path.join(bin, 'docker'),
+        `#!/bin/sh\ncase "$1 $2" in\n  "volume inspect") echo ${PROJECT_DIR} ;;\n  "ps --filter") cat ${usersFile} ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      try {
+        const result = spawnSync('sh', ['-c', step], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+        return { code: result.status ?? -1, stderr: result.stderr };
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    }
+
+    it('mounts it when only this checkout\'s containers use it', () => {
+      assert.equal(runVolumeStep([]).code, 0);
+      assert.equal(runVolumeStep([`portler-old-db ${PROJECT_DIR}`]).code, 0);
+    });
+
+    it('refuses while a container of another checkout or an unlabelled one runs on it', () => {
+      const other = runVolumeStep([`portler-feature-db ${PROJECT_DIR}-feature`, `portler-own-db ${PROJECT_DIR}`]);
+      assert.equal(other.code, 1);
+      assert.match(other.stderr, /in use by a running container of another checkout.*portler-feature-db/s);
+      assert.doesNotMatch(other.stderr, /portler-own-db/);
+
+      const unlabelled = runVolumeStep(['hand-made ']);
+      assert.equal(unlabelled.code, 1);
+      assert.match(unlabelled.stderr, /hand-made/);
+    });
+  });
+
+  it("passes a service's env values unchanged, even with names the script's checks or the shell use", () => {
+    const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
+    const env = { info: 'i', net_owner: 'n', cid: 'c', owner: 'o', volume_owner: 'v', volume_users: 'u', n: '7', PWD: '/svc', BASH_VERSION: 'app', OPTERR: '0', BASH_API_TOKEN: 'secret' };
+    const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), undefined, assignments);
+    const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
+    // Owned network, volume and a leftover container (gone after its removal); `run` prints what it would get.
+    writeFileSync(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        'case "$1 $2" in',
+        `  "network inspect"|"volume inspect") echo ${PROJECT_DIR} ;;`,
+        '  "ps --filter") ;;',
+        `  "inspect --type") [ -e "${bin}/removed" ] && exit 1; echo "sha256:old ${PROJECT_DIR}" ;;`,
+        `  "rm -f") touch "${bin}/removed" ;;`,
+        '  run*) printf \'%s|\' "$info" "$net_owner" "$cid" "$owner" "$volume_owner" "$volume_users" "$n"; printf \'%s\\n\' "$*" ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    try {
+      const result = spawnSync('sh', ['-c', command], { env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /^i\|n\|c\|o\|v\|u\|7\|/);
+      assert.match(result.stdout, / -e PWD=\/svc /, 'a name the shell sets itself goes with its value');
+      assert.match(result.stdout, / -e BASH_VERSION=app .* -e OPTERR=0 /, 'also the ones bash as sh sets');
+      assert.match(result.stdout, / -e BASH_API_TOKEN /, 'a name that only starts like one stays off the command line');
+      assert.match(result.stdout, / -e info /, 'any other goes by name');
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   it('shell-quotes user-controlled names even in diagnostic branches', () => {
@@ -394,12 +478,12 @@ describe('dockerShellCommand', () => {
     );
   });
 
-  it('runs a custom container command via sh -lc', () => {
+  it('runs a custom container command via sh -lc, under Docker\'s init so a stop does not wait its timeout', () => {
     const service = makeService({
       docker: { image: 'img', containerName: 'c', volumes: [], env: {}, command: 'npm run start' },
     });
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments);
-    assert.ok(command.endsWith("img sh -lc 'npm run start'"), command);
+    assert.ok(command.endsWith("--init img sh -lc 'npm run start'"), command);
   });
 
   it('omits the port mapping when the service declares no port', () => {
@@ -470,6 +554,6 @@ describe('applyImageOverrides', () => {
     const service = applyImageOverrides(makeConfig({ api: built }), { api: 'ghcr.io/org/api@sha256:abc' }).services.api!;
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
     assert.ok(!command.includes('docker build'), command);
-    assert.ok(command.endsWith("ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
+    assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
   });
 });

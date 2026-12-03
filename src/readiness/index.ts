@@ -154,7 +154,12 @@ function describeHealthcheck(
     case 'tcp':
       return assignment ? `tcp check on ${assignment.host}:${assignment.port}` : 'tcp check';
     case 'http': {
-      const url = healthcheck.url ? resolveEnvValue(healthcheck.url, assignments, resolve) : assignment && localUrl(assignment);
+      // A URL that reads a secret (`?token=${self.token}`) is shown as written, not resolved.
+      let secret = false;
+      const resolved = healthcheck.url
+        ? resolveEnvValue(healthcheck.url, assignments, { ...resolve, onSecret: () => { secret = true; } })
+        : assignment && localUrl(assignment);
+      const url = secret ? healthcheck.url : resolved;
       return url ? `http check on ${url}` : 'http check';
     }
     case 'command':

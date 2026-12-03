@@ -21,7 +21,7 @@ import {
 import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../../process/index.ts';
 import { proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
-import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
+import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import { missingManagedVolumes, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
@@ -331,7 +331,7 @@ export async function startPhase(
   const config = applyShare(launched, share);
   checkLaunch(config, mode, selectedNames);
 
-  // A proxy that is already running keeps its port and old routing targets;
+  // A proxy that is already running keeps its port, and takes its targets' new ports from state.json;
   // only start (and later stop) it when it is not up yet.
   const proxy = config.proxy;
   const startProxy = proxy !== undefined && !runningNames.has(PROXY_SERVICE_NAME);
@@ -644,7 +644,8 @@ export async function startPhase(
     options.signal?.throwIfAborted();
     if (proxy && startProxy) {
       let proxyExited = false;
-      const child = spawnProxy(proxy, assignments, !options.detach, config.share);
+      const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
+      const child = spawnProxy(proxy, assignments, !options.detach, config.share, follow);
       child.once('exit', () => {
         proxyExited = true;
       });

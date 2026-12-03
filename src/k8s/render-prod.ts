@@ -9,7 +9,8 @@ import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '..
 import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
-import { k8sServiceNames, type K8sManifest } from './manifests.ts';
+import { urlCredentials } from '../util/url-credentials.ts';
+import { escapeK8sExpansion, k8sServiceNames, type K8sManifest } from './manifests.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -19,7 +20,6 @@ const K8S_SUBDOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z
 const IPV4_LITERAL = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const K8S_STORAGE_QUANTITY = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)(?:Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$/;
 const K8S_MILLI_QUANTITY = /^(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)m$/;
-const K8S_URL_CREDENTIALS = /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:([^\s/@]+)@/i;
 
 const MIN_PROBE_PERIOD_SECONDS = 5;
 const MAX_PROBE_TIMEOUT_SECONDS = 5;
@@ -108,13 +108,7 @@ export function assertValidK8sQuantity(value: string, source = '--pvc-size'): st
 }
 
 function containsK8sUrlPassword(value: string): boolean {
-  return K8S_URL_CREDENTIALS.test(value);
-}
-
-// Kubelet's `expansion.Expand` expands `$(VAR)` and reduces `$$` to `$` in `env[].value`, `command`, `args`, and exec probes.
-// Escaping runs of `$` before `(` and runs of 2+ `$` preserves single `$` literals (`$10`, `$PORT`) cleanly.
-export function escapeK8sExpansion(value: string): string {
-  return value.replaceAll(/\$+(?=\()|\${2,}/g, (match) => '$'.repeat(match.length * 2));
+  return urlCredentials(value).length > 0;
 }
 
 function resolveInstanceName(config: PortlerConfig, options: RenderK8sProdOptions, warnings: string[]): string {

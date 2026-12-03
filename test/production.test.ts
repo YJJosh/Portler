@@ -268,6 +268,35 @@ services:
     assert.equal(dev.status, 0, dev.stderr);
   });
 
+  it('env --prod still prints a service when an export it reads lacks its value', async () => {
+    const cfg = await config(`services:
+  db:
+    command: echo
+    port: 5432
+    env: {DB_PASSWORD: {required: prod}}
+    exports: {database_url: "postgres://app:\${env.DB_PASSWORD}@\${self.host}:\${self.port}/app"}
+  api:
+    command: echo
+    port: 4000
+    env: {DATABASE_URL: "\${db.database_url}", PLAIN: shown}
+`);
+    const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+    const env: Record<string, string> = { ...(process.env as Record<string, string>), PORTLER_GLOBAL_DIR: path.join(cfg.projectDir, 'global') };
+    delete env.DB_PASSWORD;
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env', 'api', '--prod'], { cwd: cfg.projectDir, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^PLAIN="?shown"?$/m);
+    assert.doesNotMatch(result.stdout, /^DATABASE_URL=/m);
+    assert.match(result.stderr, /DATABASE_URL is not shown: in export "db\.database_url": .*no env value for DB_PASSWORD/);
+
+    // The development view too, with a key only required, and so without a value.
+    await fs.writeFile(path.join(cfg.projectDir, 'portler.yml'), (await fs.readFile(path.join(cfg.projectDir, 'portler.yml'), 'utf8')).replace('required: prod', 'required: true'));
+    const dev = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env', 'api'], { cwd: cfg.projectDir, env, encoding: 'utf8' });
+    assert.equal(dev.status, 0, dev.stderr);
+    assert.match(dev.stdout, /^PLAIN="?shown"?$/m);
+    assert.match(dev.stderr, /DATABASE_URL is not shown/);
+  });
+
   it('setup --prod fails before running when a key blanked in prod.env is not supplied', async () => {
     const cfg = await config(`prod: {setup: ["echo ran >> steps"]}
 services:

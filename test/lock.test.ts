@@ -137,6 +137,43 @@ describe('withDirLock', () => {
     assert.equal(maxConcurrent, 1, 'the lock must admit exactly one holder at a time');
   });
 
+  it('a waiter that judged the old lock stale never moves the lock another waiter just took over', async () => {
+    const lockDir = path.join(dir, 'stale.lock');
+    const dead = await new Promise<number>((resolve) => {
+      const child = spawn(process.execPath, ['-e', '0']);
+      child.on('exit', () => resolve(child.pid!));
+    });
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: dead, host: os.hostname(), at: '', token: 'old' }));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+
+    let firstHolds!: () => void;
+    const firstHolding = new Promise<void>((resolve) => { firstHolds = resolve; });
+    let holders = 0;
+    let maxHolders = 0;
+    const critical = async (): Promise<void> => {
+      holders += 1;
+      maxHolders = Math.max(maxHolders, holders);
+      firstHolds();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      holders -= 1;
+    };
+    // The second waiter's first look sees the stale lock, then stalls until the first waiter holds a new one.
+    let calls = 0;
+    const stalledStat = async (target: string) => {
+      const result = await fs.stat(target);
+      calls += 1;
+      if (calls === 2) await firstHolding;
+      return result;
+    };
+
+    const first = withDirLock(lockDir, { ...OPTIONS, staleMs: 1_000 }, critical);
+    const second = withDirLock(lockDir, { ...OPTIONS, staleMs: 1_000, stat: stalledStat }, critical);
+    await Promise.all([first, second]);
+    assert.equal(maxHolders, 1, 'the stalled waiter moved the new holder\'s lock and entered too');
+  });
+
   it('stops waiting for a held lock as soon as its signal is aborted', async () => {
     const lockDir = path.join(dir, 'test.lock');
     let release!: () => void;
@@ -210,6 +247,77 @@ describe('withDirLock', () => {
 
     assert.equal(ran, true);
     assert.ok(Date.now() - started >= options.staleMs - 50, 'the lock is only taken once it is stale');
+  });
+
+  it("waits for another waiter clearing a dead taker's guard, and clears a claim left by one that died", async () => {
+    const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.once('exit', resolve));
+    const owner = JSON.stringify({ pid: dead.pid, host: os.hostname(), at: '', token: 'crashed' });
+    const lockDir = path.join(dir, 'claimed.lock');
+    const guard = `${lockDir}.takeover`;
+    const old = new Date(Date.now() - 60_000);
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), owner);
+    await fs.utimes(lockDir, old, old);
+    await fs.mkdir(path.join(guard, 'clearing'), { recursive: true });
+    await fs.writeFile(path.join(guard, 'owner'), owner);
+    const options = { staleMs: 1_000, waitMs: 300, description: 'test' };
+
+    await assert.rejects(withDirLock(lockDir, options, async () => {}), LockTimeoutError);
+    await fs.stat(guard);
+
+    await fs.utimes(path.join(guard, 'clearing'), old, old);
+    let ran = false;
+    await withDirLock(lockDir, options, async () => {
+      ran = true;
+    });
+    assert.equal(ran, true);
+  });
+
+  it('times out on a takeover guard it cannot read, instead of retrying forever', async () => {
+    const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.once('exit', resolve));
+    const lockDir = path.join(dir, 'dangling.lock');
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: dead.pid, host: os.hostname(), at: '', token: 'crashed' }));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+    await fs.symlink(path.join(dir, 'missing'), `${lockDir}.takeover`);
+
+    await assert.rejects(withDirLock(lockDir, { staleMs: 1_000, waitMs: 300, description: 'test' }, async () => {}), LockTimeoutError);
+  });
+
+  it('leaves a takeover guard to a live owner however old, and clears one whose owner died', async () => {
+    const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
+    await new Promise((resolve) => dead.once('exit', resolve));
+    const owner = (pid: number, token: string) => JSON.stringify({ pid, host: os.hostname(), at: new Date().toISOString(), token });
+    const lockDir = path.join(dir, 'guarded.lock');
+    const guard = `${lockDir}.takeover`;
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), owner(dead.pid!, 'crashed'));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+    // A taker that is only suspended: alive, its guard long past the age limit.
+    await fs.mkdir(guard);
+    await fs.writeFile(path.join(guard, 'owner'), owner(process.pid, 'suspended'));
+    await fs.utimes(guard, old, old);
+
+    const options = { staleMs: 1_000, waitMs: 300, description: 'test' };
+    await assert.rejects(withDirLock(lockDir, options, async () => {}), (error: Error) => {
+      assert.ok(error instanceof LockTimeoutError);
+      assert.doesNotMatch(error.message, /could not be moved/, 'a busy guard is no stuck takeover');
+      return true;
+    });
+    assert.equal(JSON.parse(await fs.readFile(path.join(guard, 'owner'), 'utf8')).token, 'suspended');
+
+    await fs.writeFile(path.join(guard, 'owner'), owner(dead.pid!, 'crashed-taker'));
+    await fs.utimes(guard, old, old);
+    let ran = false;
+    await withDirLock(lockDir, options, async () => {
+      ran = true;
+    });
+    assert.equal(ran, true);
+    await assert.rejects(fs.stat(guard), 'the guard is released');
   });
 
   it('keeps waiting when another waiter takes over the dead owner\'s lock first', async () => {

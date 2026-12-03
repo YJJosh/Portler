@@ -30,7 +30,7 @@ import { serviceTransport } from '../../ports/transport.ts';
 import { readPids, liveServiceNames, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
 import { proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, waitForServiceReady } from '../../readiness/index.ts';
-import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
+import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import type { Assignments, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -349,7 +349,8 @@ async function startK8sPhase(
     // PORTLER_PROXY_* work as in the other run modes.
     if (config.proxy && startProxy) {
       let proxyExited = false;
-      const child = spawnProxy(config.proxy, assignments, !args.detach, config.share);
+      const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
+      const child = spawnProxy(config.proxy, assignments, !args.detach, config.share, follow);
       child.once('exit', () => {
         proxyExited = true;
       });

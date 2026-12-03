@@ -118,7 +118,8 @@ async function deployedInCluster(config: PortlerConfig, serviceName: string): Pr
   try {
     const launch = await launchCluster(config.projectDir);
     if (launch.source === 'gone') return undefined;
-    const deployed = await deployedK8sServices(launch.cluster, config);
+    const target = launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config;
+    const deployed = await deployedK8sServices(launch.cluster, target);
     return deployed === undefined ? undefined : deployed.includes(serviceName);
   } catch {
     return undefined;
@@ -205,18 +206,21 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
       process.stderr.write(`[portler] ${problem}\n`);
     }
     const secrets = new Map<string, boolean>();
+    const notShown = (key: string, message: string): void => {
+      process.stderr.write(`[portler] ${key} is not shown: ${message}\n`);
+    };
     if (!prod) {
       // The development view prints config values, so it hides only what the config marks secret
       // (also through an export) and secret-looking values from the shell or a use_env file.
-      const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets);
+      const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets, notShown);
       const marked = new Map([...secrets].filter(([, secret]) => secret));
-      process.stdout.write(formatDotEnv(args.reveal ? printable : maskConfigSecrets(printable, marked)));
+      process.stdout.write(formatDotEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), { shell: true }));
       return 0;
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
     // (process env, then the use_env file, then config) and only the keys it forwards.
-    const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets);
-    process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets)));
+    const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets, notShown);
+    process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets), { shell: true }));
     return 0;
   });
 }

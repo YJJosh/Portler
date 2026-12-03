@@ -17,6 +17,7 @@ import { applyRuntime, dockerfileIgnorePath, generatedDockerfilePath, renderDock
 import { hostTarget, targetName } from '../src/runtime/platform.ts';
 import { installRelease, planVersion } from '../src/runtime/store.ts';
 import { RUNTIME_TOOLS } from '../src/runtime/tools.ts';
+import { checkUrl, displayUrl } from '../src/runtime/http.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
 
 const cli = path.resolve(import.meta.dirname, '../bin/portler.ts');
@@ -66,6 +67,8 @@ interface Fixture {
   corrupt: boolean;
   /** List Node.js 24.3.0 too, as if just published. */
   newRelease: boolean;
+  /** The new release is a security release. */
+  newSecurityRelease?: boolean;
   /** Answer every Node.js request with 503. */
   nodeDown: boolean;
   /** Break the connection in the middle of every archive. */
@@ -116,7 +119,7 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
       let match: RegExpExecArray | null;
       if (fixture.nodeDown && url.pathname.startsWith('/node/')) return send(503, 'down', 'text/plain');
       if (url.pathname === '/node/index.json') {
-        const releases = fixture.newRelease ? [{ version: 'v24.3.0', lts: 'Krypton', security: false }, ...NODE_RELEASES] : NODE_RELEASES;
+        const releases = fixture.newRelease ? [{ version: 'v24.3.0', lts: 'Krypton', security: fixture.newSecurityRelease === true }, ...NODE_RELEASES] : NODE_RELEASES;
         return send(200, JSON.stringify(releases.map((release) => ({ ...release, files: NODE_FILES }))));
       }
       if ((match = /^\/node\/v([^/]+)\/SHASUMS256\.txt$/.exec(url.pathname))) {
@@ -359,11 +362,26 @@ describe('runtime: commands on this machine', () => {
     assert.match(result.stderr, /error: service "api": no node release matches node@26; node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
   });
 
+  it('allows plain http only to localhost, and never as a step down from https', () => {
+    assert.equal(checkUrl('http://localhost:8080/dist').hostname, 'localhost');
+    assert.equal(checkUrl('http://127.0.0.1:8080/dist', false).port, '8080');
+    assert.throws(() => checkUrl('http://127.0.0.1:8080/dist', true), /never after https/);
+    assert.throws(() => checkUrl('http://example.test/dist'), /runtime downloads use https/);
+  });
+
+  it('refuses a mirror URL with a login, without printing the password', () => {
+    assert.throws(
+      () => checkUrl('https://user:hunter2@mirror.example/dist'),
+      (error: Error) => /cannot carry a login/.test(error.message) && !error.message.includes('hunter2'),
+    );
+    assert.equal(displayUrl('https://user:hunter2@mirror.example/dist'), 'https://mirror.example/dist');
+  });
+
   it('refuses a redirect to plain http', async () => {
     const dir = await project(['runtime: node@24', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
     const result = await portler(dir, ['run', 't'], { env: { PORTLER_NODE_MIRROR: `${upstream.url}/redirect/node` } });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /could not read the node release list: http:\/\/example\.test\/node\/index\.json: runtime downloads use https \(plain http only to localhost\)/);
+    assert.match(result.stderr, /could not read the node release list: http:\/\/example\.test\/node\/index\.json: runtime downloads use https \(plain http only to localhost, and never after https\)/);
   });
 
   it('installs nothing when a download does not match its checksum', async () => {
@@ -627,7 +645,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
     const lines = renderDockerfile(config, config.services.api!, IMAGE_RUNTIMES).split('\n');
-    assert.deepEqual(lines.slice(2, 4), ['FROM debian:13-slim', 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*']);
+    assert.deepEqual(lines.slice(2, 4), ['FROM debian:13-slim', 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*']);
     assert.match(lines[4]!, installLine('node', '24.2.0'));
     assert.match(lines[5]!, installLine('go', '1.27.1'));
     assert.match(lines[5]!, /arm64\) url='https:\/\/example\.test\/go-1\.27\.1-arm64\.tar\.gz'; sum=b{64} ;;\\n  \*\) echo \\"portler: go 1\.27\.1 has no Linux download for \$arch\\" >&2; exit 1 ;;/);
@@ -913,6 +931,23 @@ describe('portler check', () => {
     assert.match(result.stdout, / {6}and 2 more on https:\/\/osv\.dev\n {4}security release: 24\.2\.0 has security fixes this version lacks\n/);
     assert.match(result.stdout, /go@1\.20\.0 {2}1\.20\n {4}advisories: 2 known to OSV\.dev\n {6}GO-1 {2}fixed in 1\.20\.1 {2}https:\/\/osv\.dev\/vulnerability\/GO-1\n {6}GO-2 {2}no fixed version listed/);
     assert.match(result.stdout, /end of life: 1\.20 gets no more fixes since 2024-02-06/);
+  });
+
+  it('reports a security release published after up cached the release list', async () => {
+    eol({ 'nodejs/24': { isEol: false, eolFrom: '2099-04-30' } });
+    upstream.osv.clear();
+    const dir = await project(['services:', '  api:', '    runtime: node@24.2.0', '    command: x']);
+    assert.equal((await portler(dir, ['check'])).status, 0, 'the cached list knows no newer security release');
+    upstream.newRelease = true;
+    upstream.newSecurityRelease = true;
+    try {
+      const result = await portler(dir, ['check']);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, /security release: 24\.3\.0 has security fixes this version lacks/);
+    } finally {
+      upstream.newRelease = false;
+      upstream.newSecurityRelease = false;
+    }
   });
 
   it('exits 1 for a passed end-of-life date and for anything it could not check', async () => {

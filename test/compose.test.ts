@@ -324,7 +324,7 @@ describe('compose mapping and secrets', () => {
     assert.equal(dbEnv.POSTGRES_PASSWORD, '${POSTGRES_PASSWORD:?required}');
     assert.equal(dbEnv.POSTGRES_DB, '${POSTGRES_DB:-app}');
     const dbHc = db.healthcheck as UnknownMap;
-    assert.deepEqual(dbHc.test, ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -p 5432']);
+    assert.deepEqual(dbHc.test, ['CMD-SHELL', `sh -c 'PGPASSWORD="$$POSTGRES_PASSWORD" psql -w -h 127.0.0.1 -p 5432 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -qtAc "select 1" >/dev/null'`]);
     assert.equal(dbHc.interval, '5s');
     assert.equal(dbHc.retries, 24);
 
@@ -394,7 +394,7 @@ describe('compose mapping and secrets', () => {
     assert.deepEqual(volumes['shared-cache'], { name: 'shared-cache', external: true });
   });
 
-  it('applies --prod overrides, withholds URL passwords without breaking non-secret names, omits setup with warnings, and uses stable named volumes', async () => {
+  it('applies --prod overrides, withholds URL passwords and secret-looking names unless secret: false, omits setup with warnings, and uses stable named volumes', async () => {
     const yaml = [
       'name: myapp',
       'setup:',
@@ -402,6 +402,7 @@ describe('compose mapping and secrets', () => {
       'env:',
       '  NODE_ENV: development',
       '  TOKEN_TTL: "3600"',
+      '  SESSION_TOKEN_TTL: {value: "60", secret: false}',
       '  CONNECT_URL: postgres://app:literal-secret@db:5432/app',
       'prod:',
       '  services: [api]',
@@ -448,7 +449,8 @@ describe('compose mapping and secrets', () => {
     assert.equal(apiEnv.NODE_ENV, 'production');
     assert.equal(apiEnv.LOG_LEVEL, 'info');
     assert.equal(apiEnv.PORT, '4000');
-    assert.equal(apiEnv.TOKEN_TTL, '3600', 'non-secret key matching TOKEN regex is preserved');
+    assert.equal(apiEnv.TOKEN_TTL, '${TOKEN_TTL:?required}', 'a secret-looking name is withheld under --prod, like k8s render --prod');
+    assert.equal(apiEnv.SESSION_TOKEN_TTL, '60', 'secret: false keeps a secret-looking name');
     assert.equal(apiEnv.CONNECT_URL, '${CONNECT_URL:?required}', 'literal URL password withheld under --prod');
     assert.equal(apiEnv.DATABASE_URL, '${DATABASE_URL:?required}');
     assert.equal(apiEnv.STRIPE_SECRET, '${STRIPE_SECRET:?required}');
@@ -485,6 +487,25 @@ describe('compose mapping and secrets', () => {
     assert.match(rendered.warnings[0]!, /healthcheck\.command runs "docker exec"/);
     const parsed = parseYaml(rendered.yaml, 'compose.yaml');
     assert.equal(((parsed.services as Record<string, UnknownMap>).api!).healthcheck, undefined);
+  });
+
+  it('renders a default with a line break or unbalanced braces as a fixed value, which Compose accepts', async () => {
+    const yaml = [
+      'services:',
+      '  api:',
+      '    image: example/api:1',
+      '    env:',
+      '      CERT: { default: "line1\\nline2" }',
+      '      BRACE: { default: "a}b" }',
+      '      PLAIN: { default: "x" }',
+      '',
+    ].join('\n');
+    const loaded = await loadConfigFromText(yaml, path.join(tempDir, 'portler.yml'), tempDir);
+    const rendered = renderCompose(configForRunMode(loaded, 'docker'), ['api']);
+    const environment = (parseYaml(rendered.yaml, 'compose.yaml').services as Record<string, UnknownMap>).api!.environment as Record<string, string>;
+    assert.deepEqual(environment, { BRACE: 'a}b', CERT: 'line1\nline2', PLAIN: '${PLAIN:-x}' });
+    assert.equal(rendered.warnings.length, 2);
+    assert.match(rendered.warnings.join('\n'), /"CERT" default contains a line break/);
   });
 
   it('preserves escaped $$ inside defaults referenced through exports', async () => {

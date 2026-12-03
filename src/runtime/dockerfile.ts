@@ -126,7 +126,8 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
     `# Written by Portler for service "${service.name}" from its runtime, setup and cwd in the Portler config.`,
     '# Portler overwrites this file on every build.',
     `FROM ${BASE_IMAGE}`,
-    'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git && rm -rf /var/lib/apt/lists/*',
+    // libatomic1: Node.js 25 and later link libatomic.so.1, which the slim image lacks.
+    'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
     ...installs.map(installStep),
     activateStep(switchTools ? rootTools : tools),
     `WORKDIR ${APP_DIR}`,
@@ -206,7 +207,7 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   }
   for (const service of generated) {
     const dockerfile = generatedDockerfilePath(config.projectDir, service.name);
-    await fs.mkdir(path.dirname(dockerfile), { recursive: true });
+    await fs.mkdir(path.dirname(dockerfile), { recursive: true, mode: 0o700 });
     await fs.writeFile(dockerfile, renderDockerfile(config, service, runtimes));
     await fs.writeFile(dockerfileIgnorePath(config.projectDir, service.name), renderDockerignore(config, service, existing));
   }

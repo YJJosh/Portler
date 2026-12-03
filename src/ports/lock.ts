@@ -8,7 +8,7 @@ const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 10_000;
 
 export async function ensureGlobalDir(): Promise<void> {
-  await fs.mkdir(globalPortlerDir(), { recursive: true });
+  await fs.mkdir(globalPortlerDir(), { recursive: true, mode: 0o700 });
 }
 
 /** `signal` ends only the wait for the lock; once held, `fn` runs to completion. */

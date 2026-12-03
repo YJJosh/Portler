@@ -86,6 +86,8 @@ function normalizeEnvSpec(raw: UnknownMap, name: string): EnvSpec {
 export function normalizeEnvSpecs(env: UnknownMap, name: string): UnknownMap {
   const output: UnknownMap = {};
   for (const [key, value] of Object.entries(env)) {
+    // Assigning it would replace the object's prototype instead of adding a key.
+    if (key === '__proto__') throw new Error(`${name}.__proto__ is not a valid env key`);
     if (isEnvSpec(value)) output[key] = value;
     else if (isObject(value)) output[key] = normalizeEnvSpec(value, `${name}.${key}`);
     else output[key] = value;

@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import { pipeline } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isObject, isPort, isString } from '../util/guards.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
@@ -31,6 +33,15 @@ export interface ProxyServerOptions {
   sharedAddresses?: string[];
   /** Refuse peers outside the tailnet on shared connections. */
   tailnetOnly?: boolean;
+  /** Take route ports from this project's state.json as it changes; see followAssignments. */
+  follow?: FollowedState;
+}
+
+export interface FollowedState {
+  stateFile: string;
+  project: string;
+  /** The proxy shares its port (`--share`): a route is local-only when its service is not shared. */
+  shared: boolean;
 }
 
 function isProxyTarget(value: unknown): value is ProxyTarget {
@@ -56,8 +67,46 @@ export function isProxyServerOptions(value: unknown): value is ProxyServerOption
       (Array.isArray(value.shareAddresses) && value.shareAddresses.every((ip) => isString(ip) && normalizeIpAddress(ip) !== undefined))) &&
     (value.sharedAddresses === undefined ||
       (Array.isArray(value.sharedAddresses) && value.sharedAddresses.every((ip) => isString(ip) && normalizeIpAddress(ip) !== undefined))) &&
-    (value.tailnetOnly === undefined || typeof value.tailnetOnly === 'boolean')
+    (value.tailnetOnly === undefined || typeof value.tailnetOnly === 'boolean') &&
+    (value.follow === undefined ||
+      (isObject(value.follow) && isString(value.follow.stateFile) && isString(value.follow.project) && typeof value.follow.shared === 'boolean'))
   );
+}
+
+// A partial `up` can start a routed service on a new port while this proxy keeps running;
+// state.json then has the new one. The routes change in place, so the next request uses it.
+// Only the port: state.json gives a running service the bind host of the current portler.yml, which
+// it started before; its port stays until it restarts.
+export function followAssignments(
+  routes: ProxyTarget[],
+  follow: FollowedState,
+  onChange: (route: ProxyTarget) => void = () => {},
+  intervalMs = 500,
+): () => void {
+  const reload = async (): Promise<void> => {
+    let state: unknown;
+    try {
+      state = JSON.parse(await fs.promises.readFile(follow.stateFile, 'utf8'));
+    } catch {
+      return;
+    }
+    if (!isObject(state) || state.project !== follow.project || !isObject(state.services)) return;
+    for (const route of routes) {
+      const assignment = Object.hasOwn(state.services, route.service) ? state.services[route.service] : undefined;
+      if (!isObject(assignment) || !isPort(assignment.port)) continue;
+      // As buildProxyServerOptions decides it: a service restarted with `share: false` is local from now on.
+      // Never back: `portler env` writes state.json from an edited config before the service restarts.
+      const local = route.local === true || (follow.shared && assignment.localUrlHost === undefined);
+      if (assignment.port === route.port && local === (route.local === true)) continue;
+      route.port = assignment.port;
+      if (local) route.local = true;
+      else delete route.local;
+      onChange(route);
+    }
+  };
+  const listener = (): void => void reload();
+  fs.watchFile(follow.stateFile, { interval: intervalMs, persistent: false }, listener);
+  return () => fs.unwatchFile(follow.stateFile, listener);
 }
 
 /** Strip the `:port` from a Host header, handling bracketed IPv6 literals. */
@@ -203,6 +252,9 @@ function forwardedRequestHeaders(req: IncomingMessage, options: ProxyServerOptio
   // Keep the checked Host even when Connection lists it; otherwise http.request
   // sends the upstream's own address.
   if (req.headers.host !== undefined) headers.host = req.headers.host;
+  // Node decoded the client's chunked body, and http.request chunk-encodes only some methods by itself: without
+  // this, a chunked DELETE or OPTIONS body would reach the upstream unframed and read as the next request.
+  if (req.headers['transfer-encoding'] !== undefined) headers['transfer-encoding'] = 'chunked';
   return { ...headers, ...forwardingHeaders(req, options) };
 }
 
@@ -218,7 +270,9 @@ function forwardedResponseHeaders(upstreamRes: IncomingMessage): http.OutgoingHt
   return headers;
 }
 
-function badGatewayMessage(route: ProxyTarget, error: Error): string {
+// A shared visitor learns only the service name; the address and socket error stay with this machine.
+function badGatewayMessage(route: ProxyTarget, error: Error, shared: boolean): string {
+  if (shared) return `portler proxy: service "${route.service}" is not reachable\n`;
   return `portler proxy: service "${route.service}" is not reachable at ${route.host}:${route.port} (${error.message})\n`;
 }
 
@@ -254,7 +308,8 @@ function handleRequest(options: ProxyServerOptions, shared: boolean, req: Incomi
 
   upstream.on('response', (upstreamRes) => {
     res.writeHead(upstreamRes.statusCode ?? 502, forwardedResponseHeaders(upstreamRes));
-    upstreamRes.pipe(res);
+    // pipeline, not pipe: a backend that drops mid-response must end the client's response too, not leave it waiting.
+    pipeline(upstreamRes, res, () => {});
   });
 
   upstream.on('error', (error) => {
@@ -263,7 +318,7 @@ function handleRequest(options: ProxyServerOptions, shared: boolean, req: Incomi
       return;
     }
     res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
-    res.end(badGatewayMessage(route, error));
+    res.end(badGatewayMessage(route, error, shared));
   });
 
   res.on('close', () => upstream.destroy());
@@ -323,7 +378,7 @@ function handleUpgrade(options: ProxyServerOptions, shared: boolean, req: Incomi
       return;
     }
     socket.end(
-      `HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${badGatewayMessage(route, error)}`,
+      `HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${badGatewayMessage(route, error, shared)}`,
     );
   });
 

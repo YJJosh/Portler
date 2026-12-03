@@ -7,7 +7,7 @@ import { selfCommand } from '../process/self.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
 import { isWildcardHost } from '../share/tailnet.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
-import type { ProxyServerOptions } from './server.ts';
+import type { FollowedState, ProxyServerOptions } from './server.ts';
 
 // A proxy host that is a shared address, or every address, already listens there: a second bind would fail.
 function shareListeners(share: ShareSettings, host: string): Pick<ProxyServerOptions, 'shareAddresses' | 'sharedAddresses' | 'tailnetOnly'> {
@@ -19,7 +19,12 @@ function shareListeners(share: ShareSettings, host: string): Pick<ProxyServerOpt
   };
 }
 
-export function buildProxyServerOptions(proxy: ProxyConfig, assignments: Assignments, share?: ShareSettings): ProxyServerOptions {
+export function buildProxyServerOptions(
+  proxy: ProxyConfig,
+  assignments: Assignments,
+  share?: ShareSettings,
+  follow?: FollowedState,
+): ProxyServerOptions {
   const assignment = assignments[PROXY_SERVICE_NAME];
   if (!assignment) throw new Error('proxy has no assigned port');
 
@@ -36,11 +41,18 @@ export function buildProxyServerOptions(proxy: ProxyConfig, assignments: Assignm
     allowedHosts: [assignment.urlHost, ...(assignment.localUrlHost ? [assignment.localUrlHost] : []), ...(share?.hostNames ?? []), ...proxy.allowedHosts],
     trustedProxies: proxy.trustedProxies,
     ...(share ? shareListeners(share, assignment.host) : {}),
+    ...(follow ? { follow } : {}),
   };
 }
 
-export function spawnProxy(proxy: ProxyConfig, assignments: Assignments, attachLogs: boolean, share?: ShareSettings): ChildProcess {
-  const options = buildProxyServerOptions(proxy, assignments, share);
+export function spawnProxy(
+  proxy: ProxyConfig,
+  assignments: Assignments,
+  attachLogs: boolean,
+  share?: ShareSettings,
+  follow?: FollowedState,
+): ChildProcess {
+  const options = buildProxyServerOptions(proxy, assignments, share, follow);
   const self = selfCommand('__proxy', [JSON.stringify(options)]);
   const child = spawn(self.file, self.args, {
     // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).

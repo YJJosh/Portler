@@ -110,35 +110,19 @@ function typedScalar(text: string): unknown {
   return text;
 }
 
+// The same quote rules as the rest of the line, so the apostrophe in `[it's fine]` does not hide the closing `]`.
 function flowDepthDelta(text: string): number {
   let depth = 0;
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]!;
-
-    if (quote) {
-      if (quote === '"' && char === '\\' && !escaped) {
-        escaped = true;
-        continue;
-      }
-      if (char === quote && !escaped) quote = null;
-      escaped = false;
-      continue;
-    }
-
-    if (char === '"' || char === "'") {
-      quote = char;
-      continue;
-    }
-
+  findUnquoted(text, (char) => {
     if (char === '[' || char === '{') depth += 1;
     if (char === ']' || char === '}') depth -= 1;
-  }
-
+    return false;
+  });
   return depth;
 }
+
+/** Deeper nesting fails with a YamlParseError instead of overflowing the stack. */
+const MAX_NESTING = 100;
 
 // Never writes to the prototype chain, so hostile keys like `__proto__` cannot pollute the parsed object.
 function defineKey(target: UnknownMap, key: string, value: unknown): void {
@@ -174,6 +158,7 @@ class FlowParser {
   private readonly lineNumber: number;
   private readonly singleLine: boolean;
   private position = 0;
+  private depth = 0;
 
   constructor(text: string, source: string, lineNumber: number, singleLine: boolean) {
     this.text = text;
@@ -210,8 +195,15 @@ class FlowParser {
     this.skipSpaces();
     const char = this.text[this.position];
     if (char === undefined) this.fail('unexpected end of flow collection');
-    if (char === '[') return this.parseArray();
-    if (char === '{') return this.parseObject();
+    if (char === '[' || char === '{') {
+      if (this.depth >= MAX_NESTING) this.fail(`collections nested more than ${MAX_NESTING} levels deep`);
+      this.depth += 1;
+      try {
+        return char === '[' ? this.parseArray() : this.parseObject();
+      } finally {
+        this.depth -= 1;
+      }
+    }
     return this.parseScalar(false);
   }
 
@@ -328,6 +320,7 @@ class YamlParser {
   private readonly lines: string[];
   private readonly source: string;
   private index = 0;
+  private depth = 0;
 
   constructor(text: string, source: string) {
     this.lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -394,6 +387,16 @@ class YamlParser {
   private parseNode(): unknown {
     const line = this.peek();
     if (!line) return null;
+    if (this.depth >= MAX_NESTING) this.fail(line.lineNumber, `collections nested more than ${MAX_NESTING} levels deep`);
+    this.depth += 1;
+    try {
+      return this.parseNodeAt(line);
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  private parseNodeAt(line: ContentLine): unknown {
     if (line.text.startsWith('? ')) this.fail(line.lineNumber, 'complex mapping keys ("? ") are not supported');
     if (isSequenceItem(line.text)) return this.parseSequence(line.indent);
     if (findKeySeparator(line.text) !== -1) return this.parseMapping(line.indent);

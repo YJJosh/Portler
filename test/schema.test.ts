@@ -32,6 +32,12 @@ describe('portler.yml JSON schema', () => {
     for (const key of keys) assert.ok(service[key], `service key "${key}" is missing from the schema`);
   });
 
+  it('lists the same top-level and service keys as the loader accepts', async () => {
+    const { SERVICE_KEYS, TOP_LEVEL_KEYS } = await import('../src/config/loader.ts');
+    assert.deepEqual([...TOP_LEVEL_KEYS].sort(), Object.keys(schema.properties!).sort());
+    assert.deepEqual([...SERVICE_KEYS].sort(), Object.keys(schema.$defs!.service!.properties!).sort());
+  });
+
   it('describes the built-in presets as services', async () => {
     const service = schema.$defs!.service!.properties!;
     const dir = new URL('../presets/', import.meta.url);
