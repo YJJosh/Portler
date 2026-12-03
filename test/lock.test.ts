@@ -137,6 +137,43 @@ describe('withDirLock', () => {
     assert.equal(maxConcurrent, 1, 'the lock must admit exactly one holder at a time');
   });
 
+  it('a waiter that judged the old lock stale never moves the lock another waiter just took over', async () => {
+    const lockDir = path.join(dir, 'stale.lock');
+    const dead = await new Promise<number>((resolve) => {
+      const child = spawn(process.execPath, ['-e', '0']);
+      child.on('exit', () => resolve(child.pid!));
+    });
+    await fs.mkdir(lockDir);
+    await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: dead, host: os.hostname(), at: '', token: 'old' }));
+    const old = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, old, old);
+
+    let firstHolds!: () => void;
+    const firstHolding = new Promise<void>((resolve) => { firstHolds = resolve; });
+    let holders = 0;
+    let maxHolders = 0;
+    const critical = async (): Promise<void> => {
+      holders += 1;
+      maxHolders = Math.max(maxHolders, holders);
+      firstHolds();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      holders -= 1;
+    };
+    // The second waiter's first look sees the stale lock, then stalls until the first waiter holds a new one.
+    let calls = 0;
+    const stalledStat = async (target: string) => {
+      const result = await fs.stat(target);
+      calls += 1;
+      if (calls === 2) await firstHolding;
+      return result;
+    };
+
+    const first = withDirLock(lockDir, { ...OPTIONS, staleMs: 1_000 }, critical);
+    const second = withDirLock(lockDir, { ...OPTIONS, staleMs: 1_000, stat: stalledStat }, critical);
+    await Promise.all([first, second]);
+    assert.equal(maxHolders, 1, 'the stalled waiter moved the new holder\'s lock and entered too');
+  });
+
   it('stops waiting for a held lock as soon as its signal is aborted', async () => {
     const lockDir = path.join(dir, 'test.lock');
     let release!: () => void;

@@ -111,20 +111,38 @@ function sameOwner(a: LockOwner, b: LockOwner): boolean {
   return a.pid === b.pid && a.host === b.host && a.at === b.at && a.token === b.token;
 }
 
-// The rename makes removal exclusive: losing the race gives ENOENT, never deleting a re-acquired lock.
-// Returns null when the lock is gone (retry now), else the error that kept it (wait, then time out).
-async function takeOverStaleLock(lockDir: string): Promise<NodeJS.ErrnoException | null> {
-  const abandoned = `${lockDir}.stale.${process.pid}.${randomToken()}`;
+/** A guard held longer than this belongs to a taker that crashed: the work it guards takes milliseconds. */
+const TAKEOVER_GUARD_STALE_MS = 10_000;
 
+// Two waiters can judge the same lock stale; without the guard the second one's rename could move the lock the first
+// just took. Under the guard, `stillStale` re-reads the lock, so a replacement is never moved.
+// Returns null to retry now, else the error that kept the lock (wait, then time out).
+async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<boolean>): Promise<NodeJS.ErrnoException | null> {
+  const guard = `${lockDir}.takeover`;
   try {
-    await fs.rename(lockDir, abandoned);
+    await fs.mkdir(guard);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    return error as NodeJS.ErrnoException;
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return error as NodeJS.ErrnoException;
+    const age = await fs.stat(guard).then((stat) => Date.now() - stat.mtimeMs, () => 0);
+    if (age > TAKEOVER_GUARD_STALE_MS) await fs.rm(guard, { recursive: true, force: true });
+    else await sleep(10);
+    return null;
   }
 
-  await fs.rm(abandoned, { recursive: true, force: true });
-  return null;
+  try {
+    if (!(await stillStale())) return null;
+    const abandoned = `${lockDir}.stale.${process.pid}.${randomToken()}`;
+    try {
+      await fs.rename(lockDir, abandoned);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      return error as NodeJS.ErrnoException;
+    }
+    await fs.rm(abandoned, { recursive: true, force: true });
+    return null;
+  } finally {
+    await fs.rm(guard, { recursive: true, force: true });
+  }
 }
 
 // A changed token means another process took the lock over and is in the critical section; deleting it
@@ -164,12 +182,12 @@ async function pathMissing(target: string): Promise<boolean> {
 async function readLockSnapshot(
   lockDir: string,
   stat: (target: string) => Promise<LockDirStat>,
-): Promise<{ mtimeMs: number; owner: LockOwner | null } | 'changed'> {
+): Promise<{ dev: number; ino: number; mtimeMs: number; owner: LockOwner | null } | 'changed'> {
   const before = await stat(lockDir);
   const owner = await readOwner(lockDir);
   const after = await stat(lockDir);
   if (before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs) return 'changed';
-  return { mtimeMs: after.mtimeMs, owner };
+  return { dev: after.dev, ino: after.ino, mtimeMs: after.mtimeMs, owner };
 }
 
 function timeoutError(
@@ -238,7 +256,13 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : seenAt);
 
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
-          takeoverError = await takeOverStaleLock(lockDir);
+          takeoverError = await takeOverStaleLock(lockDir, async () => {
+            const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
+            return (
+              again !== 'changed' && again.dev === snapshot.dev && again.ino === snapshot.ino && again.mtimeMs === snapshot.mtimeMs &&
+              isTakeoverAllowed(again.owner, Date.now() - again.mtimeMs, options.staleMs, host)
+            );
+          });
           // A takeover that keeps failing falls through to the sleep and the
           // deadline, so it ends in a timeout, not a busy loop.
           if (takeoverError === null) continue;
