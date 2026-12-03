@@ -173,6 +173,16 @@ describe('removeOwnedContainer', () => {
     ]);
   });
 
+  it('waits out the self-removal of a stopped --rm container instead of failing', async () => {
+    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+    const inProgress = { code: 1, stdout: '', stderr: 'Error response from daemon: removal of container sha256:live is already in progress' };
+    const stopped = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: false }), stderr: '' };
+    const docker = fakeDocker([running, { code: 0, stdout: '', stderr: '' }, inProgress, stopped, NOT_FOUND]);
+
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
+    assert.equal(docker.calls.length, 5, 'inspected by ID until it was gone');
+  });
+
   it('refuses a foreign container and never runs rm', async () => {
     const docker = fakeDocker([inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' })]);
 

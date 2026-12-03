@@ -4,6 +4,7 @@
  * since the name can point elsewhere by the time `rm` runs. A failed inspect is an error, never 'absent'.
  */
 import { runCommand } from '../util/exec.ts';
+import { sleep } from '../util/sleep.ts';
 import type { CommandRunner } from '../util/exec.ts';
 
 /** Holds the owning project directory; volumes use the same label. */
@@ -143,12 +144,15 @@ async function removeOwned(
 
   // By ID: the name may already point at a different resource.
   const result = await run('docker', removeArgs(inspection.id));
-  if (result.code === 0) {
-    return { status: 'removed', id: inspection.id, ...(inspection.running !== undefined ? { running: inspection.running } : {}) };
-  }
+  const removed: RemovalOutcome = { status: 'removed', id: inspection.id, ...(inspection.running !== undefined ? { running: inspection.running } : {}) };
+  if (result.code === 0) return removed;
 
   // Removed by someone else since the inspect: a success.
   if (isNotFoundError(result.stderr)) return { status: 'absent' };
+  // A `docker run --rm` container removes itself once stopped, and Docker refuses a second removal meanwhile.
+  if (/removal of container \S+ is already in progress/i.test(result.stderr) && (await waitUntilGone(kind, inspection.id, run))) {
+    return removed;
+  }
 
   return { status: 'failed', message: result.stderr.trim().split('\n')[0] || `docker rm exited ${result.code}` };
 }
@@ -157,6 +161,17 @@ async function removeOwned(
  * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
  * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
  */
+/** Ten seconds in 100 ms steps: removing a container with a large anonymous volume can take a while. */
+const REMOVAL_WAIT_ATTEMPTS = 100;
+
+async function waitUntilGone(kind: ResourceKind, id: string, run: CommandRunner): Promise<boolean> {
+  for (let attempt = 0; attempt < REMOVAL_WAIT_ATTEMPTS; attempt += 1) {
+    if ((await inspectResource(kind, id, run)).status === 'absent') return true;
+    await sleep(100);
+  }
+  return false;
+}
+
 export function removeOwnedContainer(name: string, projectDir: string, run: CommandRunner = runCommand): Promise<RemovalOutcome> {
   return removeOwned('container', name, projectDir, (id) => ['rm', '-f', '-v', id], run);
 }
