@@ -5,11 +5,6 @@ name: binaries
 # each archive is uploaded as the artifact portler-<target>.
 on:
   workflow_call:
-    inputs:
-      ref:
-        description: Commit to build, by default the caller's
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -30,22 +25,22 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
-          cache: npm
 
       - name: Install dependencies
         run: npm ci
 
       - name: Build the binary
-        run: npm run build:binary -- --out dist-bin ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: npm run build:binary -- --out dist-bin "$TARGET"
 
       - name: Smoke test without Node.js
         env:
@@ -64,7 +59,7 @@ jobs:
           fi
 
       - name: Upload the binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: portler-${{ matrix.target }}
           path: dist-bin/portler-${{ matrix.target }}.tar.gz

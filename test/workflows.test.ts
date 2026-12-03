@@ -1,0 +1,115 @@
+/** Rules for the workflows that build and publish a release, checked on the workflow files themselves. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { parseYaml } from '../src/parse/yaml.ts';
+
+const workflowDir = path.resolve(import.meta.dirname, '..', '.github', 'workflows');
+// prepare-release and npm-publish make the release; binaries.yml builds the files it ships.
+const releaseWorkflows = ['binaries.yml', 'prepare-release.yml', 'npm-publish.yml'];
+
+interface Step {
+  name?: string;
+  uses?: string;
+  run?: string;
+  with?: Record<string, unknown>;
+}
+interface Job {
+  uses?: string;
+  permissions?: Record<string, string>;
+  steps?: Step[];
+}
+interface Workflow {
+  permissions?: Record<string, string>;
+  jobs: Record<string, Job>;
+}
+
+function read(file: string): string {
+  return fs.readFileSync(path.join(workflowDir, file), 'utf8');
+}
+
+function load(file: string): Workflow {
+  return parseYaml(read(file), file) as unknown as Workflow;
+}
+
+function jobs(file: string): { id: string; job: Job; permissions: Record<string, string> }[] {
+  const workflow = load(file);
+  return Object.entries(workflow.jobs).map(([id, job]) => ({ id: `${file} ${id}`, job, permissions: job.permissions ?? workflow.permissions ?? {} }));
+}
+
+describe('release workflows', () => {
+  it('pin every action to a full commit SHA, with its version in a comment', () => {
+    for (const file of releaseWorkflows) {
+      const uses = read(file).split('\n').filter((line) => /^\s*(- )?uses:/.test(line));
+      assert.ok(uses.length > 0, file);
+      for (const line of uses) {
+        if (/uses: \.\/\.github\/workflows\/[\w-]+\.yml$/.test(line)) continue;
+        assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${file}: ${line.trim()}`);
+      }
+    }
+  });
+
+  it('hand values to scripts through env, never as ${{ }} text inside the script', () => {
+    for (const file of releaseWorkflows) {
+      for (const { id, job } of jobs(file)) {
+        for (const step of job.steps ?? []) {
+          assert.equal(step.run?.includes('${{') ?? false, false, `${id}: ${step.name}`);
+        }
+      }
+    }
+  });
+
+  it('give no write permission and no OIDC token to a job that runs code from npm packages', () => {
+    // A command that makes npm run a package's or the repository's scripts. Installing npm itself and publishing a
+    // packed tarball do not.
+    const runsPackageCode = /(^|[;&|(])\s*(npx\b|npm (ci|run|test|exec|pack|start)\b|npm install(?! -g npm@\d+\.\d+\.\d+$)|npm publish(?! "portler-[^" ]*\.tgz"))/m;
+    for (const command of ['npm ci', 'x && npm run build', 'npm publish --access public', 'npm install -g npm@11 && npx x', '$(npm test)']) {
+      assert.match(command, runsPackageCode);
+    }
+    let privileged = 0;
+    for (const file of releaseWorkflows) {
+      assert.deepEqual(load(file).permissions, { contents: 'read' }, file);
+      for (const { id, job, permissions } of jobs(file)) {
+        if (!Object.values(permissions).includes('write')) continue;
+        privileged += 1;
+        assert.equal(job.uses, undefined, id);
+        for (const step of job.steps ?? []) {
+          assert.doesNotMatch(step.run ?? '', runsPackageCode, `${id}: ${step.name}`);
+        }
+      }
+    }
+    assert.equal(privileged, 3);
+  });
+
+  it('restore no dependency cache, which less trusted jobs on main can write', () => {
+    for (const file of releaseWorkflows) {
+      for (const { id, job } of jobs(file)) {
+        for (const step of job.steps ?? []) {
+          assert.doesNotMatch(step.uses ?? '', /^actions\/cache/, id);
+          assert.equal(step.with?.cache, undefined, `${id}: ${step.name}`);
+        }
+      }
+    }
+  });
+
+  it('build, attest and tag the commit the run started on, never one that a job reports', () => {
+    assert.doesNotMatch(read('prepare-release.yml'), /needs\.[\w-]+\.outputs/);
+    assert.doesNotMatch(read('binaries.yml'), /inputs\./);
+    const refs = jobs('prepare-release.yml').flatMap(({ job }) => (job.steps ?? []).filter((step) => step.uses?.startsWith('actions/checkout@')).map((step) => step.with?.ref));
+    assert.deepEqual(refs, ['${{ github.sha }}', '${{ github.sha }}', '${{ github.sha }}']);
+  });
+
+  it('take the release files from the four expected artifacts by full path', () => {
+    const text = read('prepare-release.yml');
+    assert.doesNotMatch(text, /merge-multiple/);
+    assert.match(text, /cp "artifacts\/portler-\$\{target\}\/portler-\$\{target\}\.tar\.gz" release\//);
+  });
+
+  it('check the release files against their build provenance before anything is packed for npm', () => {
+    const steps = load('npm-publish.yml').jobs.verify?.steps ?? [];
+    const checked = steps.findIndex((step) => step.run?.includes('scripts/verify-release-assets.sh "$RUNNER_TEMP/assets" "$GITHUB_REPOSITORY"'));
+    const installed = steps.findIndex((step) => step.run === 'npm ci');
+    assert.ok(checked >= 0 && installed > checked, `verify-release-assets.sh at step ${checked}, npm ci at step ${installed}`);
+  });
+});
