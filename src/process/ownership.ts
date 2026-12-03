@@ -139,7 +139,7 @@ async function removeOwned(
   // `docker rm -f` sends SIGKILL: a database gets no clean shutdown (Redis drops unsaved writes, Postgres
   // recovers on the next start). A failed stop still falls through to the removal.
   if (kind === 'container' && inspection.running === true) {
-    await run('docker', ['stop', '--time', String(CONTAINER_STOP_SECONDS), inspection.id]);
+    await run('docker', ['stop', '-t', String(CONTAINER_STOP_SECONDS), inspection.id]);
   }
 
   // By ID: the name may already point at a different resource.

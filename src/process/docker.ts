@@ -159,6 +159,10 @@ function dockerRunCommand(
     args.push('-v', normalizeVolume(config, volume));
   }
 
+  // A shell as PID 1 ignores SIGTERM, so `docker stop` would always wait its full timeout; Docker's init
+  // passes the signal on. An image's own entrypoint (a database) stays PID 1 and shuts down cleanly.
+  if (docker.command) args.push('--init');
+
   args.push(docker.image);
 
   if (docker.command) {
@@ -199,7 +203,7 @@ function preflightRemoveContainer(config: PortlerConfig, containerName: string):
         'Rename it, remove it yourself, or set container_name.',
     )} >&2; ` +
     'exit 1; fi; ' +
-    `docker stop --time ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    `docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
     'docker rm -f -v "$cid" >/dev/null 2>&1; ' +
     'n=0; while [ "$n" -lt 100 ]; do docker inspect --type container "$cid" >/dev/null 2>&1 || break; sleep 0.1; n=$((n + 1)); done; fi'
   );
@@ -214,7 +218,7 @@ function trapRemoveContainer(config: PortlerConfig, containerName: string): stri
   return (
     `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
     `${SPLIT_IDENTITY}; ` +
-    `if [ "$owner" = ${project} ]; then docker stop --time ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    `if [ "$owner" = ${project} ]; then docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
     'docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi'
   );
 }

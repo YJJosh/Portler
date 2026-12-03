@@ -138,6 +138,8 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
     const owner: LockOwner = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token };
     await fs.writeFile(path.join(guard, OWNER_FILE), JSON.stringify(owner), 'utf8');
     if (!(await stillStale())) return null;
+    // Another waiter can have cleared our guard as a dead taker's in the moment we took it.
+    if ((await readOwner(guard))?.token !== token) return null;
     const abandoned = `${lockDir}.stale.${process.pid}.${randomToken()}`;
     try {
       await fs.rename(lockDir, abandoned);

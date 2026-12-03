@@ -168,7 +168,7 @@ describe('removeOwnedContainer', () => {
 
     assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
     assert.deepEqual(docker.calls.slice(1), [
-      ['docker', 'stop', '--time', '10', 'sha256:live'],
+      ['docker', 'stop', '-t', '10', 'sha256:live'],
       ['docker', 'rm', '-f', '-v', 'sha256:live'],
     ]);
   });

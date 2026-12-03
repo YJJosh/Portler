@@ -252,7 +252,7 @@ describe('dockerShellCommand', () => {
     assert.ok(preflight.includes('{{.Id}}'), preflight);
     assert.ok(preflight.includes('docker rm -f -v "$cid"'), preflight);
     assert.ok(!preflight.includes('docker rm -f db-container'), 'must not remove by name');
-    assert.ok(preflight.indexOf('docker stop --time 10 "$cid"') < preflight.indexOf('docker rm'), 'a leftover database also stops cleanly');
+    assert.ok(preflight.indexOf('docker stop -t 10 "$cid"') < preflight.indexOf('docker rm'), 'a leftover database also stops cleanly');
     assert.ok(preflight.indexOf('docker rm') < preflight.indexOf('while'), 'and the name is free before docker run');
 
     // The exit trap removes our own container the same way.
@@ -260,7 +260,7 @@ describe('dockerShellCommand', () => {
     assert.ok(trap.includes('docker rm -f -v "$cid"'), trap);
     assert.ok(!trap.includes('docker rm -f db-container'), 'the trap must not remove by name either');
     // A clean stop first: `rm -f` alone kills a database before it can flush.
-    assert.ok(trap.includes('docker stop --time 10 "$cid"'), trap);
+    assert.ok(trap.includes('docker stop -t 10 "$cid"'), trap);
     assert.ok(trap.indexOf('docker stop') < trap.indexOf('docker rm'), trap);
   });
 
@@ -476,12 +476,12 @@ describe('dockerShellCommand', () => {
     );
   });
 
-  it('runs a custom container command via sh -lc', () => {
+  it('runs a custom container command via sh -lc, under Docker\'s init so a stop does not wait its timeout', () => {
     const service = makeService({
       docker: { image: 'img', containerName: 'c', volumes: [], env: {}, command: 'npm run start' },
     });
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments);
-    assert.ok(command.endsWith("img sh -lc 'npm run start'"), command);
+    assert.ok(command.endsWith("--init img sh -lc 'npm run start'"), command);
   });
 
   it('omits the port mapping when the service declares no port', () => {
@@ -552,6 +552,6 @@ describe('applyImageOverrides', () => {
     const service = applyImageOverrides(makeConfig({ api: built }), { api: 'ghcr.io/org/api@sha256:abc' }).services.api!;
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
     assert.ok(!command.includes('docker build'), command);
-    assert.ok(command.endsWith("ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
+    assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
   });
 });
