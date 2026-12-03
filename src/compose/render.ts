@@ -223,9 +223,11 @@ function renderSingleEnvKey(
     if (requiredFinal && resolvedDefault === '') {
       return { value: `\${${key}:?required}`, hasInterpolation: true };
     }
-    if (!hasBalancedBraces(resolvedDefault)) {
+    // Compose rejects the whole file for unbalanced braces or a line break inside `${KEY:-...}`.
+    const unusable = !hasBalancedBraces(resolvedDefault) ? 'unbalanced braces' : /[\r\n]/.test(resolvedDefault) ? 'a line break' : undefined;
+    if (unusable) {
       warnings.push(
-        `service "${service.name}": env "${key}" default contains unbalanced braces and cannot use Compose \${${key}:-...} fallback; rendered as a fixed value.`,
+        `service "${service.name}": env "${key}" default contains ${unusable} and cannot use Compose \${${key}:-...} fallback; rendered as a fixed value.`,
       );
       return { value: resolvedDefault, hasInterpolation: true };
     }

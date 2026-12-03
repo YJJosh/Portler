@@ -489,6 +489,25 @@ describe('compose mapping and secrets', () => {
     assert.equal(((parsed.services as Record<string, UnknownMap>).api!).healthcheck, undefined);
   });
 
+  it('renders a default with a line break or unbalanced braces as a fixed value, which Compose accepts', async () => {
+    const yaml = [
+      'services:',
+      '  api:',
+      '    image: example/api:1',
+      '    env:',
+      '      CERT: { default: "line1\\nline2" }',
+      '      BRACE: { default: "a}b" }',
+      '      PLAIN: { default: "x" }',
+      '',
+    ].join('\n');
+    const loaded = await loadConfigFromText(yaml, path.join(tempDir, 'portler.yml'), tempDir);
+    const rendered = renderCompose(configForRunMode(loaded, 'docker'), ['api']);
+    const environment = (parseYaml(rendered.yaml, 'compose.yaml').services as Record<string, UnknownMap>).api!.environment as Record<string, string>;
+    assert.deepEqual(environment, { BRACE: 'a}b', CERT: 'line1\nline2', PLAIN: '${PLAIN:-x}' });
+    assert.equal(rendered.warnings.length, 2);
+    assert.match(rendered.warnings.join('\n'), /"CERT" default contains a line break/);
+  });
+
   it('preserves escaped $$ inside defaults referenced through exports', async () => {
     const yaml = [
       'services:',
