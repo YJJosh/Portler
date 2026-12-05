@@ -101,17 +101,20 @@ describe('portler update', () => {
     }
   });
 
-  it('caches the newest release from the background check, and the attempt when offline', async () => {
+  it('caches the newest release per releases URL from the background check, and the attempt when offline', async () => {
     const cache = path.join(dir, 'global', 'update-check.json');
+    const read = async () => JSON.parse(await fs.readFile(cache, 'utf8')) as Record<string, { checkedAt: number; latest?: string }>;
+    await fs.mkdir(path.dirname(cache), { recursive: true });
+    await fs.writeFile(cache, JSON.stringify({ 'https://mirror.test/releases': { checkedAt: 1, latest: '9.0.0' } }));
     routes.set('/latest', { status: 302, location: '/releases/tag/v0.7.0' });
     await runUpdateCheck('github');
-    assert.deepEqual({ ...JSON.parse(await fs.readFile(cache, 'utf8')), checkedAt: 0 }, { checkedAt: 0, source: 'github', latest: '0.7.0' });
+    assert.equal((await read())[releases]!.latest, '0.7.0');
+    assert.equal((await read())['https://mirror.test/releases']!.latest, '9.0.0');
 
     routes.clear();
     const before = Date.now();
     await runUpdateCheck('github');
-    const kept = JSON.parse(await fs.readFile(cache, 'utf8')) as { checkedAt: number; latest: string };
-    assert.equal(kept.latest, '0.7.0');
-    assert.ok(kept.checkedAt >= before);
+    assert.equal((await read())[releases]!.latest, '0.7.0');
+    assert.ok((await read())[releases]!.checkedAt >= before);
   });
 });

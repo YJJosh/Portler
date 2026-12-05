@@ -190,8 +190,7 @@ export async function extractFileFromTarGz(archive: string, name: string, destin
   await withArchive(archive, async (reader) => {
     let found = false;
     for await (const entry of entries(reader)) {
-      const isName = entry.name.split('/').filter((part) => part !== '' && part !== '.').join('/') === name;
-      if (!isName) {
+      if (entry.name !== name && entry.name !== `./${name}`) {
         await reader.skip(entry.size + padding(entry.size));
         continue;
       }
@@ -202,7 +201,9 @@ export async function extractFileFromTarGz(archive: string, name: string, destin
       // `wx`: never writes through a file or link already at `destination`.
       const handle = await fs.open(destination, 'wx', 0o755);
       try {
-        for await (const piece of reader.pieces(entry.size)) await handle.write(piece);
+        for await (const piece of reader.pieces(entry.size)) {
+          for (let written = 0; written < piece.length; ) written += (await handle.write(piece, written)).bytesWritten;
+        }
       } finally {
         await handle.close();
       }

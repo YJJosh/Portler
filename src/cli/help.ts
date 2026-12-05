@@ -136,8 +136,9 @@ that service's env as seen from here (e.g. \${db.address} is localhost:<port>).
 
 "update" replaces the standalone binary with the newest release, checked against the
 release's SHA256SUMS; for an npm install it prints the npm command. Once a day, commands
-like "up" and "ps" look up the newest release in the background and say on stderr when
-there is one. Not in CI, when output is not a terminal, or with PORTLER_NO_UPDATE_CHECK=1.
+like "up" and "ps" look up the newest release in the background and, at most once a day,
+say on stderr when there is one. Not in CI, when output is not a terminal, or with
+PORTLER_NO_UPDATE_CHECK=1.
 
 Run "${PACKAGE_NAME} init" to write a starter portler.yml.
 

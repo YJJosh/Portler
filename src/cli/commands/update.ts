@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { VERSION } from '../../constants.ts';
-import { available, installKind, isNewer, latestVersion, NPM_UPDATE, replaceBinary, replaceProblem, sourceOf, writeCache } from '../../update/index.ts';
+import { available, installKind, isNewer, latestVersion, NPM_UPDATE, replaceBinary, replaceProblem, saveCheck, sourceOf, sourceUrl } from '../../update/index.ts';
 import type { ParsedArgs } from '../args.ts';
 
 /** `portler update [--check]`. */
@@ -11,14 +11,16 @@ export async function commandUpdate(args: ParsedArgs): Promise<number> {
     return 0;
   }
   const source = sourceOf(kind);
-  const latest = await latestVersion(source, AbortSignal.timeout(30_000));
-  await writeCache({ checkedAt: Date.now(), source, latest });
+  const latest = await latestVersion(source, AbortSignal.timeout(30_000)).catch((error: Error) => {
+    throw error.name === 'TimeoutError' ? new Error(`${sourceUrl(source)} did not answer within 30 s`) : error;
+  });
+  await saveCheck(source, { checkedAt: Date.now(), latest });
   if (!isNewer(latest, VERSION)) {
     process.stdout.write(`portler ${VERSION} is up to date.\n`);
     return 0;
   }
   if (args.check) {
-    process.stdout.write(`${available(latest, kind)}\n`);
+    process.stdout.write(`${available(latest)}\n`);
     return 0;
   }
   if (kind === 'npm') {

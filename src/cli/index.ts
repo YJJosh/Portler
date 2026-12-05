@@ -140,7 +140,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   validateCommandFlags(command, args);
 
   const exitCode = await runCommand(command, args);
-  updateNotice(command, args.json);
+  await updateNotice(command, args.json);
   return exitCode;
 }
 
