@@ -49,5 +49,5 @@ There is no notice:
 
 - when stdout or stderr is not a terminal, so scripts and piped output never see it;
 - in commands whose output scripts read: `env`, `ports`, `run`, `start`, `compose render`, `k8s render` and `volumes --json`;
-- in CI (the `CI` variable is set), or with `PORTLER_NO_UPDATE_CHECK=1`;
+- in CI (the `CI` variable is set), under `sudo`, or with `PORTLER_NO_UPDATE_CHECK=1`;
 - when Portler runs from a source checkout.

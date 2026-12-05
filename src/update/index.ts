@@ -105,7 +105,7 @@ export async function replaceProblem(target: string): Promise<string | undefined
   const { uid } = await fs.stat(target);
   if (process.getuid && uid !== process.getuid()) {
     if (uid === 0) return 'it belongs to root; run "sudo portler update"';
-    return process.getuid() === 0 ? `it belongs to uid ${uid}; run "portler update" without sudo` : `it belongs to another user (uid ${uid})`;
+    return underSudo() ? `it belongs to uid ${uid}; run "portler update" without sudo` : `it belongs to another user (uid ${uid})`;
   }
   const dir = path.dirname(target);
   try {
@@ -185,10 +185,14 @@ function readCheck(cache: Record<string, unknown>, source: Source): Check | unde
   };
 }
 
+function underSudo(): boolean {
+  return process.getuid?.() === 0 && process.env.SUDO_UID !== undefined;
+}
+
 /** Merges `change` into the cached check of `source`. Never fails, and never writes as root under sudo, which could
  * leave the user a `~/.portler` they cannot write to. */
 export async function saveCheck(source: Source, change: Partial<Check>): Promise<void> {
-  if (process.getuid?.() === 0 && process.env.SUDO_UID) return;
+  if (underSudo()) return;
   const cache = readCache();
   cache[sourceUrl(source)] = { ...readCheck(cache, source), ...change };
   await writeJsonFile(cachePath(), cache).catch(() => undefined);
@@ -210,7 +214,7 @@ function enabled(value: string | undefined): boolean {
 export async function updateNotice(command: string, json: boolean): Promise<void> {
   if (!NOTICE_COMMANDS.has(command) || json) return;
   if (!process.stdout.isTTY || !process.stderr.isTTY) return;
-  if (enabled(process.env.CI) || enabled(process.env.PORTLER_NO_UPDATE_CHECK)) return;
+  if (enabled(process.env.CI) || enabled(process.env.PORTLER_NO_UPDATE_CHECK) || underSudo()) return;
   const kind = installKind();
   if (kind === 'source') return;
   const source = sourceOf(kind);
