@@ -18,7 +18,9 @@ import { commandRun } from './commands/run.ts';
 import { commandStart } from './commands/start.ts';
 import { commandSetup } from './commands/setup.ts';
 import { commandUp } from './commands/up.ts';
+import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
+import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 
@@ -46,6 +48,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.force ? ['--force'] : []),
     ...(args.volumes ? ['--volumes'] : []),
     ...(args.json ? ['--json'] : []),
+    ...(args.check ? ['--check'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.share !== undefined ? ['--share'] : []),
     ...(args.file !== undefined ? ['--file'] : []),
@@ -91,6 +94,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ]),
     check: new Set(['--file']),
     init: new Set(),
+    update: new Set(['--check']),
   };
   const commandAllowed = allowed[command];
   if (!commandAllowed) return;
@@ -98,7 +102,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
 
-  if ((command === 'ports' || command === 'init' || command === 'check') && args.positionals.length > 0) {
+  if ((command === 'ports' || command === 'init' || command === 'check' || command === 'update') && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);
   }
 }
@@ -135,6 +139,12 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   ensureSupportedPlatform();
   validateCommandFlags(command, args);
 
+  const exitCode = await runCommand(command, args);
+  await updateNotice(command, args.json);
+  return exitCode;
+}
+
+async function runCommand(command: string, args: ParsedArgs): Promise<number> {
   switch (command) {
     case 'start':
       return commandStart(args);
@@ -168,6 +178,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
       return commandCheck(args);
     case 'init':
       return commandInit();
+    case 'update':
+      return commandUpdate(args);
     case 'help':
       printHelp();
       return 0;

@@ -21,6 +21,7 @@ portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler check
 portler init
+portler update [--check]
 ```
 
 ## Global options
@@ -43,6 +44,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
 | `--json` | `volumes [list]` | Print managed volumes as JSON |
+| `--check` | `update` | Only say whether a newer release exists |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
 | `--drain-ms <ms>` | `start` | After the shell exits, wait up to `<ms>` for the rest of its process group (default 10000) |
@@ -96,3 +98,4 @@ The command you give `portler run` writes to the pipe directly, so it may stop e
 | [`portler k8s render`](/reference/cli/k8s-render) | Generate Kubernetes manifests without applying |
 | [`portler check`](/reference/cli/check) | Look up runtime versions for advisories and report end-of-life dates |
 | [`portler init`](/reference/cli/init) | Write a starter portler.yml |
+| [`portler update`](/reference/cli/update) | Update Portler to the newest release |

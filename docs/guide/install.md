@@ -7,7 +7,7 @@ Portler comes in two forms that work the same way:
 | Needs | glibc 2.28+ and libstdc++ on Linux; Node.js is built in | Node.js `>= 22.6` |
 | Install | `curl … \| sh` (below) | `npm install -g portler` |
 | Runs on | Linux x64/arm64 (glibc 2.28+), macOS 13.5+ (Apple silicon and Intel) | Linux and macOS |
-| Update | Run the install command again | `npm install -g portler` |
+| Update | [`portler update`](/reference/cli/update) | `npm install -g portler@latest` |
 
 On Windows, use WSL2: Portler stops services through POSIX process groups, which Windows does not have.
 

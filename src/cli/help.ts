@@ -24,6 +24,7 @@ Usage:
   ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} check
   ${PACKAGE_NAME} init
+  ${PACKAGE_NAME} update [--check]
 
 Options:
   -f, --file <path>       Use a specific portler.yml file (not for "init"; for "logs",
@@ -39,6 +40,7 @@ Options:
       --release <path>    For "compose render"/"k8s render": render from a deploy.json release
                           manifest (verifies embedded portler.yml sha256 and pins image digests)
       --json              For "volumes [list]": print managed volumes as JSON
+      --check             For "update": only say whether a newer release exists
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***
       --drain-ms <ms>     For "start": after the shell exits, wait up to <ms> for the rest
@@ -131,6 +133,12 @@ nothing is generated: the deployment must supply the key, also when an export re
 
 "run" runs a "tasks:" entry, or "run <service> -- <command>", on this machine with
 that service's env as seen from here (e.g. \${db.address} is localhost:<port>).
+
+"update" replaces the standalone binary with the newest release, checked against the
+release's SHA256SUMS; for an npm install it prints the npm command. Once a day, commands
+like "up" and "ps" look up the newest release in the background and, at most once a day,
+say on stderr when there is one. Not in CI, when output is not a terminal, or with
+PORTLER_NO_UPDATE_CHECK=1.
 
 Run "${PACKAGE_NAME} init" to write a starter portler.yml.
 
