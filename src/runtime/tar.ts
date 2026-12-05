@@ -117,19 +117,99 @@ async function readAll(reader: ByteReader, size: number): Promise<Buffer> {
   return Buffer.from(data);
 }
 
+interface Entry {
+  type: string;
+  size: number;
+  name: string;
+  link: string;
+  mode: number;
+}
+
+/** The archive's entries, with long names and pax records applied. The caller reads or skips each entry's data and
+ * padding before asking for the next. */
+async function* entries(reader: ByteReader): AsyncGenerator<Entry> {
+  let longName: string | undefined;
+  let longLink: string | undefined;
+  let pax = new Map<string, string>();
+
+  for (;;) {
+    const header = await reader.take(BLOCK);
+    if (header === null || header.every((byte) => byte === 0)) return;
+    if (!checksumOk(header)) throw new Error('the archive has a header with a wrong checksum');
+
+    const type = String.fromCharCode(header[156]!);
+    const describesNext = type === 'L' || type === 'K' || type === 'x' || type === 'g';
+    const size = pax.has('size') && !describesNext ? Number(pax.get('size')) : octal(header, 124, 12);
+    if (!Number.isSafeInteger(size) || size < 0) throw new Error('the archive has a broken header');
+
+    // Entries that describe the next one.
+    if (describesNext) {
+      const data = await readAll(reader, size);
+      if (type === 'L') longName = text(data, 0, data.length);
+      else if (type === 'K') longLink = text(data, 0, data.length);
+      else if (type === 'x') pax = paxRecords(data);
+      continue;
+    }
+
+    const ustar = header.subarray(257, 262).toString('ascii') === 'ustar';
+    const prefix = ustar ? text(header, 345, 155) : '';
+    const written = text(header, 0, 100);
+    const name = pax.get('path') ?? longName ?? (prefix ? `${prefix}/${written}` : written);
+    const link = pax.get('linkpath') ?? longLink ?? text(header, 157, 100);
+    const mode = octal(header, 100, 8);
+    longName = undefined;
+    longLink = undefined;
+    pax = new Map();
+    yield { type, size, name, link, mode };
+  }
+}
+
 /** Unpacks `archive` (.tar.gz) into `target`, an empty folder, leaving out the top folder `top` every entry is under. */
 export async function extractTarGz(archive: string, target: string, top: string): Promise<void> {
+  await withArchive(archive, (reader) => unpack(reader, target, top));
+}
+
+/** Opens `archive` (.tar.gz) for reading, and closes it whatever `use` does. */
+async function withArchive<T>(archive: string, use: (reader: ByteReader) => Promise<T>): Promise<T> {
   const file = createReadStream(archive);
   const gunzip = createGunzip();
   // pipe() passes on neither a read error nor the end of reading.
   file.on('error', (error) => gunzip.destroy(error));
   const reader = new ByteReader(file.pipe(gunzip));
   try {
-    await unpack(reader, target, top);
+    return await use(reader);
   } finally {
     await reader.close();
     file.destroy();
   }
+}
+
+/** Writes the one regular file at the archive's top level called `name` to `destination`, a new file, as an
+ * executable. Fails when there is no such entry, more than one, or one larger than `maxBytes`. */
+export async function extractFileFromTarGz(archive: string, name: string, destination: string, maxBytes: number): Promise<void> {
+  await withArchive(archive, async (reader) => {
+    let found = false;
+    for await (const entry of entries(reader)) {
+      const isName = entry.name.split('/').filter((part) => part !== '' && part !== '.').join('/') === name;
+      if (!isName) {
+        await reader.skip(entry.size + padding(entry.size));
+        continue;
+      }
+      if (found) throw new Error(`the archive has "${name}" more than once`);
+      if (entry.type !== '0' && entry.type !== '\0' && entry.type !== '7') throw new Error(`"${name}" in the archive is not a regular file`);
+      if (entry.size > maxBytes) throw new Error(`"${name}" in the archive is larger than ${maxBytes} bytes`);
+      found = true;
+      // `wx`: never writes through a file or link already at `destination`.
+      const handle = await fs.open(destination, 'wx', 0o755);
+      try {
+        for await (const piece of reader.pieces(entry.size)) await handle.write(piece);
+      } finally {
+        await handle.close();
+      }
+      await reader.skip(padding(entry.size));
+    }
+    if (!found) throw new Error(`the archive has no "${name}"`);
+  });
 }
 
 // macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`. An archive
@@ -199,39 +279,7 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
     const parts = fold(inner).split('/');
     return parts.some((_, i) => symlinks.has(parts.slice(0, i + 1).join('/')));
   };
-  let longName: string | undefined;
-  let longLink: string | undefined;
-  let pax = new Map<string, string>();
-
-  for (;;) {
-    const header = await reader.take(BLOCK);
-    if (header === null || header.every((byte) => byte === 0)) break;
-    if (!checksumOk(header)) throw new Error('the archive has a header with a wrong checksum');
-
-    const type = String.fromCharCode(header[156]!);
-    const describesNext = type === 'L' || type === 'K' || type === 'x' || type === 'g';
-    const size = pax.has('size') && !describesNext ? Number(pax.get('size')) : octal(header, 124, 12);
-    if (!Number.isSafeInteger(size) || size < 0) throw new Error('the archive has a broken header');
-
-    // Entries that describe the next one.
-    if (describesNext) {
-      const data = await readAll(reader, size);
-      if (type === 'L') longName = text(data, 0, data.length);
-      else if (type === 'K') longLink = text(data, 0, data.length);
-      else if (type === 'x') pax = paxRecords(data);
-      continue;
-    }
-
-    const ustar = header.subarray(257, 262).toString('ascii') === 'ustar';
-    const prefix = ustar ? text(header, 345, 155) : '';
-    const written = text(header, 0, 100);
-    const name = pax.get('path') ?? longName ?? (prefix ? `${prefix}/${written}` : written);
-    const link = pax.get('linkpath') ?? longLink ?? text(header, 157, 100);
-    const mode = octal(header, 100, 8);
-    longName = undefined;
-    longLink = undefined;
-    pax = new Map();
-
+  for await (const { type, size, name, link, mode } of entries(reader)) {
     const inner = innerPath(name, top);
     if (inner === '') {
       await reader.skip(size + padding(size));

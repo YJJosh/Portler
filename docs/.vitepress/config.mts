@@ -89,6 +89,7 @@ export default defineConfig({
             { text: 'portler k8s render', link: '/reference/cli/k8s-render' },
             { text: 'portler check', link: '/reference/cli/check' },
             { text: 'portler init', link: '/reference/cli/init' },
+            { text: 'portler update', link: '/reference/cli/update' },
           ],
         },
       ],

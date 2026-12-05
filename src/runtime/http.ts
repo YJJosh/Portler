@@ -94,6 +94,23 @@ async function open(url: string, signal: AbortSignal, json?: unknown): Promise<R
   }
 }
 
+/** Where `url` redirects to, without following it: one request, checked like any other hop. */
+export async function redirectTarget(url: string, signal: AbortSignal): Promise<string> {
+  checkUrl(url);
+  let response: Response;
+  try {
+    response = await fetch(url, { signal, redirect: 'manual', headers: { 'user-agent': 'portler' } });
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    const cause = (error as Error & { cause?: Error }).cause;
+    throw new UnreachableError(`could not reach ${url}: ${cause?.message ?? (error as Error).message}`);
+  }
+  await response.body?.cancel();
+  const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+  if (location === null) throw new UnreachableError(`${url} answered ${response.status} instead of a redirect`);
+  return new URL(location, url).href;
+}
+
 // A connection that breaks while the body streams is a fetch TypeError ("terminated"); a disk error is not.
 function bodyError(error: unknown, url: string): unknown {
   return error instanceof TypeError ? new UnreachableError(`${url}: the connection broke (${error.message})`) : error;

@@ -29,6 +29,7 @@ portler volumes list|fork|remove          # manage "@name" Docker volumes
 portler compose render [--prod] [--release deploy.json]  # render plain Docker Compose YAML
 portler k8s render [--prod] [--release deploy.json]      # render k8s YAML (pure stdout with --prod/--release)
 portler check                             # advisories for runtime: versions, end-of-life dates
+portler update [--check]                  # update the standalone binary (npm installs: prints the npm command)
 ```
 
 ## Working in a checkout
