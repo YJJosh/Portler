@@ -263,8 +263,8 @@ describe('dockerShellCommand', () => {
     assert.ok(trap.includes('docker stop -t 10 "$cid"'), trap);
     assert.ok(trap.indexOf('docker stop') < trap.indexOf('docker rm'), trap);
 
-    // Both take the container's anonymous volumes (an image VOLUME, as in postgres or redis)
-    // with it: `--rm` does that on a clean exit, a plain `docker rm -f` leaves them behind.
+    // Both remove the container's anonymous volumes (an image VOLUME, as in postgres or redis)
+    // too: `--rm` does that on a clean exit, a plain `docker rm -f` leaves them behind.
     for (const removal of [preflight, trap]) assert.doesNotMatch(removal, /docker rm -f "\$cid"/);
   });
 

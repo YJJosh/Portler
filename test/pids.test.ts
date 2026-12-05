@@ -212,6 +212,7 @@ describe('processGroupAlive', () => {
       assert.doesNotThrow(() => process.kill(-group.pgid, 0), 'kill(-pgid, 0) still sees the group');
       // A scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
       assert.equal(await waitFor(() => processGroupAlive(group.pgid), false), false);
+      assert.doesNotThrow(() => process.kill(-group.pgid, 0), 'the zombie still holds the group');
     } finally {
       await group.release();
     }
