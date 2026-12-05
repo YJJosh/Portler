@@ -286,6 +286,7 @@ services:
     const cfg = await config(`services:
   api:
     command: echo started > started
+    port: 4000
     port_env: PORT
     prod: { require: [PORT, REVIEW_DEPLOY_TOKEN] }
     env: { REVIEW_REQUIRED: { required: true } }

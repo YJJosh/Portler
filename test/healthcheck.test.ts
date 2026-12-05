@@ -45,9 +45,10 @@ describe('normalizeHealthcheck', () => {
   });
 
   it('reads snake_case and camelCase timing options', () => {
-    assert.equal(normalizeHealthcheck({ timeout_ms: 5000 }, 'api')?.timeoutMs, 5000);
+    const snake = normalizeHealthcheck({ timeout_ms: 5000, interval_ms: 100 }, 'api');
+    assert.equal(snake?.timeoutMs, 5000);
+    assert.equal(snake?.intervalMs, 100);
     assert.equal(normalizeHealthcheck({ timeoutMs: 6000 }, 'api')?.timeoutMs, 6000);
-    assert.equal(normalizeHealthcheck({ interval_ms: 100 }, 'api')?.intervalMs, 100);
     assert.equal(normalizeHealthcheck({ intervalMs: 200 }, 'api')?.intervalMs, 200);
   });
 

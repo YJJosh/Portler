@@ -33,7 +33,8 @@ function useFakeDocker(bin: string): void {
 }
 
 afterEach(async () => {
-  process.env.PATH = savedPath;
+  if (savedPath === undefined) delete process.env.PATH;
+  else process.env.PATH = savedPath;
   process.stderr.write = savedWrite;
   for (const child of spawned) {
     try {
