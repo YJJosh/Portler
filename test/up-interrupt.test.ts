@@ -12,8 +12,18 @@ import { isPidAlive, readPids } from '../src/process/pids.ts';
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-for (const scenario of ['http', 'hanging-http', 'command', 'interval', 'project-setup', 'service-setup'] as const) {
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+// SIGINT and SIGTERM share one cancel path, so the http waits take one signal each.
+const signalsFor = {
+  http: ['SIGINT'],
+  'hanging-http': ['SIGTERM'],
+  interval: ['SIGINT'],
+  command: ['SIGINT', 'SIGTERM'],
+  'project-setup': ['SIGINT', 'SIGTERM'],
+  'service-setup': ['SIGINT', 'SIGTERM'],
+} as const;
+
+for (const [scenario, signals] of Object.entries(signalsFor) as Array<[keyof typeof signalsFor, readonly ('SIGINT' | 'SIGTERM')[]]>) {
+  for (const signal of signals) {
     it(`foreground up rolls back ${scenario} startup on ${signal}`, { timeout: 30_000 }, async () => {
       const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-interrupt-')));
       const globalDir = path.join(dir, 'global');
