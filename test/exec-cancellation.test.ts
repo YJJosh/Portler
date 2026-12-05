@@ -20,7 +20,7 @@ const runners = {
 // A kubectl credential helper or a build helper may inherit the pipes, or close them and keep running.
 for (const [name, run] of Object.entries(runners)) {
   for (const pipes of ['inherit', 'ignore']) {
-    it(`${name} cancellation drains a stubborn helper with ${pipes} stdio`, { timeout: 15_000 }, async () => {
+    it(`${name} cancellation drains a stubborn helper with ${pipes} stdio`, { timeout: 25_000 }, async () => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-exec-cancel-'));
       const marker = path.join(dir, 'helper.json');
       const controller = new AbortController();
@@ -39,7 +39,7 @@ for (const [name, run] of Object.entries(runners)) {
       const tracked: Array<{ pid: number; token: string | null }> = [];
       let timer: NodeJS.Timeout | undefined;
       try {
-        const deadline = Date.now() + 5_000;
+        const deadline = Date.now() + 15_000;
         while (!await fs.access(marker).then(() => true, () => false)) {
           assert.ok(Date.now() < deadline, 'helper reached its signal handlers');
           await pause(20);

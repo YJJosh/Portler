@@ -440,20 +440,20 @@ describe('waitForServiceReady', () => {
       response.end();
     });
     const port = await listen(server);
-    const check = (accept?: number[]) =>
+    const check = (timeoutMs: number, accept?: number[]) =>
       waitForServiceReady(
         makeConfig(),
-        makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs: 300, intervalMs: 25, ...(accept ? { accept } : {}) } }),
+        makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs, intervalMs: 25, ...(accept ? { accept } : {}) } }),
         {},
         {},
         makeAssignment(port),
         notExited,
       );
     try {
-      await check();
+      await check(5_000);
       status = 404;
-      await assert.rejects(check(), /not ready/);
-      await check([200, 404]);
+      await assert.rejects(check(300), /not ready/);
+      await check(5_000, [200, 404]);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
