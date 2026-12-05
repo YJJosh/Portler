@@ -72,21 +72,15 @@ function value(stdout: string, key: string): string | undefined {
 }
 
 describe('env for a running service', () => {
-  it('prints the Docker-mode environment for a service started with "up docker"', async () => {
-    await record({ runMode: 'docker', dockerContainer: 'c-backend' });
+  it('prints the Docker-mode environment, with its --image pin, for a service started with "up docker"', async () => {
+    await record({ runMode: 'docker', dockerContainer: 'c-backend', image: 'example/backend@sha256:pinned' });
     const result = run('backend');
     assert.equal(result.status, 0, result.stderr);
     assert.equal(value(result.stdout, 'DATABASE_URL'), 'postgres://app:app@postgres:5432/app');
     assert.equal(value(result.stdout, 'MODE'), 'docker');
     assert.equal(value(result.stdout, 'PORT'), '4000', 'port_env is the container port inside the container');
-    assert.match(result.stderr, /backend was started with "portler up docker"; this shows the environment it got/);
-  });
-
-  it('rebuilds missing state with the --image pin the running container was started from', async () => {
-    await record({ runMode: 'docker', dockerContainer: 'c-backend', image: 'example/backend@sha256:pinned' });
-    const result = run('backend');
-    assert.equal(result.status, 0, result.stderr);
     assert.equal(value(result.stdout, 'PORTLER_BACKEND_IMAGE'), 'example/backend@sha256:pinned');
+    assert.match(result.stderr, /backend was started with "portler up docker"; this shows the environment it got/);
   });
 
   it('rebuilds missing state with the --image pin a running Kubernetes service was started from', async () => {

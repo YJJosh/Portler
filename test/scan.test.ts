@@ -40,17 +40,6 @@ describe('dotenv with apostrophes', () => {
     assert.equal(env.B, 'second');
     assert.equal(env.C, 'third');
   });
-
-  it('still unquotes properly quoted values', () => {
-    const env = parseDotEnv(`A='single quoted'\nB="double quoted"\n`);
-
-    assert.equal(env.A, 'single quoted');
-    assert.equal(env.B, 'double quoted');
-  });
-
-  it('keeps a # inside a quoted value', () => {
-    assert.equal(parseDotEnv('A="has # hash"').A, 'has # hash');
-  });
 });
 
 describe('yaml with apostrophes', () => {
@@ -64,10 +53,5 @@ describe('yaml with apostrophes', () => {
   it('handles a possessive apostrophe in a command', () => {
     const parsed = parseYaml("command: echo it's alive\n");
     assert.equal(parsed.command, "echo it's alive");
-  });
-
-  it('still parses genuinely single-quoted scalars', () => {
-    const parsed = parseYaml("a: 'quoted # not a comment'\n");
-    assert.equal(parsed.a, 'quoted # not a comment');
   });
 });

@@ -179,7 +179,7 @@ describe('stopServices', () => {
   });
 
   it('does NOT signal a legacy entry that has no start token', async () => {
-    // A pids.json from Portler < 0.2.0 has a pid and no token.
+    // A pids.json from Portler < 0.2.0 has a pid and no token, as does an entry whose token capture failed.
     const bystander = await startSleeper();
     const pid = bystander.pid!;
     await writePidsFile({ api: pidInfo(pid, undefined) });
@@ -194,18 +194,6 @@ describe('stopServices', () => {
 
     const remaining = await readPids(projectDir);
     assert.deepEqual(Object.keys(remaining?.services ?? {}), ['api']);
-  });
-
-  it('does NOT signal a fresh entry whose token capture failed', async () => {
-    // pidInfoFor could not read the token, so the entry looks legacy.
-    const bystander = await startSleeper();
-    await writePidsFile({ api: pidInfo(bystander.pid!, undefined) });
-
-    const result = await stopServices(projectDir);
-
-    assert.deepEqual(result.stopped, []);
-    assert.deepEqual(result.unverified, ['api']);
-    assert.ok(isPidRunning(bystander.pid!));
   });
 
   it('signals an unverifiable pid only when --force is given', async () => {

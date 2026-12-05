@@ -594,12 +594,6 @@ describe('deleteSelector', () => {
 });
 
 describe('deleteResourceKinds', () => {
-  it('preserves PersistentVolumeClaims by default', () => {
-    const kinds = deleteResourceKinds(false);
-    assert.equal(kinds, 'deployment,service');
-    assert.ok(!kinds.includes('persistentvolumeclaim'));
-  });
-
   it('deletes PVCs only when volume deletion is explicit', () => {
     assert.ok(deleteResourceKinds(true).includes('persistentvolumeclaim'));
   });

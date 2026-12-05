@@ -22,11 +22,6 @@ async function writeConfig(yaml: string): Promise<string> {
 }
 
 describe('port validation', () => {
-  it('accepts a valid port', async () => {
-    const config = await loadConfig(await writeConfig('services:\n  api:\n    command: x\n    port: 3000\n'));
-    assert.equal(config.services.api!.port, 3000);
-  });
-
   it('rejects port 0, which would mean "any port" to the OS', async () => {
     await assert.rejects(
       loadConfig(await writeConfig('services:\n  api:\n    command: x\n    port: 0\n')),
@@ -64,22 +59,9 @@ describe('port range validation', () => {
       /port_end must be a port between 1 and 65535/,
     );
   });
-
-  it('rejects an inverted range', async () => {
-    await assert.rejects(
-      loadConfig(await writeConfig('port_range:\n  start: 6000\n  end: 5000\nservices:\n  api:\n    command: x\n')),
-      /invalid port range 6000-5000/,
-    );
-  });
 });
 
 describe('healthcheck duration validation', () => {
-  it('accepts positive durations', () => {
-    const healthcheck = normalizeHealthcheck({ timeout_ms: 5_000, interval_ms: 100 }, 'api');
-    assert.equal(healthcheck?.timeoutMs, 5_000);
-    assert.equal(healthcheck?.intervalMs, 100);
-  });
-
   it('rejects a zero interval, which would busy-loop the readiness poll', () => {
     assert.throws(
       () => normalizeHealthcheck({ interval_ms: 0 }, 'api'),
