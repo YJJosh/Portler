@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isPidAlive, readPids, writePids } from '../src/process/pids.ts';
+import { isPidAlive, pidsPath, readPids, writePids } from '../src/process/pids.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const cleanup: Array<() => Promise<void>> = [];
@@ -21,7 +21,8 @@ async function project(yml: string): Promise<string> {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-closed-output-')));
   await fs.writeFile(path.join(dir, 'portler.yml'), yml);
   cleanup.push(async () => {
-    await portler(dir, 'down');
+    // Only a recorded service needs down; each CLI start costs a Node startup.
+    if (await fs.access(pidsPath(dir)).then(() => true, () => false)) await portler(dir, 'down');
     await fs.rm(dir, { recursive: true, force: true });
   });
   return dir;
