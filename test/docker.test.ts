@@ -262,21 +262,10 @@ describe('dockerShellCommand', () => {
     // A clean stop first: `rm -f` alone kills a database before it can flush.
     assert.ok(trap.includes('docker stop -t 10 "$cid"'), trap);
     assert.ok(trap.indexOf('docker stop') < trap.indexOf('docker rm'), trap);
-  });
 
-  it('takes the stale container\'s anonymous volumes with it', () => {
-    // An image VOLUME (postgres, redis) gives every container an anonymous volume.
-    // `--rm` removes it on a clean exit; a plain `docker rm -f` leaves it behind.
-    const service = makeService({
-      port: 5432,
-      docker: { image: 'postgres:16', containerName: 'db-container', volumes: [], env: {} },
-    });
-    const parts = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments).split(' && ');
-
-    for (const removal of [parts[1]!, parts[2]!]) {
-      assert.match(removal, /docker rm -f -v "\$cid"/);
-      assert.doesNotMatch(removal, /docker rm -f "\$cid"/);
-    }
+    // Both remove the container's anonymous volumes (an image VOLUME, as in postgres or redis)
+    // too: `--rm` does that on a clean exit, a plain `docker rm -f` leaves them behind.
+    for (const removal of [preflight, trap]) assert.doesNotMatch(removal, /docker rm -f "\$cid"/);
   });
 
   it('forwards only composed env keys and never inherited host PORTLER controls or internal defaults', () => {

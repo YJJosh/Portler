@@ -18,7 +18,7 @@ import { isPortFree } from '../src/ports/probe.ts';
 import { pruneRegistry, readRegistry } from '../src/ports/registry.ts';
 import { dockerShellCommand } from '../src/process/docker.ts';
 import { waitForServiceReady } from '../src/readiness/index.ts';
-import type { Assignments, PortlerConfig, RegistryFile, ServiceConfig, StateFile } from '../src/types/index.ts';
+import type { Assignments, PortlerConfig, ServiceConfig, StateFile } from '../src/types/index.ts';
 
 const tempDirs: string[] = [];
 let previousGlobalDir: string | undefined;
@@ -203,26 +203,6 @@ describe('isPortFree with transports', () => {
   });
 });
 
-describe('pruneRegistry with transports', () => {
-  it('keeps an old entry whose port is busy on its recorded transport', async () => {
-    const { port, close } = await occupyUdpPort();
-    try {
-      const old = new Date(Date.now() - 10 * 60_000).toISOString();
-      const entry = { project: '/project', service: 'game', port, host: '127.0.0.1', assignedAt: old };
-      const udp: RegistryFile = { version: 1, ports: { [port]: { ...entry, transport: 'udp' } } };
-      await pruneRegistry(udp);
-      assert.ok(udp.ports[port], 'a UDP reservation that is still bound must stay');
-
-      // The same entry without a transport is TCP, and nothing listens on TCP.
-      const tcp: RegistryFile = { version: 1, ports: { [port]: entry } };
-      await pruneRegistry(tcp);
-      assert.equal(tcp.ports[port], undefined);
-    } finally {
-      await close();
-    }
-  });
-});
-
 describe('UDP readiness and display', () => {
   it('waits for nothing by default on a UDP-only port', async () => {
     const service = makeService({ port: 19132, transport: 'udp' });
@@ -318,7 +298,7 @@ describe('allocateAssignments with UDP', () => {
 describe('registry pruning with UDP', () => {
   it('keeps old active UDP reservations, while legacy entries still mean TCP', async () => {
     const { port, close } = await occupyUdpPort();
-    const entry = { project: '/project', service: 'game', port, assignedAt: new Date(0).toISOString() };
+    const entry = { project: '/project', service: 'game', port, host: '127.0.0.1', assignedAt: new Date(0).toISOString() };
     const registry = { version: 1 as const, ports: { [String(port)]: { ...entry, transport: 'udp' as const } } };
     try {
       await pruneRegistry(registry);

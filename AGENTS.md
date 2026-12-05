@@ -36,6 +36,10 @@ user documentation lives in [`docs/`](docs/).
 - CI runs on Ubuntu and macOS with Node 22 and 24. Windows is not supported.
 - No test needs real Docker or Kubernetes; they use fake `docker` and
   `kubectl` shell scripts.
+- Many tests start the CLI from source. `npm test` sets `NODE_COMPILE_CACHE`
+  so those starts reuse compiled code instead of stripping the TypeScript
+  again, which halves the suite's CPU time on Node 24 and newer. Node 22
+  writes the cache but gets no speedup for TypeScript files.
 - Tests that touch the port registry set `PORTLER_GLOBAL_DIR` to a temp
   directory. New tests must do the same, so they never touch `~/.portler`.
 - Three zombie-process tests in `pids.test.ts` and `stop.test.ts` only run on

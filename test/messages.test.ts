@@ -10,6 +10,7 @@ import { restartSuggestion } from '../src/cli/commands/up.ts';
 import { ensureNoOverlap } from '../src/cli/services.ts';
 import { assertRequiredEnv } from '../src/env/index.ts';
 import { readPids, readProcessStartToken, writePids } from '../src/process/index.ts';
+import { pidsPath } from '../src/process/pids.ts';
 import type { PidServiceInfo, ServiceConfig } from '../src/types/index.ts';
 import { projectHash } from '../src/util/hash.ts';
 
@@ -18,7 +19,7 @@ const projects: string[] = [];
 
 afterEach(async () => {
   for (const projectDir of projects.splice(0)) {
-    portler(projectDir, 'down');
+    if (await fs.access(pidsPath(projectDir)).then(() => true, () => false)) portler(projectDir, 'down');
     await fs.rm(path.dirname(projectDir), { recursive: true, force: true });
   }
 });

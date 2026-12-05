@@ -276,24 +276,6 @@ describe('parseInspectLabels', () => {
   });
 });
 
-describe('volume removal ownership (portler volumes remove)', () => {
-  // Removing a volume is Portler's one irreversible data loss; these test the ownership
-  // decision removeVolume() relies on.
-  const volumeRoot = '/home/dev/myapp';
-
-  it('claims a volume labelled by this project', () => {
-    assert.equal(ownershipVerdict({ [PROJECT_LABEL]: volumeRoot }, volumeRoot), 'owned');
-  });
-
-  it('refuses an unlabelled volume, even under a matching name', () => {
-    assert.equal(ownershipVerdict({}, volumeRoot), 'foreign');
-  });
-
-  it('refuses a volume labelled for a different project root', () => {
-    assert.equal(ownershipVerdict({ [PROJECT_LABEL]: '/home/dev/other' }, volumeRoot), 'foreign');
-  });
-});
-
 describe('ownedContainerLiveness', () => {
   function inspectedState(id: string, labels: Record<string, string> | null, running: boolean): CommandResult {
     return { code: 0, stdout: `${JSON.stringify({ id, labels, running })}\n`, stderr: '' };

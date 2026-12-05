@@ -203,7 +203,7 @@ describe('restart', () => {
   it('rejects Kubernetes mode instead of silently running services locally', async () => {
     await assert.rejects(
       commandRestart(parseArgs(['k8s'], 'restart')),
-      /restart does not support Kubernetes mode/,
+      /restart does not support Kubernetes mode.*portler down k8s.*portler up k8s/s,
     );
   });
 
@@ -581,10 +581,6 @@ describe('restart', () => {
     } finally {
       child.kill('SIGKILL');
     }
-  });
-
-  it('points the user at the down/up sequence that does work', async () => {
-    await assert.rejects(commandRestart(parseArgs(['k8s'], 'restart')), /portler down k8s.*portler up k8s/s);
   });
 });
 

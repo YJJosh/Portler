@@ -27,7 +27,7 @@ async function project(yaml: string): Promise<string> {
 function portler(projectDir: string, ...args: string[]) {
   return spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
     cwd: projectDir,
-    env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(path.dirname(projectDir), 'global'), PORT: '45678' },
+    env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(path.dirname(projectDir), 'global'), PORT: '45678', MARKERS: projectDir },
     encoding: 'utf8',
   });
 }
@@ -81,8 +81,9 @@ describe('a service whose cwd is missing', () => {
         'services:',
         '  svc:',
         '    cwd: does-not-exist',
-        '    command: node -e "require(\'fs\').writeFileSync(\'../started\', \'x\'); setInterval(() => {}, 1000)"',
-        '    setup: node -e "require(\'fs\').writeFileSync(\'../setup-ran\', \'x\')"',
+        // Absolute markers: a command run in any folder would leave them.
+        '    command: node -e "require(\'fs\').writeFileSync(process.env.MARKERS + \'/started\', \'x\'); setInterval(() => {}, 1000)"',
+        '    setup: node -e "require(\'fs\').writeFileSync(process.env.MARKERS + \'/setup-ran\', \'x\')"',
         '',
       ].join('\n'),
     );

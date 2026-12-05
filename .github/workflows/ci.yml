@@ -61,6 +61,8 @@ jobs:
         run: npm run smoke
 
       - name: Check package contents
+        # The package contents are the same in every cell.
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         run: npm pack --dry-run
 
   binary:
