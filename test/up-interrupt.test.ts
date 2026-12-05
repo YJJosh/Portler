@@ -62,12 +62,12 @@ ${scenario === 'service-setup' ? step : ''}
       interval_ms: ${scenario === 'interval' ? 60000 : 100}
 `);
         // A separate run is not part of the interrupted stack.
-        const prior = spawn(process.execPath, [cli, 'up', 'unrelated', '-d', '--no-setup'], { cwd: dir, env, stdio: 'pipe' });
+        const prior = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', 'unrelated', '-d', '--no-setup'], { cwd: dir, env, stdio: 'pipe' });
         assert.equal((await once(prior, 'exit'))[0], 0);
         const unrelated = (await readPids(dir))!.services.unrelated!;
         tracked.add(unrelated.pid);
 
-        child = spawn(process.execPath, [cli, 'up', 'backend'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', 'backend'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
         child.stdout!.on('data', (chunk) => { output += chunk; });
         child.stderr!.on('data', (chunk) => { output += chunk; });
         const exited = once(child, 'exit');
@@ -146,7 +146,7 @@ for (const held of ['lifecycle', 'registry'] as const) {
       const owner = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token: 'held-by-test' };
       await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify(owner));
 
-      child = spawn(process.execPath, [cli, 'up', 'api'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', 'api'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
       child.stdout!.on('data', (chunk) => { output += chunk; });
       child.stderr!.on('data', (chunk) => { output += chunk; });
       const exited = once(child, 'exit');
