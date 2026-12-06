@@ -16,6 +16,8 @@ describe('parseArgs', () => {
     assert.equal(parseArgs(['--file', 'x.yml'], 'logs').file, 'x.yml');
 
     assert.deepEqual(parseArgs(['--', '--not-a-flag'], 'up').positionals, ['--not-a-flag']);
+    const run = parseArgs(['api', '--', 'psql', '--prod'], 'run');
+    assert.deepEqual([run.passthrough, run.prod], [['psql', '--prod'], undefined], 'a flag after -- belongs to the command');
   });
 
   it('rejects unknown flags and missing values, and never takes the next flag as a value', () => {
