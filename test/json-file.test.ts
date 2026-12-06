@@ -32,16 +32,11 @@ afterEach(async () => {
 });
 
 describe('writeJsonFile', () => {
-  it('round-trips a value and creates parent directories', async () => {
+  it('round-trips a value, creates parent directories, and leaves no temp files behind', async () => {
     const nested = path.join(dir, 'a', 'b', 'state.json');
     await writeJsonFile(nested, { version: 1, value: 'x' });
-
     assert.deepEqual(await readValidatedJsonFile(nested, 'test file', isShape), { version: 1, value: 'x' });
-  });
-
-  it('leaves no temp files behind', async () => {
-    await writeJsonFile(file, { version: 1, value: 'x' });
-    assert.deepEqual(await fs.readdir(dir), ['state.json']);
+    assert.deepEqual(await fs.readdir(path.dirname(nested)), ['state.json']);
   });
 
   it('replaces the file atomically, so a reader never sees a partial write', async () => {
@@ -58,67 +53,48 @@ describe('writeJsonFile', () => {
       assert.ok(isShape(result), `a concurrent read observed a torn file: ${JSON.stringify(result)}`);
     }
   });
+
+  it('leaves no temp file behind when the rename fails or the value cannot be serialized', async () => {
+    const leftovers = async () => (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
+    // rename(2) onto a non-empty directory fails.
+    const occupied = path.join(dir, 'occupied');
+    await fs.mkdir(occupied, { recursive: true });
+    await fs.writeFile(path.join(occupied, 'child'), 'x', 'utf8');
+    await assert.rejects(writeJsonFile(occupied, { version: 1, value: 'x' }));
+    assert.deepEqual(await leftovers(), [], 'failed rename');
+
+    // JSON.stringify throws on a BigInt.
+    const target = path.join(dir, 'never-written.json');
+    await assert.rejects(writeJsonFile(target, { bad: 1n }));
+    assert.deepEqual(await leftovers(), [], 'failed serialization');
+    assert.equal(await fs.access(target).then(() => true, () => false), false);
+  });
 });
 
 describe('readValidatedJsonFile', () => {
-  it('returns null for a file that does not exist', async () => {
+  it('returns null for no file, and raises CorruptStateFileError for malformed JSON, a wrong shape or JSON null', async () => {
     assert.equal(await readValidatedJsonFile(file, 'test file', isShape), null);
-  });
 
-  it('raises an actionable error for malformed JSON', async () => {
     await fs.writeFile(file, '{ this is not json', 'utf8');
-
     await assert.rejects(readValidatedJsonFile(file, 'Portler state file', isShape), (error: unknown) => {
       assert.ok(error instanceof CorruptStateFileError);
       assert.match((error as Error).message, /portler clean --force/);
       return true;
     });
-  });
 
-  it('raises for JSON that parses but has the wrong shape', async () => {
-    await fs.writeFile(file, JSON.stringify({ version: 99 }), 'utf8');
-    await assert.rejects(readValidatedJsonFile(file, 'Portler state file', isShape), CorruptStateFileError);
-  });
-
-  it('raises for a file holding JSON null, which is not the same as no file', async () => {
-    await fs.writeFile(file, 'null', 'utf8');
-    await assert.rejects(readValidatedJsonFile(file, 'Portler state file', isShape), CorruptStateFileError);
+    for (const text of [JSON.stringify({ version: 99 }), 'null']) {
+      await fs.writeFile(file, text, 'utf8');
+      await assert.rejects(readValidatedJsonFile(file, 'Portler state file', isShape), CorruptStateFileError, text);
+    }
   });
 });
 
 describe('readValidatedJsonFileOrNull', () => {
-  it('treats a corrupt file as absent so recovery paths can proceed', async () => {
+  it('treats a corrupt file as absent so recovery paths can proceed, and still returns a valid file', async () => {
     await fs.writeFile(file, 'garbage', 'utf8');
     assert.equal(await readValidatedJsonFileOrNull(file, 'Portler state file', isShape), null);
-  });
 
-  it('still returns a valid file', async () => {
     await writeJsonFile(file, { version: 1, value: 'x' });
     assert.deepEqual(await readValidatedJsonFileOrNull(file, 'test file', isShape), { version: 1, value: 'x' });
-  });
-});
-
-describe('atomic writes leave no temp files behind', () => {
-  it('cleans up the temp file when the rename fails', async () => {
-    // rename(2) onto a non-empty directory fails.
-    const target = path.join(dir, 'occupied');
-    await fs.mkdir(target, { recursive: true });
-    await fs.writeFile(path.join(target, 'child'), 'x', 'utf8');
-
-    await assert.rejects(writeJsonFile(target, { version: 1, value: 'x' }));
-
-    const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
-    assert.deepEqual(leftovers, [], `no temp files should survive a failed write, found: ${leftovers.join(', ')}`);
-  });
-
-  it('leaves nothing behind when the value cannot even be serialized', async () => {
-    // JSON.stringify throws on a BigInt.
-    const target = path.join(dir, 'never-written.json');
-
-    await assert.rejects(writeJsonFile(target, { bad: 1n }));
-
-    const leftovers = (await fs.readdir(dir)).filter((name) => name.endsWith('.tmp'));
-    assert.deepEqual(leftovers, [], `no temp files should survive a failed write, found: ${leftovers.join(', ')}`);
-    assert.equal(await fs.access(target).then(() => true, () => false), false);
   });
 });
