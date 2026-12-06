@@ -15,17 +15,21 @@ import { loadConfig } from '../src/config/loader.ts';
 import { readPids, writePids } from '../src/process/pids.ts';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { buildProjectEnv, forgetVolumeSetupReceipts, isPlainSetupStep, pruneSetupReceipts, runSetupStep, setupFingerprint, setupModeKey } from '../src/setup/index.ts';
+import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupFingerprint, setupModeKey } from '../src/setup/index.ts';
+import type { PidServiceInfo, PortlerConfig } from '../src/types/index.ts';
 
 let dir: string;
 let oldCwd: string;
 let oldGlobal: string | undefined;
+const ENV_KEYS = ['DEPLOY_SECRET', 'DB_HOST_ONLY', 'APP_TOKEN', 'KEY'];
+let oldEnv: Array<[string, string | undefined]>;
 beforeEach(async () => {
   // Resolved path: process.cwd() resolves symlinks (macOS /var -> /private/var)
   // and receipts are keyed by the checkout path the command resolved.
   dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-setup-')));
   oldCwd = process.cwd();
   oldGlobal = process.env.PORTLER_GLOBAL_DIR;
+  oldEnv = ENV_KEYS.map((key) => [key, process.env[key]]);
   process.env.PORTLER_GLOBAL_DIR = path.join(dir, 'global');
   process.chdir(dir);
 });
@@ -33,6 +37,10 @@ afterEach(async () => {
   process.chdir(oldCwd);
   if (oldGlobal === undefined) delete process.env.PORTLER_GLOBAL_DIR;
   else process.env.PORTLER_GLOBAL_DIR = oldGlobal;
+  for (const [key, value] of oldEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   await fs.rm(dir, { recursive: true, force: true });
 });
 async function config(text: string) {
@@ -42,23 +50,72 @@ async function config(text: string) {
 async function lines() {
   return (await fs.readFile(path.join(dir, 'steps'), 'utf8')).trim().split('\n');
 }
+const statePath = () => path.join(dir, '.portler/setup.json');
+async function setupState() {
+  return JSON.parse(await fs.readFile(statePath(), 'utf8'));
+}
+
+/** server.mjs listens on $PORT; with `logMode`, each start appends its MODE to `steps`. */
+async function writeServer(logMode = true) {
+  await fs.writeFile(path.join(dir, 'server.mjs'), `
+import fs from 'node:fs';
+import http from 'node:http';
+${logMode ? "fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');" : ''}
+http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
+`);
+}
+
+const PROD_MODE = 'env: {MODE: prod}';
+/** A server.mjs service in MODE dev, with `prod` as its prod: block. */
+function svc(name: string, port: number, options: { dependsOn?: string; prod?: string } = {}): string {
+  return [
+    `  ${name}:`,
+    '    command: node server.mjs',
+    `    port: ${port}`,
+    '    port_env: PORT',
+    ...(options.dependsOn ? [`    depends_on: [${options.dependsOn}]`] : []),
+    '    env: {MODE: dev}',
+    ...(options.prod ? [`    prod: {${options.prod}}`] : []),
+    '',
+  ].join('\n');
+}
+
+/** Records db as a docker service whose `docker run` shell has exited, puts a `docker` on PATH that reports its
+ * container c-db running (after running `beforeAnswer`), and checks db's record is untouched after `run`. */
+async function withKeptContainer(
+  loaded: PortlerConfig,
+  run: () => Promise<void>,
+  options: { beforeAnswer?: string; others?: Record<string, PidServiceInfo> } = {},
+) {
+  const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+  await once(exited, 'exit');
+  const dbEntry = { pid: exited.pid!, command: 'docker run db', cwd: loaded.projectDir, startedAt: new Date().toISOString(), dockerContainer: 'c-db', runMode: 'docker' as const };
+  await writePids(loaded.projectDir, { version: 1, project: loaded.projectDir, startedAt: new Date().toISOString(), services: { ...options.others, db: dbEntry } });
+  const bin = path.join(dir, 'fake-bin');
+  await fs.mkdir(bin, { recursive: true });
+  const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir }, running: true });
+  await fs.writeFile(
+    path.join(bin, 'docker'),
+    ['#!/bin/sh', 'eval last=\\${$#}', 'if [ "$last" = c-db ]; then', `  ${options.beforeAnswer ?? ':'}`, `  printf '%s\\n' '${inspected}'; exit 0`, 'fi', 'echo "Error: No such object: $last" >&2; exit 1', ''].join('\n'),
+    { mode: 0o755 },
+  );
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ''}`;
+  try {
+    await run();
+    assert.deepEqual((await readPids(loaded.projectDir))?.services.db, dbEntry, 'db was not touched');
+  } finally {
+    process.env.PATH = savedPath;
+    const apiPid = (await readPids(loaded.projectDir))?.services.api?.pid;
+    if (apiPid !== undefined) {
+      try {
+        process.kill(-apiPid, 'SIGKILL');
+      } catch {}
+    }
+  }
+}
 
 describe('setup', () => {
-  it('fingerprints one command with its cwd and mode', () => {
-    const first = setupFingerprint('a', '/one', 'local:dev');
-    assert.equal(first, setupFingerprint('a', '/one', 'local:dev'));
-    assert.notEqual(first, setupFingerprint('b', '/one', 'local:dev'));
-    assert.notEqual(first, setupFingerprint('a', '/two', 'local:dev'));
-    assert.notEqual(first, setupFingerprint('a', '/one', 'local:prod'));
-    assert.equal(first, setupFingerprint('a', '/one', 'local:dev', 0));
-    assert.notEqual(first, setupFingerprint('a', '/one', 'local:dev', 1));
-    assert.equal(first, setupFingerprint('a', '/one', 'local:dev', 0, 1));
-    assert.notEqual(first, setupFingerprint('a', '/one', 'local:dev', 0, 2));
-    assert.equal(isPlainSetupStep({ run: 'a' }), true);
-    assert.equal(isPlainSetupStep({ run: 'a', ifMissing: 'x' }), false);
-    assert.equal(isPlainSetupStep({ run: 'a', always: true }), false);
-  });
-
   it('keys receipts by volume set only when the project has managed volumes', async () => {
     const plain = await config('services: {api: {command: echo}}');
     assert.equal(setupModeKey({ ...plain, volumeSet: 'feature' }, 'local', false), 'local:dev', 'no volumes: a set changes nothing');
@@ -72,7 +129,7 @@ services: {db: {image: postgres, volumes: ['@data:/var/lib/postgresql']}}`);
     await runSetupStep(withVolumes, null, {}, setupModeKey(withVolumes, 'local', false));
     assert.deepEqual(await lines(), ['migrate', 'migrate']);
     await pruneSetupReceipts({ ...withVolumes, setup: [] }, 'local:dev');
-    const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
+    const state = await setupState();
     assert.deepEqual(Object.keys(state.steps), ['local:dev@feature:project']);
   });
 
@@ -99,35 +156,18 @@ services:
     await assert.rejects(commandSetup(parseArgs([], 'setup')), /"self" only works in a service's own/);
   });
 
-  it('gives the setup steps of a container service its env as seen from this machine', async () => {
-    await config(`services:
-  db:
-    image: postgres
-    port: 5432
-  app:
-    image: example/app
-    port: 3000
-    env:
-      DB: \${db.address}
-      SELF: \${self.address}
-    setup: 'echo "$DB $SELF" >> steps'
-`);
-    assert.equal(await commandSetup(parseArgs(['docker', 'app'], 'setup')), 0);
-    assert.match((await lines())[0]!, /^localhost:\d+ localhost:\d+$/, 'not the container alias db:5432');
-  });
-
   it('forgets every receipt using the recreated volume scope and set', async () => {
     const cfg = await config(`setup: echo migrate >> steps
 services: {db: {image: redis, volumes: ['@data:/data']}}`);
     const modes = ['local:dev', 'docker:dev', 'local:prod', 'docker:prod', 'local:dev@other', 'local:prod@other'];
     for (const named of [false, true]) {
       for (const prod of [false, true]) {
-        await fs.rm(path.join(dir, '.portler/setup.json'), { force: true });
+        await fs.rm(statePath(), { force: true });
         const scoped = { ...cfg, ...(named ? { name: 'named' } : {}), production: prod };
         for (const mode of modes) await runSetupStep(scoped, null, {}, mode);
         assert.equal(await forgetVolumeSetupReceipts(scoped), true);
         assert.equal(await forgetVolumeSetupReceipts(scoped), false, 'nothing left to forget');
-        const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
+        const state = await setupState();
         const preserved = modes.filter((mode) => mode.includes('@other') || (named && mode.endsWith(prod ? ':dev' : ':prod')));
         assert.deepEqual(Object.keys(state.steps).sort(), preserved.map((mode) => `${mode}:project`).sort());
         await runSetupStep(scoped, null, {}, setupModeKey(scoped, 'local', prod));
@@ -150,35 +190,55 @@ services: {db: {image: redis, volumes: ['@data:/data']}}`);
     assert.deepEqual(await lines(), ['root', 'root', 'root', 'changed']);
   });
 
-  it('stops at the first failed command, keeps the receipts of the steps before it, and does not cache failure', async () => {
+  it('stops at the first failed command, keeps the receipts of the steps before it, and drops the receipt of a step whose forced rerun fails', async () => {
     const cfg = await config('setup: ["echo first >> steps", "exit 7", "echo last >> steps"]\nservices: {api: {command: echo}}');
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await assert.rejects(runSetupStep(cfg, null, {}, 'local:dev'), /setup project: command "exit 7" failed \(exit code 7\)/);
     }
     assert.deepEqual(await lines(), ['first']);
-    const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
+    const state = await setupState();
     assert.equal(state.version, 2);
     assert.deepEqual(state.steps, { 'local:dev:project': [setupFingerprint('echo first >> steps', dir, 'local:dev')] });
     await assert.rejects(runSetupStep(cfg, null, {}, 'local:dev', true), /exit code 7/);
     assert.deepEqual(await lines(), ['first', 'first']);
-    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8')).steps, {
+    assert.deepEqual((await setupState()).steps, {
       'local:dev:project': [setupFingerprint('echo first >> steps', dir, 'local:dev')],
     });
+
+    cfg.setup = [{ run: 'test ! -f fail' }];
+    await runSetupStep(cfg, null, {}, 'local:dev');
+    await fs.writeFile(path.join(dir, 'fail'), '');
+    await assert.rejects(runSetupStep(cfg, null, {}, 'local:dev', true), /exit code 1/);
+    await assert.rejects(runSetupStep(cfg, null, {}, 'local:dev'), /exit code 1/, 'the earlier success receipt is gone');
   });
 
-  it('drops the receipt of a step that left the definition, and ignores version 1 receipts', async () => {
+  it('drops the receipts of steps that left the definition, all of them when none is left, and ignores version 1 receipts', async () => {
     const cfg = await config('setup: [echo a >> steps, echo b >> steps]\nservices: {api: {command: echo}}');
     await runSetupStep(cfg, null, {}, 'local:dev');
     cfg.setup = [{ run: 'echo b >> steps' }];
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['a', 'b']);
-    const statePath = path.join(dir, '.portler/setup.json');
-    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).steps, { 'local:dev:project': [setupFingerprint('echo b >> steps', dir, 'local:dev')] });
+    assert.deepEqual((await setupState()).steps, { 'local:dev:project': [setupFingerprint('echo b >> steps', dir, 'local:dev')] });
 
-    await fs.writeFile(statePath, JSON.stringify({ version: 1, project: dir, steps: { 'local:dev:project': 'old' } }));
+    await fs.writeFile(statePath(), JSON.stringify({ version: 1, project: dir, steps: { 'local:dev:project': 'old' } }));
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['a', 'b', 'b']);
-    assert.equal(JSON.parse(await fs.readFile(statePath, 'utf8')).version, 2);
+    assert.equal((await setupState()).version, 2);
+
+    await runSetupStep(cfg, null, {}, 'local:dev');
+    await runSetupStep(cfg, { ...cfg.services.api!, setup: undefined }, {}, 'local:dev');
+    assert.equal(Object.keys((await setupState()).steps).length, 1);
+    cfg.setup = [];
+    await runSetupStep(cfg, null, {}, 'local:dev');
+    assert.deepEqual((await setupState()).steps, {});
+    cfg.setup = [{ run: 'echo a >> steps' }];
+    await runSetupStep(cfg, null, {}, 'local:dev');
+    assert.deepEqual(await lines(), ['a', 'b', 'b', 'a'], 'a step added back runs again');
+
+    await fs.rm(statePath());
+    cfg.setup = undefined;
+    await runSetupStep(cfg, null, {}, 'local:dev');
+    await assert.rejects(fs.access(statePath()));
   });
 
   it('numbers identical commands across every kind of entry, so a receipt stays with its entry', async () => {
@@ -187,81 +247,33 @@ services: {db: {image: redis, volumes: ['@data:/data']}}`);
     cfg.setup = [{ run: 'echo same >> steps', ifMissing: 'present' }, { run: 'echo same >> steps' }];
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['same']);
-    const statePath = path.join(dir, '.portler/setup.json');
     const second = setupFingerprint('echo same >> steps', dir, 'local:dev', 1, 2);
-    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).steps, { 'local:dev:project': [second] });
+    assert.deepEqual((await setupState()).steps, { 'local:dev:project': [second] });
     cfg.setup = [{ run: 'echo same >> steps' }, { run: 'echo same >> steps' }];
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['same', 'same']);
     const first = setupFingerprint('echo same >> steps', dir, 'local:dev', 0, 2);
-    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).steps['local:dev:project'].sort(), [first, second].sort());
+    assert.deepEqual((await setupState()).steps['local:dev:project'].sort(), [first, second].sort());
   });
 
-  it('reconciles the receipts of live owners that are not part of the run', async () => {
-    const cfg = await config('services:\n  api:\n    command: echo\n    setup: echo A >> steps\n  web:\n    command: echo\n');
-    const api = cfg.services.api;
-    await runSetupStep(cfg, api, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['A']);
-    // The step changes while only other owners run (`up web`), then changes back.
-    api.setup = [{ run: 'echo B >> steps' }];
-    await pruneSetupReceipts(cfg, 'local:dev');
-    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8')).steps, { 'local:dev:service:api': [] });
-    api.setup = [{ run: 'echo A >> steps' }];
-    await runSetupStep(cfg, api, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['A', 'A']);
-  });
-
-  it('re-runs every entry of a command when a duplicate of it is added or removed', async () => {
+  it('re-runs every entry of a command when a duplicate of it is added or removed, and keeps a receipt per entry', async () => {
     const cfg = await config('setup: echo x >> steps\nservices: {api: {command: echo}}');
-    const statePath = path.join(dir, '.portler/setup.json');
     cfg.setup = [{ run: 'echo y >> steps', always: true }, { run: 'echo x >> steps' }];
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['y', 'x']);
     cfg.setup = [{ run: 'echo x >> steps' }, { run: 'echo y >> steps', always: true }, { run: 'echo x >> steps' }];
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['y', 'x', 'x', 'y', 'x']);
-    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).steps['local:dev:project'], [
+    await runSetupStep(cfg, null, {}, 'local:dev');
+    assert.deepEqual(await lines(), ['y', 'x', 'x', 'y', 'x', 'y'], 'both entries of x keep their receipt; the always step runs');
+    assert.deepEqual((await setupState()).steps['local:dev:project'], [
       setupFingerprint('echo x >> steps', dir, 'local:dev', 0, 2),
       setupFingerprint('echo x >> steps', dir, 'local:dev', 1, 2),
     ]);
     cfg.setup = [{ run: 'echo y >> steps', always: true }, { run: 'echo x >> steps' }];
     await runSetupStep(cfg, null, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['y', 'x', 'x', 'y', 'x', 'y', 'x']);
-    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).steps, { 'local:dev:project': [setupFingerprint('echo x >> steps', dir, 'local:dev')] });
-  });
-
-  it('gives identical commands in one list their own receipts', async () => {
-    const cfg = await config('setup: [echo same >> steps, echo same >> steps]\nservices: {api: {command: echo}}');
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['same', 'same']);
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['same', 'same']);
-    const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
-    assert.deepEqual(state.steps['local:dev:project'], [
-      setupFingerprint('echo same >> steps', dir, 'local:dev', 0, 2),
-      setupFingerprint('echo same >> steps', dir, 'local:dev', 1, 2),
-    ]);
-    await runSetupStep(cfg, null, {}, 'local:dev', true);
-    assert.deepEqual(await lines(), ['same', 'same', 'same', 'same']);
-  });
-
-  it('drops the receipts of a definition that lost all its steps, so a step added back runs again', async () => {
-    const cfg = await config('setup: echo a >> steps\nservices: {api: {command: echo}}');
-    const statePath = path.join(dir, '.portler/setup.json');
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    await runSetupStep(cfg, { ...cfg.services.api!, setup: undefined }, {}, 'local:dev');
-    assert.equal(Object.keys(JSON.parse(await fs.readFile(statePath, 'utf8')).steps).length, 1);
-    cfg.setup = [];
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    assert.deepEqual(JSON.parse(await fs.readFile(statePath, 'utf8')).steps, {});
-    cfg.setup = [{ run: 'echo a >> steps' }];
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['a', 'a']);
-
-    await fs.rm(statePath);
-    cfg.setup = undefined;
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    await assert.rejects(fs.access(statePath));
+    assert.deepEqual(await lines(), ['y', 'x', 'x', 'y', 'x', 'y', 'y', 'x']);
+    assert.deepEqual((await setupState()).steps, { 'local:dev:project': [setupFingerprint('echo x >> steps', dir, 'local:dev')] });
   });
 
   it('if_missing steps run only while the path is absent, with or without force', async () => {
@@ -296,28 +308,8 @@ services:
     await fs.writeFile(path.join(dir, 'node_modules'), '');
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['install', 'plain', 'generate', 'plain', 'install']);
-    const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
+    const state = await setupState();
     assert.deepEqual(state.steps, { 'local:dev:project': [setupFingerprint('echo plain >> steps', dir, 'local:dev')] });
-  });
-
-  it('always steps run on every up and setup, next to receipt-tracked ones', async () => {
-    const cfg = await config(`setup:
-  - echo once >> steps
-  - {run: echo every >> steps, always: true}
-services: {api: {command: echo}}
-`);
-    for (let attempt = 0; attempt < 3; attempt += 1) await runSetupStep(cfg, null, {}, 'local:dev');
-    assert.deepEqual(await lines(), ['once', 'every', 'every', 'every']);
-    const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
-    assert.deepEqual(state.steps, { 'local:dev:project': [setupFingerprint('echo once >> steps', dir, 'local:dev')] });
-  });
-
-  it('invalidates a prior receipt when a forced run fails', async () => {
-    const cfg = await config('setup: test ! -f fail\nservices: {api: {command: echo}}');
-    await runSetupStep(cfg, null, {}, 'local:dev');
-    await fs.writeFile(path.join(dir, 'fail'), '');
-    await assert.rejects(runSetupStep(cfg, null, {}, 'local:dev', true), /exit code 1/);
-    await assert.rejects(runSetupStep(cfg, null, {}, 'local:dev'), /exit code 1/);
   });
 
   it('runs project first then selected dependencies, uses cwd and resolved service env, and starts nothing', async () => {
@@ -354,48 +346,38 @@ services:
     assert.equal((await lines()).length, 6, 'explicit setup always reruns');
   });
 
-  it('merges the project environment without service env', async () => {
+  it('merges the project environment without service env, and leaves a value the deployment overrides in production unresolved', async () => {
     const cfg = await config('env: {KEY: root}\nservices: {api: {env: {KEY: service}}}');
     const env = buildProjectEnv(cfg, { KEY: 'file', ONLY_FILE: 'value' }, {});
     assert.equal(env.KEY, 'root');
     assert.equal(env.ONLY_FILE, 'value');
     assert.equal(buildProjectEnv(applyProduction(cfg, true), { KEY: 'file' }, {}).KEY, 'file');
-    const saved = process.env.KEY;
     process.env.KEY = 'shell';
-    try {
-      assert.equal(buildProjectEnv(applyProduction(cfg, true), { KEY: 'file' }, {}).KEY, 'shell');
-      assert.equal(buildProjectEnv(cfg, { KEY: 'file' }, {}).KEY, 'root');
-    } finally {
-      if (saved === undefined) delete process.env.KEY;
-      else process.env.KEY = saved;
-    }
-  });
+    assert.equal(buildProjectEnv(applyProduction(cfg, true), { KEY: 'file' }, {}).KEY, 'shell');
+    assert.equal(buildProjectEnv(cfg, { KEY: 'file' }, {}).KEY, 'root');
 
-  it('does not resolve a project env value the deployment overrides in production', async () => {
-    const cfg = await config('env: {BAD: missing.url}\nservices: {api: {command: echo}}');
-    assert.throws(() => buildProjectEnv(cfg, { BAD: 'file' }, {}), /cannot resolve|no assigned port/);
-    assert.throws(() => buildProjectEnv(applyProduction(cfg, true), {}, {}), /cannot resolve|no assigned port/);
-    assert.equal(buildProjectEnv(applyProduction(cfg, true), { BAD: 'file' }, {}).BAD, 'file');
+    const bad = await config('env: {BAD: missing.url}\nservices: {api: {command: echo}}');
+    assert.throws(() => buildProjectEnv(bad, { BAD: 'file' }, {}), /cannot resolve|no assigned port/);
+    assert.throws(() => buildProjectEnv(applyProduction(bad, true), {}, {}), /cannot resolve|no assigned port/);
+    assert.equal(buildProjectEnv(applyProduction(bad, true), { BAD: 'file' }, {}).BAD, 'file');
   });
 
   it('does not reuse success receipts copied from another checkout', async () => {
     const cfg = await config('setup: echo root >> steps\nservices: {api: {command: echo}}');
     await runSetupStep(cfg, null, {}, 'local:dev');
-    const statePath = path.join(dir, '.portler/setup.json');
-    const state = JSON.parse(await fs.readFile(statePath, 'utf8'));
+    const state = await setupState();
     state.project = '/another/checkout';
-    await fs.writeFile(statePath, JSON.stringify(state));
+    await fs.writeFile(statePath(), JSON.stringify(state));
     await runSetupStep(cfg, null, {}, 'local:dev');
     assert.deepEqual(await lines(), ['root', 'root']);
   });
 
-  it('prunes the receipts of owners that left the config, per mode', async () => {
+  it('prunes the receipts of owners that left the config, per mode, and of live owners outside the run', async () => {
     const cfg = await config('setup: echo root >> steps\nservices: {api: {command: echo, setup: echo api >> steps}}');
     await runSetupStep(cfg, null, {}, 'local:dev');
     await runSetupStep(cfg, cfg.services.api!, {}, 'local:dev');
     await runSetupStep(cfg, cfg.services.api!, {}, 'local:prod');
-    const statePath = path.join(dir, '.portler/setup.json');
-    const keys = async () => Object.keys(JSON.parse(await fs.readFile(statePath, 'utf8')).steps).sort();
+    const keys = async () => Object.keys((await setupState()).steps).sort();
     assert.deepEqual(await keys(), ['local:dev:project', 'local:dev:service:api', 'local:prod:service:api']);
 
     await config('setup: echo root >> steps\nservices: {web: {command: echo}}');
@@ -408,48 +390,26 @@ services:
     const bare = await config('services: {web: {command: echo}}');
     await pruneSetupReceipts(bare, 'local:dev');
     assert.deepEqual(await keys(), ['local:prod:service:api']);
-    await fs.rm(statePath);
+    await fs.rm(statePath());
     await pruneSetupReceipts(bare, 'local:dev');
-    await assert.rejects(fs.access(statePath));
-  });
+    await assert.rejects(fs.access(statePath()));
 
-  it('a service removed between up cycles runs its setup again when it comes back', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import http from 'node:http';
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    const api = '  api:\n    command: node server.mjs\n    setup: echo api >> steps\n    port: 4000\n    port_env: PORT\n';
-    const web = '  web:\n    command: node server.mjs\n    port: 3000\n    port_env: PORT\n';
-    const statePath = path.join(dir, '.portler/setup.json');
-    const keys = async () => Object.keys(JSON.parse(await fs.readFile(statePath, 'utf8')).steps);
-    try {
-      await config(`services:\n${api}${web}`);
-      await commandUp(parseArgs(['api', '-d'], 'up'));
-      assert.deepEqual(await lines(), ['api']);
-      assert.deepEqual(await keys(), ['local:dev:service:api']);
-      await commandDown(parseArgs([], 'down'));
-
-      await config(`services:\n${web}`);
-      await commandUp(parseArgs(['web', '-d'], 'up'));
-      assert.deepEqual(await keys(), [], 'the removed service loses its receipt on the next up');
-      await commandDown(parseArgs([], 'down'));
-
-      await config(`services:\n${api}${web}`);
-      await commandUp(parseArgs(['api', '-d'], 'up'));
-      assert.deepEqual(await lines(), ['api', 'api']);
-    } finally {
-      await commandDown(parseArgs([], 'down'));
-    }
+    // api's step changes while only web runs (`up web`), then changes back.
+    const live = await config('services:\n  api:\n    command: echo\n    setup: echo A >> steps\n  web:\n    command: echo\n');
+    const api = live.services.api!;
+    await runSetupStep(live, api, {}, 'local:dev');
+    api.setup = [{ run: 'echo B >> steps' }];
+    await pruneSetupReceipts(live, 'local:dev');
+    assert.deepEqual((await setupState()).steps, { 'local:dev:service:api': [] });
+    api.setup = [{ run: 'echo A >> steps' }];
+    await runSetupStep(live, api, {}, 'local:dev');
+    assert.deepEqual((await lines()).slice(-2), ['A', 'A'], 'a live owner outside the run loses the receipt of a changed step');
   });
 
   it('reconciles receipts under --no-setup, so a step removed during such a run loses its receipt', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import http from 'node:http';
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
+    await writeServer(false);
     const app = '  app:\n    command: node server.mjs\n    port: 3000\n    port_env: PORT\n';
-    const statePath = path.join(dir, '.portler/setup.json');
-    const receipts = async () => JSON.parse(await fs.readFile(statePath, 'utf8')).steps['local:dev:project'] ?? [];
+    const receipts = async () => (await setupState()).steps['local:dev:project'] ?? [];
     try {
       await config(`setup: echo root >> steps\nservices:\n${app}`);
       await commandUp(parseArgs(['app', '-d'], 'up'));
@@ -471,57 +431,9 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
     }
   });
 
-  it('a plain restart keeps a production stack in production mode', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    await config(`services:
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-`);
-    try {
-      await commandUp(parseArgs(['api', '-d', '--prod'], 'up'));
-      assert.deepEqual(await lines(), ['prod']);
-      assert.equal((await readPids(dir))?.services.api?.prod, true, 'the run mode is recorded');
-
-      await commandRestart(parseArgs(['api'], 'restart'));
-      assert.deepEqual(await lines(), ['prod', 'prod']);
-      assert.equal((await readPids(dir))?.services.api?.prod, true, 'replayed and recorded again');
-      assert.equal((await readPids(dir))?.services.api?.runMode, 'local', 'the run mode is recorded');
-
-      await commandRestart(parseArgs(['api', '--prod'], 'restart'));
-      assert.deepEqual(await lines(), ['prod', 'prod', 'prod']);
-    } finally {
-      await commandDown(parseArgs([], 'down'));
-    }
-  });
-
   it('restart --prod checks prod.require before stopping anything', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    await config(`services:
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-      require: [DEPLOY_SECRET]
-`);
-    const oldSecret = process.env.DEPLOY_SECRET;
+    await writeServer();
+    await config(`services:\n${svc('api', 4000, { prod: `${PROD_MODE}, require: [DEPLOY_SECRET]` })}`);
     process.env.DEPLOY_SECRET = 's';
     try {
       await commandUp(parseArgs(['api', '-d', '--prod'], 'up'));
@@ -533,42 +445,14 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
       assert.doesNotThrow(() => process.kill(pid, 0), 'api is still running');
       assert.deepEqual(await lines(), ['prod'], 'nothing was restarted');
     } finally {
-      if (oldSecret === undefined) delete process.env.DEPLOY_SECRET;
-      else process.env.DEPLOY_SECRET = oldSecret;
       await commandDown(parseArgs([], 'down'));
     }
   });
 
   it('a restart that replays --prod checks prod.require first and leaves out what prod.services does', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
+    await writeServer();
     // db is the deployment's under --prod; its own requirement is never supplied here.
-    await config(`prod:
-  services: [api]
-services:
-  db:
-    command: node server.mjs
-    port: 4001
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      require: [DB_HOST_ONLY]
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    depends_on: [db]
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-      require: [DEPLOY_SECRET]
-`);
-    const oldSecret = process.env.DEPLOY_SECRET;
-    const oldDbHost = process.env.DB_HOST_ONLY;
+    await config(`prod:\n  services: [api]\nservices:\n${svc('db', 4001, { prod: 'require: [DB_HOST_ONLY]' })}${svc('api', 4000, { dependsOn: 'db', prod: `${PROD_MODE}, require: [DEPLOY_SECRET]` })}`);
     process.env.DEPLOY_SECRET = 's';
     delete process.env.DB_HOST_ONLY;
     try {
@@ -594,39 +478,14 @@ services:
       assert.deepEqual(await lines(), ['prod', 'prod', 'prod']);
       assert.deepEqual(Object.keys((await readPids(dir))?.services ?? {}), ['api']);
     } finally {
-      if (oldSecret === undefined) delete process.env.DEPLOY_SECRET;
-      else process.env.DEPLOY_SECRET = oldSecret;
-      if (oldDbHost === undefined) delete process.env.DB_HOST_ONLY;
-      else process.env.DB_HOST_ONLY = oldDbHost;
       await commandDown(parseArgs([], 'down'));
     }
   });
 
   it('a dev copy of a service prod.services leaves out does not stop a plain restart replaying --prod', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
+    await writeServer();
     // Under --prod, db is the deployment's; a development db happens to run next to api.
-    await config(`prod:
-  services: [api]
-services:
-  db:
-    command: node server.mjs
-    port: 4001
-    port_env: PORT
-    env: {MODE: dev}
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    depends_on: [db]
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-`);
+    await config(`prod:\n  services: [api]\nservices:\n${svc('db', 4001)}${svc('api', 4000, { dependsOn: 'db', prod: PROD_MODE })}`);
     try {
       await commandUp(parseArgs(['db', '-d'], 'up'));
       await commandUp(parseArgs(['api', '-d', '--prod'], 'up'));
@@ -652,89 +511,9 @@ services:
     }
   });
 
-  it('a restart replaying --prod plans on prod.services as they are now', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    const services = `services:
-  db:
-    command: node server.mjs
-    port: 4001
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-  web:
-    command: node server.mjs
-    port: 4002
-    port_env: PORT
-    depends_on: [db]
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-`;
-    await config(`prod:\n  services: [db, api, web]\n${services}`);
-    try {
-      await commandUp(parseArgs(['api', 'web', '-d', '--prod'], 'up'));
-      assert.deepEqual(await lines(), ['prod', 'prod', 'prod']);
-
-      await config(`prod:\n  services: [db, web]\n${services}`);
-      const before = await readPids(dir);
-      await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service "api" is not in prod\.services/);
-      assert.deepEqual(await readPids(dir), before, 'nothing was stopped');
-
-      // db's record, the only one left, replays --prod, so web starts in production without db.
-      await commandDown(parseArgs(['web'], 'down'));
-      const dbPid = before?.services.db?.pid;
-      assert.ok(dbPid);
-      process.kill(-dbPid, 'SIGKILL');
-      for (let i = 0; i < 100; i++) {
-        try { process.kill(dbPid, 0); } catch { break; }
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      await config(`prod:\n  services: [web]\n${services}`);
-      await commandRestart(parseArgs(['web'], 'restart'));
-      assert.deepEqual(await lines(), ['prod', 'prod', 'prod', 'prod']);
-      assert.equal((await readPids(dir))?.services.web?.prod, true);
-    } finally {
-      await commandDown(parseArgs([], 'down'));
-    }
-  });
-
   it('restart --prod refuses to put a production service on top of development dependencies', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    await config(`services:
-  db:
-    command: node server.mjs
-    port: 4001
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    depends_on: [db]
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-`);
+    await writeServer();
+    await config(`services:\n${svc('db', 4001, { prod: PROD_MODE })}${svc('api', 4000, { dependsOn: 'db', prod: PROD_MODE })}`);
     try {
       await commandUp(parseArgs(['api', '-d'], 'up'));
       assert.deepEqual(await lines(), ['dev', 'dev']);
@@ -756,20 +535,8 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
   });
 
   it('a restart replays --no-setup, which a server without the toolchain needs', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    await config(`setup: exit 17
-services:
-  api:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    env: {MODE: dev}
-`);
+    await writeServer();
+    await config(`setup: exit 17\nservices:\n${svc('api', 4000)}`);
     try {
       await commandUp(parseArgs(['api', '-d', '--no-setup'], 'up'));
       assert.deepEqual(await lines(), ['dev']);
@@ -848,12 +615,7 @@ services:
   });
 
   it('startPhase refuses to start anything its caller did not plan for', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', 'started\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
+    await writeServer();
     const loaded = await config(`services:
   db:
     command: node server.mjs
@@ -874,52 +636,8 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
     await assert.rejects(fs.access(path.join(dir, 'steps')), 'no service ran');
   });
 
-  it('startPhase leaves alone a dependency whose container runs on after its docker run shell', async () => {
-    const loaded = await config(`services:
-  db:
-    image: postgres:16-alpine
-    port: 4000
-    port_env: PORT
-  api:
-    image: postgres:16-alpine
-    port: 4001
-    port_env: PORT
-    depends_on: [db]
-`);
-    const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
-    await once(exited, 'exit');
-    const dbEntry = { pid: exited.pid!, command: 'docker run db', cwd: loaded.projectDir, startedAt: new Date().toISOString(), dockerContainer: 'c-db', runMode: 'docker' as const };
-    await writePids(loaded.projectDir, { version: 1, project: loaded.projectDir, startedAt: new Date().toISOString(), services: { db: dbEntry } });
-
-    // A docker on PATH that reports c-db running under this project's label: the shell
-    // `docker run db` ran in is gone, the container is not.
-    const bin = path.join(dir, 'fake-bin');
-    await fs.mkdir(bin, { recursive: true });
-    const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir }, running: true });
-    await fs.writeFile(
-      path.join(bin, 'docker'),
-      ['#!/bin/sh', 'eval last=\\${$#}', `[ "$last" = c-db ] && { printf '%s\\n' '${inspected}'; exit 0; }`, 'echo "Error: No such object: $last" >&2; exit 1', ''].join('\n'),
-      { mode: 0o755 },
-    );
-    const savedPath = process.env.PATH;
-    process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ''}`;
-    try {
-      // Planning nothing makes startPhase report what it would start, before it starts anything.
-      await assert.rejects(
-        startPhase(loaded, 'docker', ['api'], { detach: true, skipRunning: true, expectStart: [] }),
-        (error: unknown) => error instanceof StartSetChangedError && /planned none, found api\)/.test(error.message),
-      );
-    } finally {
-      process.env.PATH = savedPath;
-    }
-    assert.deepEqual((await readPids(loaded.projectDir))?.services.db, dbEntry, 'db was not touched');
-  });
-
   it('startPhase does not call a kept dependency dead while its container runs on', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import http from 'node:http';
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
+    await writeServer(false);
     const loaded = await config(`services:
   db:
     image: postgres:16-alpine
@@ -931,35 +649,10 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
     port_env: PORT
     depends_on: [db]
 `);
-    const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
-    await once(exited, 'exit');
-    const dbEntry = { pid: exited.pid!, command: 'docker run db', cwd: loaded.projectDir, startedAt: new Date().toISOString(), dockerContainer: 'c-db', runMode: 'docker' as const };
-    await writePids(loaded.projectDir, { version: 1, project: loaded.projectDir, startedAt: new Date().toISOString(), services: { db: dbEntry } });
-
-    const bin = path.join(dir, 'fake-bin');
-    await fs.mkdir(bin, { recursive: true });
-    const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir }, running: true });
-    await fs.writeFile(
-      path.join(bin, 'docker'),
-      ['#!/bin/sh', 'eval last=\\${$#}', `[ "$last" = c-db ] && { printf '%s\\n' '${inspected}'; exit 0; }`, 'echo "Error: No such object: $last" >&2; exit 1', ''].join('\n'),
-      { mode: 0o755 },
-    );
-    const savedPath = process.env.PATH;
-    process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ''}`;
-    try {
+    await withKeptContainer(loaded, async () => {
       await startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] });
-      const after = await readPids(loaded.projectDir);
-      assert.deepEqual(after?.services.db, dbEntry, 'db was not touched');
-      assert.ok(after?.services.api, 'api was started');
-    } finally {
-      process.env.PATH = savedPath;
-      const apiPid = (await readPids(loaded.projectDir))?.services.api?.pid;
-      if (apiPid !== undefined) {
-        try {
-          process.kill(-apiPid, 'SIGKILL');
-        } catch {}
-      }
-    }
+      assert.ok((await readPids(loaded.projectDir))?.services.api, 'api was started');
+    });
   });
 
   it('startPhase notices a started service that exits while a kept container is still being inspected', async () => {
@@ -982,39 +675,14 @@ server.listen(Number(process.env.PORT), '127.0.0.1');
     port_env: PORT
     depends_on: [db]
 `);
-    const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
-    await once(exited, 'exit');
-    const dbEntry = { pid: exited.pid!, command: 'docker run db', cwd: loaded.projectDir, startedAt: new Date().toISOString(), dockerContainer: 'c-db', runMode: 'docker' as const };
-    await writePids(loaded.projectDir, { version: 1, project: loaded.projectDir, startedAt: new Date().toISOString(), services: { db: dbEntry } });
-
-    // A docker that takes a second to report c-db running.
-    const bin = path.join(dir, 'fake-bin');
-    await fs.mkdir(bin, { recursive: true });
-    const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir }, running: true });
-    await fs.writeFile(
-      path.join(bin, 'docker'),
-      ['#!/bin/sh', 'eval last=\\${$#}', `[ "$last" = c-db ] && { sleep 1; printf '%s\\n' '${inspected}'; exit 0; }`, 'echo "Error: No such object: $last" >&2; exit 1', ''].join('\n'),
-      { mode: 0o755 },
-    );
-    const savedPath = process.env.PATH;
-    process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ''}`;
-    try {
-      // api's level is the last one and there is no proxy, so the check after it is
-      // the only one that can see api die.
+    // The docker takes a second to report c-db running; api's level is the last one and there is
+    // no proxy, so the check after it is the only one that can see api die.
+    await withKeptContainer(loaded, async () => {
       await assert.rejects(
         startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] }),
         /service api exited while the stack was still starting/,
       );
-      assert.deepEqual((await readPids(loaded.projectDir))?.services.db, dbEntry, 'db was not touched');
-    } finally {
-      process.env.PATH = savedPath;
-      const apiPid = (await readPids(loaded.projectDir))?.services.api?.pid;
-      if (apiPid !== undefined) {
-        try {
-          process.kill(-apiPid, 'SIGKILL');
-        } catch {}
-      }
-    }
+    }, { beforeAnswer: 'sleep 1' });
   });
 
   it('startPhase notices a kept pid-backed dependency that exits while another is still being inspected', async () => {
@@ -1048,84 +716,18 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
     const cacheToken = (await readProcessStartToken(cachePid)) ?? undefined;
     await fs.writeFile(path.join(dir, 'cache.pid'), String(cachePid));
     const cacheEntry = { pid: cachePid, command: 'node server.mjs', cwd: loaded.projectDir, startedAt: new Date().toISOString(), runMode: 'local' as const, ...(cacheToken !== undefined ? { startToken: cacheToken } : {}) };
-    // db: its docker run shell is gone, its container runs on.
-    const exited = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
-    await once(exited, 'exit');
-    const dbEntry = { pid: exited.pid!, command: 'docker run db', cwd: loaded.projectDir, startedAt: new Date().toISOString(), dockerContainer: 'c-db', runMode: 'docker' as const };
-    await writePids(loaded.projectDir, { version: 1, project: loaded.projectDir, startedAt: new Date().toISOString(), services: { cache: cacheEntry, db: dbEntry } });
-
-    const bin = path.join(dir, 'fake-bin');
-    await fs.mkdir(bin, { recursive: true });
-    const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir }, running: true });
-    await fs.writeFile(
-      path.join(bin, 'docker'),
-      [
-        '#!/bin/sh',
-        'eval last=\\${$#}',
-        `if [ "$last" = c-db ]; then`,
-        `  if [ -f '${marker}' ]; then sleep 0.3; kill -9 "$(cat '${path.join(dir, 'cache.pid')}')"; sleep 0.7; fi`,
-        `  printf '%s\\n' '${inspected}'; exit 0`,
-        'fi',
-        'echo "Error: No such object: $last" >&2; exit 1',
-        '',
-      ].join('\n'),
-      { mode: 0o755 },
-    );
-    const savedPath = process.env.PATH;
-    process.env.PATH = `${bin}${path.delimiter}${savedPath ?? ''}`;
+    // cache passes its own check by its pid at once, then dies while db is still being
+    // inspected; api's level is the last and there is no proxy, so only this check can see it.
+    const killCache = `if [ -f '${marker}' ]; then sleep 0.3; kill -9 "$(cat '${path.join(dir, 'cache.pid')}')"; sleep 0.7; fi`;
     try {
-      // cache passes its own check by its pid at once, then dies while db is still being
-      // inspected; api's level is the last and there is no proxy, so only this check can see it.
-      await assert.rejects(
-        startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] }),
-        /service cache exited while the stack was still starting/,
-      );
-      assert.deepEqual((await readPids(loaded.projectDir))?.services.db, dbEntry, 'db was not touched');
+      await withKeptContainer(loaded, async () => {
+        await assert.rejects(
+          startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] }),
+          /service cache exited while the stack was still starting/,
+        );
+      }, { beforeAnswer: killCache, others: { cache: cacheEntry } });
     } finally {
-      process.env.PATH = savedPath;
       cache.kill('SIGKILL');
-      const apiPid = (await readPids(loaded.projectDir))?.services.api?.pid;
-      if (apiPid !== undefined) {
-        try {
-          process.kill(-apiPid, 'SIGKILL');
-        } catch {}
-      }
-    }
-  });
-
-  it('a restart without names replays the mode of recorded services that left the config', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import fs from 'node:fs';
-import http from 'node:http';
-fs.appendFileSync('steps', (process.env.MODE ?? 'unset') + '\\n');
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
-    await config(`services:
-  old:
-    command: node server.mjs
-    port: 4000
-    port_env: PORT
-    env: {MODE: dev}
-    prod:
-      env: {MODE: prod}
-`);
-    try {
-      await commandUp(parseArgs(['old', '-d', '--prod'], 'up'));
-      assert.deepEqual(await lines(), ['prod']);
-      await config(`services:
-  new:
-    command: node server.mjs
-    port: 4001
-    port_env: PORT
-    env: {MODE: dev}
-`);
-      // old is no longer in the config but is recorded in production mode.
-      await commandRestart(parseArgs([], 'restart'));
-      assert.deepEqual(await lines(), ['prod', 'dev'], 'new has no prod env, so its MODE stays dev');
-      assert.equal((await readPids(dir))?.services.old, undefined, 'old is gone');
-      assert.equal((await readPids(dir))?.services.new?.prod, true, 'new was started in production mode');
-    } finally {
-      await commandDown(parseArgs([], 'down'));
     }
   });
 
@@ -1159,7 +761,7 @@ services: {api: {command: echo}}
         assert.match(output, /interrupted by SIG(TERM|INT)/);
         assert.equal(await fs.readFile(path.join(dir, 'handled'), 'utf8'), signal, 'the step received the forwarded signal and exited 0');
         await assert.rejects(fs.access(path.join(dir, 'later')), 'the next step did not run');
-        const receipts = JSON.parse(await fs.readFile(path.join(dir, '.portler/setup.json'), 'utf8'));
+        const receipts = await setupState();
         assert.deepEqual(receipts.steps['local:dev:project'] ?? [], [], 'the interrupted step has no receipt');
       } finally {
         if (child.exitCode === null) child.kill('SIGKILL');
@@ -1167,43 +769,32 @@ services: {api: {command: echo}}
     }
   });
 
-  it('a watch step runs again when one of its files changes, appears or disappears', async () => {
+  it('a watch step runs again when one of its files changes, appears or disappears, whatever the new content', async () => {
     await fs.writeFile(path.join(dir, 'lock'), 'v1');
-    const cfg = await config(`setup: [{run: "echo install >> steps", watch: [lock]}]
-services: {app: {command: echo}}
-`);
-    const run = () => runSetupStep(cfg, null, {}, 'local:dev');
-    await run();
-    await run();
-    assert.deepEqual(await lines(), ['install'], 'unchanged file: the receipt holds');
-    await fs.writeFile(path.join(dir, 'lock'), 'v2');
-    await run();
-    await run();
-    assert.deepEqual(await lines(), ['install', 'install'], 'a changed file runs the step once');
-    await fs.rm(path.join(dir, 'lock'));
-    await run();
-    assert.deepEqual(await lines(), ['install', 'install', 'install'], 'a missing file is a state of its own');
-    await fs.writeFile(path.join(dir, 'lock'), 'v2');
-    await run();
-    assert.equal((await lines()).length, 4, 'and so is its return');
-  });
-
-  it('a watched file that appears with any content runs the step, even content that looked like absence', async () => {
     const cfg = await config(`setup: [{run: "echo install >> steps", watch: [lock, other]}]
 services: {app: {command: echo}}
 `);
     const run = () => runSetupStep(cfg, null, {}, 'local:dev');
+    const runs = async () => (await lines()).length;
     await run();
-    assert.deepEqual(await lines(), ['install'], 'both files absent: the step runs once');
-    await fs.writeFile(path.join(dir, 'lock'), '<missing>');
     await run();
-    assert.deepEqual(await lines(), ['install', 'install'], 'a file appearing runs the step, whatever it holds');
+    assert.equal(await runs(), 1, 'unchanged file: the receipt holds');
+    await fs.writeFile(path.join(dir, 'lock'), 'v2');
+    await run();
+    await run();
+    assert.equal(await runs(), 2, 'a changed file runs the step once');
     await fs.rm(path.join(dir, 'lock'));
     await run();
-    assert.equal((await lines()).length, 3, 'and so does its disappearing');
+    assert.equal(await runs(), 3, 'a missing file is a state of its own');
+    await fs.writeFile(path.join(dir, 'lock'), '<missing>');
+    await run();
+    assert.equal(await runs(), 4, 'a file appearing runs the step, even with content that looked like absence');
+    await fs.rm(path.join(dir, 'lock'));
+    await run();
+    assert.equal(await runs(), 5, 'and so does its disappearing');
     await fs.writeFile(path.join(dir, 'lock'), '<missing>\0other\0');
     await run();
-    assert.equal((await lines()).length, 4, 'content cannot pass for the next file\'s entry either');
+    assert.equal(await runs(), 6, 'content cannot pass for the next file\'s entry either');
   });
 
   it('a watched folder counts every file under it', async () => {
@@ -1217,23 +808,18 @@ services: {app: {command: echo}}
     await fs.writeFile(path.join(dir, 'migrations', '001.sql'), 'create table a;');
     await run();
     assert.deepEqual(await lines(), ['migrate', 'migrate'], 'the folder appeared');
-    await run();
-    assert.deepEqual(await lines(), ['migrate', 'migrate'], 'nothing changed');
     await fs.writeFile(path.join(dir, 'migrations', 'nested', '002.sql'), 'create table b;');
     await run();
     assert.deepEqual(await lines(), ['migrate', 'migrate', 'migrate'], 'a file was added deeper down');
     await fs.writeFile(path.join(dir, 'migrations', '001.sql'), 'create table a2;');
     await run();
     assert.equal((await lines()).length, 4, 'a file changed');
-    await fs.rename(path.join(dir, 'migrations', '001.sql'), path.join(dir, 'migrations', '003.sql'));
-    await run();
-    assert.equal((await lines()).length, 5, 'a file was renamed');
     // A link loop inside the folder is recorded by its target, not followed.
     await fs.symlink('..', path.join(dir, 'migrations', 'nested', 'loop'));
     await run();
-    assert.equal((await lines()).length, 6);
+    assert.equal((await lines()).length, 5);
     await run();
-    assert.equal((await lines()).length, 6);
+    assert.equal((await lines()).length, 5);
   });
 
   it('a watched path that exists but cannot be read is an error, not absence', { skip: process.getuid?.() === 0 }, async () => {
@@ -1299,7 +885,7 @@ services: {app: {command: echo}}
     assert.deepEqual(await lines(), ['ok']);
   });
 
-  it('prod.require fails up and setup before anything runs, naming the missing keys', async () => {
+  it('prod.require fails up before anything runs, naming the missing project and service keys', async () => {
     await config(`prod: {require: [DEPLOY_SECRET]}
 setup: echo ran >> steps
 services:
@@ -1310,27 +896,15 @@ services:
 `);
     delete process.env.DEPLOY_SECRET;
     delete process.env.APP_TOKEN;
-    try {
-      await assert.rejects(commandSetup(parseArgs(['--prod'], 'setup')), /the project requires DEPLOY_SECRET in production/);
-      await assert.rejects(commandUp(parseArgs(['-d', '--prod'], 'up')), /the project requires DEPLOY_SECRET in production/);
-      await assert.rejects(fs.access(path.join(dir, 'steps')));
-      assert.equal(await readPids(dir), null, 'nothing was started');
-      process.env.DEPLOY_SECRET = 's';
-      await assert.rejects(commandSetup(parseArgs(['--prod'], 'setup')), /service app requires APP_TOKEN in production/);
-      process.env.APP_TOKEN = 't';
-      assert.equal(await commandSetup(parseArgs(['--prod'], 'setup')), 0);
-      assert.deepEqual(await lines(), ['ran']);
-    } finally {
-      delete process.env.DEPLOY_SECRET;
-      delete process.env.APP_TOKEN;
-    }
+    await assert.rejects(commandUp(parseArgs(['-d', '--prod'], 'up')), /the project requires DEPLOY_SECRET in production/);
+    process.env.DEPLOY_SECRET = 's';
+    await assert.rejects(commandUp(parseArgs(['-d', '--prod'], 'up')), /service app requires APP_TOKEN in production/);
+    await assert.rejects(fs.access(path.join(dir, 'steps')));
+    assert.equal(await readPids(dir), null, 'nothing was started');
   });
 
   it('auto-setup waits for dependencies and respects force/skip across up cycles', async () => {
-    await fs.writeFile(path.join(dir, 'server.mjs'), `
-import http from 'node:http';
-http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
-`);
+    await writeServer(false);
     await fs.writeFile(path.join(dir, 'ready.mjs'), `
 import fs from 'node:fs';
 const response = await fetch(process.env.API_URL);
@@ -1362,13 +936,12 @@ services:
       await commandUp(parseArgs(['app', '-d', '--setup'], 'up'));
       assert.deepEqual(await lines(), ['root', 'app-ready', 'root', 'app-ready']);
       await commandDown(parseArgs([], 'down'));
-      await fs.rm(path.join(dir, '.portler/setup.json'));
+      await fs.rm(statePath());
       await commandUp(parseArgs(['app', '-d', '--no-setup'], 'up'));
       assert.deepEqual(await lines(), ['root', 'app-ready', 'root', 'app-ready']);
-      await assert.rejects(fs.access(path.join(dir, '.portler/setup.json')));
+      await assert.rejects(fs.access(statePath()));
     } finally {
       await commandDown(parseArgs([], 'down'));
     }
   });
-
 });

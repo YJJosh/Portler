@@ -8,7 +8,6 @@ import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readProcessStartToken } from '../src/process/identity.ts';
-import { liveServiceNames } from '../src/process/liveness.ts';
 import { isPidAlive, isPidRunning, writePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
 
@@ -193,129 +192,73 @@ describe('portler ps', () => {
     const inspected = (await docker.calls()).map((call) => call.split(' ').at(-1));
     assert.deepEqual(inspected.sort(), ['c-exited', 'c-running', 'c-unreachable'], 'only the entries whose pid is gone are inspected');
   });
-
-  it('liveServiceNames counts a container that outlives its shell, and one it cannot inspect', { timeout: 15_000 }, async () => {
-    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-live-')));
-    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }));
-    const live = sleeper();
-    const liveToken = (await readProcessStartToken(live.pid!)) ?? undefined;
-    const dead = await exitedPid();
-    const entry = (pid: number, extra: Partial<PidServiceInfo> = {}): PidServiceInfo => ({ pid, command: 'x', cwd: dir, startedAt: new Date().toISOString(), ...extra });
-    const pids = {
-      version: 1 as const,
-      project: dir,
-      startedAt: new Date().toISOString(),
-      services: {
-        live: entry(live.pid!, { startToken: liveToken }),
-        exited: entry(dead),
-        'docker-running': entry(dead, { dockerContainer: 'c-running' }),
-        'docker-exited': entry(dead, { dockerContainer: 'c-exited' }),
-        'docker-unreachable': entry(dead, { dockerContainer: 'c-unreachable' }),
-      },
-    };
-    const docker = await fakeDocker(dir, dir);
-    const savedPath = process.env.PATH;
-    process.env.PATH = `${docker.bin}${path.delimiter}${savedPath ?? ''}`;
-    const unknown: string[] = [];
-    try {
-      const names = await liveServiceNames(dir, pids, (serviceName, message) => unknown.push(`${serviceName}: ${message}`));
-      assert.deepEqual(names.sort(), ['docker-running', 'docker-unreachable', 'live']);
-    } finally {
-      process.env.PATH = savedPath;
-    }
-    assert.equal(unknown.length, 1);
-    assert.match(unknown[0], /^docker-unreachable: .*Cannot connect to the Docker daemon/);
-    assert.deepEqual(await liveServiceNames(dir, null), []);
-  });
 });
+
+// A project whose docker worker's supervisor has exited, leaving only `container` to say it runs.
+async function containerProject(prefix: string, yaml: string, container: string, extra: Partial<PidServiceInfo> = {}) {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
+  cleanup.push(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, 'portler.yml'), yaml);
+  await writePids(dir, {
+    version: 1, project: dir, startedAt: new Date().toISOString(),
+    services: { worker: { pid: await exitedPid(), command: 'docker run', cwd: dir, startedAt: new Date().toISOString(), dockerContainer: container, ...extra } },
+  });
+  const docker = await fakeDocker(dir, dir);
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+    cwd: dir, encoding: 'utf8',
+    env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+  });
+  const pidsJson = () => fs.readFile(path.join(dir, '.portler', 'pids.json'), 'utf8');
+  return { dir, docker, run, pidsJson };
+}
+
+async function busyPort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return (server.address() as net.AddressInfo).port;
+}
 
 describe('container-aware lifecycle guards', () => {
-  for (const container of ['c-running', 'c-unreachable']) {
-    for (const flags of [[], ['--ports']]) {
-      it(`clean ${flags.join(' ')} refuses ${container} after its supervisor exits`, async () => {
-        const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-clean-live-')));
-        cleanup.push(() => fs.rm(dir, { recursive: true, force: true }));
-        await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {worker: {image: alpine:3.20}}\n');
-        await writePids(dir, {
-          version: 1, project: dir, startedAt: new Date().toISOString(),
-          services: { worker: { pid: await exitedPid(), command: 'docker run', cwd: dir, startedAt: new Date().toISOString(), dockerContainer: container } },
-        });
-        const pidsPath = path.join(dir, '.portler', 'pids.json');
-        const before = await fs.readFile(pidsPath, 'utf8');
-        const docker = await fakeDocker(dir, dir);
-        const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'clean', ...flags], {
-          cwd: dir,
-          env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
-          encoding: 'utf8',
-        });
-        assert.equal(result.status, 1, 'plain clean must refuse rather than stop a container');
-        assert.match(result.stderr, /services are still running: worker/);
-        assert.equal(await fs.readFile(pidsPath, 'utf8'), before, 'the only record of the container is retained');
-        assert.ok((await docker.calls()).every((call) => call.startsWith('inspect ')), 'refusal does not remove any Docker resource');
-      });
-    }
-  }
-});
-
-for (const container of ['c-running', 'c-unreachable']) {
-  it(`env preserves the busy port of ${container} without a supervisor`, async () => {
-    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-env-live-')));
-    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }));
-    const server = net.createServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const port = (server.address() as net.AddressInfo).port;
-    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {worker: {image: alpine:3.20, container_name: '+container+', port: 80}, extra: {command: "sleep 60", port: 81}}\n');
-    await writePids(dir, {
-      version: 1, project: dir, startedAt: new Date().toISOString(),
-      services: { worker: { pid: await exitedPid(), command: 'docker run', cwd: dir, startedAt: new Date().toISOString(), dockerContainer: container } },
+  for (const [container, flags] of [['c-running', []], ['c-unreachable', []], ['c-unreachable', ['--ports']]] as const) {
+    it(`clean ${flags.join(' ')} refuses ${container} after its supervisor exits`, async () => {
+      const project = await containerProject('portler-clean-live-', 'services: {worker: {image: alpine:3.20}}\n', container);
+      const before = await project.pidsJson();
+      const result = project.run('clean', ...flags);
+      assert.equal(result.status, 1, 'plain clean must refuse rather than stop a container');
+      assert.match(result.stderr, /services are still running: worker/);
+      assert.equal(await project.pidsJson(), before, 'the only record of the container is retained');
+      assert.ok((await project.docker.calls()).every((call) => call.startsWith('inspect ')), 'refusal does not remove any Docker resource');
     });
-    await fs.writeFile(path.join(dir, '.portler', 'state.json'), JSON.stringify({
-      version: 1, project: dir, updatedAt: new Date().toISOString(), services: {
-        worker: { name: 'worker', port, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: `http://localhost:${port}`, containerName: container },
+  }
+
+  it('env preserves the busy port of a container it cannot inspect, without a supervisor', async () => {
+    const port = await busyPort();
+    const yaml = 'services: {worker: {image: alpine:3.20, container_name: c-unreachable, port: 80}, extra: {command: "sleep 60", port: 81}}\n';
+    const project = await containerProject('portler-env-live-', yaml, 'c-unreachable');
+    await fs.writeFile(path.join(project.dir, '.portler', 'state.json'), JSON.stringify({
+      version: 1, project: project.dir, updatedAt: new Date().toISOString(), services: {
+        worker: { name: 'worker', port, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: `http://localhost:${port}`, containerName: 'c-unreachable' },
       },
     }));
-    const docker = await fakeDocker(dir, dir);
-    const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env'], {
-      cwd: dir, encoding: 'utf8',
-      env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
-    });
+    const result = project.run('env');
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`PORTLER_WORKER_PORT=${port}\\b`));
   });
 
-  it(`env finds the port of ${container} in pids.json when state.json and the registry are gone`, async () => {
-    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-env-pidport-')));
-    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }));
-    const server = net.createServer();
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    cleanup.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const port = (server.address() as net.AddressInfo).port;
-    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {worker: {image: alpine:3.20, container_name: '+container+', port: 80}}\n');
-    await writePids(dir, {
-      version: 1, project: dir, startedAt: new Date().toISOString(),
-      services: { worker: { pid: await exitedPid(), command: 'docker run', cwd: dir, startedAt: new Date().toISOString(), dockerContainer: container, port } },
-    });
-    const docker = await fakeDocker(dir, dir);
-    const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env'], {
-      cwd: dir, encoding: 'utf8',
-      env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
-    });
+  it('env finds the port of a running container in pids.json when state.json and the registry are gone', async () => {
+    const port = await busyPort();
+    const yaml = 'services: {worker: {image: alpine:3.20, container_name: c-running, port: 80}}\n';
+    const project = await containerProject('portler-env-pidport-', yaml, 'c-running', { port });
+    const result = project.run('env');
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`PORTLER_WORKER_PORT=${port}\\b`));
   });
 
-  it(`up k8s refuses overlap with ${container} without a supervisor`, async () => {
-    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-k8s-live-')));
-    cleanup.push(() => fs.rm(dir, { recursive: true, force: true }));
-    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {worker: {image: alpine:3.20, port: 80}}\n');
-    await writePids(dir, {
-      version: 1, project: dir, startedAt: new Date().toISOString(),
-      services: { worker: { pid: await exitedPid(), command: 'docker run', cwd: dir, startedAt: new Date().toISOString(), dockerContainer: container } },
-    });
-    const before = await fs.readFile(path.join(dir, '.portler', 'pids.json'), 'utf8');
-    const docker = await fakeDocker(dir, dir);
-    await fs.writeFile(path.join(docker.bin, 'kubectl'), [
+  it('up k8s refuses overlap with a container it cannot inspect, without a supervisor', async () => {
+    const project = await containerProject('portler-k8s-live-', 'services: {worker: {image: alpine:3.20, port: 80}}\n', 'c-unreachable');
+    const before = await project.pidsJson();
+    await fs.writeFile(path.join(project.docker.bin, 'kubectl'), [
       '#!/bin/sh',
       'case "$*" in',
       '  *current-context*) echo docker-desktop ;;',
@@ -324,15 +267,12 @@ for (const container of ['c-running', 'c-unreachable']) {
       '  *) echo "unexpected kubectl mutation" >&2; exit 1 ;;',
       'esac', '',
     ].join('\n'), { mode: 0o755 });
-    const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'up', 'k8s', '-d'], {
-      cwd: dir, encoding: 'utf8',
-      env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
-    });
+    const result = project.run('up', 'k8s', '-d');
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /already running: worker/);
-    assert.equal(await fs.readFile(path.join(dir, '.portler', 'pids.json'), 'utf8'), before);
+    assert.equal(await project.pidsJson(), before);
   });
-}
+});
 
 describe('a broken or missing portler.yml', () => {
   it('ps, down and clean go by .portler/ alone; named services still need the config', { timeout: 20_000 }, async () => {

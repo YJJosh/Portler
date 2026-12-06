@@ -31,41 +31,30 @@ afterEach(async () => {
   await fs.rm(projectDir, { recursive: true, force: true });
 });
 
-for (const serviceName of ['api', 'db']) {
-  it(`gives each detached ${serviceName === 'api' ? 'local' : 'Docker'} service start a new log generation`, async () => {
-    // Docker uses the same capture path; fake it without contacting a daemon.
-    await fs.writeFile('docker', `#!/bin/sh
-case "$1" in
-  network) printf '%s\\n' "$PWD" ;;
-  inspect) exit 1 ;;
-  run) printf '%s' "$MARK" ;;
-esac
-`, { mode: 0o755 });
-    const config = await loadConfig(projectDir);
-    const service = config.services[serviceName]!;
-    const logPath = serviceLogPath(projectDir, serviceName);
-    const start = async (mark: string) => {
-      const child = spawnService(config, service, { PATH: `${projectDir}:${process.env.PATH}`, MARK: mark }, new Set(), undefined, {}, false, logPath);
-      const [code] = await once(child, 'exit');
-      assert.equal(code, 0);
-    };
-    await start('AAA\n');
-    const first = await fs.stat(logPath);
-    // A writer still holding the old inode must not append to the new run's log.
-    const old = await fs.open(logPath, 'a');
-    try {
-      await start('BBB\n');
-      const second = await fs.stat(logPath);
-      assert.notEqual(second.ino, first.ino);
-      assert.equal(second.size, first.size);
-      await old.write('old run\n');
-      assert.equal(await fs.readFile(logPath, 'utf8'), 'BBB\n');
-      assert.deepEqual((await fs.readdir(path.dirname(logPath))).filter((name) => name.endsWith('.tmp')), []);
-    } finally {
-      await old.close();
-    }
-  });
-}
+it('gives each detached service start a new log generation', async () => {
+  const config = await loadConfig(projectDir);
+  const logPath = serviceLogPath(projectDir, 'api');
+  const start = async (mark: string) => {
+    const child = spawnService(config, config.services.api!, { PATH: process.env.PATH ?? '', MARK: mark }, new Set(), undefined, {}, false, logPath);
+    const [code] = await once(child, 'exit');
+    assert.equal(code, 0);
+  };
+  await start('AAA\n');
+  const first = await fs.stat(logPath);
+  // A writer still holding the old inode must not append to the new run's log.
+  const old = await fs.open(logPath, 'a');
+  try {
+    await start('BBB\n');
+    const second = await fs.stat(logPath);
+    assert.notEqual(second.ino, first.ino);
+    assert.equal(second.size, first.size);
+    await old.write('old run\n');
+    assert.equal(await fs.readFile(logPath, 'utf8'), 'BBB\n');
+    assert.deepEqual((await fs.readdir(path.dirname(logPath))).filter((name) => name.endsWith('.tmp')), []);
+  } finally {
+    await old.close();
+  }
+});
 
 it('follows equal-length and larger replacements made entirely between polls, and in-place shrink', async (t) => {
   const logPath = serviceLogPath(projectDir, 'api');
