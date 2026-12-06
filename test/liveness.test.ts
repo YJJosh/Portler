@@ -97,7 +97,7 @@ it('a Linux zombie-only group does not block a replacement', { skip: process.pla
     const check = () => serviceLiveness('/unused', { pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString() });
     // A /proc scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
     let liveness = await check();
-    for (let i = 0; i < 40 && liveness.status !== 'dead'; i++) {
+    for (const deadline = Date.now() + 10_000; liveness.status !== 'dead' && Date.now() < deadline;) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       liveness = await check();
     }

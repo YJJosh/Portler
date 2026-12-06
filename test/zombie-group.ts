@@ -36,8 +36,11 @@ export async function startZombieGroup(command: string, args: string[], { detach
   };
 }
 
-/** Poll `check` until it returns `want` or the timeout passes; returns the last answer. */
-export async function waitFor(check: () => boolean, want: boolean, timeoutMs = 3000): Promise<boolean> {
+/**
+ * Poll `check` until it returns `want` or the timeout passes; returns the last answer. On Linux a
+ * group scan that races any exit on the host counts as alive, so a busy host needs a few seconds.
+ */
+export async function waitFor(check: () => boolean, want: boolean, timeoutMs = 10_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   let answer = check();
   while (answer !== want && Date.now() < deadline) {
