@@ -600,7 +600,8 @@ describe('a shared service under spawn and stop', { skip: process.platform !== '
 
   it('down stops the wrapper, the service and the forwarder as one group', async () => {
     const { child, port } = await startShared(server);
-    await waitFor(async () => (await request('127.0.0.2', port)) === 'hi');
+    // The wrapper and the service each start a Node process, which a busy machine can slow past 5 s.
+    await waitFor(async () => (await request('127.0.0.2', port)) === 'hi', 15_000);
     const result = await stopServices(projectDir);
     assert.deepEqual(result.stopped, ['api']);
     assert.deepEqual([result.unverified, result.failures], [[], []]);

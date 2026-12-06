@@ -94,9 +94,14 @@ it('a Linux zombie-only group does not block a replacement', { skip: process.pla
   const group = await startZombieGroup(process.execPath, ['-e', 'setTimeout(() => {}, 200)']);
   try {
     assert.equal(await waitFor(() => isPidAlive(group.pgid), false), false);
-    assert.deepEqual(await serviceLiveness('/unused', {
-      pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString(),
-    }), { status: 'dead' });
+    const check = () => serviceLiveness('/unused', { pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString() });
+    // A /proc scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
+    let liveness = await check();
+    for (let i = 0; i < 40 && liveness.status !== 'dead'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      liveness = await check();
+    }
+    assert.deepEqual(liveness, { status: 'dead' });
   } finally {
     await group.release();
   }
