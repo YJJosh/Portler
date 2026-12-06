@@ -1,17 +1,21 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
-/** A group whose leader stays a zombie, as under a PID 1 that does not reap, until `release`; `pgid` is the leader's pid. */
+/**
+ * A group whose leader stays a zombie, as under a PID 1 that does not reap, until `release`; `pgid` is the leader's pid.
+ * With `detached: false` the zombie joins the helper's group, so its pid names no group (outside Linux, Portler
+ * counts a zombie-only group as alive).
+ */
 export interface ZombieGroup {
   pgid: number;
   /** Resume the helper and wait for it to reap the leader and exit. */
   release: () => Promise<void>;
 }
 
-export async function startZombieGroup(command: string, args: string[]): Promise<ZombieGroup> {
+export async function startZombieGroup(command: string, args: string[], { detached = true } = {}): Promise<ZombieGroup> {
   const script = [
     "const { spawn } = require('node:child_process');",
-    `const child = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, { detached: true, stdio: 'ignore' });`,
+    `const child = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, { detached: ${detached}, stdio: 'ignore' });`,
     "process.stdout.write(child.pid + '\\n', () => process.kill(process.pid, 'SIGSTOP'));",
   ].join('\n');
   const helper = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });

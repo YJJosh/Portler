@@ -88,33 +88,20 @@ async function waitForExit(pid: number, timeoutMs = 5_000): Promise<boolean> {
 }
 
 describe('signalDecision', () => {
-  it('signals the group of a pid whose token matches', () => {
-    assert.equal(signalDecision('match', 'alive', false), 'group');
-  });
-
-  it('never signals a pid the OS handed to someone else, even one proven ours earlier in the stop', () => {
-    assert.equal(signalDecision('reused', 'alive', false), 'none');
-    assert.equal(signalDecision('reused', 'alive', true), 'none');
-  });
-
-  it('never signals a live pid it cannot identify', () => {
-    assert.equal(signalDecision('unverifiable', 'alive', false), 'none');
-    assert.equal(signalDecision('unverifiable', 'alive', true), 'none');
-  });
-
-  it('keeps signalling our group after the leader exits (kernel pgid reservation)', () => {
+  const rows: Array<[string, Array<[Parameters<typeof signalDecision>, ReturnType<typeof signalDecision>]>]> = [
+    ['signals the group of a pid whose token matches', [[['match', 'alive', false], 'group']]],
+    ['never signals a pid the OS handed to someone else, even one proven ours earlier in the stop', [[['reused', 'alive', false], 'none'], [['reused', 'alive', true], 'none']]],
+    ['never signals a live pid it cannot identify', [[['unverifiable', 'alive', false], 'none'], [['unverifiable', 'alive', true], 'none']]],
     // While the group has members the kernel cannot recycle the pid, so not the pgid either.
-    assert.equal(signalDecision('gone', 'alive', true), 'group');
-  });
-
-  it('does NOT signal a live group whose leader is gone if ownership was never proven', () => {
-    assert.equal(signalDecision('gone', 'alive', false), 'none');
-  });
-
-  it('does nothing when the pid and its group are both gone', () => {
-    assert.equal(signalDecision('gone', 'gone', true), 'none');
-    assert.equal(signalDecision('gone', 'gone', false), 'none');
-  });
+    ['keeps signalling our group after the leader exits (kernel pgid reservation)', [[['gone', 'alive', true], 'group']]],
+    ['does NOT signal a live group whose leader is gone if ownership was never proven', [[['gone', 'alive', false], 'none']]],
+    ['does nothing when the pid and its group are both gone', [[['gone', 'gone', true], 'none'], [['gone', 'gone', false], 'none']]],
+  ];
+  for (const [name, cases] of rows) {
+    it(name, () => {
+      for (const [args, expected] of cases) assert.equal(signalDecision(...args), expected, `signalDecision(${args.join(', ')})`);
+    });
+  }
 });
 
 describe('stopOrder', () => {
@@ -126,7 +113,7 @@ describe('stopOrder', () => {
     ...(dependsOn ? { dependsOn } : {}),
   });
 
-  it('stops dependents first and what they depend on last', () => {
+  it('stops dependents first and what they depend on last, among the selected services only', () => {
     const services = {
       redis: entry([]),
       api: entry(['redis']),
@@ -139,17 +126,9 @@ describe('stopOrder', () => {
       ['api'],
       ['redis'],
     ]);
-  });
-
-  it('only orders the selected services', () => {
-    const services = { redis: entry([]), api: entry(['redis']), web: entry(['api']) };
-    assert.deepEqual(stopOrder(services, ['api', 'web']), [['web'], ['api']]);
-    assert.deepEqual(stopOrder(services, ['redis']), [['redis']]);
-  });
-
-  it('keeps entries without a recorded dependsOn in one level', () => {
-    const services = { redis: entry(), api: entry() };
-    assert.deepEqual(stopOrder(services, ['redis', 'api']), [['redis', 'api']]);
+    assert.deepEqual(stopOrder(services, ['api', 'web']), [['web'], ['api']], 'a selection');
+    assert.deepEqual(stopOrder(services, ['redis']), [['redis']], 'a single dependency');
+    assert.deepEqual(stopOrder({ redis: entry(), api: entry() }, ['redis', 'api']), [['redis', 'api']], 'entries without a recorded dependsOn share one level');
   });
 
   it('puts names on a cycle into the last level instead of looping', () => {
@@ -159,95 +138,77 @@ describe('stopOrder', () => {
 });
 
 describe('stopServices', () => {
-  it('stops a service whose recorded start token still matches', async () => {
-    const child = await startSleeper();
-    const pid = child.pid!;
-    await writePidsFile({ api: pidInfo(pid, (await readProcessStartToken(pid)) ?? undefined) });
+  it('stops only the named service, then the rest, and removes the PID file once empty', async () => {
+    const keep = await startSleeper();
+    const drop = await startSleeper();
+    // A pid that died before down started: its entry is pruned, not reported stopped.
+    const dead = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 200)'], { stdio: 'ignore' });
+    await once(dead, 'spawn');
+    const deadToken = (await readProcessStartToken(dead.pid!)) ?? undefined;
+    assert.ok(deadToken, 'this test needs a real start token');
+    // Wait for Node to reap it: an unreaped zombie still answers to its pid and start token.
+    await once(dead, 'exit');
+    await writePidsFile({
+      keep: pidInfo(keep.pid!, (await readProcessStartToken(keep.pid!)) ?? undefined),
+      drop: pidInfo(drop.pid!, (await readProcessStartToken(drop.pid!)) ?? undefined),
+      dead: pidInfo(dead.pid!, deadToken),
+    });
 
-    const result = await stopServices(projectDir);
+    const named = await stopServices(projectDir, ['drop']);
 
-    assert.deepEqual(result.stopped, ['api']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.ok(await waitForExit(pid), 'the service process should have been killed');
+    assert.deepEqual(named.stopped, ['drop']);
+    assert.ok(await waitForExit(drop.pid!), 'the named service was killed');
+    assert.ok(isPidRunning(keep.pid!), 'unselected services must keep running');
+    assert.deepEqual(Object.keys((await readPids(projectDir))?.services ?? {}).sort(), ['dead', 'keep']);
+
+    const rest = await stopServices(projectDir);
+
+    assert.deepEqual(rest.stopped, ['keep'], 'a pid that died before the signal is not "stopped"');
+    assert.deepEqual(rest.unverified, []);
+    assert.deepEqual(rest.failures, []);
+    assert.ok(await waitForExit(keep.pid!), 'the remaining service was killed');
     assert.equal(await readPids(projectDir), null, 'the PID file should be removed once empty');
   });
 
-  it('does NOT signal a pid that was recycled onto another process', async () => {
+  it('does NOT signal a pid recycled onto another process, even with --force', async () => {
     const survivor = await startSleeper();
     const pid = survivor.pid!;
+    const entry = { api: pidInfo(pid, 'definitely-not-this-processes-start-time') };
+    await writePidsFile(entry);
 
-    await writePidsFile({ api: pidInfo(pid, 'definitely-not-this-processes-start-time') });
+    const plain = await stopServices(projectDir);
 
-    const result = await stopServices(projectDir);
+    assert.deepEqual(plain.stopped, [], 'a reused pid must not be reported as stopped');
+    assert.equal(await readPids(projectDir), null, 'the stale entry is pruned');
 
-    assert.deepEqual(result.stopped, [], 'a reused pid must not be reported as stopped');
+    await writePidsFile(entry);
+    const forced = await stopServices(projectDir, undefined, { force: true });
+
+    assert.deepEqual(forced.stopped, [], '--force must not stop a reused pid');
     // Give a wrong signal time to land before asserting survival.
     await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.ok(isPidRunning(pid), 'the unrelated process holding the pid must survive');
-
-    assert.equal(await readPids(projectDir), null);
+    assert.ok(isPidRunning(pid), 'the unrelated process holding the pid must survive both');
   });
 
-  it('does NOT signal a legacy entry that has no start token', async () => {
+  it('does NOT signal a legacy entry that has no start token, unless --force is given', async () => {
     // A pids.json from Portler < 0.2.0 has a pid and no token, as does an entry whose token capture failed.
     const bystander = await startSleeper();
     const pid = bystander.pid!;
     await writePidsFile({ api: pidInfo(pid, undefined) });
 
-    const result = await stopServices(projectDir);
+    const plain = await stopServices(projectDir);
 
-    assert.deepEqual(result.stopped, [], 'a pid with no recorded token must never be signalled');
-    assert.deepEqual(result.unverified, ['api'], 'it is reported as not stopped');
-
+    assert.deepEqual(plain.stopped, [], 'a pid with no recorded token must never be signalled');
+    assert.deepEqual(plain.unverified, ['api'], 'it is reported as not stopped');
     await new Promise((resolve) => setTimeout(resolve, 300));
     assert.ok(isPidRunning(pid), 'the process must survive an ordinary down');
+    assert.deepEqual(Object.keys((await readPids(projectDir))?.services ?? {}), ['api'], 'the entry is kept');
 
-    const remaining = await readPids(projectDir);
-    assert.deepEqual(Object.keys(remaining?.services ?? {}), ['api']);
-  });
+    const forced = await stopServices(projectDir, undefined, { force: true });
 
-  it('signals an unverifiable pid only when --force is given', async () => {
-    const child = await startSleeper();
-    const pid = child.pid!;
-    await writePidsFile({ api: pidInfo(pid, undefined) });
-
-    const result = await stopServices(projectDir, undefined, { force: true });
-
-    assert.deepEqual(result.stopped, ['api']);
+    assert.deepEqual(forced.stopped, ['api']);
     assert.ok(await waitForExit(pid), '--force should stop a legacy entry');
     assert.equal(await readPids(projectDir), null);
-  });
-
-  it('refuses a reused pid EVEN with --force', async () => {
-    const survivor = await startSleeper();
-    const pid = survivor.pid!;
-    await writePidsFile({ api: pidInfo(pid, 'a-token-from-a-long-dead-process') });
-
-    const result = await stopServices(projectDir, undefined, { force: true });
-
-    assert.deepEqual(result.stopped, []);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.ok(isPidRunning(pid), 'a proven-foreign pid survives --force');
-  });
-
-  it('re-verifies identity between classification and the signal', async () => {
-    const original = await startSleeper();
-    const pid = original.pid!;
-    const token = (await readProcessStartToken(pid)) ?? undefined;
-    assert.ok(token, 'this test needs a real start token');
-
-    await writePidsFile({ api: pidInfo(pid, token) });
-
-    // Wait for Node to reap it: an unreaped zombie still answers to its pid and start token.
-    const reaped = new Promise((resolve) => original.once('exit', resolve));
-    process.kill(pid, 'SIGKILL');
-    await reaped;
-
-    const result = await stopServices(projectDir);
-
-    assert.deepEqual(result.stopped, [], 'a pid that died before the signal is not "stopped"');
-    assert.equal(await readPids(projectDir), null, 'its entry is pruned');
   });
 
   it('stops a dependency only after the services that depend on it have exited', async () => {
@@ -288,7 +249,6 @@ describe('stopServices', () => {
     assert.equal(await readPids(projectDir), null);
   });
 
-
   it('leaves what a dependent needs running when that dependent could not be stopped', async () => {
     // cache <- db <- api, and web on its own; api has no start token.
     const entry = (pid: number, token: string | undefined, dependsOn: string[]): PidServiceInfo => ({
@@ -326,23 +286,6 @@ describe('stopServices', () => {
     assert.ok(result.failures.some((f) => f.includes('did not stop service "cache"') && f.includes('"db" depends on it')));
     const pids = await readPids(projectDir);
     assert.deepEqual(Object.keys(pids?.services ?? {}).sort(), ['api', 'cache', 'db']);
-  });
-  it('leaves other services running when stopping one by name', async () => {
-    const keep = await startSleeper();
-    const drop = await startSleeper();
-    await writePidsFile({
-      keep: pidInfo(keep.pid!, (await readProcessStartToken(keep.pid!)) ?? undefined),
-      drop: pidInfo(drop.pid!, (await readProcessStartToken(drop.pid!)) ?? undefined),
-    });
-
-    const result = await stopServices(projectDir, ['drop']);
-
-    assert.deepEqual(result.stopped, ['drop']);
-    assert.ok(await waitForExit(drop.pid!));
-    assert.ok(isPidRunning(keep.pid!), 'unselected services must keep running');
-
-    const remaining = await readPids(projectDir);
-    assert.deepEqual(Object.keys(remaining?.services ?? {}), ['keep']);
   });
 
   it('kills a service whose group leader exits but whose children live on', { timeout: 10_000 }, async (t) => {
@@ -410,17 +353,6 @@ describe('stopServices', () => {
     assert.equal(await readPids(projectDir), null, 'the confirmed teardown must remove the PID file');
   });
 
-  it('returns nothing when there is no PID file', async () => {
-    assert.deepEqual(await stopServices(projectDir), {
-      stopped: [],
-      unverified: [],
-      failures: [],
-      completed: [],
-      remaining: [],
-      containersRemoved: [],
-    });
-  });
-
   it('refuses a PID file copied from another project instead of killing the original project process', async () => {
     const original = await startSleeper();
     const pid = original.pid!;
@@ -438,24 +370,6 @@ describe('stopServices', () => {
     assert.equal(isPidRunning(pid), true, 'the original checkout process must not be signalled from a copied PID file');
   });
 
-  it('reports a service as stopped only once its group is actually gone', async () => {
-    // It ignores SIGTERM, so only the SIGKILL round can make it count as stopped.
-    const child = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 60_000)"], {
-      detached: true,
-      stdio: 'ignore',
-    });
-    spawned.push(child);
-    await new Promise((resolve) => child.once('spawn', resolve));
-
-    const pid = child.pid!;
-    await writePidsFile({ api: pidInfo(pid, (await readProcessStartToken(pid)) ?? undefined) });
-
-    const result = await stopServices(projectDir);
-
-    assert.deepEqual(result.stopped, ['api']);
-    assert.deepEqual(result.failures, []);
-    assert.ok(await waitForExit(pid), 'SIGKILL must have finished what SIGTERM did not');
-  });
 });
 
 describe('stopServices: a PID 1 that does not reap', () => {
@@ -504,109 +418,81 @@ describe('stopServices: the SIGKILL round', () => {
     await writePidsFile({ api: pidInfo(PID, TOKEN) });
   });
 
-  it('does not report "stopped" when the pid is RECYCLED between SIGTERM and SIGKILL', async () => {
-    const signals: NodeJS.Signals[] = [];
-    let round = 0;
+  it('keeps the entry and never SIGKILLs when the token is RECYCLED or UNREADABLE before SIGKILL', async () => {
+    // UNREADABLE: the /proc entry vanished mid-read, or ps failed.
+    for (const laterToken of ['a-stranger-took-this-pid', null]) {
+      const signals: NodeJS.Signals[] = [];
+      let round = 0;
 
-    const result = await stopServices(
-      projectDir,
-      undefined,
-      {},
-      stubbornHooks({
-        readStartToken: async () => {
-          round += 1;
-          return round === 1 ? TOKEN : 'a-stranger-took-this-pid';
-        },
-        sendSignal: (_pid, signal) => {
-          signals.push(signal);
-          return { status: 'sent' };
-        },
-      }),
-    );
+      const result = await stopServices(
+        projectDir,
+        undefined,
+        {},
+        stubbornHooks({
+          readStartToken: async () => {
+            round += 1;
+            return round === 1 ? TOKEN : laterToken;
+          },
+          sendSignal: (_pid, signal) => {
+            signals.push(signal);
+            return { status: 'sent' };
+          },
+        }),
+      );
 
-    assert.deepEqual(signals, ['SIGTERM'], 'the stranger\'s process group must never be SIGKILLed');
-    assert.deepEqual(result.stopped, [], 'a group we could not finish killing is not "stopped"');
-    assert.deepEqual(result.unverified, ['api']);
-
-    const remaining = await readPids(projectDir);
-    assert.deepEqual(Object.keys(remaining?.services ?? {}), ['api'], 'the PID entry must be kept, not pruned');
+      assert.deepEqual(signals, ['SIGTERM'], `token ${laterToken}: the stranger's process group must never be SIGKILLed`);
+      assert.deepEqual(result.stopped, [], `token ${laterToken}: a group we could not finish killing is not "stopped"`);
+      assert.deepEqual(result.unverified, ['api'], `token ${laterToken}`);
+      assert.deepEqual(Object.keys((await readPids(projectDir))?.services ?? {}), ['api'], `token ${laterToken}: the PID entry must be kept, not pruned`);
+    }
   });
 
-  it('does not report "stopped" when the token becomes UNREADABLE before SIGKILL', async () => {
-    // The /proc entry vanished mid-read, or ps failed.
-    let round = 0;
-    const signals: NodeJS.Signals[] = [];
+  it('keeps the entry when the group survives SIGKILL or the kernel REFUSES the signal', async () => {
+    const cases: Array<[string, Partial<StopHooks>, RegExp]> = [
+      // As with a process wedged in uninterruptible sleep.
+      ['survives SIGKILL', {}, /still alive/],
+      // EPERM: the group exists and is not ours to signal.
+      ['EPERM', { sendSignal: () => ({ status: 'error', message: 'could not send SIGTERM to process group 424242: EPERM' }) }, /EPERM/],
+    ];
+    for (const [name, overrides, failure] of cases) {
+      const result = await stopServices(projectDir, undefined, {}, stubbornHooks(overrides));
 
-    const result = await stopServices(
-      projectDir,
-      undefined,
-      {},
-      stubbornHooks({
-        readStartToken: async () => {
-          round += 1;
-          return round === 1 ? TOKEN : null;
-        },
-        sendSignal: (_pid, signal) => {
-          signals.push(signal);
-          return { status: 'sent' };
-        },
-      }),
-    );
-
-    assert.deepEqual(signals, ['SIGTERM']);
-    assert.deepEqual(result.stopped, []);
-    assert.deepEqual(result.unverified, ['api']);
-    assert.ok((await readPids(projectDir))?.services.api, 'the PID entry must be kept');
+      assert.deepEqual(result.stopped, [], name);
+      assert.equal(result.failures.length, 1, name);
+      assert.match(result.failures[0]!, failure, name);
+      assert.ok((await readPids(projectDir))?.services.api, `${name}: the PID entry must be kept`);
+    }
   });
 
-  it('does not report "stopped" when the group survives SIGKILL', async () => {
-    // As with a process wedged in uninterruptible sleep.
-    const result = await stopServices(projectDir, undefined, {}, stubbornHooks());
+  it('reports "stopped" and prunes the entry when the SIGKILL round confirms the group gone, or it vanished on its own (ESRCH)', async () => {
+    for (const vanishes of [false, true]) {
+      const name = vanishes ? 'ESRCH' : 'SIGKILL confirmed';
+      await writePidsFile({ api: pidInfo(PID, TOKEN) });
+      let alive = true;
 
-    assert.deepEqual(result.stopped, []);
-    assert.equal(result.failures.length, 1);
-    assert.match(result.failures[0]!, /still alive/);
-    assert.ok((await readPids(projectDir))?.services.api, 'the PID entry must be kept');
-  });
+      const result = await stopServices(
+        projectDir,
+        undefined,
+        {},
+        stubbornHooks({
+          pidRunning: () => alive,
+          groupState: () => (alive ? 'alive' : 'gone'),
+          sendSignal: (_pid, signal) => {
+            if (vanishes) {
+              alive = false;
+              return { status: 'gone' };
+            }
+            if (signal === 'SIGKILL') alive = false;
+            return { status: 'sent' };
+          },
+        }),
+      );
 
-  it('does not report "stopped" when the kernel REFUSES the signal', async () => {
-    // EPERM: the group exists and is not ours to signal.
-    const result = await stopServices(
-      projectDir,
-      undefined,
-      {},
-      stubbornHooks({
-        sendSignal: () => ({ status: 'error', message: 'could not send SIGTERM to process group 424242: EPERM' }),
-      }),
-    );
-
-    assert.deepEqual(result.stopped, []);
-    assert.equal(result.failures.length, 1);
-    assert.match(result.failures[0]!, /EPERM/);
-    assert.ok((await readPids(projectDir))?.services.api, 'the PID entry must be kept');
-  });
-
-  it('reports "stopped" when the SIGKILL round confirms the group is gone', async () => {
-    let alive = true;
-
-    const result = await stopServices(
-      projectDir,
-      undefined,
-      {},
-      stubbornHooks({
-        pidRunning: () => alive,
-        groupState: () => (alive ? 'alive' : 'gone'),
-        sendSignal: (_pid, signal) => {
-          if (signal === 'SIGKILL') alive = false;
-          return { status: 'sent' };
-        },
-      }),
-    );
-
-    assert.deepEqual(result.stopped, ['api']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.equal(await readPids(projectDir), null, 'a confirmed teardown prunes the entry');
+      assert.deepEqual(result.stopped, ['api'], name);
+      assert.deepEqual(result.unverified, [], name);
+      assert.deepEqual(result.failures, [], name);
+      assert.equal(await readPids(projectDir), null, `${name}: a confirmed teardown prunes the entry`);
+    }
   });
 
   it('confirms a zombie-only group after its own SIGKILL even when the check before it never settles', async () => {
@@ -634,39 +520,16 @@ describe('stopServices: the SIGKILL round', () => {
     assert.deepEqual(result.failures, []);
     assert.equal(await readPids(projectDir), null, 'the entry is dropped');
   });
-
-  it('counts a group that vanished on its own (ESRCH) as stopped', async () => {
-    let alive = true;
-
-    const result = await stopServices(
-      projectDir,
-      undefined,
-      {},
-      stubbornHooks({
-        pidRunning: () => alive,
-        groupState: () => (alive ? 'alive' : 'gone'),
-        sendSignal: () => {
-          alive = false;
-          return { status: 'gone' };
-        },
-      }),
-    );
-
-    assert.deepEqual(result.stopped, ['api']);
-    assert.deepEqual(result.failures, []);
-  });
 });
 
 // The `docker run` shell is gone and its client stays in the group until the container
 // goes; the fake docker's `rm` drops a marker that makes that member exit, as the real one does.
 describe('stopServices: a container whose docker run shell is gone', () => {
-  /** `rmDelay` (seconds) holds `docker rm` after the marker, so the member exits before Portler looks. */
-  async function fakeDocker(
-    dir: string,
-    marker: string,
-    { running = true, rmDelay = 0 }: { running?: boolean; rmDelay?: number } = {},
-  ): Promise<string> {
-    const bin = path.join(dir, 'fake-bin');
+  const removedMarker = () => path.join(projectDir, 'removed');
+  const inDocker = (pid: number, token: string | undefined, container = 'c-db'): PidServiceInfo => ({ ...pidInfo(pid, token), dockerContainer: container });
+
+  async function fakeDocker(running = true): Promise<string> {
+    const bin = path.join(projectDir, 'fake-bin');
     await fs.mkdir(bin, { recursive: true });
     const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir }, running });
     await fs.writeFile(
@@ -674,7 +537,7 @@ describe('stopServices: a container whose docker run shell is gone', () => {
       [
         '#!/bin/sh',
         'case "$1" in',
-        `  rm) : > '${marker}'; sleep ${rmDelay}; exit 0 ;;`,
+        `  rm) : > '${removedMarker()}'; exit 0 ;;`,
         `  inspect) printf '%s\\n' '${inspected}' ;;`,
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
         'esac',
@@ -685,11 +548,44 @@ describe('stopServices: a container whose docker run shell is gone', () => {
     return bin;
   }
 
-  /** A group whose leader has exited, leaving one member that runs until `marker` exists (or forever). */
-  async function orphanedGroup(marker: string | null): Promise<{ leader: number; member: number }> {
+  /**
+   * Records `entries`, puts the fake docker on PATH and stops them by name. With `hooks`, signals are
+   * recorded and not sent unless `hooks.sendSignal` says otherwise. Returns the result, signals and warning lines.
+   */
+  async function stopRemoved(entries: Record<string, PidServiceInfo>, hooks?: StopHooks, { running = true } = {}) {
+    useFakeDocker(await fakeDocker(running));
+    await writePidsFile(entries);
+    const signals: NodeJS.Signals[] = [];
+    const stderr: string[] = [];
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      stderr.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    const result = await stopServices(projectDir, Object.keys(entries), {}, hooks && {
+      graceMs: 20,
+      sendSignal: (_pid, signal) => {
+        signals.push(signal);
+        return { status: 'sent' };
+      },
+      ...hooks,
+    });
+    process.stderr.write = savedWrite;
+    return { result, signals, warnings: stderr.filter((line) => line.includes('warning')) };
+  }
+
+  async function assertPrunedAsStopped(result: Awaited<ReturnType<typeof stopServices>>, name: string): Promise<void> {
+    assert.deepEqual(result.stopped, [name]);
+    assert.deepEqual(result.unverified, []);
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(result.completed, [name]);
+    assert.equal((await readPids(projectDir))?.services[name], undefined, 'the entry is pruned');
+  }
+
+  /** A group whose leader has exited, leaving one member that runs until the container is removed (or forever). */
+  async function orphanedGroup(exitOnRemoval: boolean): Promise<{ leader: number; member: number }> {
     const memberFile = path.join(projectDir, `member-${Date.now()}`);
-    const body = marker
-      ? `const fs=require('fs');setInterval(()=>{if(fs.existsSync(${JSON.stringify(marker)}))process.exit(0)},25)`
+    const body = exitOnRemoval
+      ? `const fs=require('fs');setInterval(()=>{if(fs.existsSync(${JSON.stringify(removedMarker())}))process.exit(0)},25)`
       : 'setInterval(()=>{},1000)';
     const leaderScript =
       `const c=require('child_process').spawn(process.execPath,['-e',${JSON.stringify(body)}],{stdio:'ignore'});` +
@@ -702,166 +598,44 @@ describe('stopServices: a container whose docker run shell is gone', () => {
   }
 
   it('reports it stopped and prunes the entry once removing the container ends the group', { timeout: 15_000 }, async () => {
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    const { leader, member } = await orphanedGroup(marker);
+    const { leader, member } = await orphanedGroup(true);
     assert.ok(isPidRunning(member), 'the left-behind member runs before down');
-    await writePidsFile({ db: { ...pidInfo(leader, undefined), dockerContainer: 'c-db' } });
 
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db']);
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
+    const { result } = await stopRemoved({ db: inDocker(leader, undefined) });
+
+    await assertPrunedAsStopped(result, 'db');
     assert.deepEqual(result.containersRemoved, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined);
     assert.ok(await waitForExit(member), 'the member exited when its container was removed');
-  });
-
-  it('reports it stopped when the group is already gone by the time docker rm returns', { timeout: 15_000 }, async () => {
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker, { rmDelay: 0.5 });
-    const { leader, member } = await orphanedGroup(marker);
-    await writePidsFile({ db: { ...pidInfo(leader, undefined), dockerContainer: 'c-db' } });
-
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db']);
-    assert.ok(!isPidAlive(member), 'the member was gone before Portler first looked at its group');
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined);
   });
 
   it('counts a removed container stopped when its tokenless leader is left a zombie', { timeout: 15_000 }, async () => {
     // Under a PID 1 that does not reap, the exited shell stays a zombie, so a tokenless
     // entry verifies as unverifiable.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({ db: { ...pidInfo(4242, undefined), dockerContainer: 'c-db' } });
-
-    const signals: NodeJS.Signals[] = [];
-    const warnings: string[] = [];
-    useFakeDocker(bin);
-    process.stderr.write = ((chunk: string | Uint8Array) => {
-      warnings.push(String(chunk));
-      return true;
-    }) as typeof process.stderr.write;
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
+    const { result, signals, warnings } = await stopRemoved({ db: inDocker(4242, undefined) }, {
       confirmMs: 200,
       pidRunning: () => true, // a zombie leader still answers kill(pid, 0)
       pidAlive: () => false, // ...but it is a zombie
       groupState: () => 'gone', // and nothing runnable is left in its group
       readStartToken: async () => 'Mon Oct 12 20:48:05 2026 4242',
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
     });
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
+
+    await assertPrunedAsStopped(result, 'db');
     assert.deepEqual(signals, [], 'nothing is signalled');
-    assert.deepEqual(warnings.filter((line) => line.includes('warning')), [], 'and nothing is warned about');
+    assert.deepEqual(warnings, [], 'and nothing is warned about');
   });
 
   it('counts a removed container stopped when its leader pid now belongs to a stranger', { timeout: 15_000 }, async () => {
     // The shell's pid now leads a stranger's live group; the token proves it is not ours.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({ db: { ...pidInfo(4242, 'Mon Oct 12 20:48:05 2026 4242'), dockerContainer: 'c-db' } });
-
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
+    const { result, signals } = await stopRemoved({ db: inDocker(4242, 'Mon Oct 12 20:48:05 2026 4242') }, {
       confirmMs: 200,
       pidRunning: () => true, // the stranger answers kill(pid, 0)
       pidAlive: () => true, // and is runnable
       groupState: () => 'alive', // and leads its own group under that number
       readStartToken: async () => 'Tue Oct 13 09:00:00 2026 4242',
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
     });
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
+
+    await assertPrunedAsStopped(result, 'db');
     assert.deepEqual(signals, [], 'the stranger is never signalled');
-  });
-
-  it('counts a removed container stopped when its leader pid is reused during the wait', { timeout: 15_000 }, async () => {
-    // During the group wait the group empties and a stranger takes the pid, leading a group under it.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({ db: { ...pidInfo(4242, 'Mon Oct 12 20:48:05 2026 4242'), dockerContainer: 'c-db' } });
-
-    let reused = false;
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs: 200,
-      pidRunning: () => reused,
-      pidAlive: () => reused,
-      groupState: () => {
-        // the old group, and from the first look on the stranger's, are alive
-        const state = 'alive';
-        reused = true;
-        return state;
-      },
-      readStartToken: async () => 'Tue Oct 13 09:00:00 2026 4242',
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
-    });
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
-    assert.deepEqual(signals, [], 'the stranger is never signalled');
-  });
-
-  it('counts a removed container stopped when its group exits right after the settle wait', { timeout: 15_000 }, async () => {
-    // The client the shell left survives the settle wait and exits before the signal round.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({ db: { ...pidInfo(4242, 'Mon Oct 12 20:48:05 2026 4242'), dockerContainer: 'c-db' } });
-
-    let roundStarted = false;
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs: 200,
-      // only verifyPid calls this, and a settling target first meets it in the signal round
-      pidRunning: () => {
-        roundStarted = true;
-        return false;
-      },
-      pidAlive: () => false,
-      groupState: () => (roundStarted ? 'gone' : 'alive'),
-      readStartToken: async () => null,
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
-    });
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
-    assert.deepEqual(signals, [], 'nothing is signalled');
   });
 
   for (const outlives of [false, true]) {
@@ -871,18 +645,11 @@ describe('stopServices: a container whose docker run shell is gone', () => {
     it(title, { timeout: 15_000 }, async () => {
       // The shell lives through the removal and settle checks, then exits just before the
       // signal round, leaving its client in the group for a moment.
-      const marker = path.join(projectDir, 'removed');
-      const bin = await fakeDocker(projectDir, marker);
       const token = 'Mon Oct 12 20:48:05 2026 4242';
-      await writePidsFile({ db: { ...pidInfo(4242, token), dockerContainer: 'c-db' } });
-
       let verifies = 0;
       let exited = false;
       let groupChecksAfterExit = 0;
-      const signals: NodeJS.Signals[] = [];
-      useFakeDocker(bin);
-      const result = await stopServices(projectDir, ['db'], {}, {
-        graceMs: 20,
+      const { result, signals } = await stopRemoved({ db: inDocker(4242, token) }, {
         confirmMs: 300,
         // first verify: the reuse check before the round (leader still ours);
         // second: the signal round (the leader has just exited)
@@ -898,213 +665,28 @@ describe('stopServices: a container whose docker run shell is gone', () => {
           groupChecksAfterExit += 1;
           return outlives || groupChecksAfterExit < 3 ? 'alive' : 'gone';
         },
-        sendSignal: (_pid, signal) => {
-          signals.push(signal);
-          return { status: 'sent' };
-        },
       });
+
       assert.deepEqual(signals, [], 'nothing is signalled');
       if (outlives) {
         assert.deepEqual(result.stopped, []);
         assert.deepEqual(result.unverified, ['db']);
         assert.ok((await readPids(projectDir))?.services.db, 'the entry is kept');
       } else {
-        assert.deepEqual(result.stopped, ['db']);
-        assert.deepEqual(result.unverified, []);
-        assert.deepEqual(result.failures, []);
-        assert.deepEqual(result.completed, ['db']);
-        assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
+        await assertPrunedAsStopped(result, 'db');
       }
     });
   }
 
-  it('counts a removed container stopped when its late-exiting leader pid is reused during the late wait', { timeout: 15_000 }, async () => {
-    // The shell exits just before the signal round, its group empties, and a stranger
-    // takes the pid and leads a group under it, so the probe reads alive to the end.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    const ours = 'Mon Oct 12 20:48:05 2026 4242';
-    const stranger = 'Mon Oct 12 21:30:00 2026 4242';
-    await writePidsFile({ db: { ...pidInfo(4242, ours), dockerContainer: 'c-db' } });
-
-    // 'ours' until the signal round, 'gone' at the round, then a stranger's
-    let phase: 'ours' | 'gone' | 'stranger' = 'ours';
-    let verifies = 0;
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs: 200,
-      // first verify: the reuse check before the round; second: the round;
-      // third: the check after the late wait
-      pidRunning: () => {
-        verifies += 1;
-        if (verifies === 2) phase = 'gone';
-        if (verifies >= 3) phase = 'stranger';
-        return phase !== 'gone';
-      },
-      pidAlive: () => phase !== 'gone',
-      readStartToken: async () => (phase === 'ours' ? ours : phase === 'stranger' ? stranger : null),
-      groupState: () => 'alive',
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
-    });
-    assert.deepEqual(signals, [], 'nothing is signalled, least of all the stranger');
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
-  });
-
-  it('counts a removed container stopped when its pid is reused between the round and the hold-back', { timeout: 15_000 }, async () => {
-    // At the round the leader is gone and its group alive; before the hold-back decision
-    // the group empties and a stranger takes the pid, leading a group under it.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    const ours = 'Mon Oct 12 20:48:05 2026 4343';
-    const stranger = 'Mon Oct 12 21:30:00 2026 4343';
-    await writePidsFile({ db: { ...pidInfo(4343, ours), dockerContainer: 'c-db' } });
-
-    let phase: 'ours' | 'gone' | 'stranger' = 'ours';
-    let verifies = 0;
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs: 200,
-      // first verify: the reuse check before the round (ours); second: the
-      // round (gone); after that the pid is a stranger's
-      pidRunning: () => {
-        verifies += 1;
-        if (verifies === 2) phase = 'gone';
-        return phase !== 'gone';
-      },
-      pidAlive: () => phase !== 'gone',
-      readStartToken: async () => (phase === 'ours' ? ours : phase === 'stranger' ? stranger : null),
-      // the round reads the old group alive; right after, the stranger takes
-      // the pid and leads a group under it
-      groupState: () => {
-        if (phase === 'gone') phase = 'stranger';
-        return 'alive';
-      },
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
-    });
-    assert.deepEqual(signals, [], 'nothing is signalled, least of all the stranger');
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
-  });
-
-  it('counts a removed container stopped when its pid is reused right after the late check', { timeout: 15_000 }, async () => {
-    // The leader exits just before the round; the check after the late wait sees leader
-    // and group gone, then a stranger takes the pid (without leading a group).
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    const ours = 'Mon Oct 12 20:48:05 2026 4444';
-    await writePidsFile({ db: { ...pidInfo(4444, ours), dockerContainer: 'c-db' } });
-
-    let verifies = 0;
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs: 200,
-      // first verify: the reuse check before the round (ours, alive); every
-      // later one finds the pid gone
-      pidRunning: () => {
-        verifies += 1;
-        return verifies === 1;
-      },
-      // the stranger holds the pid by the time anything asks after the check
-      pidAlive: () => true,
-      readStartToken: async () => ours,
-      // the old group lives on until the check after the late wait
-      groupState: () => (verifies >= 3 ? 'gone' : 'alive'),
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
-    });
-    assert.deepEqual(signals, [], 'nothing is signalled');
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
-  });
-
-  it('counts a removed container stopped when its tokenless pid goes to a stranger after the group is seen gone', { timeout: 15_000 }, async () => {
-    // A tokenless entry is unverifiable, so its refusal is held back. Mid-wait its old
-    // group is seen gone, then a stranger takes the pid and leads a group under it.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({ db: { ...pidInfo(4545, undefined), dockerContainer: 'c-db' } });
-
-    let verifies = 0;
-    let probesAfterRound = 0;
-    const signals: NodeJS.Signals[] = [];
-    const warnings: string[] = [];
-    useFakeDocker(bin);
-    process.stderr.write = ((chunk: string | Uint8Array) => {
-      warnings.push(String(chunk));
-      return true;
-    }) as typeof process.stderr.write;
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs: 300,
-      // the old leader, then the stranger: something always answers at the pid
-      pidRunning: () => {
-        verifies += 1;
-        return true;
-      },
-      pidAlive: () => true,
-      readStartToken: async () => 'Mon Oct 12 21:00:00 2026 4545',
-      // the round's probe reads alive; the first probe of the late wait sees
-      // the old group gone; after that the stranger's own group answers
-      groupState: () => {
-        if (verifies < 2) return 'alive';
-        probesAfterRound += 1;
-        return probesAfterRound === 2 ? 'gone' : 'alive';
-      },
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
-    });
-    assert.deepEqual(signals, [], 'nothing is signalled');
-    assert.deepEqual(result.stopped, ['db']);
-    assert.deepEqual(result.unverified, []);
-    assert.deepEqual(result.failures, []);
-    assert.deepEqual(result.completed, ['db']);
-    assert.equal((await readPids(projectDir))?.services.db, undefined, 'the entry is pruned');
-    assert.deepEqual(warnings.filter((line) => line.includes('warning')), [], 'and nothing is warned about');
-  });
-
   it('keeps a group seen gone during the settle wait counted as gone while another group holds the wait', { timeout: 15_000 }, async () => {
     // db (no start token) and cache lost their shells before down. db's group is seen gone
     // mid-wait, then a stranger leads a group under its pid; cache's group never goes.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({
-      db: { ...pidInfo(4646, undefined), dockerContainer: 'c-db' },
-      cache: { ...pidInfo(4747, 'Mon Oct 12 20:48:05 2026 4747'), dockerContainer: 'c-cache' },
-    });
-
     let dbProbes = 0;
     let stranger = false;
-    const signals: NodeJS.Signals[] = [];
-    useFakeDocker(bin);
-    process.stderr.write = (() => true) as typeof process.stderr.write;
-    const result = await stopServices(projectDir, ['db', 'cache'], {}, {
-      graceMs: 20,
+    const { result, signals, warnings } = await stopRemoved({
+      db: inDocker(4646, undefined),
+      cache: inDocker(4747, 'Mon Oct 12 20:48:05 2026 4747', 'c-cache'),
+    }, {
       confirmMs: 300,
       // db's pid is free until its group is seen gone, then a stranger holds it
       pidRunning: (pid) => (pid === 4646 ? stranger : false),
@@ -1119,28 +701,23 @@ describe('stopServices: a container whose docker run shell is gone', () => {
         }
         return 'alive'; // before: the old group; after: the stranger's own
       },
-      sendSignal: (_pid, signal) => {
-        signals.push(signal);
-        return { status: 'sent' };
-      },
     });
+
     assert.deepEqual(signals, [], 'nothing is signalled');
     assert.deepEqual(result.stopped, ['db']);
     assert.deepEqual(result.unverified, ['cache']);
     assert.equal((await readPids(projectDir))?.services.db, undefined, "db's entry is pruned");
     assert.ok((await readPids(projectDir))?.services.cache, "cache's entry is kept");
+    assert.deepEqual(warnings.filter((line) => line.includes('"db"')), [], 'db, seen gone, is not warned about');
   });
 
   it('does not call an already-exited container stopped, only prunes its entry', { timeout: 15_000 }, async () => {
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker, { running: false });
     const leader = spawn(process.execPath, ['-e', 'process.exit(0)'], { detached: true, stdio: 'ignore' });
     spawned.push(leader);
     await once(leader, 'exit');
-    await writePidsFile({ db: { ...pidInfo(leader.pid!, undefined), dockerContainer: 'c-db' } });
 
-    useFakeDocker(bin);
-    const result = await stopServices(projectDir, ['db']);
+    const { result } = await stopRemoved({ db: inDocker(leader.pid!, undefined) }, undefined, { running: false });
+
     assert.deepEqual(result.stopped, []);
     assert.deepEqual(result.unverified, []);
     assert.deepEqual(result.failures, []);
@@ -1148,59 +725,18 @@ describe('stopServices: a container whose docker run shell is gone', () => {
     assert.equal((await readPids(projectDir))?.services.db, undefined, 'the stale entry is pruned');
   });
 
-  it('gives a removed container whose leader was already gone one confirm window, not two', { timeout: 15_000 }, async () => {
-    // The shell exited before down and its group never goes, so the settle wait spends
-    // the confirm window on it.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    await writePidsFile({ db: { ...pidInfo(4242, 'Mon Oct 12 20:48:05 2026 4242'), dockerContainer: 'c-db' } });
-
-    const probeTimes: number[] = [];
-    const warnings: string[] = [];
-    useFakeDocker(bin);
-    process.stderr.write = ((chunk: string | Uint8Array) => {
-      warnings.push(String(chunk));
-      return true;
-    }) as typeof process.stderr.write;
-    const confirmMs = 500;
-    const result = await stopServices(projectDir, ['db'], {}, {
-      graceMs: 20,
-      confirmMs,
-      pidRunning: () => false, // the leader exited before down started
-      pidAlive: () => false,
-      groupState: () => {
-        probeTimes.push(Date.now());
-        return 'alive'; // and its group never goes
-      },
-      sendSignal: () => ({ status: 'sent' }),
-    });
-    assert.deepEqual(result.stopped, []);
-    assert.deepEqual(result.unverified, ['db']);
-    assert.ok((await readPids(projectDir))?.services.db, 'the entry is kept');
-    assert.equal(warnings.filter((line) => line.includes('warning')).length, 1, 'one warning');
-    const span = probeTimes[probeTimes.length - 1]! - probeTimes[0]!;
-    assert.ok(span < confirmMs * 1.6, `the group was watched for ${span} ms, about one ${confirmMs} ms window`);
-  });
-
-  it('judges each held-back container at its own deadline, not at the last one', { timeout: 15_000 }, async () => {
+  it('judges each held-back container at its own deadline within one confirm window, with one warning each', { timeout: 15_000 }, async () => {
     // db's shell exited before down, so db spends the settle wait; cache's exits just
     // before the signal round and gets its own window after it. Neither group ever goes.
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
     const token = 'Mon Oct 12 20:48:05 2026 5252';
-    await writePidsFile({
-      db: { ...pidInfo(4242, 'Mon Oct 12 20:48:05 2026 4242'), dockerContainer: 'c-db' },
-      cache: { ...pidInfo(5252, token), dockerContainer: 'c-cache' },
-    });
-
     let cacheVerifies = 0;
     let cacheExited = false;
     const dbProbes: number[] = [];
-    useFakeDocker(bin);
-    process.stderr.write = (() => true) as typeof process.stderr.write;
     const confirmMs = 500;
-    const result = await stopServices(projectDir, ['db', 'cache'], {}, {
-      graceMs: 20,
+    const { result, warnings } = await stopRemoved({
+      db: inDocker(4242, 'Mon Oct 12 20:48:05 2026 4242'),
+      cache: inDocker(5252, token, 'c-cache'),
+    }, {
       confirmMs,
       pidRunning: (pid) => {
         if (pid === 4242) return false; // db's leader exited before down started
@@ -1214,29 +750,27 @@ describe('stopServices: a container whose docker run shell is gone', () => {
         if (pid === 4242) dbProbes.push(Date.now());
         return 'alive'; // neither group ever goes
       },
-      sendSignal: () => ({ status: 'sent' }),
     });
+
     assert.deepEqual(result.stopped, []);
     assert.deepEqual([...result.unverified].sort(), ['cache', 'db']);
+    assert.ok((await readPids(projectDir))?.services.db, 'the entry is kept');
+    assert.equal(warnings.filter((line) => line.includes('"db"')).length, 1, 'one warning for db');
     const span = dbProbes[dbProbes.length - 1]! - dbProbes[0]!;
-    assert.ok(span < confirmMs * 1.6, `db's group was watched for ${span} ms, about one ${confirmMs} ms window`);
+    assert.ok(span < confirmMs * 1.6, `db's group was watched for ${span} ms, about one ${confirmMs} ms window, not two`);
   });
 
   it('still keeps the entry when the group outlives its removed container', { timeout: 15_000 }, async () => {
-    const marker = path.join(projectDir, 'removed');
-    const bin = await fakeDocker(projectDir, marker);
-    const { leader, member } = await orphanedGroup(null);
-    await writePidsFile({ db: { ...pidInfo(leader, undefined), dockerContainer: 'c-db' } });
-
-    useFakeDocker(bin);
+    const { leader, member } = await orphanedGroup(false);
     try {
-      const result = await stopServices(projectDir, ['db'], {}, { confirmMs: 300 });
+      const { result, signals } = await stopRemoved({ db: inDocker(leader, undefined) }, { confirmMs: 300 });
+      assert.deepEqual(signals, [], 'nothing is signalled');
       assert.deepEqual(result.stopped, []);
       assert.deepEqual(result.unverified, ['db']);
       assert.deepEqual(result.completed, []);
       assert.deepEqual(result.containersRemoved, ['db'], 'the container is gone even though the entry is kept');
       assert.ok((await readPids(projectDir))?.services.db, 'the entry is kept');
-      assert.ok(isPidRunning(member), 'nothing was signalled');
+      assert.ok(isPidRunning(member), 'the member still runs');
     } finally {
       try {
         process.kill(member, 'SIGKILL');

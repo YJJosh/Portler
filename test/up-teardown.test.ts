@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { parseArgs } from '../src/cli/args.ts';
 import { commandRestart } from '../src/cli/commands/restart.ts';
 import { startPhase } from '../src/cli/commands/up.ts';
@@ -15,6 +15,7 @@ import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
 import { isPidAlive, isPidRunning, readPids, updatePids, writePids } from '../src/process/pids.ts';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../src/state/lock.ts';
+import { startZombieGroup, waitFor } from './zombie-group.ts';
 
 let projectDir: string;
 let globalDir: string;
@@ -69,11 +70,44 @@ afterEach(async () => {
   await fs.rm(globalDir, { recursive: true, force: true });
 });
 
-async function startForeground() {
+const independentConfig = [
+  'services:',
+  '  db:',
+  `    command: exec "${process.execPath}" server.cjs`,
+  '    port: 3001',
+  '    port_env: PORT',
+  '  api:',
+  `    command: exec "${process.execPath}" server.cjs`,
+  '    port: 3000',
+  '    port_env: PORT',
+  'proxy:',
+  '  routes:',
+  '    /: api',
+  '',
+].join('\n');
+const dependentConfig = independentConfig.replace('    port_env: PORT\nproxy:', '    port_env: PORT\n    depends_on: [db]\nproxy:');
+
+async function startForeground(configText?: string, services = ['api']) {
+  if (configText) await fs.writeFile(path.join(projectDir, 'portler.yml'), configText);
   const config = await loadConfig(projectDir);
-  const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', ['api'], { detach: false }));
+  const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', services, { detach: false }));
   for (const child of stack.children.values()) childPids.add(child.pid!);
   return stack;
+}
+
+/** Runs the teardown under the lock, recording the pids it signals (not existence checks) and what it prints. */
+async function teardownWatched(t: TestContext, stack: Awaited<ReturnType<typeof startForeground>>) {
+  const signals: number[] = [];
+  const notices: string[] = [];
+  const kill = process.kill;
+  t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
+    if (signal !== 0) signals.push(pid);
+    return kill(pid, signal);
+  });
+  t.mock.method(process.stderr, 'write', (text: string) => { notices.push(text); return true; });
+  const kept = await withLifecycleLockForTeardown(projectDir, stack.teardown);
+  t.mock.restoreAll();
+  return { kept, signals, notices };
 }
 
 // A fake `docker` on PATH: `inspect` answers `state` under this project's label, `rm`
@@ -94,31 +128,6 @@ async function installFakeDocker(state: 'running' | 'exited' | 'unreachable'): P
   );
   process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ''}`;
   return { calls: async () => (await fs.readFile(log, 'utf8').catch(() => '')).split('\n').filter(Boolean) };
-}
-
-// A zombie, as under a PID 1 that does not reap: the child of a stopped parent.
-// `release` resumes the parent, which reaps it and exits.
-async function makeZombie(): Promise<{ pid: number; release: () => Promise<void> }> {
-  const script = [
-    "const { spawn } = require('node:child_process');",
-    "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 200)'], { stdio: 'ignore' });",
-    "process.stdout.write(child.pid + '\\n', () => process.kill(process.pid, 'SIGSTOP'));",
-  ].join('\n');
-  const helper = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
-  const [chunk] = await once(helper.stdout!, 'data');
-  const pid = Number(String(chunk).trim());
-  for (let i = 0; i < 100 && isPidAlive(pid); i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(isPidRunning(pid) && !isPidAlive(pid), true, 'the helper child is a zombie');
-  return {
-    pid,
-    release: async () => {
-      if (helper.exitCode !== null || helper.signalCode !== null) return;
-      helper.kill('SIGCONT');
-      const fallback = setTimeout(() => helper.kill('SIGKILL'), 2000);
-      await once(helper, 'exit');
-      clearTimeout(fallback);
-    },
-  };
 }
 
 // What a restart leaves for api: another identity, a Docker service, its supervising shell pid gone.
@@ -147,17 +156,7 @@ describe('foreground teardown ownership', () => {
       assert.ok(info.startToken, 'replacement must have a verifiable real identity');
     }
 
-    const signals: number[] = [];
-    const kill = process.kill;
-    t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
-      if (signal !== 0) signals.push(pid);
-      return kill(pid, signal);
-    });
-    const notices: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { notices.push(text); return true; });
-
-    await withLifecycleLockForTeardown(projectDir, stack.teardown);
-    t.mock.restoreAll();
+    const { signals, notices } = await teardownWatched(t, stack);
 
     assert.deepEqual(signals, [], 'old foreground teardown must not signal either replacement');
     assert.deepEqual(await readPids(projectDir), replacement, 'replacement entries must survive unchanged');
@@ -171,23 +170,7 @@ describe('foreground teardown ownership', () => {
   it('keeps a dependency and the proxy that a named restart adopted', { timeout: 15_000 }, async (t) => {
     // `restart api` replaces api and leaves db and the proxy as they are: their
     // entries still match this run, but the replacement depends on them.
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
-      'services:',
-      '  db:',
-      `    command: exec "${process.execPath}" server.cjs`,
-      '    port: 3001',
-      '    port_env: PORT',
-      '  api:',
-      `    command: exec "${process.execPath}" server.cjs`,
-      '    port: 3000',
-      '    port_env: PORT',
-      '    depends_on: [db]',
-      'proxy:',
-      '  routes:',
-      '    /: api',
-      '',
-    ].join('\n'));
-    const stack = await startForeground();
+    const stack = await startForeground(dependentConfig);
     const original = (await readPids(projectDir))!;
     assert.ok(original.services.db && original.services.api && original.services[PROXY_SERVICE_NAME]);
 
@@ -199,16 +182,7 @@ describe('foreground teardown ownership', () => {
     assert.deepEqual(afterRestart.services[PROXY_SERVICE_NAME], original.services[PROXY_SERVICE_NAME], 'the proxy was kept by the restart');
     const registry = await readRegistry();
 
-    const signals: number[] = [];
-    const kill = process.kill;
-    t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
-      if (signal !== 0) signals.push(pid);
-      return kill(pid, signal);
-    });
-    const notices: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { notices.push(text); return true; });
-    const kept = await withLifecycleLockForTeardown(projectDir, stack.teardown);
-    t.mock.restoreAll();
+    const { kept, signals, notices } = await teardownWatched(t, stack);
 
     assert.deepEqual([...kept].sort(), ['db', PROXY_SERVICE_NAME].sort(), 'the teardown names what it kept, so the supervisor can stay attached');
     assert.deepEqual(signals, [], 'nothing the replacement depends on may be signalled');
@@ -236,23 +210,7 @@ describe('foreground teardown ownership', () => {
   it('prunes an adopted dependency that died before the teardown ran', { timeout: 15_000 }, async () => {
     // `restart api` keeps db for the replacement, then db crashes before the teardown
     // takes the lifecycle lock.
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
-      'services:',
-      '  db:',
-      `    command: exec "${process.execPath}" server.cjs`,
-      '    port: 3001',
-      '    port_env: PORT',
-      '  api:',
-      `    command: exec "${process.execPath}" server.cjs`,
-      '    port: 3000',
-      '    port_env: PORT',
-      '    depends_on: [db]',
-      'proxy:',
-      '  routes:',
-      '    /: api',
-      '',
-    ].join('\n'));
-    const stack = await startForeground();
+    const stack = await startForeground(dependentConfig);
     assert.equal(await commandRestart(parseArgs(['api'], 'restart')), 0);
     const afterRestart = (await readPids(projectDir))!;
     childPids.add(afterRestart.services.api!.pid);
@@ -274,73 +232,9 @@ describe('foreground teardown ownership', () => {
     assert.ok(isPidRunning(afterRestart.services[PROXY_SERVICE_NAME]!.pid), 'the proxy the replacement is served through stays');
   });
 
-  it('still stops what no other run depends on after a named restart', { timeout: 15_000 }, async () => {
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
-      'services:',
-      '  db:',
-      `    command: exec "${process.execPath}" server.cjs`,
-      '    port: 3001',
-      '    port_env: PORT',
-      '  api:',
-      `    command: exec "${process.execPath}" server.cjs`,
-      '    port: 3000',
-      '    port_env: PORT',
-      'proxy:',
-      '  routes:',
-      '    /: api',
-      '',
-    ].join('\n'));
-    const config = await loadConfig(projectDir);
-    const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', ['db', 'api'], { detach: false }));
-    for (const child of stack.children.values()) childPids.add(child.pid!);
-    const original = (await readPids(projectDir))!;
-
-    assert.equal(await commandRestart(parseArgs(['api'], 'restart')), 0);
-    const afterRestart = (await readPids(projectDir))!;
-    childPids.add(afterRestart.services.api!.pid);
-    const dbPort = String(original.services.db!.port);
-    assert.ok((await readRegistry()).ports[dbPort], 'db holds a reservation before the teardown');
-
-    await withLifecycleLockForTeardown(projectDir, stack.teardown);
-
-    const after = (await readPids(projectDir))!;
-    assert.equal(after.services.db, undefined, 'db, which nothing else needs, is stopped');
-    assert.ok(!isPidRunning(original.services.db!.pid), 'db is gone');
-    assert.equal((await readRegistry()).ports[dbPort], undefined, 'and its reservation is released');
-    assert.deepEqual(after.services.api, afterRestart.services.api, 'the api replacement is untouched');
-    assert.deepEqual(after.services[PROXY_SERVICE_NAME], afterRestart.services[PROXY_SERVICE_NAME], 'the proxy stays for the replacement');
-    assert.ok(isPidRunning(afterRestart.services.api!.pid) && isPidRunning(afterRestart.services[PROXY_SERVICE_NAME]!.pid));
-  });
-
-  const independentConfig = [
-    'services:',
-    '  db:',
-    `    command: exec "${process.execPath}" server.cjs`,
-    '    port: 3001',
-    '    port_env: PORT',
-    '  api:',
-    `    command: exec "${process.execPath}" server.cjs`,
-    '    port: 3000',
-    '    port_env: PORT',
-    'proxy:',
-    '  routes:',
-    '    /: api',
-    '',
-  ].join('\n');
-  const dependentConfig = independentConfig.replace('    port_env: PORT\nproxy:', '    port_env: PORT\n    depends_on: [db]\nproxy:');
-  assert.notEqual(dependentConfig, independentConfig);
-
-  async function startForegroundWith(configText: string) {
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), configText);
-    const config = await loadConfig(projectDir);
-    const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', ['db', 'api'], { detach: false }));
-    for (const child of stack.children.values()) childPids.add(child.pid!);
-    return stack;
-  }
-
   it('keeps a dependency the restart gained from an edited portler.yml', { timeout: 15_000 }, async (t) => {
     // This run started db and api independent; after an edit, the replacement depends on db.
-    const stack = await startForegroundWith(independentConfig);
+    const stack = await startForeground(independentConfig, ['db', 'api']);
     const original = (await readPids(projectDir))!;
     assert.deepEqual(original.services.api!.dependsOn, [], 'this run recorded api without dependencies');
 
@@ -352,16 +246,7 @@ describe('foreground teardown ownership', () => {
     assert.deepEqual(afterRestart.services.db, original.services.db, 'db was kept by the restart');
     const registry = await readRegistry();
 
-    const signals: number[] = [];
-    const kill = process.kill;
-    t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
-      if (signal !== 0) signals.push(pid);
-      return kill(pid, signal);
-    });
-    const notices: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { notices.push(text); return true; });
-    await withLifecycleLockForTeardown(projectDir, stack.teardown);
-    t.mock.restoreAll();
+    const { signals, notices } = await teardownWatched(t, stack);
 
     assert.deepEqual(signals, [], 'db, which the replacement depends on, must not be signalled');
     assert.deepEqual(await readPids(projectDir), afterRestart, 'api replacement, db and proxy entries survive');
@@ -373,7 +258,7 @@ describe('foreground teardown ownership', () => {
   });
 
   it('stops a dependency the restart dropped through an edited portler.yml', { timeout: 15_000 }, async () => {
-    const stack = await startForegroundWith(dependentConfig);
+    const stack = await startForeground(dependentConfig, ['db', 'api']);
     const original = (await readPids(projectDir))!;
     assert.deepEqual(original.services.api!.dependsOn, ['db']);
 
@@ -392,11 +277,12 @@ describe('foreground teardown ownership', () => {
     assert.equal((await readRegistry()).ports[dbPort], undefined, 'and its reservation is released');
     assert.deepEqual(after.services.api, afterRestart.services.api, 'the api replacement is untouched');
     assert.deepEqual(after.services[PROXY_SERVICE_NAME], afterRestart.services[PROXY_SERVICE_NAME], 'the proxy stays for the replacement');
+    assert.ok(isPidRunning(afterRestart.services.api!.pid) && isPidRunning(afterRestart.services[PROXY_SERVICE_NAME]!.pid), 'api replacement and proxy keep running');
   });
 
   it('falls back to the config on disk for an entry that recorded no dependencies', { timeout: 15_000 }, async () => {
     // An older Portler's entry has no dependsOn.
-    const stack = await startForegroundWith(independentConfig);
+    const stack = await startForeground(independentConfig, ['db', 'api']);
     const original = (await readPids(projectDir))!;
 
     await fs.writeFile(path.join(projectDir, 'portler.yml'), dependentConfig);
@@ -415,33 +301,6 @@ describe('foreground teardown ownership', () => {
     assert.ok(isPidRunning(original.services.db!.pid));
     assert.deepEqual(after.services.api, afterRestart.services.api);
     assert.deepEqual(after.services[PROXY_SERVICE_NAME], afterRestart.services[PROXY_SERVICE_NAME]);
-  });
-
-  it('preserves a replacement entry whose pid and start token name a live process', { timeout: 10_000 }, async () => {
-    // A restart replaced api while the teardown waited, with the new process's own start token.
-    const stack = await startForeground();
-    const original = (await readPids(projectDir))!;
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-    childPids.add(child.pid!);
-    await once(child, 'spawn');
-    const token = await readProcessStartToken(child.pid!);
-    assert.ok(token, 'the platform reports a start token');
-    await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
-      pids.services.api!.pid = child.pid!;
-      pids.services.api!.startToken = token;
-    }));
-    const replacement = (await readPids(projectDir))!.services.api!;
-    const reservation = (await readRegistry()).ports[String(replacement.port)];
-
-    await withLifecycleLockForTeardown(projectDir, stack.teardown);
-
-    assert.deepEqual((await readPids(projectDir))?.services.api, replacement);
-    assert.deepEqual((await readRegistry()).ports[String(replacement.port)], reservation);
-    assert.ok(isPidRunning(original.services.api!.pid), 'the changed entry must not authorize signalling');
-    assert.ok(isPidRunning(child.pid!), 'the replacement must survive');
-    const after = (await readPids(projectDir))!;
-    assert.deepEqual(after.services[PROXY_SERVICE_NAME], original.services[PROXY_SERVICE_NAME], 'the proxy stays for the foreign api');
-    assert.ok(isPidRunning(after.services[PROXY_SERVICE_NAME]!.pid));
   });
 
   for (const holder of ['an unrelated process', "this run's own process"] as const) {
@@ -472,31 +331,10 @@ describe('foreground teardown ownership', () => {
     });
   }
 
-  it('prunes a replacement entry whose process already exited and releases its reservation', { timeout: 10_000 }, async () => {
-    // A restart replaced api while the teardown waited, and the replacement crashed at once.
-    const stack = await startForeground();
-    const original = (await readPids(projectDir))!;
-    assert.ok(original.services.api!.startToken);
-    await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
-      pids.services.api!.pid = 4_194_303;
-      pids.services.api!.startToken = 'another-run-start-token';
-    }));
-    const apiPort = String(original.services.api!.port);
-    assert.ok((await readRegistry()).ports[apiPort], 'api holds a reservation before the teardown');
-
-    await withLifecycleLockForTeardown(projectDir, stack.teardown);
-
-    const after = await readPids(projectDir);
-    assert.ok(!after?.services.api, 'the dead replacement entry is pruned');
-    assert.ok(!after?.services[PROXY_SERVICE_NAME], 'nothing foreign is live, so the proxy is stopped as usual');
-    assert.deepEqual(Object.keys((await readRegistry()).ports), [], 'every reservation, the dead replacement\'s included, is released');
-    assert.ok(isPidRunning(original.services.api!.pid), 'the entry no longer names this run\'s process, so it is not signalled');
-  });
-
-  it('releases the reservation of a dead replacement that gained a port this run never reserved', { timeout: 10_000 }, async () => {
-    // worker starts portless; after an edit gives it a port, a restart reserves one for
-    // its replacement, which exits before the teardown.
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
+  it('prunes dead replacement entries and releases their reservations, including a port this run never reserved', { timeout: 10_000 }, async () => {
+    // A restart replaced api and worker while the teardown waited, and both crashed at once.
+    // worker started portless; after an edit gives it a port, the restart reserved one for it.
+    const stack = await startForeground([
       'services:',
       '  api:',
       `    command: exec "${process.execPath}" server.cjs`,
@@ -504,18 +342,22 @@ describe('foreground teardown ownership', () => {
       '    port_env: PORT',
       '  worker:',
       `    command: exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`,
+      'proxy:',
+      '  routes:',
+      '    /: api',
       '',
-    ].join('\n'));
-    const config = await loadConfig(projectDir);
-    const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', ['api', 'worker'], { detach: false }));
-    for (const child of stack.children.values()) childPids.add(child.pid!);
+    ].join('\n'), ['api', 'worker']);
     const original = (await readPids(projectDir))!;
+    assert.ok(original.services.api!.startToken);
     assert.equal(original.services.worker!.port, undefined, 'worker started portless');
+    assert.ok((await readRegistry()).ports[String(original.services.api!.port)], 'api holds a reservation before the teardown');
     const workerPort = 4_399;
     await withLifecycleLock(projectDir, async () => {
       await updatePids(projectDir, (pids) => {
-        pids.services.worker!.pid = 4_194_303;
-        pids.services.worker!.startToken = 'another-run-start-token';
+        for (const name of ['api', 'worker']) {
+          pids.services[name]!.pid = 4_194_303;
+          pids.services[name]!.startToken = 'another-run-start-token';
+        }
         pids.services.worker!.port = workerPort;
       });
       const registry = await readRegistry();
@@ -532,9 +374,14 @@ describe('foreground teardown ownership', () => {
 
     await withLifecycleLockForTeardown(projectDir, stack.teardown);
 
-    assert.ok(!(await readPids(projectDir))?.services.worker, 'the dead replacement entry is pruned');
-    assert.deepEqual(Object.keys((await readRegistry()).ports), [], 'the reservation the restart made for worker is released with the rest');
-    assert.ok(isPidRunning(original.services.worker!.pid), 'the entry no longer names this run\'s worker, so it is not signalled');
+    const after = await readPids(projectDir);
+    assert.ok(!after?.services.api, 'the dead api replacement entry is pruned');
+    assert.ok(!after?.services.worker, 'the dead worker replacement entry is pruned');
+    assert.ok(!after?.services[PROXY_SERVICE_NAME], 'nothing foreign is live, so the proxy is stopped as usual');
+    assert.deepEqual(Object.keys((await readRegistry()).ports), [], 'every reservation, the one the restart made for worker included, is released');
+    for (const name of ['api', 'worker']) {
+      assert.ok(isPidRunning(original.services[name]!.pid), `the entry no longer names this run's ${name}, so it is not signalled`);
+    }
   });
 
   it('leaves a Docker replacement alone while its container outlives its supervising pid',{ timeout: 10_000 }, async () => {
@@ -597,11 +444,13 @@ describe('foreground teardown ownership', () => {
     // replacement, with its start token unchanged.
     const stack = await startForeground();
     const proxyPid = (await readPids(projectDir))!.services[PROXY_SERVICE_NAME]!.pid;
-    const zombie = await makeZombie();
+    const zombie = await startZombieGroup(process.execPath, ['-e', 'setTimeout(() => {}, 200)'], { detached: false });
     try {
-      const token = await readProcessStartToken(zombie.pid);
+      assert.equal(await waitFor(() => isPidAlive(zombie.pgid), false), false, 'the replacement is a zombie');
+      assert.ok(isPidRunning(zombie.pgid), 'kill(pid, 0) still finds it');
+      const token = await readProcessStartToken(zombie.pgid);
       await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
-        pids.services.api!.pid = zombie.pid;
+        pids.services.api!.pid = zombie.pgid;
         pids.services.api!.startToken = token ?? 'unreadable-start-token';
       }));
 
@@ -664,17 +513,14 @@ describe('foreground teardown ownership', () => {
   it('reports the kept services\' reason gone as soon as one of several other-run roots dies', { timeout: 15_000 }, async () => {
     // Replacement api keeps db and replacement worker keeps cache; then api exits alone.
     const server = `exec "${process.execPath}" server.cjs`;
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
+    const stack = await startForeground([
       'services:',
       '  db:', `    command: ${server}`, '    port: 3001', '    port_env: PORT',
       '  cache:', `    command: ${server}`, '    port: 3002', '    port_env: PORT',
       '  api:', `    command: ${server}`, '    port: 3000', '    port_env: PORT', '    depends_on: [db]',
       '  worker:', `    command: ${server}`, '    port: 3003', '    port_env: PORT', '    depends_on: [cache]',
       '',
-    ].join('\n'));
-    const config = await loadConfig(projectDir);
-    const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', ['db', 'cache', 'api', 'worker'], { detach: false }));
-    for (const child of stack.children.values()) childPids.add(child.pid!);
+    ].join('\n'), ['db', 'cache', 'api', 'worker']);
     const original = (await readPids(projectDir))!;
 
     const replacements: Record<string, number> = {};
@@ -718,15 +564,12 @@ describe('foreground teardown ownership', () => {
   it('reports the kept services\' reason gone when a root\'s entry is replaced, even while the old process lives', { timeout: 15_000 }, async () => {
     // A Docker root restarted again reuses its container name, so an old snapshot would read alive.
     const server = `exec "${process.execPath}" server.cjs`;
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
+    const stack = await startForeground([
       'services:',
       '  db:', `    command: ${server}`, '    port: 3001', '    port_env: PORT',
       '  api:', `    command: ${server}`, '    port: 3000', '    port_env: PORT', '    depends_on: [db]',
       '',
-    ].join('\n'));
-    const config = await loadConfig(projectDir);
-    const stack = await withLifecycleLock(projectDir, () => startPhase(config, 'local', ['db', 'api'], { detach: false }));
-    for (const child of stack.children.values()) childPids.add(child.pid!);
+    ].join('\n'), ['db', 'api']);
     const original = (await readPids(projectDir))!;
 
     const replace = async (dependsOn: string[]) => {
@@ -766,41 +609,28 @@ describe('foreground teardown ownership', () => {
     assert.equal(Object.values(registry.ports).some((entry) => entry.project === projectDir && entry.service === 'db'), false, 'db\'s reservation is released');
   });
 
-  it('prunes a stale entry for a service that never started and releases its reservation', { timeout: 10_000 }, async () => {
-    // Startup fails before api is spawned (a dangling env reference).
+  it('prunes stale entries for a port and a portless service that never started and releases their reservations', { timeout: 10_000 }, async () => {
+    // Startup fails before either is spawned (a dangling env reference).
     await fs.writeFile(
       path.join(projectDir, 'portler.yml'),
-      ['services:', '  api:', '    command: node -e ""', '    port: 3000', '    env:', '      URL: missing.url', ''].join('\n'),
+      ['services:', '  api:', '    command: node -e ""', '    port: 3000', '    env:', '      URL: missing.url', '  worker:', '    command: node -e ""', '    env:', '      URL: missing.url', ''].join('\n'),
     );
     const startedAt = new Date().toISOString();
     await writePids(projectDir, {
       version: 1,
       project: projectDir,
       startedAt,
-      services: { api: { pid: 4_194_303, command: 'old api', cwd: projectDir, port: 3000, startedAt } },
+      services: {
+        api: { pid: 4_194_303, command: 'old api', cwd: projectDir, port: 3000, startedAt },
+        worker: { pid: 4_194_303, command: 'old worker', cwd: projectDir, startedAt },
+      },
     });
     const config = await loadConfig(projectDir);
-    await assert.rejects(withLifecycleLock(projectDir, () => startPhase(config, 'local', ['api'], { detach: false })), /cannot resolve/);
-    assert.ok(!(await readPids(projectDir))?.services.api, 'the stale entry is pruned');
+    await assert.rejects(withLifecycleLock(projectDir, () => startPhase(config, 'local', ['api', 'worker'], { detach: false })), /cannot resolve/);
+    const after = await readPids(projectDir);
+    assert.ok(!after?.services.api, 'the stale api entry is pruned');
+    assert.ok(!after?.services.worker, 'the stale portless worker entry is pruned');
     assert.deepEqual(Object.keys((await readRegistry()).ports), [], 'the reservation made for this run is released');
-  });
-
-  it('prunes a stale entry for a portless service that never started', { timeout: 10_000 }, async () => {
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      ['services:', '  worker:', '    command: node -e ""', '    env:', '      URL: missing.url', ''].join('\n'),
-    );
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      services: { worker: { pid: 4_194_303, command: 'old worker', cwd: projectDir, startedAt } },
-    });
-    const config = await loadConfig(projectDir);
-    await assert.rejects(withLifecycleLock(projectDir, () => startPhase(config, 'local', ['worker'], { detach: false })), /cannot resolve/);
-    assert.ok(!(await readPids(projectDir))?.services.worker, 'the stale entry is pruned');
-    assert.deepEqual(Object.keys((await readRegistry()).ports), [], 'nothing was reserved, nothing is left');
   });
 
   it('still stops matching services and proxy and releases their reservations', { timeout: 10_000 }, async () => {

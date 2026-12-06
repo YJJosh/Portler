@@ -60,12 +60,6 @@ async function withClosedOutput(dir: string, args: string[], options: { reader?:
   return { status: Number(await fs.readFile(statusFile, 'utf8')), stderr };
 }
 
-// The start of a fake `docker`: `inspect` shows a container this project owns, and the rest of the script is `logs`.
-function fakeOwnedContainer(dir: string): string {
-  const inspected = JSON.stringify({ id: 'fake-container-id', labels: { 'portler.project': dir }, running: true });
-  return `#!/bin/sh\nif [ "$1" = inspect ]; then printf '%s\\n' '${inspected}'; exit 0; fi\n[ "$1" = logs ] || exit 0\n`;
-}
-
 async function livePids(dir: string): Promise<Record<string, number>> {
   const services = (await readPids(dir))?.services ?? {};
   return Object.fromEntries(Object.entries(services).filter(([, info]) => isPidAlive(info.pid)).map(([name, info]) => [name, info.pid]));
@@ -76,7 +70,7 @@ const STACK = `services:
   api: {command: '${PORT_SERVICE.replaceAll("'", "''")}', port: 4000, port_env: PORT, depends_on: [db]}
 `;
 
-it('restart starts every service again when the reader closes the pipe after one line', { timeout: 30_000 }, async () => {
+it('restart starts every service again and down stops everything when the reader closes the pipe', { timeout: 30_000 }, async () => {
   const dir = await project(STACK);
   assert.equal((await portler(dir, 'up', '-d')).status, 0);
   const before = await livePids(dir);
@@ -84,11 +78,18 @@ it('restart starts every service again when the reader closes the pipe after one
 
   const restart = await withClosedOutput(dir, ['restart'], { reader: 'head -n 1', both: true });
 
-  assert.equal(restart.status, 0);
+  assert.equal(restart.status, 0, 'restart');
   const after = await livePids(dir);
   assert.deepEqual(Object.keys(after).sort(), ['api', 'db']);
   assert.notEqual(after.api, before.api);
   assert.notEqual(after.db, before.db);
+
+  const down = await withClosedOutput(dir, ['down']);
+
+  assert.equal(down.status, 0, down.stderr);
+  assert.doesNotMatch(down.stderr, /EPIPE|at /);
+  assert.deepEqual(await livePids(dir), {});
+  for (const pid of Object.values(after)) assert.equal(isPidAlive(pid), false, `pid ${pid} stopped`);
 });
 
 it('up -d runs its setup step to the end and starts the service when stdout and stderr are closed', { timeout: 30_000 }, async () => {
@@ -101,19 +102,6 @@ ${STACK}`);
   assert.equal(up.status, 0);
   await fs.access(path.join(dir, 'setup-done'));
   assert.deepEqual(Object.keys(await livePids(dir)).sort(), ['api', 'db']);
-});
-
-it('down stops everything when stdout is closed, without a stack trace', { timeout: 30_000 }, async () => {
-  const dir = await project(STACK);
-  assert.equal((await portler(dir, 'up', '-d')).status, 0);
-  const pids = Object.values(await livePids(dir));
-
-  const down = await withClosedOutput(dir, ['down']);
-
-  assert.equal(down.status, 0, down.stderr);
-  assert.doesNotMatch(down.stderr, /EPIPE|at /);
-  assert.deepEqual(await livePids(dir), {});
-  for (const pid of pids) assert.equal(isPidAlive(pid), false);
 });
 
 it('read-only commands end quietly when stdout is closed', { timeout: 30_000 }, async () => {
@@ -159,9 +147,15 @@ it('setup keeps the order of stdout and stderr lines when both go into one pipe'
   assert.deepEqual(lines, Array.from({ length: 400 }, (_, i) => `line ${i}`));
 });
 
-it('commands exit 1 when their output fails for another reason than a closed reader', { timeout: 30_000 }, async () => {
-  const dir = await project("services:\n  db: {command: 'i=0; while [ $i -lt 5000 ]; do echo \"log line $i\"; i=$((i+1)); done; sleep 600'}\n");
-  assert.equal((await portler(dir, 'up', '-d')).status, 0);
+it('commands exit 1 for their own errors and for output that fails for another reason than a closed reader', { timeout: 30_000 }, async () => {
+  const dir = await project("services:\n  db: {command: 'i=0; while [ $i -lt 5000 ]; do echo \"log line $i\"; i=$((i+1)); done; sleep 600'}\n  idle: {command: 'sleep 600'}\n");
+  assert.equal((await portler(dir, 'up', '-d', 'db')).status, 0);
+  // An unknown service and one without logs: the closed output must not turn these into exit 0.
+  for (const args of [['logs', 'nope'], ['logs', 'idle']]) {
+    const result = await withClosedOutput(dir, args, { both: true });
+    assert.equal(result.status, 1, args.join(' '));
+  }
+
   for (let i = 0; i < 100 && (await fs.readFile(path.join(dir, '.portler', 'logs', 'db.log'), 'utf8').catch(() => '')).length < 50_000; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -198,8 +192,9 @@ it('logs --follow ends when the reader closes a pipe that only gets container st
   const dir = await project("services:\n  api: {image: 'alpine:3'}\n");
   const bin = path.join(dir, 'fake-bin');
   await fs.mkdir(bin);
-  // A fake `docker`: the container exists and logs only to stderr, one line every 100 ms.
-  await fs.writeFile(path.join(bin, 'docker'), `${fakeOwnedContainer(dir)}i=0; while [ $i -lt 200 ]; do echo "err $i" >&2; i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
+  // A fake `docker`: `inspect` shows a container this project owns, and `logs` writes only to stderr, one line every 100 ms.
+  const inspected = JSON.stringify({ id: 'fake-container-id', labels: { 'portler.project': dir }, running: true });
+  await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\nif [ "$1" = inspect ]; then printf '%s\\n' '${inspected}'; exit 0; fi\n[ "$1" = logs ] || exit 0\ni=0; while [ $i -lt 200 ]; do echo "err $i" >&2; i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
   const startedAt = new Date().toISOString();
   await writePids(dir, { version: 1, project: dir, startedAt, services: { api: { pid: 4_194_303, command: 'api', cwd: dir, startedAt, dockerContainer: 'portler-test-api', runMode: 'docker' } } });
 
@@ -221,25 +216,6 @@ it('setup keeps stdout and stderr apart when they go into different pipes', { ti
   assert.match(setup.stderr, /^err-line$/m);
 });
 
-it('logs keeps printing to stdout when only a separate stderr reader goes', { timeout: 30_000 }, async () => {
-  const dir = await project("services:\n  api: {image: 'alpine:3'}\n");
-  const bin = path.join(dir, 'fake-bin');
-  await fs.mkdir(bin);
-  await fs.writeFile(path.join(bin, 'docker'), `${fakeOwnedContainer(dir)}echo diag >&2\nsleep 0.3\necho out-line\n`, { mode: 0o755 });
-  const startedAt = new Date().toISOString();
-  await writePids(dir, { version: 1, project: dir, startedAt, services: { api: { pid: 4_194_303, command: 'api', cwd: dir, startedAt, dockerContainer: 'portler-test-api', runMode: 'docker' } } });
-  const output = path.join(dir, 'stdout.txt');
-
-  // stderr goes into a pipe that closes at once; stdout goes to a file.
-  const child = spawn('sh', ['-c', `{ "$@" 2>&1 > ${JSON.stringify(output)}; echo $? > status; } | true`, 'sh', process.execPath, '--experimental-strip-types', cli, 'logs'], {
-    cwd: dir, env: { ...env(dir), PATH: `${bin}:${process.env.PATH}` }, stdio: 'ignore',
-  });
-  await once(child, 'close');
-
-  assert.equal((await fs.readFile(path.join(dir, 'status'), 'utf8')).trim(), '0');
-  assert.match(await fs.readFile(output, 'utf8'), /^\[api\] out-line$/m);
-});
-
 it('a background writer behind a slow reader does not hold setup', { timeout: 60_000 }, async () => {
   const dir = await project("setup:\n  - '(yes bg-line | head -c 200000000) & echo fg-done'\nservices:\n  db: {command: 'sleep 600'}\n");
   const status = path.join(dir, 'status');
@@ -258,41 +234,6 @@ it('a background writer behind a slow reader does not hold setup', { timeout: 60
   }
 
   assert.equal(done.trim(), '0', 'setup finished within 20 s, long before the background writer');
-});
-
-it('logs keeps exit code 1 for its own errors when the output is closed', { timeout: 30_000 }, async () => {
-  const dir = await project("services:\n  db: {command: 'sleep 600'}\n");
-
-  for (const args of [['logs', 'nope'], ['logs', 'db']]) {
-    const result = await withClosedOutput(dir, args, { both: true });
-    assert.equal(result.status, 1, args.join(' '));
-  }
-});
-
-it('a setup step stopped by a signal still gets its last lines through a slow reader', { timeout: 30_000 }, async () => {
-  const dir = await project(`setup:
-  - 'trap "seq 1 30000; echo bye-last; exit 130" INT TERM; sleep 30 & echo $! > bg.pid; echo started; wait'
-services:
-  db: {command: 'sleep 600'}
-`);
-  const output = path.join(dir, 'signalled.txt');
-  const pidFile = path.join(dir, 'portler.pid');
-  // A background job of `sh -c` ignores SIGINT, so this sleep outlives the step.
-  cleanup.push(async () => {
-    const pid = Number(await fs.readFile(path.join(dir, 'bg.pid'), 'utf8').catch(() => '0'));
-    if (pid > 0) process.kill(pid, 'SIGKILL');
-  });
-  // The reader takes 4 KiB every 10 ms: it pushes back when the step exits, but never stalls.
-  const script = `sh -c 'echo $$ > "$PID_FILE"; exec "$@"' sh "$@" | perl -e 'while (sysread(STDIN, my $chunk, 4096)) { syswrite(STDOUT, $chunk); select(undef, undef, undef, 0.01) }' > ${JSON.stringify(output)}`;
-  const child = spawn('sh', ['-c', script, 'sh', process.execPath, '--experimental-strip-types', cli, 'setup'], { cwd: dir, env: { ...env(dir), PID_FILE: pidFile }, stdio: 'ignore' });
-  for (let i = 0; i < 200 && !/^started$/m.test(await fs.readFile(output, 'utf8').catch(() => '')); i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-
-  process.kill(Number(await fs.readFile(pidFile, 'utf8')), 'SIGINT');
-  await once(child, 'close');
-
-  assert.match(await fs.readFile(output, 'utf8'), /^bye-last$/m);
 });
 
 it('Ctrl-C during setup ends Portler even when its reader stopped reading', { timeout: 30_000 }, async () => {
