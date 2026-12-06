@@ -56,7 +56,7 @@ describe('formatDotEnv', () => {
     assert.deepEqual(parseDotEnv(formatDotEnv(env)), env);
 
     const source = (text: string) =>
-      spawnSync('sh', ['-c', `set -a; eval "$(cat)"; printf '%s|' "$CMD" "$PASSWORD" "$QUOTE" "$PLAIN" "$CERT"`], { input: text, encoding: 'utf8' }).stdout;
+      spawnSync('sh', ['-c', `set -a; eval "$(cat)"; printf '%s|' "$CMD" "$PASSWORD" "$QUOTE" "$PLAIN" "$CERT"`], { input: text, encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout;
     const expected = `${env.CMD}|${env.PASSWORD}|${env.QUOTE}|${env.PLAIN}|`;
     assert.equal(source(formatDotEnv(env)), `${expected}|`, 'default form');
     const cert = '-----BEGIN-----\n\tabc$x"`\\\n-----END-----';
