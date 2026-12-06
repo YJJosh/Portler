@@ -107,7 +107,11 @@ async function fixture(prefix: string) {
   const calls = async (): Promise<string[][]> =>
     (await fs.readFile(path.join(fakeDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]);
   const mutations = async () => (await calls()).filter((call) => call.includes('apply') || call.includes('delete'));
-  const releasedPorts = async () => JSON.parse(await fs.readFile(path.join(dir, 'global', 'ports.json'), 'utf8').catch(() => '{"ports":{}}')).ports;
+  // `optional`: a startup refused before allocating writes no registry.
+  const releasedPorts = async ({ optional = false } = {}) => {
+    const registry = fs.readFile(path.join(dir, 'global', 'ports.json'), 'utf8');
+    return JSON.parse(await (optional ? registry.catch(() => '{"ports":{}}') : registry)).ports;
+  };
   const deployed = async (): Promise<string[]> =>
     JSON.parse(await fs.readFile(path.join(fakeDir, 'deployed.json'), 'utf8').catch(() => '[]')) as string[];
   return { dir, projectDir, fakeDir, env, calls, mutations, releasedPorts, deployed };
@@ -159,7 +163,6 @@ async function killGroupIfOurs(info: { pid: number; startToken?: string }): Prom
   if (info.startToken !== undefined && await readProcessStartToken(info.pid) === info.startToken) killQuietly(-info.pid);
 }
 
-// Each signal and each hang point runs once; together they cover both exit codes.
 for (const [scenario, signal] of [['rollout', 'SIGINT'], ['stubborn-rollout', 'SIGTERM'], ['forward', 'SIGINT']] as const) {
   it(`foreground up k8s rolls back a startup interrupted during the ${scenario} on ${signal}`, { timeout: 60_000 }, async () => {
     const { dir, projectDir, fakeDir, env, calls, releasedPorts, deployed } = await fixture('portler-k8s-interrupt-');
@@ -271,7 +274,7 @@ for (const scenario of ['namespace-check', 'namespace-phase', 'namespace-poll'] 
       assert.deepEqual(await exitWithin(run, 5_000), [143, null], run.output);
       assert.equal(isPidAlive(hung), false, 'the API-read child has exited');
       assert.deepEqual(await mutations(), []);
-      assert.deepEqual(await releasedPorts(), {}, 'any startup reservations were released');
+      assert.deepEqual(await releasedPorts({ optional: true }), {}, 'any startup reservations were released');
     } finally {
       await killRun(run);
       if (hung !== undefined) killQuietly(hung);

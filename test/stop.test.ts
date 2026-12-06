@@ -755,7 +755,7 @@ describe('stopServices: a container whose docker run shell is gone', () => {
     assert.deepEqual(result.stopped, []);
     assert.deepEqual([...result.unverified].sort(), ['cache', 'db']);
     assert.ok((await readPids(projectDir))?.services.db, 'the entry is kept');
-    assert.equal(warnings.filter((line) => line.includes('"db"')).length, 1, 'one warning for db');
+    for (const name of ['db', 'cache']) assert.equal(warnings.filter((line) => line.includes(`"${name}"`)).length, 1, `one warning for ${name}`);
     const span = dbProbes[dbProbes.length - 1]! - dbProbes[0]!;
     assert.ok(span < confirmMs * 1.6, `db's group was watched for ${span} ms, about one ${confirmMs} ms window, not two`);
   });

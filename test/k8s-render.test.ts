@@ -477,8 +477,8 @@ services:
   });
 
   it('keeps bare `portler k8s render` writing local-dev manifests, and refuses required env missing in any service', async () => {
-    await writeConfig('services:\n  a: { image: node, env: { FIRST: { required: true } } }\n  b: { image: node, env: { SECOND: { required: true } } }\n');
-    await assert.rejects(main(['k8s', 'render']), (error: Error) => /FIRST/.test(error.message) && /SECOND/.test(error.message));
+    await writeConfig('services:\n  a: { image: node, env: { PORTLER_TEST_FIRST: { required: true } } }\n  b: { image: node, env: { PORTLER_TEST_SECOND: { required: true } } }\n');
+    await assert.rejects(main(['k8s', 'render']), (error: Error) => /PORTLER_TEST_FIRST/.test(error.message) && /PORTLER_TEST_SECOND/.test(error.message));
 
     await writeConfig('services:\n  api:\n    image: example/api:1\n    port: 80\n');
     const result = await render();
