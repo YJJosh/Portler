@@ -8,19 +8,41 @@ import { after, describe, it } from 'node:test';
 import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
 
+const servers: Array<http.Server | net.Server> = [];
+after(async () => {
+  for (const server of servers.reverse()) await new Promise((resolve) => server.close(resolve));
+});
+
+async function listen(server: http.Server | net.Server, host = '127.0.0.1'): Promise<number> {
+  servers.push(server);
+  return new Promise((resolve) => server.listen(0, host, () => resolve((server.address() as net.AddressInfo).port)));
+}
+
+async function proxyTo(upstreamPort: number, options: Partial<ProxyServerOptions> = {}): Promise<number> {
+  const proxy = await startProxyServer({
+    host: '127.0.0.1', port: 0, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: upstreamPort }], allowedHosts: [], trustedProxies: [],
+    ...options,
+  });
+  servers.push(proxy);
+  return (proxy.address() as net.AddressInfo).port;
+}
+
+/** Writes `text` as is, so tests can send duplicate or malformed headers, and resolves with everything read back. */
+function rawRequest(port: number, text: string, host = '127.0.0.1'): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, host, () => socket.write(text));
+    let received = '';
+    socket.on('data', (chunk) => (received += chunk));
+    socket.on('end', () => resolve(received));
+    socket.on('error', reject);
+    socket.setTimeout(3_000, () => socket.destroy(new Error(`timed out; received so far: ${JSON.stringify(received)}`)));
+  });
+}
+
 describe('hostnameOf', () => {
-  it('strips the port', () => {
-    assert.equal(hostnameOf('localhost:52001'), 'localhost');
-    assert.equal(hostnameOf('example.com'), 'example.com');
-  });
-
-  it('handles bracketed IPv6 literals', () => {
-    assert.equal(hostnameOf('[::1]:52001'), '[::1]');
-    assert.equal(hostnameOf('[::1]'), '[::1]');
-  });
-
-  it('lowercases and trims', () => {
-    assert.equal(hostnameOf('  LocalHost:80 '), 'localhost');
+  it('strips the port, keeps IPv6 brackets, and lowercases and trims', () => {
+    const rows = [['localhost:52001', 'localhost'], ['example.com', 'example.com'], ['[::1]:52001', '[::1]'], ['[::1]', '[::1]'], ['  LocalHost:80 ', 'localhost']];
+    for (const [input, expected] of rows) assert.equal(hostnameOf(input!), expected, JSON.stringify(input));
   });
 });
 
@@ -39,27 +61,15 @@ describe('isAllowedHost', () => {
     assert.equal(isAllowedHost('user@my_app', ['my_app']), false);
   });
 
-  it('BLOCKS a DNS-rebinding request carrying an attacker hostname', () => {
+  it('BLOCKS DNS-rebinding hostnames, non-loopback IPs, numeric-looking non-IPs and malformed authorities', () => {
     // A rebound attacker.com resolves to 127.0.0.1, but the browser still sends `Host: attacker.com`.
-    assert.equal(isAllowedHost('attacker.com', []), false);
-    assert.equal(isAllowedHost('attacker.com:52001', ['myapp.test']), false);
-    assert.equal(isAllowedHost('evil.localhost.attacker.com', []), false);
-  });
-
-  it('does not treat a non-loopback IP as safe', () => {
-    assert.equal(isAllowedHost('10.0.0.5', []), false);
-    assert.equal(isAllowedHost('192.168.1.10:52001', []), false);
-  });
-
-  it('requires a valid 127/8 IP literal rather than a numeric-looking hostname', () => {
-    assert.equal(isAllowedHost('127.0.0.999', []), false);
-    assert.equal(isAllowedHost('127.0.0.1.999', []), false);
-  });
-
-  it('rejects malformed authorities even with an otherwise allowed hostname', () => {
-    for (const host of ['localhost:80@evil.example', 'localhost:invalid', 'localhost:99999', 'localhost/path', 'localhost, evil.example', '[::1]extra', 'https://myapp.test']) {
-      assert.equal(isAllowedHost(host, ['myapp.test']), false, host);
-    }
+    const denied = [
+      'attacker.com', 'attacker.com:52001', 'evil.localhost.attacker.com',
+      '10.0.0.5', '192.168.1.10:52001',
+      '127.0.0.999', '127.0.0.1.999',
+      'localhost:80@evil.example', 'localhost:invalid', 'localhost:99999', 'localhost/path', 'localhost, evil.example', '[::1]extra', 'https://myapp.test',
+    ];
+    for (const host of denied) assert.equal(isAllowedHost(host, ['myapp.test']), false, host);
   });
 
   it('allows a missing Host header (HTTP/1.0 clients, never a browser attack)', () => {
@@ -69,27 +79,15 @@ describe('isAllowedHost', () => {
 });
 
 describe('isProxyServerOptions', () => {
-  const valid: ProxyServerOptions = {
-    host: '127.0.0.1',
-    port: 52000,
-    routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 52001 }],
-    allowedHosts: ['localhost'],
-    trustedProxies: [],
-  };
-
-  it('accepts a complete options object', () => {
+  it('accepts a complete options object, and rejects one without allowedHosts or valid trust configuration', () => {
+    const valid: ProxyServerOptions = {
+      host: '127.0.0.1', port: 52000, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 52001 }], allowedHosts: ['localhost'], trustedProxies: [],
+    };
     assert.equal(isProxyServerOptions(valid), true);
-  });
-
-  it('rejects missing or invalid trust configuration', () => {
-    const { trustedProxies: _dropped, ...withoutTrust } = valid;
-    assert.equal(isProxyServerOptions(withoutTrust), false);
-    assert.equal(isProxyServerOptions({ ...valid, trustedProxies: ['*'] }), false);
-  });
-
-  it('rejects options without allowedHosts, so the daemon cannot start unguarded', () => {
-    const { allowedHosts: _dropped, ...withoutHosts } = valid;
-    assert.equal(isProxyServerOptions(withoutHosts), false);
+    const { trustedProxies: _trust, ...withoutTrust } = valid;
+    const { allowedHosts: _hosts, ...withoutHosts } = valid;
+    const invalid = { withoutTrust, wildcardTrust: { ...valid, trustedProxies: ['*'] }, withoutHosts };
+    for (const [name, options] of Object.entries(invalid)) assert.equal(isProxyServerOptions(options), false, name);
   });
 });
 
@@ -108,65 +106,26 @@ describe('matchRoute', () => {
 });
 
 describe('proxy server host checking (end to end)', () => {
-  const servers: Array<http.Server | net.Server> = [];
-
-  after(async () => {
-    for (const server of servers) await new Promise((resolve) => server.close(resolve));
-  });
-
   async function startStack(): Promise<number> {
-    const upstream = http.createServer((_request, response) => {
-      response.statusCode = 200;
-      response.end('upstream ok');
-    });
-    servers.push(upstream);
-    const upstreamPort = await new Promise<number>((resolve) => {
-      upstream.listen(0, '127.0.0.1', () => resolve((upstream.address() as net.AddressInfo).port));
-    });
-
-    const proxy = await startProxyServer({
-      host: '127.0.0.1',
-      port: 0,
-      routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: upstreamPort }],
-      allowedHosts: ['myapp.test'],
-      trustedProxies: [],
-    });
-    servers.push(proxy);
-
-    return (proxy.address() as net.AddressInfo).port;
+    return proxyTo(await listen(http.createServer((_request, response) => response.end('upstream ok'))), { allowedHosts: ['myapp.test'] });
   }
 
   /** Send a request with an explicit Host header, bypassing DNS entirely. */
   function requestWithHost(port: number, hostHeader: string): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
-      const request = http.request(
-        { host: '127.0.0.1', port, path: '/', method: 'GET', headers: { host: hostHeader } },
-        (response) => {
-          let body = '';
-          response.on('data', (chunk) => {
-            body += chunk;
-          });
-          response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
-        },
-      );
+      const request = http.request({ host: '127.0.0.1', port, path: '/', method: 'GET', headers: { host: hostHeader } }, (response) => {
+        let body = '';
+        response.on('data', (chunk) => (body += chunk));
+        response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+      });
       request.on('error', reject);
       request.end();
     });
   }
 
-  it('forwards requests whose Host is a loopback name', async () => {
+  it('forwards requests whose Host is a loopback name or a configured allowed host', async () => {
     const port = await startStack();
-    const response = await requestWithHost(port, `localhost:${port}`);
-
-    assert.equal(response.status, 200);
-    assert.equal(response.body, 'upstream ok');
-  });
-
-  it('forwards requests whose Host is a configured allowed host', async () => {
-    const port = await startStack();
-    const response = await requestWithHost(port, 'myapp.test');
-
-    assert.equal(response.status, 200);
+    for (const host of [`localhost:${port}`, 'myapp.test']) assert.deepEqual(await requestWithHost(port, host), { status: 200, body: 'upstream ok' }, host);
   });
 
   it('rejects a rebound request with 403 and never reaches the upstream', async () => {
@@ -177,37 +136,9 @@ describe('proxy server host checking (end to end)', () => {
     assert.ok(!response.body.includes('upstream ok'), 'the upstream response must not leak');
     assert.match(response.body, /DNS-rebinding protection/);
   });
-
-  it('rejects a rebound WebSocket upgrade too', async () => {
-    // WebSockets are not covered by the same-origin policy.
-    const port = await startStack();
-
-    const raw = await new Promise<string>((resolve, reject) => {
-      const socket = net.connect(port, '127.0.0.1', () => {
-        socket.write(
-          'GET / HTTP/1.1\r\nHost: attacker.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
-            'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n',
-        );
-      });
-      let data = '';
-      socket.on('data', (chunk) => {
-        data += chunk.toString();
-      });
-      socket.on('close', () => resolve(data));
-      socket.on('error', reject);
-      setTimeout(() => socket.destroy(), 1_000);
-    });
-
-    assert.match(raw, /^HTTP\/1\.1 403 Forbidden/);
-  });
 });
 
 describe('proxy forwarding trust boundary (real HTTP and WebSocket upgrades)', () => {
-  const servers: http.Server[] = [];
-  after(async () => {
-    for (const server of servers.reverse()) await new Promise((resolve) => server.close(resolve));
-  });
-
   async function stack(trustedProxies: string[], host = '127.0.0.1'): Promise<number> {
     const upstream = http.createServer((req, res) => res.end(JSON.stringify(req.headers)));
     upstream.on('upgrade', (req, socket) => {
@@ -215,33 +146,14 @@ describe('proxy forwarding trust boundary (real HTTP and WebSocket upgrades)', (
       const body = JSON.stringify(req.headers);
       socket.end(`HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
     });
-    servers.push(upstream);
-    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
-    const proxy = await startProxyServer({
-      host,
-      port: 0,
-      routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: (upstream.address() as net.AddressInfo).port }],
-      allowedHosts: ['app.example', 'edge.internal'],
-      trustedProxies,
-    });
-    servers.push(proxy);
-    return (proxy.address() as net.AddressInfo).port;
+    return proxyTo(await listen(upstream), { host, allowedHosts: ['app.example', 'edge.internal'], trustedProxies });
   }
 
   async function send(port: number, upgrade: boolean, headers: Record<string, string>, host = '127.0.0.1') {
-    const raw = await new Promise<string>((resolve, reject) => {
-      const socket = net.connect(port, host, () => {
-        const lines = ['GET / HTTP/1.1', 'Host: edge.internal', `Connection: ${upgrade ? 'Upgrade' : 'close'}`];
-        if (upgrade) lines.push('Upgrade: websocket', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13');
-        lines.push(...Object.entries(headers).map(([key, value]) => `${key}: ${value}`));
-        socket.write(`${lines.join('\r\n')}\r\n\r\n`);
-      });
-      let data = '';
-      socket.setTimeout(3000, () => socket.destroy(new Error('proxy request timed out')));
-      socket.on('data', (chunk) => { data += chunk.toString(); });
-      socket.on('end', () => resolve(data));
-      socket.on('error', reject);
-    });
+    const lines = ['GET / HTTP/1.1', 'Host: edge.internal', `Connection: ${upgrade ? 'Upgrade' : 'close'}`];
+    if (upgrade) lines.push('Upgrade: websocket', 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version: 13');
+    lines.push(...Object.entries(headers).map(([key, value]) => `${key}: ${value}`));
+    const raw = await rawRequest(port, `${lines.join('\r\n')}\r\n\r\n`, host);
     return { status: Number(raw.split(' ')[1]), headers: raw.includes('200 OK') ? JSON.parse(raw.split('\r\n\r\n')[1]!) as http.IncomingHttpHeaders : {} };
   }
 
@@ -370,98 +282,62 @@ describe('proxy forwarding trust boundary (real HTTP and WebSocket upgrades)', (
       assert.equal(headers['x-forwarded-for'], '127.0.0.1');
     });
 
-    it(`${protocol}: a trusted forwarded host cannot bypass a forbidden transport Host`, async () => {
-      const port = await stack(['127.0.0.1']);
-      const result = await new Promise<number>((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port, headers: { ...original, host: 'evil.example', ...(upgrade ? { connection: 'Upgrade', upgrade: 'websocket' } : {}) } }, (res) => {
-          res.resume();
-          res.on('end', () => resolve(res.statusCode!));
+    it(`${protocol}: refuses a forbidden transport Host, plain or with trusted forwarded metadata`, async () => {
+      // WebSockets are not covered by the same-origin policy, so a rebound upgrade must fail too.
+      const rows: Array<[string, string[], Record<string, string>]> = [['untrusted, plain', [], {}], ['trusted, forwarded host', ['127.0.0.1'], original]];
+      for (const [name, trusted, forwarded] of rows) {
+        const port = await stack(trusted);
+        const status = await new Promise<number>((resolve, reject) => {
+          const headers = { ...forwarded, host: 'attacker.com', ...(upgrade ? { connection: 'Upgrade', upgrade: 'websocket' } : {}) };
+          const req = http.request({ host: '127.0.0.1', port, headers }, (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode!));
+          });
+          req.on('error', reject);
+          req.end();
         });
-        req.on('error', reject);
-        req.end();
-      });
-      assert.equal(result, 403);
+        assert.equal(status, 403, name);
+      }
     });
 
-    it(`${protocol}: supports an IPv6 exact peer with equivalent spelling`, async () => {
-      const port = await stack(['0:0:0:0:0:0:0:1'], '::1');
-      const { headers } = await send(port, upgrade, original, '::1');
-      assert.equal(headers['x-forwarded-proto'], 'https');
-      assert.equal(headers['x-forwarded-for'], '198.51.100.7, 2001:db8::8, ::1');
-    });
-
-    it(`${protocol}: recognizes an IPv4-mapped socket peer against an IPv4 allowlist`, async () => {
-      const port = await stack(['127.0.0.1'], '::');
-      const { headers } = await send(port, upgrade, original);
-      assert.equal(headers['x-forwarded-proto'], 'https');
-      assert.equal(headers['x-forwarded-for'], '198.51.100.7, 2001:db8::8, ::ffff:127.0.0.1');
+    it(`${protocol}: trusts an IPv6 exact peer with equivalent spelling and an IPv4-mapped peer against an IPv4 allowlist`, async () => {
+      const rows: Array<[string, string, string, string, string]> = [
+        ['IPv6 spelling', '0:0:0:0:0:0:0:1', '::1', '::1', '::1'],
+        ['IPv4-mapped', '127.0.0.1', '::', '127.0.0.1', '::ffff:127.0.0.1'],
+      ];
+      for (const [name, trusted, listenOn, connectTo, peer] of rows) {
+        const { headers } = await send(await stack([trusted], listenOn), upgrade, original, connectTo);
+        assert.equal(headers['x-forwarded-proto'], 'https', name);
+        assert.equal(headers['x-forwarded-for'], `198.51.100.7, 2001:db8::8, ${peer}`, name);
+      }
     });
   }
 });
 
 describe('proxy body framing and broken upstreams', () => {
-  const servers: Array<http.Server | net.Server> = [];
-
-  after(async () => {
-    for (const server of servers) await new Promise((resolve) => server.close(resolve));
-  });
-
-  async function listen(server: http.Server | net.Server): Promise<number> {
-    servers.push(server);
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve((server.address() as net.AddressInfo).port)));
-  }
-
-  async function proxyTo(upstreamPort: number): Promise<number> {
-    const proxy = await startProxyServer({
-      host: '127.0.0.1',
-      port: 0,
-      routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: upstreamPort }],
-      allowedHosts: [],
-      trustedProxies: [],
-    });
-    servers.push(proxy);
-    return (proxy.address() as net.AddressInfo).port;
-  }
-
-  function raw(port: number, text: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const socket = net.connect(port, '127.0.0.1', () => socket.write(text));
-      let received = '';
-      socket.on('data', (chunk) => {
-        received += chunk;
+  it('forwards a chunked DELETE, OPTIONS or POST body framed, so it never reads as a second request', async () => {
+    const seen: string[] = [];
+    const upstream = http.createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => (body += chunk));
+      request.on('end', () => {
+        seen.push(`${request.method} ${request.url} ${JSON.stringify(body)}`);
+        response.end('ok');
       });
-      socket.on('end', () => resolve(received));
-      socket.on('error', reject);
-      socket.setTimeout(3_000, () => socket.destroy(new Error(`timed out; received so far: ${JSON.stringify(received)}`)));
     });
-  }
-
-  for (const method of ['DELETE', 'OPTIONS', 'POST']) {
-    it(`forwards a chunked ${method} body framed, so it never reads as a second request`, async () => {
-      const seen: string[] = [];
-      const upstream = http.createServer((request, response) => {
-        let body = '';
-        request.on('data', (chunk) => {
-          body += chunk;
-        });
-        request.on('end', () => {
-          seen.push(`${request.method} ${request.url} ${JSON.stringify(body)}`);
-          response.end('ok');
-        });
-      });
-      const port = await proxyTo(await listen(upstream));
-      const smuggled = 'GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n';
-      const chunk = smuggled.length.toString(16);
-      const reply = await raw(
+    const port = await proxyTo(await listen(upstream));
+    const smuggled = 'GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n';
+    for (const method of ['DELETE', 'OPTIONS', 'POST']) {
+      seen.length = 0;
+      const reply = await rawRequest(
         port,
         `${method} /items HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n` +
-          `${chunk}\r\n${smuggled}\r\n0\r\n\r\n`,
+          `${smuggled.length.toString(16)}\r\n${smuggled}\r\n0\r\n\r\n`,
       );
-
-      assert.match(reply, /^HTTP\/1\.1 200/);
-      assert.deepEqual(seen, [`${method} /items ${JSON.stringify(smuggled)}`]);
-    });
-  }
+      assert.match(reply, /^HTTP\/1\.1 200/, method);
+      assert.deepEqual(seen, [`${method} /items ${JSON.stringify(smuggled)}`], method);
+    }
+  });
 
   it('ends the client response when the upstream drops mid-response', async () => {
     const upstream = net.createServer((socket) => {
@@ -486,6 +362,10 @@ describe('proxy body framing and broken upstreams', () => {
   });
 });
 
+async function waitUntil(check: () => boolean): Promise<void> {
+  for (let tries = 0; tries < 200 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
 describe('followAssignments', () => {
   it("moves a route to its service's new port in state.json, and ignores another project's file", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-follow-'));
@@ -496,13 +376,10 @@ describe('followAssignments', () => {
     const changed: number[] = [];
     await writeState('/project', 4000);
     const stop = followAssignments(routes, { stateFile, project: '/project', shared: false }, (route) => changed.push(route.port), 20);
-    const waitFor = async (check: () => boolean) => {
-      for (let tries = 0; tries < 200 && !check(); tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
-    };
     try {
       await new Promise((resolve) => setTimeout(resolve, 50));
       await writeState('/project', 4100);
-      await waitFor(() => routes[0]!.port === 4100);
+      await waitUntil(() => routes[0]!.port === 4100);
       assert.equal(routes[0]!.port, 4100);
       assert.deepEqual(changed, [4100]);
 
@@ -528,11 +405,11 @@ describe('followAssignments on a shared proxy', () => {
     try {
       await new Promise((resolve) => setTimeout(resolve, 50));
       await writeState({ host: '127.0.0.1', port: 4000 });
-      for (let tries = 0; tries < 200 && routes[0]!.local !== true; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitUntil(() => routes[0]!.local === true);
       assert.equal(routes[0]!.local, true);
       // state.json written from a config without `share: false` does not open the route again.
       await writeState({ host: '127.0.0.1', port: 4001, localUrlHost: 'localhost' });
-      for (let tries = 0; tries < 200 && routes[0]!.port !== 4001; tries += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitUntil(() => routes[0]!.port === 4001);
       assert.equal(routes[0]!.port, 4001);
       assert.equal(routes[0]!.local, true);
     } finally {

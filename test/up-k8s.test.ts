@@ -22,21 +22,40 @@ let previousGlobalDir: string | undefined;
 async function canConnect(port: number): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = net.createConnection({ host: '127.0.0.1', port });
-    const timer = setTimeout(() => {
-      socket.destroy();
-      resolve(false);
-    }, 1_000);
-    socket.once('connect', () => {
+    const done = (connected: boolean) => {
       clearTimeout(timer);
       socket.destroy();
-      resolve(true);
-    });
-    socket.once('error', () => {
-      clearTimeout(timer);
-      resolve(false);
-    });
+      resolve(connected);
+    };
+    const timer = setTimeout(() => done(false), 1_000);
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
   });
 }
+
+// What every fake kubectl here answers: a Docker Desktop context on loopback, ready pods, and
+// a real TCP listener for `port-forward`. Each fake appends its own namespace and object answers.
+const kubectlCommon = `#!/usr/bin/env node
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (process.env.FAKE_KUBECTL_CALLS) fs.appendFileSync(process.env.FAKE_KUBECTL_CALLS, JSON.stringify(args) + '\\n');
+if (args[0] === 'config' && args[1] === 'current-context') {
+  console.log('docker-desktop');
+} else if (args[0] === 'config' && args[1] === 'view') {
+  console.log('https://127.0.0.1:6443');
+} else if (args.includes('port-forward')) {
+  const localPort = Number(args.find((arg) => /^\\d+:\\d+$/.test(arg)).split(':')[0]);
+  const addressAt = args.indexOf('--address');
+  const server = net.createServer((socket) => socket.end());
+  server.listen(localPort, addressAt === -1 ? '127.0.0.1' : args[addressAt + 1]);
+  const close = () => server.close(() => process.exit(0));
+  process.on('SIGTERM', close);
+  process.on('SIGINT', close);
+} else if (args.includes('get') && args.includes('pods')) {
+  console.log(JSON.stringify({items: [{status: {phase: 'Running', conditions: [{type: 'Ready', status: 'True'}], containerStatuses: [{restartCount: 0}]}}]}));
+}`;
 
 beforeEach(async () => {
   tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-up-k8s-'));
@@ -49,56 +68,14 @@ beforeEach(async () => {
 
   await fs.writeFile(
     path.join(projectDir, 'portler.yml'),
-    [
-      'port_range: {start: 55000, end: 55999}',
-      'services:',
-      '  api:',
-      '    image: example/api:latest',
-      '    port: 8080',
-      '    k8s: true',
-      'proxy:',
-      '  routes:',
-      '    /: api',
-      '',
-    ].join('\n'),
+    'port_range: {start: 55000, end: 55999}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n    k8s: true\nproxy:\n  routes:\n    /: api\n',
     'utf8',
   );
 
-  // The only kubectl on PATH: a Docker Desktop context, a missing namespace, ready pods,
-  // and a real TCP listener for `port-forward`. No cluster or Docker daemon is used.
-  const kubectl = `#!/usr/bin/env node
-const net = require('node:net');
-const args = process.argv.slice(2);
-if (args[0] === 'config' && args[1] === 'current-context') {
-  console.log('docker-desktop');
-  process.exit(0);
-}
-if (args[0] === 'config' && args[1] === 'view') {
-  console.log('https://127.0.0.1:6443');
-  process.exit(0);
-}
-if (args.includes('port-forward')) {
-  const mapping = args.find((arg) => /^\\d+:\\d+$/.test(arg));
-  const localPort = Number(mapping.split(':')[0]);
-  const addressAt = args.indexOf('--address');
-  const host = addressAt === -1 ? '127.0.0.1' : args[addressAt + 1];
-  const server = net.createServer((socket) => socket.end());
-  server.listen(localPort, host);
-  const close = () => server.close(() => process.exit(0));
-  process.on('SIGTERM', close);
-  process.on('SIGINT', close);
-} else if (args.includes('get') && args.includes('pods')) {
-  console.log(JSON.stringify({items: [{status: {
-    phase: 'Running',
-    conditions: [{type: 'Ready', status: 'True'}],
-    containerStatuses: [{restartCount: 0}],
-  }}]}));
-  process.exit(0);
-} else if (args.includes('get') && args.includes('namespace')) {
+  // The only kubectl on PATH; its namespace does not exist yet. No cluster or Docker daemon is used.
+  const kubectl = `${kubectlCommon} else if (args.includes('get') && args.includes('namespace')) {
   console.error('Error from server (NotFound): namespaces "portler-test" not found');
   process.exit(1);
-} else {
-  process.exit(0);
 }
 `;
   await fs.writeFile(path.join(binDir, 'kubectl'), kubectl, { mode: 0o755 });
@@ -126,11 +103,13 @@ afterEach(async () => {
 });
 
 describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
-  it('starts and records the host proxy after the port-forward is ready', async () => {
-    assert.equal(await commandUp(parseArgs(['k8s', '--detach'], 'up')), 0);
+  it('starts and records the host proxy after the port-forward is ready, with the --image pin on the port-forward entry', async () => {
+    assert.equal(await commandUp(parseArgs(['k8s', '--detach', '--image', 'api=example/api@sha256:pinned'], 'up')), 0);
 
     const pids = await readPids(projectDir);
     assert.deepEqual(Object.keys(pids?.services ?? {}).sort(), ['api', 'proxy']);
+    assert.equal(pids?.services.api?.image, 'example/api@sha256:pinned', 'env rebuilds state from the pin');
+    assert.equal(pids?.services.api?.runMode, 'k8s');
 
     const state = await readState(projectDir);
     assert.ok(state?.services.api);
@@ -159,87 +138,53 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
     const previousMirror = process.env.PORTLER_NODE_MIRROR;
     process.env.PORTLER_NODE_MIRROR = `http://127.0.0.1:${(mirror.address() as net.AddressInfo).port}`;
     try {
-      await upWithRuntime();
+      await fs.writeFile(
+        path.join(projectDir, 'portler.yml'),
+        'port_range: {start: 55000, end: 55999}\nservices:\n  api:\n    runtime: node@24\n    command: node server.js\n    setup: npm ci\n    port: 8080\n',
+      );
+      const log = path.join(tempDir, 'docker-calls.log');
+      await fs.writeFile(path.join(tempDir, 'bin', 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
+
+      assert.equal(await commandUp(parseArgs(['k8s', '--detach'], 'up')), 0);
+      const dockerfile = path.join(projectDir, '.portler', 'build', 'api.Dockerfile');
+      const builds = (await fs.readFile(log, 'utf8')).split('\n').filter((call) => call.startsWith('build '));
+      assert.equal(builds.length, 1);
+      assert.match(builds[0]!, new RegExp(` -f ${dockerfile} ${projectDir}$`));
+      assert.match(await fs.readFile(dockerfile, 'utf8'), /RUN \["sh","-lc","npm ci"\]/, 'the setup step k8s mode does not run here is in the image');
+      await stopServices(projectDir);
+      await releasePorts(projectDir);
     } finally {
       if (previousMirror === undefined) delete process.env.PORTLER_NODE_MIRROR;
       else process.env.PORTLER_NODE_MIRROR = previousMirror;
       await new Promise((resolve) => mirror.close(resolve));
     }
   });
-
-  async function upWithRuntime(): Promise<void> {
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      ['port_range: {start: 55000, end: 55999}', 'services:', '  api:', '    runtime: node@24', '    command: node server.js', '    setup: npm ci', '    port: 8080', ''].join('\n'),
-    );
-    const log = path.join(tempDir, 'docker-calls.log');
-    await fs.writeFile(path.join(tempDir, 'bin', 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
-
-    assert.equal(await commandUp(parseArgs(['k8s', '--detach'], 'up')), 0);
-    const dockerfile = path.join(projectDir, '.portler', 'build', 'api.Dockerfile');
-    const builds = (await fs.readFile(log, 'utf8')).split('\n').filter((call) => call.startsWith('build '));
-    assert.equal(builds.length, 1);
-    assert.match(builds[0]!, new RegExp(` -f ${dockerfile} ${projectDir}$`));
-    assert.match(await fs.readFile(dockerfile, 'utf8'), /RUN \["sh","-lc","npm ci"\]/, 'the setup step k8s mode does not run here is in the image');
-    await stopServices(projectDir);
-    await releasePorts(projectDir);
-  }
-
-  it('records an --image pin on the port-forward entry, so env can rebuild state from it', async () => {
-    assert.equal(await commandUp(parseArgs(['k8s', '--detach', '--image', 'api=example/api@sha256:pinned'], 'up')), 0);
-    const pids = await readPids(projectDir);
-    assert.equal(pids?.services.api?.image, 'example/api@sha256:pinned');
-    assert.equal(pids?.services.api?.runMode, 'k8s');
-    await stopServices(projectDir);
-    await releasePorts(projectDir);
-  });
 });
 
 describe('foreground teardown after the config grew (fake kubectl)', () => {
   // A fake kubectl that remembers which Deployments were applied and honours
   // `delete --selector`, so what a teardown removes can be read back from it.
-  const statefulKubectl = `#!/usr/bin/env node
-const fs = require('node:fs');
-const net = require('node:net');
-const path = require('node:path');
-const args = process.argv.slice(2);
-const stateFile = process.env.FAKE_KUBECTL_STATE;
-const load = () => (fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : []);
-fs.appendFileSync(process.env.FAKE_KUBECTL_CALLS, JSON.stringify(args) + '\\n');
-if (args.includes('config') && args.includes('current-context')) {
-  console.log('docker-desktop');
-} else if (args.includes('config') && args.includes('view')) {
-  console.log('https://127.0.0.1:6443');
-} else if (args.includes('port-forward')) {
-  const mapping = args.find((arg) => /^\\d+:\\d+$/.test(arg));
-  const server = net.createServer((socket) => socket.end());
-  server.listen(Number(mapping.split(':')[0]), '127.0.0.1');
-  const close = () => server.close(() => process.exit(0));
-  process.on('SIGTERM', close);
-  process.on('SIGINT', close);
-} else if (args.includes('get') && args.includes('namespace')) {
+  const statefulKubectl = `${kubectlCommon} else if (args.includes('get') && args.includes('namespace')) {
   if (args.some((arg) => arg.includes('jsonpath'))) console.log('Active');
   else console.log(JSON.stringify({metadata: {labels: {
     'app.kubernetes.io/managed-by': 'portler',
     'portler.dev/project': process.env.FAKE_KUBECTL_PROJECT,
   }}}));
-} else if (args.includes('get') && args.includes('pods')) {
-  console.log(JSON.stringify({items: [{status: {
-    phase: 'Running',
-    conditions: [{type: 'Ready', status: 'True'}],
-    containerStatuses: [{restartCount: 0}],
-  }}]}));
 } else if (args.includes('apply')) {
   const objects = new Set(load());
   args.forEach((arg, index) => { if (arg === '-f') objects.add(path.basename(args[index + 1], '.yml')); });
-  fs.writeFileSync(stateFile, JSON.stringify([...objects]));
+  fs.writeFileSync(process.env.FAKE_KUBECTL_STATE, JSON.stringify([...objects]));
 } else if (args.includes('delete')) {
   const selector = args[args.indexOf('--selector') + 1] || '';
   const match = selector.match(/app in \\(([^)]+)\\)/);
   const objects = load();
   const removed = objects.filter((name) => !match || match[1].split(',').includes(name));
-  fs.writeFileSync(stateFile, JSON.stringify(objects.filter((name) => !removed.includes(name))));
+  fs.writeFileSync(process.env.FAKE_KUBECTL_STATE, JSON.stringify(objects.filter((name) => !removed.includes(name))));
   for (const name of removed) console.log('deployment.apps/' + name + '\\nservice/' + name);
+}
+function load() {
+  const stateFile = process.env.FAKE_KUBECTL_STATE;
+  return fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : [];
 }
 `;
 
@@ -312,27 +257,21 @@ if (args.includes('config') && args.includes('current-context')) {
 
 describe('Kubernetes healthchecks see the env the pods got (fake kubectl)', () => {
   it('resolves an export in the healthcheck URL with use_env values', async () => {
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      [
-        'port_range: {start: 55000, end: 55999}',
-        'use_env: .env',
-        'services:',
-        '  api:',
-        '    image: example/api:latest',
-        '    port: 8080',
-        '    k8s: true',
-        '    env:',
-        '      CHECK_PATH: { default: fallback }',
-        '    exports:',
-        "      health_path: '/${env.CHECK_PATH}'",
-        '    healthcheck:',
-        "      url: 'http://localhost:${api.port}${api.health_path}'",
-        '      timeout_ms: 4000',
-        '',
-      ].join('\n'),
-      'utf8',
-    );
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `port_range: {start: 55000, end: 55999}
+use_env: .env
+services:
+  api:
+    image: example/api:latest
+    port: 8080
+    k8s: true
+    env:
+      CHECK_PATH: { default: fallback }
+    exports:
+      health_path: '/\${env.CHECK_PATH}'
+    healthcheck:
+      url: 'http://localhost:\${api.port}\${api.health_path}'
+      timeout_ms: 4000
+`, 'utf8');
     await fs.writeFile(path.join(projectDir, '.env'), 'CHECK_PATH=actual\n', 'utf8');
     const kubectl = path.join(tempDir, 'bin', 'kubectl');
     const source = await fs.readFile(kubectl, 'utf8');

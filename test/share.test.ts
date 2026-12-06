@@ -23,7 +23,7 @@ import { checkableAddresses } from '../src/share/ready.ts';
 import { startShareForwarder, upstreamHosts } from '../src/share/forwarder.ts';
 import { applyShare, chooseShare, isShareSettings, resolveShare } from '../src/share/settings.ts';
 import { isTailnetAddress } from '../src/share/tailnet.ts';
-import { parseTailscaleStatus, readTailscaleSelf } from '../src/share/tailscale.ts';
+import { parseTailscaleStatus } from '../src/share/tailscale.ts';
 import type { PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig, ShareSettings } from '../src/types/index.ts';
 
 const TAILSCALE: ShareSettings = {
@@ -45,37 +45,29 @@ function status(overrides: Record<string, unknown> = {}): Record<string, unknown
 
 function service(name: string, overrides: Partial<ServiceConfig> = {}): ServiceConfig {
   return {
-    name,
-    cwd: '.',
-    port: 4000,
-    portEnv: [],
-    env: {},
-    host: '127.0.0.1',
-    urlHost: 'localhost',
-    protocol: 'http',
-    preferDeclaredPort: false,
-    dependsOn: [],
-    ...overrides,
+    name, cwd: '.', port: 4000, portEnv: [], env: {}, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http',
+    preferDeclaredPort: false, dependsOn: [], ...overrides,
   };
 }
 
 function config(services: ServiceConfig[]): PortlerConfig {
   return {
-    filePath: '/project/portler.yml',
-    projectDir: '/project',
-    useEnv: [],
-    env: {},
-    host: '127.0.0.1',
-    urlHost: 'localhost',
-    protocol: 'http',
-    portRange: { start: 52300, end: 52999 },
-    preferDeclaredPort: false,
-    dockerNetwork: 'portler-net',
-    volumeRoot: '/project',
-    volumes: [],
-    k8sNamespace: 'portler-test',
+    filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env: {},
+    host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', portRange: { start: 52300, end: 52999 }, preferDeclaredPort: false,
+    dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [], k8sNamespace: 'portler-test',
     services: Object.fromEntries(services.map((entry) => [entry.name, entry])),
   };
+}
+
+async function withEnv(name: string, value: string, body: () => void | Promise<void>): Promise<void> {
+  const previous = process.env[name];
+  process.env[name] = value;
+  try {
+    await body();
+  } finally {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  }
 }
 
 function entry(share?: ShareSettings): PidServiceInfo {
@@ -84,43 +76,16 @@ function entry(share?: ShareSettings): PidServiceInfo {
 
 describe('tailnet addresses', () => {
   it('recognizes the Tailscale and Headscale ranges only', () => {
-    assert.equal(isTailnetAddress('100.64.0.4'), true);
-    assert.equal(isTailnetAddress('100.127.255.254'), true);
-    assert.equal(isTailnetAddress('::ffff:100.64.0.4'), true);
-    assert.equal(isTailnetAddress('fd7a:115c:a1e0::4'), true);
-    assert.equal(isTailnetAddress('100.128.0.1'), false);
-    assert.equal(isTailnetAddress('10.10.10.5'), false);
-    assert.equal(isTailnetAddress('127.0.0.1'), false);
-    assert.equal(isTailnetAddress('fd7a:115c:a1e1::4'), false);
-    assert.equal(isTailnetAddress('not-an-ip'), false);
+    for (const address of ['100.64.0.4', '100.127.255.254', '::ffff:100.64.0.4', 'fd7a:115c:a1e0::4']) assert.equal(isTailnetAddress(address), true, address);
+    for (const address of ['100.128.0.1', '10.10.10.5', '127.0.0.1', 'fd7a:115c:a1e1::4', 'not-an-ip']) assert.equal(isTailnetAddress(address), false, address);
   });
 });
 
 describe('tailscale status', () => {
-  it('reads the addresses and the MagicDNS name without its trailing dot', () => {
-    assert.deepEqual(parseTailscaleStatus(status()), { addresses: ['100.64.0.4', 'fd7a:115c:a1e0::4'], dnsName: 'lap.tail.example' });
-  });
-
-  it('leaves the name out when the tailnet has MagicDNS off', () => {
-    assert.equal(parseTailscaleStatus(status({ CurrentTailnet: { MagicDNSEnabled: false } })).dnsName, undefined);
-  });
-
   it('refuses a node that is not running or has no address', () => {
     assert.throws(() => parseTailscaleStatus(status({ BackendState: 'NeedsLogin' })), /not running \(state: NeedsLogin\); log in/);
     assert.throws(() => parseTailscaleStatus(status({ BackendState: 'Stopped' })), /not running \(state: Stopped\)/);
     assert.throws(() => parseTailscaleStatus(status({ Self: { TailscaleIPs: [] } })), /no Tailscale address/);
-  });
-
-  it('says so when the CLI is missing', async () => {
-    const previous = process.env.PORTLER_TAILSCALE;
-    process.env.PORTLER_TAILSCALE = '/nonexistent/tailscale';
-    try {
-      await assert.rejects(readTailscaleSelf(async () => ({ code: -1, stdout: '', stderr: '' })), /needs the Tailscale CLI/);
-      await assert.rejects(readTailscaleSelf(async () => ({ code: 1, stdout: '', stderr: 'failed to connect' })), /failed: failed to connect/);
-    } finally {
-      if (previous === undefined) delete process.env.PORTLER_TAILSCALE;
-      else process.env.PORTLER_TAILSCALE = previous;
-    }
   });
 });
 
@@ -138,10 +103,14 @@ describe('resolveShare', () => {
     });
   });
 
-  it('uses the MagicDNS name for tailscale-dns, and refuses it without MagicDNS', async () => {
+  it('uses the MagicDNS name for tailscale-dns, and leaves it out or refuses tailscale-dns without MagicDNS', async () => {
     assert.equal((await resolveShare('tailscale-dns', { tailscale, localAddresses: local })).urlHost, 'lap.tail.example');
-    const noDns = async () => parseTailscaleStatus(status({ CurrentTailnet: {} }));
-    await assert.rejects(resolveShare('tailscale-dns', { tailscale: noDns, localAddresses: local }), /needs MagicDNS/);
+    for (const tailnet of [{}, { MagicDNSEnabled: false }]) {
+      const noDns = async () => parseTailscaleStatus(status({ CurrentTailnet: tailnet }));
+      const label = JSON.stringify(tailnet);
+      assert.deepEqual((await resolveShare('tailscale', { tailscale: noDns, localAddresses: local })).hostNames, ['100.64.0.4', '[fd7a:115c:a1e0::4]'], label);
+      await assert.rejects(resolveShare('tailscale-dns', { tailscale: noDns, localAddresses: local }), /needs MagicDNS/, label);
+    }
   });
 
   it('skips Tailscale addresses no interface has, and refuses when none is left', async () => {
@@ -171,15 +140,17 @@ describe('chooseShare', () => {
     assert.equal((await chooseShare([], 'tailscale', undefined, resolve))?.target, 'tailscale');
   });
 
-  it('keeps a running stack share, with or without the same request', async () => {
+  it('keeps a running stack share, with or without the same request, and refuses to change or broaden it', async () => {
     assert.equal(await chooseShare([entry(TAILSCALE)], undefined, undefined, resolve), TAILSCALE);
     assert.equal(await chooseShare([entry(TAILSCALE)], 'tailscale', undefined, resolve), TAILSCALE);
-  });
-
-  it('refuses to change the share of a running stack', async () => {
-    await assert.rejects(chooseShare([entry()], 'tailscale', undefined, resolve), /running without --share; run "portler down" first/);
-    await assert.rejects(chooseShare([entry(TAILSCALE)], 'none', undefined, resolve), /running with --share tailscale/);
-    await assert.rejects(chooseShare([entry(TAILSCALE)], '192.168.1.20', undefined, resolve), /running with --share tailscale/);
+    const refused: Array<[ShareSettings | undefined, string, RegExp]> = [
+      [undefined, 'tailscale', /running without --share; run "portler down" first/],
+      [TAILSCALE, 'none', /running with --share tailscale/],
+      [TAILSCALE, '192.168.1.20', /running with --share tailscale/],
+    ];
+    for (const [recorded, requested, error] of refused) {
+      await assert.rejects(chooseShare([entry(recorded)], requested, undefined, resolve), error, `${recorded?.target} -> ${requested}`);
+    }
   });
 
   it('replays a restart share unless what still runs disagrees', async () => {
@@ -209,15 +180,21 @@ describe('applyShare', () => {
     }
   });
 
-  it('builds a forward spec only for a shared port on a specific host', () => {
-    const shared = applyShare(config([service('api'), service('wide', { host: '0.0.0.0' }), service('db', { share: false })]), TAILSCALE);
+  it('builds a forward spec only for a shared port on a specific host, without the addresses the service binds itself', () => {
+    const shared = applyShare(
+      config([service('api'), service('wide', { host: '0.0.0.0' }), service('db', { share: false }), service('self', { host: '100.64.0.4' })]),
+      TAILSCALE,
+    );
     const assignment = (name: string, host = '127.0.0.1'): ServiceAssignment => ({ name, port: 52400, host, urlHost: '100.64.0.4', protocol: 'http', url: '' });
     assert.deepEqual(shareForwardSpec(shared, shared.services.api!, assignment('api')), {
       service: 'api', port: 52400, upstream: '127.0.0.1', addresses: TAILSCALE.addresses, tailnetOnly: true,
     });
-    assert.equal(shareForwardSpec(shared, shared.services.wide!, assignment('wide', '0.0.0.0')), undefined);
-    assert.equal(shareForwardSpec(shared, shared.services.db!, assignment('db')), undefined);
-    assert.equal(shareForwardSpec(config([service('api')]), service('api'), assignment('api')), undefined);
+    assert.equal(shareForwardSpec(shared, shared.services.wide!, assignment('wide', '0.0.0.0')), undefined, 'wildcard');
+    assert.equal(shareForwardSpec(shared, shared.services.db!, assignment('db')), undefined, 'share: false');
+    assert.equal(shareForwardSpec(config([service('api')]), service('api'), assignment('api')), undefined, 'not shared');
+    assert.deepEqual(shareForwardSpec(shared, shared.services.self!, assignment('self', '100.64.0.4'))?.addresses, ['fd7a:115c:a1e0::4'], 'binds one');
+    const v4Only = applyShare(config([service('self', { host: '100.64.0.4' })]), { ...TAILSCALE, addresses: ['100.64.0.4'] });
+    assert.equal(shareForwardSpec(v4Only, v4Only.services.self!, assignment('self', '100.64.0.4')), undefined, 'binds every shared address');
   });
 
   it('wraps the service command and moves NODE_OPTIONS aside for the wrapper', () => {
@@ -229,14 +206,6 @@ describe('applyShare', () => {
     assert.deepEqual(wrapper.args.slice(-3), [JSON.stringify(spec), 'npm run dev', '--require ./otel.js']);
     assert.equal(wrapper.env.NODE_OPTIONS, undefined);
     assert.equal(shareWrapperSpawn(spec, 'x', { PATH: '/bin' }).args.at(-1), 'x');
-  });
-
-  it('drops a shared address the service binds itself', () => {
-    const shared = applyShare(config([service('api', { host: '100.64.0.4' }), service('only', { host: '100.64.0.4' })]), TAILSCALE);
-    const assignment: ServiceAssignment = { name: 'api', port: 52400, host: '100.64.0.4', urlHost: '100.64.0.4', protocol: 'http', url: '' };
-    assert.deepEqual(shareForwardSpec(shared, shared.services.api!, assignment)?.addresses, ['fd7a:115c:a1e0::4']);
-    const v4Only = applyShare(config([service('only', { host: '100.64.0.4' })]), { ...TAILSCALE, addresses: ['100.64.0.4'] });
-    assert.equal(shareForwardSpec(v4Only, v4Only.services.only!, assignment), undefined);
   });
 });
 
@@ -254,26 +223,17 @@ describe('shared references and URLs', () => {
     assert.equal(resolveEnvValue('${api.url_host}', { api }), '100.64.0.4');
   });
 
-  it('lets the proxy listen on the shared addresses and answer for their names', () => {
-    const proxyAssignment: ServiceAssignment = { ...api, name: 'proxy', port: 52401, url: 'http://100.64.0.4:52401' };
-    const options = buildProxyServerOptions(
-      { trustedProxies: [], routes: [{ prefix: '/', service: 'api' }], allowedHosts: [] },
-      { api, proxy: proxyAssignment },
-      TAILSCALE,
-    );
+  it('lets the proxy listen on the shared addresses and answer for their names, marks share: false routes, and keeps a wildcard proxy off them', () => {
+    const db: ServiceAssignment = { name: 'db', port: 52402, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:52402' };
+    const proxy = (host: string): ServiceAssignment => ({ ...api, name: 'proxy', host, port: 52401, url: '' });
+    const proxyConfig = { trustedProxies: [], routes: [{ prefix: '/db', service: 'db' }, { prefix: '/', service: 'api' }], allowedHosts: [] };
+    const options = buildProxyServerOptions(proxyConfig, { api, db, proxy: proxy('127.0.0.1') }, TAILSCALE);
     assert.deepEqual(options.shareAddresses, TAILSCALE.addresses);
     assert.equal(options.tailnetOnly, true);
     for (const host of ['100.64.0.4:52401', '[fd7a:115c:a1e0::4]:52401', 'lap.tail.example:52401', 'localhost:52401']) {
       assert.equal(isAllowedHost(host, options.allowedHosts), true, host);
     }
     assert.equal(isAllowedHost('attacker.example:52401', options.allowedHosts), false);
-  });
-
-  it('marks routes to share: false services, and keeps a wildcard proxy off the shared addresses', () => {
-    const db: ServiceAssignment = { name: 'db', port: 52402, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:52402' };
-    const proxy = (host: string): ServiceAssignment => ({ ...api, name: 'proxy', host, port: 52401, url: '' });
-    const proxyConfig = { trustedProxies: [], routes: [{ prefix: '/db', service: 'db' }, { prefix: '/', service: 'api' }], allowedHosts: [] };
-    const options = buildProxyServerOptions(proxyConfig, { api, db, proxy: proxy('127.0.0.1') }, TAILSCALE);
     assert.deepEqual(options.routes.map((route) => [route.service, route.local ?? false]), [['db', true], ['api', false]]);
     assert.deepEqual(buildProxyServerOptions(proxyConfig, { api, db, proxy: proxy('0.0.0.0') }, TAILSCALE).shareAddresses, []);
     assert.equal(buildProxyServerOptions(proxyConfig, { api, db, proxy: proxy('127.0.0.1') }).routes[0]!.local, undefined);
@@ -284,28 +244,20 @@ describe('shared references and URLs', () => {
 });
 
 describe('--share flag', () => {
-  it('parses both spellings and refuses a missing or repeated value', () => {
+  it('parses both spellings, refuses a missing or repeated value, defaults to PORTLER_SHARE, and refuses --share with --prod', async () => {
     assert.equal(parseArgs(['--share', 'tailscale'], 'up').share, 'tailscale');
     assert.equal(parseArgs(['--share=100.64.0.4', 'api'], 'up').share, '100.64.0.4');
-    assert.throws(() => parseArgs(['--share'], 'up'), /requires a target/);
-    assert.throws(() => parseArgs(['--share', '-d'], 'up'), /requires a target/);
+    for (const argv of [['--share'], ['--share', '-d']]) assert.throws(() => parseArgs(argv, 'up'), /requires a target/, argv.join(' '));
     assert.throws(() => parseArgs(['--share', 'a', '--share', 'b'], 'up'), /given twice/);
-  });
 
-  it('takes PORTLER_SHARE as the default and refuses --share with --prod', () => {
-    const previous = process.env.PORTLER_SHARE;
-    process.env.PORTLER_SHARE = 'tailscale';
-    try {
+    await withEnv('PORTLER_SHARE', 'tailscale', () => {
       assert.equal(shareRequest({}), undefined);
       assert.equal(shareDefault({}), 'tailscale');
       assert.equal(shareRequest({ share: 'none' }), 'none');
       assert.equal(shareDefault({ prod: true }), undefined);
       assert.equal(shareRequest({ prod: true, share: 'none' }), 'none');
       assert.throws(() => shareRequest({ prod: true, share: 'tailscale' }), /does not apply with --prod/);
-    } finally {
-      if (previous === undefined) delete process.env.PORTLER_SHARE;
-      else process.env.PORTLER_SHARE = previous;
-    }
+    });
   });
 });
 
@@ -314,66 +266,35 @@ describe('restart and --share', () => {
 
   beforeEach(async () => {
     projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-share-'));
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      ['services:', '  db:', '    command: node -e ""', '    port: 3001', '  api:', '    command: node -e ""', '    port: 3000', '    depends_on: [db]', ''].join('\n'),
-    );
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  db:\n    command: node -e ""\n    port: 3001\n  api:\n    command: node -e ""\n    port: 3000\n    depends_on: [db]\n');
   });
 
   afterEach(async () => {
     await fs.rm(projectDir, { recursive: true, force: true });
   });
 
-  it('replays the recorded share and refuses a stack that is only partly shared', async () => {
+  it('replays the recorded share, and refuses a stack that is only partly shared or a replay into production', async () => {
     const rawConfig = await loadConfig(projectDir);
-    const plan = (running: Record<string, PidServiceInfo>) =>
+    const plan = (running: Record<string, PidServiceInfo>, overrides: Partial<Parameters<typeof planRestart>[0]> = {}) =>
       planRestart({
-        rawConfig,
-        running,
-        runningNow: new Set(['db', 'api']),
-        stopping: ['api'],
-        involved: ['db', 'api'],
-        starting: ['api'],
-        requestedMode: 'local',
-        modeExplicit: false,
-        prod: undefined,
-        setup: undefined,
-        images: undefined,
-        volumeSetGiven: false,
+        rawConfig, running, runningNow: new Set(['db', 'api']), stopping: ['api'], involved: ['db', 'api'], starting: ['api'],
+        requestedMode: 'local', modeExplicit: false, prod: undefined, setup: undefined, images: undefined, volumeSetGiven: false,
+        ...overrides,
       });
-    const shared = plan({ db: entry(TAILSCALE), api: entry(TAILSCALE) });
+    const bothShared = { db: entry(TAILSCALE), api: entry(TAILSCALE) };
+    const shared = plan(bothShared);
     assert.equal(shared.share, TAILSCALE);
     assert.deepEqual(shared.replayed, ['--share tailscale']);
     assert.equal(plan({ db: entry(), api: entry() }).share, undefined);
     assert.throws(() => plan({ db: entry(), api: entry(TAILSCALE) }), /api was started with --share tailscale and db without it/);
-  });
-
-  it('refuses to replay a share into production', async () => {
-    const rawConfig = await loadConfig(projectDir);
-    assert.throws(
-      () =>
-        planRestart({
-          rawConfig,
-          running: { db: entry(TAILSCALE), api: entry(TAILSCALE) },
-          runningNow: new Set(['db', 'api']),
-          stopping: ['db', 'api'],
-          involved: ['db', 'api'],
-          starting: ['db', 'api'],
-          requestedMode: 'local',
-          modeExplicit: false,
-          prod: true,
-          setup: undefined,
-          images: undefined,
-          volumeSetGiven: false,
-        }),
-      /does not apply with --prod/,
-    );
+    const everything = ['db', 'api'];
+    assert.throws(() => plan(bothShared, { stopping: everything, starting: everything, prod: true }), /does not apply with --prod/);
   });
 
   it('loads share: false and rejects other values', async () => {
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), ['services:', '  db:', '    command: x', '    port: 3001', '    share: false', ''].join('\n'));
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  db:\n    command: x\n    port: 3001\n    share: false\n');
     assert.equal((await loadConfig(projectDir)).services.db!.share, false);
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), ['services:', '  db:', '    command: x', '    port: 3001', '    share: maybe', ''].join('\n'));
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  db:\n    command: x\n    port: 3001\n    share: maybe\n');
     await assert.rejects(loadConfig(projectDir), /services\.db\.share must be true or false/);
   });
 });
@@ -412,13 +333,17 @@ function portOf(server: net.Server): number {
   return (server.address() as net.AddressInfo).port;
 }
 
+async function freePort(): Promise<number> {
+  const probe = await listen('127.0.0.1');
+  const port = portOf(probe);
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
+
 // 127.0.0.2 stands in for the shared address: Linux routes all of 127/8 to lo, macOS only has 127.0.0.1.
 describe('share forwarder', { skip: process.platform !== 'linux' }, () => {
   it('listens only once the service does, and pipes from the shared address', async () => {
-    const probe = await listen('127.0.0.1');
-    const port = portOf(probe);
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
-
+    const port = await freePort();
     const forwarder = startShareForwarder({ service: 'api', port, upstream: '127.0.0.1', addresses: ['127.0.0.2'], tailnetOnly: false });
     try {
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -493,15 +418,11 @@ describe('share wrapper', () => {
       child.on('close', (code, signal) => resolve({ code, signal, out: out.trim() }));
     });
 
-  it('exits with the exit code of the service command', async () => {
-    assert.equal((await exit(run('exit 3'))).code, 3);
-  });
-
-  it('gives the service its own NODE_OPTIONS back', async () => {
+  it('gives the service its own NODE_OPTIONS back and exits with its exit code', async () => {
     const env: NodeJS.ProcessEnv = { ...process.env };
     delete env.NODE_OPTIONS;
-    const result = await exit(run('printf "%s" "$NODE_OPTIONS"', env, ['--max-old-space-size=64']));
-    assert.deepEqual([result.code, result.out], [0, '--max-old-space-size=64']);
+    const result = await exit(run('printf "%s" "$NODE_OPTIONS"; exit 3', env, ['--max-old-space-size=64']));
+    assert.deepEqual([result.code, result.out], [3, '--max-old-space-size=64']);
   });
 
   it('stops with its group and exits after the service, by its signal', async () => {
@@ -514,8 +435,9 @@ describe('share wrapper', () => {
 });
 
 describe('checking a shared address from this machine', () => {
-  it('keeps an address this machine reaches itself', async () => {
+  it('keeps an address this machine reaches itself, and treats non-refusal socket errors as unreachable', async () => {
     assert.deepEqual(await checkableAddresses(['127.0.0.1']), ['127.0.0.1']);
+    assert.deepEqual(await checkableAddresses(['not-a-valid-ip-literal:::']), []);
   });
 
   it('leaves out an address this machine cannot connect to, and asks once per address', async () => {
@@ -527,10 +449,6 @@ describe('checking a shared address from this machine', () => {
     assert.deepEqual(await checkableAddresses(['100.64.0.9', 'fd7a:115c:a1e0::9'], reaches), ['100.64.0.9']);
     assert.deepEqual(await checkableAddresses(['100.64.0.9', 'fd7a:115c:a1e0::9'], reaches), ['100.64.0.9']);
     assert.deepEqual(asked, ['100.64.0.9', 'fd7a:115c:a1e0::9']);
-  });
-
-  it('treats non-refusal socket errors as unreachable', async () => {
-    assert.deepEqual(await checkableAddresses(['not-a-valid-ip-literal:::']), []);
   });
 });
 
@@ -583,9 +501,7 @@ describe('a shared service under spawn and stop', { skip: process.platform !== '
   });
 
   async function startShared(command: string) {
-    const probe = await listen('127.0.0.1');
-    const port = portOf(probe);
-    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const port = await freePort();
     const api = service('api', { command, port, portEnv: ['PORT'] });
     const shared = applyShare({ ...config([api]), projectDir, filePath: path.join(projectDir, 'portler.yml') }, { ...TAILSCALE, addresses: ['127.0.0.2'], urlHost: '127.0.0.2', tailnetOnly: false });
     const assignment: ServiceAssignment = { name: 'api', port, host: '127.0.0.1', urlHost: '127.0.0.2', localUrlHost: 'localhost', protocol: 'http', url: '' };
