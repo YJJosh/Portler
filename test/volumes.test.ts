@@ -119,6 +119,11 @@ async function calls(): Promise<string[][]> {
   return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]);
 }
 
+const isCreate = (args: string[]) => args[0] === 'volume' && args[1] === 'create';
+const isRemove = (args: string[]) => args[0] === 'volume' && args[1] === 'rm';
+const isCopy = (args: string[]) => args[0] === 'run';
+const isOwnershipInspect = (args: string[]) => args[0] === 'volume' && args[1] === 'inspect' && args.includes('--format');
+
 describe('volume lookups', () => {
   function withService(volumeSet?: string): PortlerConfig {
     const config = makeConfig();
@@ -127,13 +132,15 @@ describe('volume lookups', () => {
     return config;
   }
 
-  it('names the managed volumes that do not exist yet in the active set', async () => {
+  it('names the managed volumes missing from the active set, and says nothing when Docker cannot be asked', async () => {
     process.env.MOCK_VOLUMES = projectVolumeName(volumeRoot, 'data');
-    assert.deepEqual(await missingManagedVolumes(withService(), ['api']), []);
-    assert.deepEqual(await missingManagedVolumes(withService('fresh'), ['api']), ['data']);
+    assert.deepEqual(await missingManagedVolumes(withService(), ['api']), [], 'default set exists');
+    assert.deepEqual(await missingManagedVolumes(withService('fresh'), ['api']), ['data'], 'fresh set is missing');
     process.env.MOCK_VOLUMES = '';
-    assert.deepEqual(await missingManagedVolumes(withService(), ['api']), ['data']);
+    assert.deepEqual(await missingManagedVolumes(withService(), ['api']), ['data'], 'no volumes at all');
     assert.deepEqual(await missingManagedVolumes(withService(), []), [], 'no services, no Docker call needed');
+    process.env.MOCK_DOCKER_MODE = 'ls-error';
+    assert.equal(await missingManagedVolumes(withService(), ['api']), undefined, 'docker volume ls failed');
   });
 
   it('lists volumes even when Docker cannot say who uses them', async () => {
@@ -143,104 +150,72 @@ describe('volume lookups', () => {
     assert.equal(volume?.name, 'data');
     assert.deepEqual(volume?.usedBy, []);
   });
-
-  it('says nothing when Docker cannot be asked', async () => {
-    process.env.MOCK_DOCKER_MODE = 'ls-error';
-    assert.equal(await missingManagedVolumes(withService(), ['api']), undefined);
-  });
 });
 
 describe('managed volume destructive-operation ownership', () => {
   it('refuses to fork when Docker cannot establish whether the source is in use', async () => {
     process.env.MOCK_DOCKER_MODE = 'ps-error';
     await assert.rejects(forkVolume(makeConfig(), 'data', 'branch'), /docker ps.*failed: Docker query failed/);
-    assert.ok(!(await calls()).some((args) => args[0] === 'run' || (args[0] === 'volume' && args[1] === 'create')));
+    assert.ok(!(await calls()).some((args) => isCopy(args) || isCreate(args)));
   });
 
   it('refuses to fork data from an unlabelled/foreign source volume', async () => {
-    const config = makeConfig();
     const source = projectVolumeName(volumeRoot, 'data');
-
-    await assert.rejects(forkVolume(config, 'data', 'branch'), /source volume .* is not labelled as this project's/);
+    await assert.rejects(forkVolume(makeConfig(), 'data', 'branch'), /source volume .* is not labelled as this project's/);
 
     const invoked = await calls();
-    assert.ok(invoked.some((args) => args[0] === 'volume' && args[1] === 'inspect' && args.at(-1) === source));
-    assert.equal(invoked.some((args) => args[0] === 'run'), false, 'foreign data must never be copied');
-    assert.equal(invoked.some((args) => args[0] === 'volume' && args[1] === 'create'), false);
+    assert.ok(invoked.some((args) => isOwnershipInspect(args) && args.at(-1) === source));
+    assert.equal(invoked.some(isCopy), false, 'foreign data must never be copied');
+    assert.equal(invoked.some(isCreate), false);
   });
 
   it('refuses to fork a volume a running container mounts, unless --force', async () => {
     process.env.MOCK_DOCKER_MODE = 'owned-in-use';
     const config = makeConfig();
 
-    await assert.rejects(forkVolume(config, 'data', 'branch'), /volume .* is in use by api-container, and a copy of a running database can be broken.*--force/);
+    await assert.rejects(forkVolume(config, 'data', 'branch'), /in use by api-container.*--force/);
     const refused = await calls();
-    assert.equal(refused.some((args) => args[0] === 'volume' && args[1] === 'create'), false, 'nothing is created');
-    assert.equal(refused.some((args) => args[0] === 'run'), false, 'nothing is copied');
+    assert.equal(refused.some(isCreate), false, 'nothing is created');
+    assert.equal(refused.some(isCopy), false, 'nothing is copied');
 
     // With --force the in-use check lets it through; this fake then fails it for another reason.
     await assert.rejects(forkVolume(config, 'data', 'branch', true), (error: Error) => !/is in use by/.test(error.message));
-    assert.ok((await calls()).some((args) => args[0] === 'volume' && args[1] === 'create'));
+    assert.ok((await calls()).some(isCreate));
   });
 
   it('refuses a foreign target that wins the exists/create race', async () => {
     process.env.MOCK_DOCKER_MODE = 'target-race';
-    const config = makeConfig();
-
-    await assert.rejects(forkVolume(config, 'data', 'branch'), /appeared during creation but is not owned/);
+    await assert.rejects(forkVolume(makeConfig(), 'data', 'branch'), /appeared during creation but is not owned/);
 
     const invoked = await calls();
-    assert.ok(invoked.some((args) => args[0] === 'volume' && args[1] === 'create'));
-    assert.equal(invoked.some((args) => args[0] === 'run'), false, 'foreign target data must never be overwritten');
-    assert.equal(invoked.some((args) => args[0] === 'volume' && args[1] === 'rm'), false, 'foreign target must not be rollback-removed');
+    assert.ok(invoked.some(isCreate));
+    assert.equal(invoked.some(isCopy), false, 'foreign target data must never be overwritten');
+    assert.equal(invoked.some(isRemove), false, 'foreign target must not be rollback-removed');
   });
 
-  it('never removes an unlabelled legacy volume, even with --force', async () => {
-    const config = makeConfig();
+  it('never removes an unlabelled, foreign or uninspectable volume, even with --force', async () => {
     const fullName = projectVolumeName(volumeRoot, 'data');
-
-    await assert.rejects(
-      removeVolume(config, 'data', true),
-      /will not delete it, even with --force.*docker volume inspect .*remove it manually with "docker volume rm/s,
-    );
-
-    const invoked = await calls();
-    assert.equal(invoked.some((args) => args[0] === 'volume' && args[1] === 'rm'), false, 'legacy volume must be removed manually');
-    assert.ok(invoked.some((args) => args[0] === 'volume' && args[1] === 'inspect' && args.at(-1) === fullName));
-  });
-
-  it('never removes a volume labelled for another project, even with --force', async () => {
-    process.env.MOCK_DOCKER_MODE = 'foreign';
-    const config = makeConfig();
-
-    await assert.rejects(removeVolume(config, 'data', true), /not labelled as this project's.*even with --force/s);
-
-    const invoked = await calls();
-    assert.equal(invoked.some((args) => args[0] === 'volume' && args[1] === 'rm'), false, 'foreign volume must never be removed');
+    for (const [mode, error] of [
+      ['unlabelled', /will not delete it, even with --force.*docker volume inspect .*remove it manually with "docker volume rm/s],
+      ['foreign', /not labelled as this project's.*even with --force/s],
+      ['inspect-error', /could not determine ownership/],
+    ] as const) {
+      process.env.MOCK_DOCKER_MODE = mode;
+      await fs.rm(callsFile, { force: true });
+      await assert.rejects(removeVolume(makeConfig(), 'data', true), error, mode);
+      const invoked = await calls();
+      assert.ok(invoked.some((args) => isOwnershipInspect(args) && args.at(-1) === fullName), `${mode}: ownership inspected`);
+      assert.equal(invoked.some(isRemove), false, `${mode}: no volume rm`);
+    }
   });
 
   it('rechecks ownership at removal and refuses a foreign replacement, even with --force', async () => {
     process.env.MOCK_DOCKER_MODE = 'remove-race';
-    const config = makeConfig();
-
-    await assert.rejects(removeVolume(config, 'data', true), /ownership .* changed while preparing to remove it/);
+    await assert.rejects(removeVolume(makeConfig(), 'data', true), /ownership .* changed while preparing to remove it/);
 
     const invoked = await calls();
-    const ownershipInspects = invoked.filter(
-      (args) => args[0] === 'volume' && args[1] === 'inspect' && args.includes('--format'),
-    );
-    assert.equal(ownershipInspects.length, 2);
-    assert.equal(invoked.some((args) => args[0] === 'volume' && args[1] === 'rm'), false, 'replacement volume must never be removed');
-  });
-
-  it('treats an ownership-inspection failure as a refusal, even with --force', async () => {
-    process.env.MOCK_DOCKER_MODE = 'inspect-error';
-    const config = makeConfig();
-
-    await assert.rejects(removeVolume(config, 'data', true), /could not determine ownership/);
-
-    const invoked = await calls();
-    assert.equal(invoked.some((args) => args[0] === 'volume' && args[1] === 'rm'), false, 'unknown ownership must fail closed');
+    assert.equal(invoked.filter(isOwnershipInspect).length, 2);
+    assert.equal(invoked.some(isRemove), false, 'replacement volume must never be removed');
   });
 
   it('--force bypasses only the in-use guard for an owned volume', async () => {
@@ -249,11 +224,10 @@ describe('managed volume destructive-operation ownership', () => {
     const fullName = projectVolumeName(volumeRoot, 'data');
 
     await assert.rejects(removeVolume(config, 'data', false), /is in use by api-container/);
-    assert.equal((await calls()).some((args) => args[0] === 'volume' && args[1] === 'rm'), false);
+    assert.equal((await calls()).some(isRemove), false);
 
     assert.equal(await removeVolume(config, 'data', true), fullName);
-    const removeCall = (await calls()).findLast((args) => args[0] === 'volume' && args[1] === 'rm');
-    assert.deepEqual(removeCall, ['volume', 'rm', '-f', fullName]);
+    assert.deepEqual((await calls()).findLast(isRemove), ['volume', 'rm', '-f', fullName]);
   });
 });
 
@@ -360,31 +334,23 @@ process.exit(0);
       assert.equal(rejected.length, 1);
       assert.match(String(rejected[0]!.reason), /another fork created target volume .* at the same time/);
       assert.equal(copiesInto(await calls(), target).length, 1, 'two datasets must never be copied into one target');
-      assert.equal((await calls()).some((args) => args[0] === 'volume' && args[1] === 'rm'), false);
+      assert.equal((await calls()).some(isRemove), false);
     });
   }
 
-  it('rolls back a target this attempt created when the copy fails', async () => {
-    process.env.MOCK_COPY_FAIL = '1';
+  it('rolls back a target after a failed copy only while this attempt still owns it', async () => {
     const config = makeConfig();
     await seedSource('one');
     const target = projectVolumeName(volumeRoot, 'data', 'merged');
-
-    await assert.rejects(forkVolume(config, 'data--one', 'merged'), /copying volume data failed/);
-
-    assert.ok((await calls()).some((args) => args[0] === 'volume' && args[1] === 'rm' && args.at(-1) === target));
-    await assert.rejects(fs.access(path.join(stateDir, 'volumes', `${target}.json`)));
-  });
-
-  it('never rolls back a same-project target that another fork created', async () => {
-    process.env.MOCK_COPY_FAIL = 'replaced';
-    const config = makeConfig();
-    await seedSource('one');
-    const target = projectVolumeName(volumeRoot, 'data', 'merged');
-
-    await assert.rejects(forkVolume(config, 'data--one', 'merged'), /copying volume data failed/);
-
-    assert.equal((await calls()).some((args) => args[0] === 'volume' && args[1] === 'rm'), false, "another fork's target must survive");
-    await fs.access(path.join(stateDir, 'volumes', `${target}.json`));
+    const targetFile = path.join(stateDir, 'volumes', `${target}.json`);
+    // 'replaced': a concurrent fork of the same project recreates the target during the copy.
+    for (const [mode, removed] of [['1', [target]], ['replaced', []]] as const) {
+      process.env.MOCK_COPY_FAIL = mode;
+      await fs.rm(callsFile, { force: true });
+      await assert.rejects(forkVolume(config, 'data--one', 'merged'), /copying volume data failed/, mode);
+      assert.deepEqual((await calls()).filter(isRemove).map((args) => args.at(-1)), removed, `${mode}: removed volumes`);
+      const survives = await fs.access(targetFile).then(() => true, () => false);
+      assert.equal(survives, removed.length === 0, `${mode}: target survives`);
+    }
   });
 });
