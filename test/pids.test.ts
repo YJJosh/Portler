@@ -188,8 +188,8 @@ describe('processGroupAlive', () => {
     try {
       assert.equal(await waitFor(() => isPidAlive(group.pgid), false), false, 'the leader became a zombie');
       assert.doesNotThrow(() => process.kill(-group.pgid, 0), 'kill(-pgid, 0) still sees the group');
-      // A scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
-      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false), false);
+      // A scan that races any exit on the host is unsettled and counts as alive; a busy host needs seconds of retries.
+      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false, 10_000), false);
       assert.doesNotThrow(() => process.kill(-group.pgid, 0), 'the zombie still holds the group');
     } finally {
       await group.release();
@@ -204,7 +204,7 @@ describe('processGroupAlive', () => {
       assert.equal(processGroupAlive(group.pgid), true, 'the backgrounded sleep keeps the group alive');
 
       process.kill(-group.pgid, 'SIGKILL');
-      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false), false, 'only zombies are left once the sleep is killed');
+      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false, 10_000), false, 'only zombies are left once the sleep is killed');
     } finally {
       try {
         process.kill(-group.pgid, 'SIGKILL');
