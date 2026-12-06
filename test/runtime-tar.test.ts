@@ -152,7 +152,7 @@ describe('runtime archives', () => {
 });
 
 describe('runtime versions', () => {
-  it('matches a prefix by whole numbers and leaves prereleases to an exact selector', () => {
+  it('matches a prefix by whole numbers, leaves prereleases to an exact selector, and orders a release after its prereleases', () => {
     assert.ok(matchesSelector('24.11.0', '24'));
     assert.ok(matchesSelector('24.11.0', '24.11'));
     assert.ok(!matchesSelector('1.20.3', '1.2'));
@@ -160,9 +160,6 @@ describe('runtime versions', () => {
     assert.ok(!matchesSelector('27.0.0-rc.1', '27'));
     assert.ok(matchesSelector('1.21rc2', '1.21rc2'));
     assert.ok(!matchesSelector('1.21rc2', '1.21'));
-  });
-
-  it('orders by number, a release after its prereleases', () => {
     assert.deepEqual(['1.9', '1.21rc2', '1.10.1', '1.21.0', '1.20'].sort(compareVersions), ['1.9', '1.10.1', '1.20', '1.21rc2', '1.21.0']);
     assert.equal(semverOf('1.20'), '1.20.0');
     assert.equal(semverOf('24.1.0'), '24.1.0');

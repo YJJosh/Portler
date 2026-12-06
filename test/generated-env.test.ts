@@ -78,34 +78,39 @@ function env(cfg: PortlerConfig, service: string, base: Record<string, string> =
 }
 
 describe('generate: true', () => {
-  it('generates 32 random bytes as hex once and reuses them on every load', async () => {
+  it('generates 32 random bytes as hex once and reuses them on every load, in Docker mode and through an export too', async () => {
     const dir = await project(APP);
     const first = await loadConfig(dir);
     const secret = env(first, 'api').AUTH_SECRET!;
     assert.match(secret, /^[0-9a-f]{64}$/);
     const again = await loadConfig(dir);
     assert.equal(env(again, 'api').AUTH_SECRET, secret);
-    assert.notEqual(env(again, 'db').POSTGRES_PASSWORD, secret);
+    assert.equal(env(applyDockerMode(again), 'api').AUTH_SECRET, secret, 'Docker mode');
+    const password = env(again, 'db').POSTGRES_PASSWORD!;
+    assert.notEqual(password, secret);
+    assert.equal(env(again, 'api').DATABASE_URL, `postgres://app:${password}@localhost:41000/app`, 'an export gets the value the exporting service gets');
   });
 
-  it('gives an export the same value the exporting service gets', async () => {
-    const cfg = await loadConfig(await project(APP));
-    const password = env(cfg, 'db').POSTGRES_PASSWORD!;
-    assert.equal(env(cfg, 'api').DATABASE_URL, `postgres://app:${password}@localhost:41000/app`);
-  });
-
-  it('keeps a default in development, and a use_env value wins over the generated one', async () => {
+  it('keeps a default in development, and a use_env value wins over the generated one, which is then never stored', async () => {
     const cfg = await loadConfig(await project(APP));
     assert.equal(env(cfg, 'db').DEV_PASSWORD, 'postgres');
     assert.equal(env(cfg, 'api', { AUTH_SECRET: 'from-dotenv' }).AUTH_SECRET, 'from-dotenv');
+    buildPrintableEnv(cfg, cfg.services.api!, {}, assign(cfg), { AUTH_SECRET: 'from-dotenv' });
+    assertEnvRequirements(cfg, ['api'], { AUTH_SECRET: 'from-dotenv' });
+    await assert.rejects(fs.access(generatedSecretFile(cfg.volumeRoot, 'AUTH_SECRET')));
   });
 
-  it('satisfies required: true and is always masked', async () => {
+  it('satisfies required: true and is always masked, even when a higher layer says secret: false', async () => {
     const cfg = await loadConfig(await project(APP));
     assert.doesNotThrow(() => assertEnvRequirements(cfg, ['api', 'db'], {}));
     const secrets = new Map<string, boolean>();
     const printed = buildPrintableEnv(cfg, cfg.services.api!, {}, assign(cfg), {}, secrets);
     assert.equal(maskSecrets(printed, false, secrets).AUTH_SECRET, '***');
+
+    const unmasked = await loadConfig(await project('env:\n  K: { generate: true }\nservices:\n  a:\n    command: x\n    env:\n      K: { secret: false }\n'));
+    const unmaskedSecrets = new Map<string, boolean>();
+    const unmaskedPrinted = buildPrintableEnv(unmasked, unmasked.services.a!, {}, {}, {}, unmaskedSecrets);
+    assert.equal(maskSecrets(unmaskedPrinted, false, unmaskedSecrets).K, '***', 'secret: false');
   });
 
   it('is shared by git worktrees through the volume root and survives removing .portler', async () => {
@@ -117,11 +122,6 @@ describe('generate: true', () => {
     assert.equal(generatedSecret(cfg.volumeRoot, 'AUTH_SECRET'), secret);
     const stat = await fs.stat(path.join(generatedSecretsDir(cfg.volumeRoot), 'AUTH_SECRET'));
     assert.equal(stat.mode & 0o777, 0o600);
-  });
-
-  it('applies in Docker mode too', async () => {
-    const cfg = applyDockerMode(await loadConfig(await project(APP)));
-    assert.match(env(cfg, 'api').AUTH_SECRET!, /^[0-9a-f]{64}$/);
   });
 
   it('asks the deployment for the key under --prod and generates nothing', async () => {
@@ -145,42 +145,17 @@ describe('generate: true', () => {
     await assert.rejects(loadConfig(await project('env:\n  K: { generate: yes please }\nservices:\n  a: { command: x }\n')), /generate must be true or false/);
   });
 
-  it('lets a service layer turn off a top-level generate', async () => {
-    const cfg = await loadConfig(await project('env:\n  K: { generate: true }\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: false }\n'));
-    assert.equal(env(cfg, 'a').K, undefined);
-  });
+  it('lets a service layer turn off a top-level generate, or replace a lower layer value with a generated one', async () => {
+    const off = await loadConfig(await project('env:\n  K: { generate: true }\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: false }\n'));
+    assert.equal(env(off, 'a').K, undefined);
 
-  it('keeps a value someone writes into the store file', async () => {
-    const dir = await project(APP);
-    const cfg = await loadConfig(dir);
-    const store = generatedSecretsDir(cfg.volumeRoot);
-    await fs.mkdir(store, { recursive: true });
-    await fs.writeFile(path.join(store, 'AUTH_SECRET'), 'chosen-by-me\n');
-    assert.equal(env(await loadConfig(dir), 'api').AUTH_SECRET, 'chosen-by-me');
-  });
-  it('stays secret when a higher layer says secret: false', async () => {
-    const cfg = await loadConfig(await project('env:\n  K: { generate: true }\nservices:\n  a:\n    command: x\n    env:\n      K: { secret: false }\n'));
-    const secrets = new Map<string, boolean>();
-    const printed = buildPrintableEnv(cfg, cfg.services.a!, {}, {}, {}, secrets);
-    assert.equal(maskSecrets(printed, false, secrets).K, '***');
-  });
-
-  it('creates no stored value for a key the shell or a use_env file supplies', async () => {
-    const cfg = await loadConfig(await project(APP));
-    env(cfg, 'api', { AUTH_SECRET: 'from-dotenv' });
-    buildPrintableEnv(cfg, cfg.services.api!, {}, assign(cfg), { AUTH_SECRET: 'from-dotenv' });
-    assertEnvRequirements(cfg, ['api'], { AUTH_SECRET: 'from-dotenv' });
-    await assert.rejects(fs.access(generatedSecretFile(cfg.volumeRoot, 'AUTH_SECRET')));
-  });
-
-  it('replaces a lower layer value with the generated one', async () => {
     const dir = await project('env:\n  K: plain\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: true }\n');
     assert.match(env(await loadConfig(dir), 'a').K!, /^[0-9a-f]{64}$/);
     const prod = applyProduction(await loadConfig(dir), true);
     assert.throws(() => assertEnvRequirements(prod, ['a'], {}), /requires K in production/);
   });
 
-  it('keeps keys that differ only in case apart, and makes a hand-written file private', async () => {
+  it('keeps keys that differ only in case apart, keeps hand-written values as written, and makes the store private', async () => {
     const cfg = await loadConfig(await project(APP));
     assert.notEqual(path.basename(generatedSecretFile(cfg.volumeRoot, 'token')), path.basename(generatedSecretFile(cfg.volumeRoot, 'TOKEN')).toLowerCase());
     assert.notEqual(generatedSecret(cfg.volumeRoot, 'token'), generatedSecret(cfg.volumeRoot, 'TOKEN'));
@@ -191,6 +166,13 @@ describe('generate: true', () => {
     assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
     await fs.writeFile(file, 'x${db.port}y\n');
     assert.throws(() => generatedSecret(cfg.volumeRoot, 'HAND'), /would read as a reference/);
+    await fs.writeFile(generatedSecretFile(cfg.volumeRoot, 'AUTH_SECRET'), 'my.password\n', { mode: 0o600 });
+    assert.equal(env(cfg, 'api').AUTH_SECRET, 'my.password', 'a stored value with a dot stays as written');
+
+    const store = generatedSecretsDir(cfg.volumeRoot);
+    await fs.chmod(store, 0o755);
+    generatedSecret(cfg.volumeRoot, 'FRESH');
+    assert.equal((await fs.stat(store)).mode & 0o777, 0o700, 'a loose secrets directory becomes private before a write');
   });
   it('start without --prod names a missing generated key once and generates nothing', async () => {
     const dir = await project('services:\n  a:\n    command: echo "S=$K"\n    env:\n      K: { generate: true, required: true, default: dev, description: Signs cookies }\n');
@@ -232,19 +214,4 @@ describe('generate: true', () => {
     }
   });
 
-  it('makes an existing loose secrets directory private before writing', async () => {
-    const cfg = await loadConfig(await project(APP));
-    const dir = generatedSecretsDir(cfg.volumeRoot);
-    await fs.mkdir(dir, { recursive: true });
-    await fs.chmod(dir, 0o755);
-    generatedSecret(cfg.volumeRoot, 'FRESH');
-    assert.equal((await fs.stat(dir)).mode & 0o777, 0o700);
-  });
-
-  it('keeps a stored value with a dot as written', async () => {
-    const cfg = await loadConfig(await project(APP));
-    await fs.mkdir(generatedSecretsDir(cfg.volumeRoot), { recursive: true });
-    await fs.writeFile(generatedSecretFile(cfg.volumeRoot, 'AUTH_SECRET'), 'my.password\n', { mode: 0o600 });
-    assert.equal(env(cfg, 'api').AUTH_SECRET, 'my.password');
-  });
 });

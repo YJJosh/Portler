@@ -109,7 +109,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.deepEqual(fs.readdirSync(box.binDir), ['portler']);
   });
 
-  it('needs exactly one SHA256SUMS line that names the archive itself', () => {
+  it('needs exactly one SHA256SUMS line that names the archive itself, with or without the sha256sum --binary marker', () => {
     const cases: Record<string, (line: string) => string[]> = {
       'no line': (line) => [line.replace('  portler-', '  other-')],
       'two lines': (line) => [line, line],
@@ -126,14 +126,11 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
       assert.match(result.stderr, /SHA256SUMS has no single entry/, name);
       assert.equal(fs.existsSync(path.join(box.binDir, 'portler')), false, name);
     }
-  });
-
-  it('accepts the binary-mode marker sha256sum --binary writes', () => {
     const box = sandbox();
     const [, latest] = publish(box.releases, '1.2.3', { latest: true });
     rewriteSums(latest!, (line) => [line.replace('  portler-', ' *portler-')]);
-    assert.equal(install(box).status, 0);
-    assert.equal(installedVersion(box), '1.2.3');
+    assert.equal(install(box).status, 0, 'the binary-mode marker');
+    assert.equal(installedVersion(box), '1.2.3', 'the binary-mode marker');
   });
 
   it('keeps the installed binary when a pinned release holds another version', () => {
@@ -205,7 +202,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.equal(fs.existsSync(wgetRan), false);
   });
 
-  it('takes a relative install folder, also one that starts with a dash, as a path', () => {
+  it('takes a relative install folder, also one that starts with a dash or holds a backslash, as a path', () => {
     const box = sandbox();
     publish(box.releases, '1.2.3', { latest: true });
     const result = install(box, { PORTLER_INSTALL_DIR: '-bin' });
@@ -213,6 +210,10 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.ok(result.stdout.includes(`Installed portler 1.2.3 to ${box.root}/-bin/portler`), result.stdout);
     assert.ok(result.stdout.includes(`export PATH="${box.root}/-bin:$PATH"`), result.stdout);
     assert.equal(installedVersion(box, path.join(box.root, '-bin')), '1.2.3');
+    const backslash = path.join(box.root, 'back\\slash');
+    const second = install(box, { PORTLER_INSTALL_DIR: backslash });
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal(installedVersion(box, backslash), '1.2.3');
   });
 
   it('refuses a plain http mirror before it connects', () => {
@@ -221,15 +222,6 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.equal(result.status, 1);
     assert.match(result.stderr, /download failed/);
     assert.match(result.stderr, /Protocol "?http"? .*disabled/);
-  });
-
-  it('installs into a folder whose path holds a backslash', () => {
-    const box = sandbox();
-    publish(box.releases, '1.2.3', { latest: true });
-    const binDir = path.join(box.root, 'back\\slash');
-    const result = install(box, { PORTLER_INSTALL_DIR: binDir });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(installedVersion(box, binDir), '1.2.3');
   });
 
   it('stops when HOME is empty and no install folder is given', () => {

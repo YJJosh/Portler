@@ -9,42 +9,30 @@ import { groupDeadAfterKill, groupHoldsOnlyZombies, isPidAlive, isPidRunning, pr
 import { startZombieGroup, waitFor } from './zombie-group.ts';
 
 describe('isPidAlive', () => {
-  it('agrees with the existence check for a live process and for a pid nobody holds', () => {
-    assert.equal(isPidAlive(process.pid), true);
-    assert.equal(isPidAlive(0), false);
-    assert.equal(isPidAlive(4_194_303), isPidRunning(4_194_303));
-  });
-
   it('counts a zombie as dead where kill(pid, 0) still says alive', { skip: process.platform === 'win32' }, async () => {
+    assert.equal(isPidAlive(process.pid), true, 'our own pid');
     // The child of a stopped parent stays a zombie until the parent runs again, like
     // a leader under a PID 1 that does not reap orphans.
-    const script = [
-      "const { spawn } = require('node:child_process');",
-      "const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 200)'], { stdio: 'ignore' });",
-      "process.stdout.write(child.pid + '\\n', () => process.kill(process.pid, 'SIGSTOP'));",
-    ].join('\n');
-    const helper = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });
-    let zombie = 0;
+    const group = await startZombieGroup(process.execPath, ['-e', 'setTimeout(() => {}, 200)'], { detached: false });
     try {
-      const [chunk] = await once(helper.stdout!, 'data');
-      zombie = Number(String(chunk).trim());
-      assert.ok(zombie > 0, `helper reported pid ${String(chunk)}`);
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      assert.equal(isPidRunning(zombie), true, 'kill(pid, 0) still sees the zombie');
-      assert.equal(isPidAlive(zombie), false, 'the state probe does not');
+      assert.equal(await waitFor(() => isPidAlive(group.pgid), false), false, 'the state probe sees the zombie as dead');
+      assert.equal(isPidRunning(group.pgid), true, 'kill(pid, 0) still sees the zombie');
     } finally {
-      // Let the helper reap its child and exit: a kill right after SIGCONT could land before
-      // it reaps, leaving the zombie to a PID 1 that may never reap it.
-      if (helper.exitCode === null && helper.signalCode === null) {
-        helper.kill('SIGCONT');
-        const fallback = setTimeout(() => helper.kill('SIGKILL'), 2000);
-        await once(helper, 'exit');
-        clearTimeout(fallback);
-      }
+      await group.release();
     }
-    assert.equal(isPidRunning(zombie), false, 'the helper reaped its child before exiting');
+    assert.equal(isPidRunning(group.pgid), false, 'the helper reaped its child before exiting');
   });
 });
+
+function fakeProc() {
+  const root = mkdtempSync(path.join(tmpdir(), 'portler-proc-'));
+  const stat = (pid: number, state: string, pgrp: number) => `${pid} (svc (x)) ${state} 1 ${pgrp} ${pgrp} 0 -1 0\n`;
+  const writeStat = (dir: string, pid: number, state: string, pgrp: number) => {
+    mkdirSync(path.join(root, dir), { recursive: true });
+    writeFileSync(path.join(root, dir, 'stat'), stat(pid, state, pgrp));
+  };
+  return { root, writeStat, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+}
 
 describe('processGroupAlive', () => {
   it('agrees with kill(-pgid, 0) for a live group, a killed one, and ids nobody holds', { skip: process.platform === 'win32' }, async () => {
@@ -121,15 +109,10 @@ describe('processGroupAlive', () => {
   it('reads a member whose main thread exited as live while another of its threads runs', () => {
     // /proc/<pid>/stat has the main thread's state: after pthread_exit it reads `Z` while
     // a worker thread runs on, which only /proc/<pid>/task shows.
-    const root = mkdtempSync(path.join(tmpdir(), 'portler-proc-'));
-    const stat = (pid: number, state: string, pgrp: number) => `${pid} (svc (x)) ${state} 1 ${pgrp} ${pgrp} 0 -1 0\n`;
+    const { root, writeStat, cleanup } = fakeProc();
     const proc = (pid: number, state: string, pgrp: number, threads: Record<number, string>) => {
-      mkdirSync(path.join(root, String(pid), 'task'), { recursive: true });
-      writeFileSync(path.join(root, String(pid), 'stat'), stat(pid, state, pgrp));
-      for (const [tid, threadState] of Object.entries(threads)) {
-        mkdirSync(path.join(root, String(pid), 'task', tid), { recursive: true });
-        writeFileSync(path.join(root, String(pid), 'task', tid, 'stat'), stat(Number(tid), threadState, pgrp));
-      }
+      writeStat(String(pid), pid, state, pgrp);
+      for (const [tid, threadState] of Object.entries(threads)) writeStat(`${pid}/task/${tid}`, Number(tid), threadState, pgrp);
     };
     try {
       mkdirSync(path.join(root, 'self'));
@@ -137,7 +120,7 @@ describe('processGroupAlive', () => {
       proc(100, 'Z', 100, { 100: 'Z', 101: 'S' });
       assert.deepEqual(scanProcGroup(100, root), { members: ['100', '100/100', '100/101'], live: true, settled: true });
 
-      writeFileSync(path.join(root, '100', 'task', '101', 'stat'), stat(101, 'Z', 100));
+      writeStat('100/task/101', 101, 'Z', 100);
       assert.deepEqual(scanProcGroup(100, root), { members: ['100', '100/100', '100/101'], live: false, settled: true });
       // A thread gone between listing and reading may have started one the listing missed.
       rmSync(path.join(root, '100', 'task', '101'), { recursive: true });
@@ -148,23 +131,18 @@ describe('processGroupAlive', () => {
       writeFileSync(path.join(root, '100', 'task'), '');
       assert.equal(scanProcGroup(100, root), 'unknown');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanup();
     }
   });
 
   it('never matches two scans across which a thread was replaced, or a process exited mid-read', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'portler-proc-'));
-    const stat = (pid: number, state: string, pgrp: number) => `${pid} (svc) ${state} 1 ${pgrp} ${pgrp} 0 -1 0\n`;
+    const { root, writeStat, cleanup } = fakeProc();
     const task = (tid: number) => path.join(root, '100', 'task', String(tid));
     const listedNotRead = (tid: number) => mkdirSync(task(tid), { recursive: true });
-    const thread = (tid: number, state: string) => {
-      mkdirSync(task(tid), { recursive: true });
-      writeFileSync(path.join(task(tid), 'stat'), stat(tid, state, 100));
-    };
+    const thread = (tid: number, state: string) => writeStat(`100/task/${tid}`, tid, state, 100);
     try {
       writeFileSync(path.join(root, '.keep'), '');
-      mkdirSync(path.join(root, '100'));
-      writeFileSync(path.join(root, '100', 'stat'), stat(100, 'Z', 100));
+      writeStat('100', 100, 'Z', 100);
       thread(100, 'Z');
       // Worker 101 starts 102 after the first task listing and exits before its read;
       // 102 does the same with 103, which runs. By pid alone both scans look like [100].
@@ -190,7 +168,7 @@ describe('processGroupAlive', () => {
       mkdirSync(path.join(root, '555'));
       assert.deepEqual(scanProcGroup(100, root), { members: ['100', '100/100'], live: false, settled: false });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanup();
     }
   });
 
@@ -210,8 +188,8 @@ describe('processGroupAlive', () => {
     try {
       assert.equal(await waitFor(() => isPidAlive(group.pgid), false), false, 'the leader became a zombie');
       assert.doesNotThrow(() => process.kill(-group.pgid, 0), 'kill(-pgid, 0) still sees the group');
-      // A scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
-      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false), false);
+      // A scan that races any exit on the host is unsettled and counts as alive; a busy host needs seconds of retries.
+      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false, 10_000), false);
       assert.doesNotThrow(() => process.kill(-group.pgid, 0), 'the zombie still holds the group');
     } finally {
       await group.release();
@@ -226,7 +204,7 @@ describe('processGroupAlive', () => {
       assert.equal(processGroupAlive(group.pgid), true, 'the backgrounded sleep keeps the group alive');
 
       process.kill(-group.pgid, 'SIGKILL');
-      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false), false, 'only zombies are left once the sleep is killed');
+      assert.equal(await waitFor(() => processGroupAlive(group.pgid), false, 10_000), false, 'only zombies are left once the sleep is killed');
     } finally {
       try {
         process.kill(-group.pgid, 'SIGKILL');

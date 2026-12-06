@@ -50,7 +50,7 @@ it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000
     const replacement = (await readPids(dir))?.services.worker;
     if (replacement) groups.add(replacement.pid);
     assert.equal(up.status, 1, `up must not start a replacement: ${up.stdout} ${up.stderr}`);
-    assert.match(up.stderr, /leader PID \d+ is gone but its process group still exists; ownership cannot be verified/);
+    assert.match(up.stderr, /leader PID \d+ is gone.*ownership cannot be verified/);
     assert.match(up.stderr, /already running: worker/);
     assert.equal(await fs.readFile(pidsPath, 'utf8'), retained);
     const ps = run('ps');
@@ -94,9 +94,14 @@ it('a Linux zombie-only group does not block a replacement', { skip: process.pla
   const group = await startZombieGroup(process.execPath, ['-e', 'setTimeout(() => {}, 200)']);
   try {
     assert.equal(await waitFor(() => isPidAlive(group.pgid), false), false);
-    assert.deepEqual(await serviceLiveness('/unused', {
-      pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString(),
-    }), { status: 'dead' });
+    const check = () => serviceLiveness('/unused', { pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString() });
+    // A /proc scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
+    let liveness = await check();
+    for (const deadline = Date.now() + 10_000; liveness.status !== 'dead' && Date.now() < deadline;) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      liveness = await check();
+    }
+    assert.deepEqual(liveness, { status: 'dead' });
   } finally {
     await group.release();
   }

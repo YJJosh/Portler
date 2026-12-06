@@ -8,10 +8,11 @@ export interface ZombieGroup {
   release: () => Promise<void>;
 }
 
-export async function startZombieGroup(command: string, args: string[]): Promise<ZombieGroup> {
+/** `detached: false` keeps the zombie in the helper's group, so its pid names no group of its own. */
+export async function startZombieGroup(command: string, args: string[], { detached = true } = {}): Promise<ZombieGroup> {
   const script = [
     "const { spawn } = require('node:child_process');",
-    `const child = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, { detached: true, stdio: 'ignore' });`,
+    `const child = spawn(${JSON.stringify(command)}, ${JSON.stringify(args)}, { detached: ${detached}, stdio: 'ignore' });`,
     "process.stdout.write(child.pid + '\\n', () => process.kill(process.pid, 'SIGSTOP'));",
   ].join('\n');
   const helper = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'ignore'] });

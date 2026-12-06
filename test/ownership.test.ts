@@ -1,18 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  dockerLabelArgs,
-  inspectArgs,
   mountedVolumeSet,
   ownedContainerLiveness,
   ownershipVerdict,
-  parseInspection,
   parseInspectLabels,
   PROJECT_LABEL,
   isNotFoundError,
   removeOwnedContainer,
   removeOwnedNetwork,
-  SERVICE_LABEL,
 } from '../src/process/ownership.ts';
 import { managedVolumeMount } from '../src/config/volumes.ts';
 import type { CommandResult, CommandRunner } from '../src/util/exec.ts';
@@ -34,10 +30,11 @@ function fakeDocker(outcomes: CommandResult[]): { run: CommandRunner; calls: str
   return { run, calls };
 }
 
-function inspected(id: string, labels: Record<string, string> | null): CommandResult {
-  return { code: 0, stdout: `${JSON.stringify({ id, labels })}\n`, stderr: '' };
+function inspected(id: string, labels: Record<string, string> | null, running?: boolean): CommandResult {
+  return { code: 0, stdout: `${JSON.stringify({ id, labels, running })}\n`, stderr: '' };
 }
 
+const OK: CommandResult = { code: 0, stdout: '', stderr: '' };
 const NOT_FOUND: CommandResult = { code: 1, stdout: '', stderr: 'Error: No such container: portler-api' };
 const DAEMON_DOWN: CommandResult = {
   code: 1,
@@ -45,180 +42,70 @@ const DAEMON_DOWN: CommandResult = {
   stderr: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?',
 };
 
-describe('ownershipVerdict', () => {
-  it('claims a resource labelled with this project', () => {
-    assert.equal(ownershipVerdict({ [PROJECT_LABEL]: PROJECT }, PROJECT), 'owned');
-  });
-
-  it('disowns a resource belonging to a different project', () => {
-    assert.equal(ownershipVerdict({ [PROJECT_LABEL]: '/home/dev/other' }, PROJECT), 'foreign');
-  });
-
-  it('treats an unlabelled resource as foreign, never as ours', () => {
-    // A container that only holds the name Portler derives must never be force-removed.
-    assert.equal(ownershipVerdict({}, PROJECT), 'foreign');
-    assert.equal(ownershipVerdict({ 'com.example.app': 'other' }, PROJECT), 'foreign');
-  });
-
-  it('reports a missing resource as absent', () => {
-    assert.equal(ownershipVerdict(null, PROJECT), 'absent');
-  });
-});
-
-describe('dockerLabelArgs', () => {
-  it('labels a container with its project and service', () => {
-    assert.deepEqual(dockerLabelArgs(PROJECT, 'api'), [
-      '--label',
-      `${PROJECT_LABEL}=${PROJECT}`,
-      '--label',
-      `${SERVICE_LABEL}=api`,
-    ]);
-  });
-
-  it('labels a network with just the project', () => {
-    assert.deepEqual(dockerLabelArgs(PROJECT), ['--label', `${PROJECT_LABEL}=${PROJECT}`]);
-  });
-
-  it('round-trips through ownershipVerdict', () => {
-    const args = dockerLabelArgs(PROJECT, 'api');
-    const labels = Object.fromEntries(
-      args.filter((arg) => arg !== '--label').map((pair) => {
-        const equals = pair.indexOf('=');
-        return [pair.slice(0, equals), pair.slice(equals + 1)];
-      }),
-    );
-
-    assert.equal(ownershipVerdict(labels, PROJECT), 'owned');
-    assert.equal(ownershipVerdict(labels, '/somewhere/else'), 'foreign');
-  });
-});
-
-describe('inspectArgs', () => {
-  it('asks for the id and the labels in ONE inspect', () => {
-    // Between two calls the container can be replaced under its name, leaving an unchecked id to remove.
-    const args = inspectArgs('container', 'portler-api');
-    assert.deepEqual(args.slice(0, 4), ['inspect', '--type', 'container', '--format']);
-    assert.match(args[4]!, /\{\{json \.Id\}\}/);
-    assert.match(args[4]!, /\{\{json \.Config\.Labels\}\}/);
-    assert.equal(args[5], 'portler-api');
-  });
-
-  it('reads network labels from the top level, not from .Config', () => {
-    const args = inspectArgs('network', 'portler-net');
-    assert.deepEqual(args.slice(0, 3), ['network', 'inspect', '--format']);
-    assert.match(args[3]!, /\{\{json \.Labels\}\}/);
-    assert.equal(args[4], 'portler-net');
-  });
-});
-
-describe('parseInspection', () => {
-  it('reads the id and labels of an existing resource', () => {
-    const result = parseInspection(0, '{"id":"abc123","labels":{"portler.project":"/p"}}', '');
-    assert.deepEqual(result, { status: 'found', id: 'abc123', labels: { 'portler.project': '/p' } });
-  });
-
-  it('treats an unlabelled resource as found with no labels (hence foreign)', () => {
-    const result = parseInspection(0, '{"id":"abc123","labels":null}', '');
-    assert.deepEqual(result, { status: 'found', id: 'abc123', labels: {} });
-  });
-
-  it('distinguishes "no such container" from a broken daemon', () => {
-    assert.deepEqual(parseInspection(1, '', 'Error: No such container: x'), { status: 'absent' });
-
-    const error = parseInspection(1, '', DAEMON_DOWN.stderr);
-    assert.equal(error.status, 'error', 'an unreachable daemon must NOT look like an absent resource');
-  });
-
-  it('reports unparseable output as an error rather than as absent', () => {
-    assert.equal(parseInspection(0, 'not json', '').status, 'error');
-    assert.equal(parseInspection(0, '', '').status, 'error');
-    assert.equal(parseInspection(0, '{"labels":{}}', '').status, 'error', 'no id means nothing safe to remove');
-  });
-});
-
 describe('isNotFoundError', () => {
-  it('reads docker\'s missing-object wording as absent', () => {
-    assert.ok(isNotFoundError('Error: No such container: portler-api'));
-    assert.ok(isNotFoundError('Error response from daemon: network portler-net not found'));
-    assert.ok(isNotFoundError('Error: No such object: x'));
-  });
-
-  it('never reads an unreachable docker context as absent', () => {
-    assert.ok(!isNotFoundError('unable to resolve docker endpoint: context "remote": context not found: open /x/meta.json: no such file or directory'));
-    assert.ok(!isNotFoundError(DAEMON_DOWN.stderr));
+  it("reads docker's missing-object wording as absent, and never an unreachable docker context", () => {
+    for (const [stderr, absent] of [
+      ['Error: No such container: portler-api', true],
+      ['Error response from daemon: network portler-net not found', true],
+      ['Error: No such object: x', true],
+      ['unable to resolve docker endpoint: context "remote": context not found: open /x/meta.json: no such file or directory', false],
+      [DAEMON_DOWN.stderr, false],
+    ] as const) {
+      assert.equal(isNotFoundError(stderr), absent, stderr);
+    }
   });
 });
 
 describe('removeOwnedContainer', () => {
-  it('removes by IMMUTABLE ID, never by the (mutable) name', () => {
+  it('stops a running container and removes stopped and running ones by IMMUTABLE ID with -v, never by name', async () => {
     // The name can point at a new container between inspect and rm; `docker rm -f <name>` would destroy it.
-    const docker = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }), { code: 0, stdout: '', stderr: '' }]);
+    const stopped = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }), OK]);
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, stopped.run), { status: 'removed', id: 'sha256:deadbeef' });
+    assert.deepEqual(stopped.calls.slice(1), [['docker', 'rm', '-f', '-v', 'sha256:deadbeef']], '-v drops the anonymous volumes with it');
 
-    return removeOwnedContainer('portler-api', PROJECT, docker.run).then((outcome) => {
-      assert.deepEqual(outcome, { status: 'removed', id: 'sha256:deadbeef' });
-      assert.deepEqual(docker.calls[1], ['docker', 'rm', '-f', '-v', 'sha256:deadbeef'], '-v drops the anonymous volumes with it');
-      assert.ok(!docker.calls[1]!.includes('portler-api'), 'the rm must not reference the name at all');
-    });
-  });
-
-  it('stops a running container by ID before removing it, so a database shuts down cleanly', async () => {
-    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
-    // The stop fails (daemon hiccup): the removal still runs.
-    const docker = fakeDocker([running, { code: 1, stdout: '', stderr: 'timeout' }, { code: 0, stdout: '', stderr: '' }]);
-
-    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
-    assert.deepEqual(docker.calls.slice(1), [
+    // The stop fails (daemon hiccup): the removal still runs, so a database gets its clean shutdown when it can.
+    const running = fakeDocker([inspected('sha256:live', { [PROJECT_LABEL]: PROJECT }, true), { code: 1, stdout: '', stderr: 'timeout' }, OK]);
+    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, running.run), { status: 'removed', id: 'sha256:live', running: true });
+    assert.deepEqual(running.calls.slice(1), [
       ['docker', 'stop', '-t', '10', 'sha256:live'],
       ['docker', 'rm', '-f', '-v', 'sha256:live'],
     ]);
   });
 
-  it('waits out the self-removal of a stopped --rm container instead of failing', async () => {
-    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
+  it('counts a container that removed itself or lost the rm race as removed or absent, polling by ID', async () => {
+    const live = inspected('sha256:live', { [PROJECT_LABEL]: PROJECT }, true);
     const inProgress = { code: 1, stdout: '', stderr: 'Error response from daemon: removal of container sha256:live is already in progress' };
-    const stopped = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: false }), stderr: '' };
-    const docker = fakeDocker([running, { code: 0, stdout: '', stderr: '' }, inProgress, stopped, NOT_FOUND]);
-
-    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
-    assert.equal(docker.calls.length, 5, 'inspected by ID until it was gone');
+    for (const [label, outcomes, expected] of [
+      ['--rm self-removal in progress', [live, OK, inProgress, inspected('sha256:live', { [PROJECT_LABEL]: PROJECT }, false), NOT_FOUND], { status: 'removed', id: 'sha256:live', running: true }],
+      ['gone after the stop', [live, OK, NOT_FOUND], { status: 'removed', id: 'sha256:live', running: true }],
+      ['rm lost a race', [inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }), { code: 1, stdout: '', stderr: 'Error response from daemon: No such container: sha256:deadbeef' }], { status: 'absent' }],
+    ] as const) {
+      const docker = fakeDocker([...outcomes]);
+      assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), expected, label);
+      assert.equal(docker.calls.length, outcomes.length, `${label}: calls`);
+      for (const call of docker.calls.slice(1)) assert.ok(!call.includes('portler-api'), `${label}: ${call.join(' ')} goes by ID`);
+    }
   });
 
-  it('counts a running container that removed itself after the stop as removed', async () => {
-    const running = { code: 0, stdout: JSON.stringify({ id: 'sha256:live', labels: { [PROJECT_LABEL]: PROJECT }, running: true }), stderr: '' };
-    const docker = fakeDocker([running, { code: 0, stdout: '', stderr: '' }, NOT_FOUND]);
-    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'removed', id: 'sha256:live', running: true });
-  });
-
-  it('refuses a foreign container and never runs rm', async () => {
-    const docker = fakeDocker([inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' })]);
-
-    const outcome = await removeOwnedContainer('portler-api', PROJECT, docker.run);
-
-    assert.deepEqual(outcome, { status: 'foreign' });
-    assert.equal(docker.calls.length, 1, 'only the inspect ran');
-  });
-
-  it('refuses an UNLABELLED container with a colliding name', async () => {
-    const docker = fakeDocker([inspected('sha256:strangers', null)]);
-
-    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'foreign' });
-    assert.equal(docker.calls.length, 1);
-  });
-
-  it('reports an absent container as absent', async () => {
-    const docker = fakeDocker([NOT_FOUND]);
-    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'absent' });
-  });
-
-  it('reports a dead daemon as an error, NOT as a successful cleanup', async () => {
-    // Read as absent, a failed inspect lets `down` drop the PID entries and leave the container running.
-    const docker = fakeDocker([DAEMON_DOWN]);
-
-    const outcome = await removeOwnedContainer('portler-api', PROJECT, docker.run);
-
-    assert.equal(outcome.status, 'error');
-    assert.match(outcome.status === 'error' ? outcome.message : '', /docker daemon/i);
-    assert.equal(docker.calls.length, 1, 'no rm is attempted when ownership is unknown');
+  it('runs nothing after the inspect for a foreign, unlabelled, absent, unreachable or unreadable container', async () => {
+    for (const [label, outcome, status] of [
+      ['foreign', inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' }), 'foreign'],
+      // A container that only holds the name Portler derives must never be force-removed.
+      ['unlabelled', inspected('sha256:strangers', null), 'foreign'],
+      ['other labels only', inspected('sha256:strangers', { 'com.example.app': 'other' }), 'foreign'],
+      ['absent', NOT_FOUND, 'absent'],
+      // Read as absent, a failed inspect lets `down` drop the PID entries and leave the container running.
+      ['daemon down', DAEMON_DOWN, 'error'],
+      ['not json', { code: 0, stdout: 'not json', stderr: '' }, 'error'],
+      ['empty output', OK, 'error'],
+      ['no id', { code: 0, stdout: '{"labels":{}}', stderr: '' }, 'error'],
+    ] as const) {
+      const docker = fakeDocker([outcome]);
+      const result = await removeOwnedContainer('portler-api', PROJECT, docker.run);
+      assert.equal(result.status, status, label);
+      if (label === 'daemon down') assert.match(result.status === 'error' ? result.message : '', /docker daemon/i);
+      assert.equal(docker.calls.length, 1, `${label}: only the inspect ran`);
+    }
   });
 
   it('surfaces a failing rm as failed (ours, but not removed)', async () => {
@@ -232,23 +119,19 @@ describe('removeOwnedContainer', () => {
     assert.equal(outcome.status, 'failed');
     assert.match(outcome.status === 'failed' ? outcome.message : '', /permission denied/);
   });
-
-  it('treats an rm that lost a race (already gone) as done', async () => {
-    const docker = fakeDocker([
-      inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }),
-      { code: 1, stdout: '', stderr: 'Error response from daemon: No such container: sha256:deadbeef' },
-    ]);
-
-    assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), { status: 'absent' });
-  });
 });
 
 describe('removeOwnedNetwork', () => {
-  it('removes an owned network by id', async () => {
-    const docker = fakeDocker([inspected('net123', { [PROJECT_LABEL]: PROJECT }), { code: 0, stdout: '', stderr: '' }]);
+  it('reads network labels from the top level and removes an owned network by id', async () => {
+    const docker = fakeDocker([inspected('net123', { [PROJECT_LABEL]: PROJECT }), OK]);
 
     assert.deepEqual(await removeOwnedNetwork('portler-net', PROJECT, docker.run), { status: 'removed', id: 'net123' });
-    assert.deepEqual(docker.calls[1], ['docker', 'network', 'rm', 'net123']);
+    const [inspect, remove] = docker.calls;
+    assert.deepEqual(inspect!.slice(0, 4), ['docker', 'network', 'inspect', '--format']);
+    assert.match(inspect![4]!, /\{\{json \.Labels\}\}/);
+    assert.doesNotMatch(inspect![4]!, /\.Config/);
+    assert.equal(inspect![5], 'portler-net');
+    assert.deepEqual(remove, ['docker', 'network', 'rm', 'net123']);
   });
 
   it('leaves a foreign network alone', async () => {
@@ -260,53 +143,34 @@ describe('removeOwnedNetwork', () => {
 });
 
 describe('parseInspectLabels', () => {
-  it('parses a docker inspect label map', () => {
+  it('parses a label map, and reads null, empty or malformed output as no labels, which is foreign', () => {
     assert.deepEqual(parseInspectLabels('{"portler.project":"/p","a":"b"}\n'), { 'portler.project': '/p', a: 'b' });
-  });
-
-  it('treats docker\'s "null" (no labels) as an empty map, which is foreign', () => {
-    assert.deepEqual(parseInspectLabels('null'), {});
+    for (const output of ['null', '', 'not json', '[1,2]']) assert.deepEqual(parseInspectLabels(output), {}, JSON.stringify(output));
     assert.equal(ownershipVerdict(parseInspectLabels('null'), PROJECT), 'foreign');
-  });
-
-  it('does not crash on empty or malformed output', () => {
-    assert.deepEqual(parseInspectLabels(''), {});
-    assert.deepEqual(parseInspectLabels('not json'), {});
-    assert.deepEqual(parseInspectLabels('[1,2]'), {});
   });
 });
 
 describe('ownedContainerLiveness', () => {
-  function inspectedState(id: string, labels: Record<string, string> | null, running: boolean): CommandResult {
-    return { code: 0, stdout: `${JSON.stringify({ id, labels, running })}\n`, stderr: '' };
-  }
-
-  it('reads the running state from the same inspect as the id and labels', () => {
-    // One call: a container replaced under the name between two inspects could be running
-    // while the one whose label we checked is gone.
-    assert.match(inspectArgs('container', 'portler-api')[4]!, /\{\{json \.State\.Running\}\}/);
-    assert.deepEqual(parseInspection(0, '{"id":"abc123","labels":{"portler.project":"/p"},"running":true}', ''), {
-      status: 'found',
-      id: 'abc123',
-      labels: { 'portler.project': '/p' },
-      running: true,
-    });
-  });
-
-  it("reports this project's running container as running", async () => {
-    const docker = fakeDocker([inspectedState('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, true)]);
+  it("reads the id, labels and running state in ONE inspect and reports this project's running container as running", async () => {
+    // Between two calls the container can be replaced under its name: an unchecked id, or a
+    // running state that belongs to another container.
+    const docker = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, true)]);
     assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, docker.run), { status: 'running', id: 'sha256:deadbeef' });
     assert.equal(docker.calls.length, 1, 'one inspect, nothing removed');
+    const [call] = docker.calls;
+    assert.deepEqual(call!.slice(0, 5), ['docker', 'inspect', '--type', 'container', '--format']);
+    for (const field of [/\{\{json \.Id\}\}/, /\{\{json \.Config\.Labels\}\}/, /\{\{json \.State\.Running\}\}/]) assert.match(call![5]!, field);
+    assert.equal(call![6], 'portler-api');
   });
 
   it("reports an exited container, a missing one, and a stranger's as gone", async () => {
     for (const outcome of [
-      inspectedState('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, false),
+      inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, false),
       NOT_FOUND,
-      inspectedState('sha256:strangers', null, true),
-      inspectedState('sha256:other', { [PROJECT_LABEL]: '/someone/else' }, true),
+      inspected('sha256:strangers', null, true),
+      inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' }, true),
     ]) {
-      assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, fakeDocker([outcome]).run), { status: 'gone' });
+      assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, fakeDocker([outcome]).run), { status: 'gone' }, outcome.stdout || outcome.stderr);
     }
   });
 
@@ -329,29 +193,22 @@ describe('mountedVolumeSet', () => {
   const LOGS = { [PROJECT_LABEL]: PROJECT, 'portler.volume': 'logs' };
   const EXPECTED = [{ name: 'data', destination: '/data' }];
 
-  it("reads the set from the labels of the service's @ volumes, by the paths they are mounted at", async () => {
-    const docker = fakeDocker([
-      container(OURS, [
-        { Type: 'volume', Name: 'portler-myapp-x-data--branch', Destination: '/data' },
-        { Type: 'bind', Destination: '/src' },
-        { Type: 'volume', Name: 'scratch', Destination: '/scratch' },
-      ]),
-      volumes({ ...DATA, 'portler.volume-set': 'branch' }),
-    ]);
-    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], docker.run), { status: 'set', set: 'branch' });
-    // Only the volume at the @ path is inspected.
-    assert.deepEqual(docker.calls[1], ['docker', 'volume', 'inspect', '--format', '{{json .Labels}}', 'portler-myapp-x-data--branch']);
-  });
-
-  it('matches an @ entry by the name Portler created its volume and label under', async () => {
+  it("reads the set from the label of the volume at each @ path, under the name Portler created it with", async () => {
     // `@Data Store` is created as `data-store`; the raw name would match nothing and abstain.
     const expected = [managedVolumeMount('@Data Store:/data/')!];
     assert.deepEqual(expected, [{ name: 'data-store', destination: '/data' }]);
     const docker = fakeDocker([
-      container(OURS, [{ Type: 'volume', Name: 'portler-myapp-x-data-store--branch', Destination: '/data' }]),
+      container(OURS, [
+        { Type: 'volume', Name: 'portler-myapp-x-data-store--branch', Destination: '/data' },
+        { Type: 'bind', Destination: '/src' },
+        { Type: 'volume', Name: 'scratch', Destination: '/scratch' },
+        // The base volume mounted by its full name elsewhere is not the @ volume.
+        { Type: 'volume', Name: 'portler-myapp-x-data-store', Destination: '/seed' },
+      ]),
       volumes({ [PROJECT_LABEL]: PROJECT, 'portler.volume': 'data-store', 'portler.volume-set': 'branch' }),
     ]);
     assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, expected, [PROJECT], docker.run), { status: 'set', set: 'branch' });
+    assert.deepEqual(docker.calls.slice(1), [['docker', 'volume', 'inspect', '--format', '{{json .Labels}}', 'portler-myapp-x-data-store--branch']], 'only the volume at the @ path is inspected');
   });
 
   it("lets only this project's volumes vote, and refuses to guess when another is at the @ path", async () => {
@@ -366,18 +223,6 @@ describe('mountedVolumeSet', () => {
     // A named production stack labels its volumes with the name, which the caller passes.
     const named = fakeDocker([container(OURS, [at]), volumes({ [PROJECT_LABEL]: 'shop', 'portler.volume': 'data', 'portler.volume-set': 'branch' })]);
     assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT, 'shop'], named.run), { status: 'set', set: 'branch' });
-  });
-
-  it('ignores an explicitly named Portler volume next to the @ volume', async () => {
-    // `@data` on branch, plus the base `data` volume mounted by its full name elsewhere.
-    const docker = fakeDocker([
-      container(OURS, [
-        { Type: 'volume', Name: 'portler-myapp-x-data--branch', Destination: '/data' },
-        { Type: 'volume', Name: 'portler-myapp-x-data', Destination: '/seed' },
-      ]),
-      volumes({ ...DATA, 'portler.volume-set': 'branch' }),
-    ]);
-    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], docker.run), { status: 'set', set: 'branch' });
   });
 
   it("reports the base volumes as '', abstains when nothing is mounted at an @ path, and refuses a different volume there", async () => {

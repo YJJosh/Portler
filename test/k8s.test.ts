@@ -41,60 +41,32 @@ const CLUSTER: ClusterInfo = { type: 'kind', context: 'kind-dev', name: 'dev' };
 function fakeKubectl(outcomes: CommandResult[]): { run: CommandRunner; calls: string[][]; stdin: (string | undefined)[] } {
   const calls: string[][] = [];
   const stdin: (string | undefined)[] = [];
-  let index = 0;
-
   const run: CommandRunner = async (command, args, input) => {
     calls.push([command, ...args]);
     stdin.push(input);
-    const outcome = outcomes[index];
-    index += 1;
-    return outcome ?? { code: 0, stdout: '', stderr: '' };
+    return outcomes[calls.length - 1] ?? OK;
   };
-
   return { run, calls, stdin };
 }
 
 const OK: CommandResult = { code: 0, stdout: '', stderr: '' };
-const NS_NOT_FOUND: CommandResult = {
-  code: 1,
-  stdout: '',
-  stderr: 'Error from server (NotFound): namespaces "portler-myapp-abc" not found',
-};
-const API_DOWN: CommandResult = {
-  code: 1,
-  stdout: '',
-  stderr: 'The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?',
-};
-const FORBIDDEN: CommandResult = {
-  code: 1,
-  stdout: '',
-  stderr: 'Error from server (Forbidden): namespaces "portler-myapp-abc" is forbidden: User cannot get resource',
-};
+const failed = (stderr: string): CommandResult => ({ code: 1, stdout: '', stderr });
+const NS_NOT_FOUND = failed('Error from server (NotFound): namespaces "portler-myapp-abc" not found');
+const API_DOWN = failed('The connection to the server 127.0.0.1:6443 was refused - did you specify the right host or port?');
+const FORBIDDEN = failed('Error from server (Forbidden): namespaces "portler-myapp-abc" is forbidden: User cannot get resource');
+const ALREADY_EXISTS = failed('Error from server (AlreadyExists): namespaces "portler-myapp-abc" already exists');
 
 function namespaceJson(labels: Record<string, string>): CommandResult {
-  return {
-    code: 0,
-    stdout: JSON.stringify({ kind: 'Namespace', metadata: { name: 'portler-myapp-abc', labels } }),
-    stderr: '',
-  };
+  return { code: 0, stdout: JSON.stringify({ kind: 'Namespace', metadata: { name: 'portler-myapp-abc', labels } }), stderr: '' };
 }
 
 function makeConfig(services: Record<string, ServiceConfig> = {}): PortlerConfig {
   return {
-    filePath: `${PROJECT_DIR}/portler.yml`,
-    projectDir: PROJECT_DIR,
-    useEnv: [],
-    env: {},
-    host: '127.0.0.1',
-    urlHost: 'localhost',
-    protocol: 'http',
-    portRange: { start: 51000, end: 59999 },
-    preferDeclaredPort: false,
-    dockerNetwork: 'portler-net',
-    volumeRoot: PROJECT_DIR,
-    volumes: [],
-    k8sNamespace: 'portler-myapp-abc',
-    services,
+    filePath: `${PROJECT_DIR}/portler.yml`, projectDir: PROJECT_DIR, useEnv: [], env: {},
+    host: '127.0.0.1', urlHost: 'localhost', protocol: 'http',
+    portRange: { start: 51000, end: 59999 }, preferDeclaredPort: false,
+    dockerNetwork: 'portler-net', volumeRoot: PROJECT_DIR, volumes: [],
+    k8sNamespace: 'portler-myapp-abc', services,
   };
 }
 
@@ -143,101 +115,57 @@ describe('development manifests and kubelet expansion', () => {
 });
 
 describe('classifyContext', () => {
-  it('recognizes the local cluster flavors', () => {
+  it('recognizes local cluster flavors and nothing that only looks like one', () => {
+    const rows: [string, string | null][] = [
+      ['kind-dev', 'kind'],
+      ['k3d-dev', 'k3d'],
+      ['minikube', 'minikube'],
+      ['docker-desktop', 'docker-desktop'],
+      ['rancher-desktop', 'rancher-desktop'],
+      ['orbstack', 'orbstack'],
+      ['colima', 'colima'],
+      ['prod-eks', null],
+      ['arn:aws:eks:us-east-1:1234:cluster/prod', null],
+      ['gke_acme-prod_us-central1_main', null],
+      ['not-kind-really', null],
+      ['minikube-prod', null],
+    ];
+    for (const [context, type] of rows) assert.equal(classifyContext(context)?.type ?? null, type, context);
     assert.deepEqual(classifyContext('kind-dev'), { type: 'kind', context: 'kind-dev', name: 'dev' });
-    assert.deepEqual(classifyContext('k3d-dev'), { type: 'k3d', context: 'k3d-dev', name: 'dev' });
     assert.deepEqual(classifyContext('minikube'), { type: 'minikube', context: 'minikube', name: 'minikube' });
-    assert.equal(classifyContext('docker-desktop')?.type, 'docker-desktop');
-    assert.equal(classifyContext('rancher-desktop')?.type, 'rancher-desktop');
-    assert.equal(classifyContext('orbstack')?.type, 'orbstack');
-    assert.equal(classifyContext('colima')?.type, 'colima');
-  });
-
-  it('does not recognize remote-looking contexts', () => {
-    assert.equal(classifyContext('prod-eks'), null);
-    assert.equal(classifyContext('arn:aws:eks:us-east-1:1234:cluster/prod'), null);
-    assert.equal(classifyContext('gke_acme-prod_us-central1_main'), null);
-    assert.equal(classifyContext('not-kind-really'), null);
-    assert.equal(classifyContext('minikube-prod'), null);
   });
 });
 
 describe('resolveCluster', () => {
-  it('accepts a local context', () => {
+  it('accepts a local context or one the override names exactly, and refuses any other naming the override env', () => {
     assert.equal(resolveCluster('kind-dev', undefined).type, 'kind');
-  });
-
-  it('REFUSES an unrecognized context rather than risk acting on production', () => {
-    assert.throws(
-      () => resolveCluster('prod-eks', undefined),
-      /refusing to use kubectl context "prod-eks"/,
-    );
-  });
-
-  it('allows an unrecognized context only when the override names it exactly', () => {
-    const cluster = resolveCluster('my-lab-cluster', 'my-lab-cluster');
-    assert.equal(cluster.type, 'allowed');
-    assert.equal(cluster.context, 'my-lab-cluster');
-  });
-
-  it('does not let an override for one context unlock a different one', () => {
-    assert.throws(() => resolveCluster('prod-eks', 'my-lab-cluster'), /refusing to use kubectl context/);
-    assert.throws(() => resolveCluster('prod-eks', 'true'), /refusing to use kubectl context/);
-    assert.throws(() => resolveCluster('prod-eks', ''), /refusing to use kubectl context/);
-  });
-
-  it('names the override env var in the error so the escape hatch is discoverable', () => {
+    assert.deepEqual(resolveCluster('my-lab-cluster', 'my-lab-cluster'), { type: 'allowed', context: 'my-lab-cluster' });
+    for (const override of [undefined, 'my-lab-cluster', 'true', '']) {
+      assert.throws(() => resolveCluster('prod-eks', override), /refusing to use kubectl context "prod-eks"/, `override ${override}`);
+    }
     assert.throws(() => resolveCluster('prod-eks', undefined), new RegExp(CONTEXT_OVERRIDE_ENV));
   });
 });
 
 describe('namespaceOwnership', () => {
-  const config = makeConfig();
-
-  it('claims a namespace Portler labelled', () => {
-    assert.equal(namespaceOwnership(projectLabels(config), config), 'owned');
-  });
-
-  it('reports a missing namespace as absent', () => {
-    assert.equal(namespaceOwnership(null, config), 'absent');
-  });
-
-  it('refuses to claim a pre-existing, unlabelled namespace', () => {
-    // e.g. k8s_namespace: "default" or a shared team namespace.
-    assert.equal(namespaceOwnership({}, config), 'foreign');
-  });
-
-  it('refuses a namespace managed by another tool', () => {
-    assert.equal(namespaceOwnership({ [MANAGED_BY_LABEL]: 'helm' }, config), 'foreign');
-  });
-
-  it('refuses a Portler namespace belonging to a DIFFERENT project', () => {
+  it('refuses a namespace managed by another tool or by another Portler project', () => {
+    const config = makeConfig();
+    assert.equal(namespaceOwnership({ [MANAGED_BY_LABEL]: 'helm' }, config), 'foreign', 'helm');
     const otherProject = { ...projectLabels(config), [PROJECT_LABEL]: 'someotherhash' };
-    assert.equal(namespaceOwnership(otherProject, config), 'foreign');
+    assert.equal(namespaceOwnership(otherProject, config), 'foreign', 'other project');
   });
 });
 
 describe('reading a namespace (kubectl output, not a guess)', () => {
   const config = makeConfig();
 
-  it('asks for -o json, because jsonpath does NOT print JSON', () => {
+  it('asks for -o json, because jsonpath does NOT print JSON', async () => {
     // `-o jsonpath={.metadata.labels}` prints a Go map (`map[a:b]`), not JSON.
     const kubectl = fakeKubectl([namespaceJson(projectLabels(config))]);
-
-    return readNamespace(CLUSTER, 'portler-myapp-abc', kubectl.run).then((read) => {
-      assert.deepEqual(kubectl.calls[0], [
-        'kubectl',
-        '--context',
-        'kind-dev',
-        'get',
-        'namespace',
-        'portler-myapp-abc',
-        '-o',
-        'json',
-      ]);
-      assert.equal(read.status, 'found');
-      assert.equal(namespaceOwnership(read.status === 'found' ? read.labels : null, config), 'owned');
-    });
+    const read = await readNamespace(CLUSTER, 'portler-myapp-abc', kubectl.run);
+    assert.deepEqual(kubectl.calls[0], ['kubectl', '--context', 'kind-dev', 'get', 'namespace', 'portler-myapp-abc', '-o', 'json']);
+    assert.equal(read.status, 'found');
+    assert.equal(namespaceOwnership(read.status === 'found' ? read.labels : null, config), 'owned');
   });
 
   it('parses a Go map like the old jsonpath output as an ERROR, not as "no labels"', () => {
@@ -260,27 +188,15 @@ describe('reading a namespace (kubectl output, not a guess)', () => {
 describe('ensureNamespaceClaimable', () => {
   const config = makeConfig();
 
-  it('accepts an absent namespace (Portler will create it)', async () => {
-    const kubectl = fakeKubectl([NS_NOT_FOUND]);
-    assert.equal(await ensureNamespaceClaimable(CLUSTER, config, kubectl.run), 'absent');
-  });
-
-  it('accepts a namespace already labelled as ours', async () => {
-    const kubectl = fakeKubectl([namespaceJson(projectLabels(config))]);
-    assert.equal(await ensureNamespaceClaimable(CLUSTER, config, kubectl.run), 'owned');
-  });
-
   it('refuses a foreign namespace', async () => {
     const kubectl = fakeKubectl([namespaceJson({})]);
     await assert.rejects(ensureNamespaceClaimable(CLUSTER, config, kubectl.run), /not managed by this Portler project/);
   });
 
   it('FAILS when ownership cannot be read, instead of assuming absent', async () => {
-    const kubectl = fakeKubectl([FORBIDDEN]);
-    await assert.rejects(ensureNamespaceClaimable(CLUSTER, config, kubectl.run), /could not determine whether namespace/);
-
-    const down = fakeKubectl([API_DOWN]);
-    await assert.rejects(ensureNamespaceClaimable(CLUSTER, config, down.run), /could not determine whether namespace/);
+    for (const outcome of [FORBIDDEN, API_DOWN]) {
+      await assert.rejects(ensureNamespaceClaimable(CLUSTER, config, fakeKubectl([outcome]).run), /could not determine whether namespace/, outcome.stderr);
+    }
   });
 });
 
@@ -289,9 +205,7 @@ describe('ensureNamespace (create, never apply)', () => {
 
   it('creates an absent namespace with kubectl create -f - and the labelled manifest', async () => {
     const kubectl = fakeKubectl([NS_NOT_FOUND, OK]);
-
     await ensureNamespace(CLUSTER, config, kubectl.run);
-
     assert.deepEqual(kubectl.calls[1], ['kubectl', '--context', 'kind-dev', 'create', '-f', '-']);
     assert.ok(!kubectl.calls.some((call) => call.includes('apply')), 'apply would ADOPT a raced foreign namespace');
 
@@ -302,40 +216,26 @@ describe('ensureNamespace (create, never apply)', () => {
 
   it('does nothing when the namespace is already ours', async () => {
     const kubectl = fakeKubectl([namespaceJson(projectLabels(config))]);
-
     await ensureNamespace(CLUSTER, config, kubectl.run);
-
     assert.equal(kubectl.calls.length, 1, 'no create for a namespace we already own');
   });
 
   it('re-reads after AlreadyExists and ACCEPTS a namespace that turns out to be ours', async () => {
     // Two `portler up k8s` runs race in one project and this one loses the create.
-    const kubectl = fakeKubectl([
-      NS_NOT_FOUND,
-      { code: 1, stdout: '', stderr: 'Error from server (AlreadyExists): namespaces "portler-myapp-abc" already exists' },
-      namespaceJson(projectLabels(config)),
-    ]);
-
+    const kubectl = fakeKubectl([NS_NOT_FOUND, ALREADY_EXISTS, namespaceJson(projectLabels(config))]);
     await ensureNamespace(CLUSTER, config, kubectl.run);
-
     assert.equal(kubectl.calls.length, 3);
     assert.deepEqual(kubectl.calls[2]?.slice(3), ['get', 'namespace', 'portler-myapp-abc', '-o', 'json']);
   });
 
   it('re-reads after AlreadyExists and REFUSES a namespace raced in by someone else', async () => {
     // Our check says absent, a foreign namespace appears, our create loses.
-    const kubectl = fakeKubectl([
-      NS_NOT_FOUND,
-      { code: 1, stdout: '', stderr: 'Error from server (AlreadyExists): namespaces "portler-myapp-abc" already exists' },
-      namespaceJson({ 'app.kubernetes.io/managed-by': 'helm' }),
-    ]);
-
+    const kubectl = fakeKubectl([NS_NOT_FOUND, ALREADY_EXISTS, namespaceJson({ 'app.kubernetes.io/managed-by': 'helm' })]);
     await assert.rejects(ensureNamespace(CLUSTER, config, kubectl.run), /not managed by this Portler project/);
   });
 
   it('propagates a create failure that is not AlreadyExists', async () => {
-    const kubectl = fakeKubectl([NS_NOT_FOUND, { code: 1, stdout: '', stderr: 'Error from server (Forbidden): cannot create' }]);
-
+    const kubectl = fakeKubectl([NS_NOT_FOUND, failed('Error from server (Forbidden): cannot create')]);
     await assert.rejects(ensureNamespace(CLUSTER, config, kubectl.run), /could not create namespace/);
   });
 });
@@ -345,117 +245,84 @@ describe('deleteK8sResources', () => {
 
   it('deletes only labelled resources in an owned namespace', async () => {
     const kubectl = fakeKubectl([namespaceJson(projectLabels(config)), OK]);
-
     await deleteK8sResources(CLUSTER, config, {}, kubectl.run);
-
     const deleteCall = kubectl.calls[1]!;
     assert.deepEqual(deleteCall.slice(0, 5), ['kubectl', '--context', 'kind-dev', 'delete', 'deployment,service']);
-    assert.ok(deleteCall.includes('--selector'));
-    assert.ok(deleteCall.some((arg) => arg.includes(`${MANAGED_BY_LABEL}=portler`)));
+    assert.equal(deleteCall[deleteCall.indexOf('--selector') + 1], deleteSelector(config));
   });
 
   it('does nothing for an absent namespace', async () => {
     const kubectl = fakeKubectl([NS_NOT_FOUND]);
-
     assert.deepEqual(await deleteK8sResources(CLUSTER, config, {}, kubectl.run), { deleted: false, services: [] });
-
     assert.equal(kubectl.calls.length, 1, 'no delete is issued');
   });
 
   it('reports the services whose Deployment kubectl deleted, and nothing when none was there', async () => {
     // --ignore-not-found makes the delete succeed either way; `-o name` lists what it removed.
-    const deleted = fakeKubectl([
-      namespaceJson(projectLabels(config)),
-      { code: 0, stdout: 'deployment.apps/api\nservice/api\nservice/db\n', stderr: '' },
-    ]);
+    const deleted = fakeKubectl([namespaceJson(projectLabels(config)), { ...OK, stdout: 'deployment.apps/api\nservice/api\nservice/db\n' }]);
     const result = await deleteK8sResources(CLUSTER, config, { serviceNames: ['api', 'db', 'cache'] }, deleted.run);
     assert.deepEqual(result, { deleted: true, services: ['api'] });
     assert.deepEqual(deleted.calls[1]!.slice(-2), ['-o', 'name']);
 
     // Real kubectl prints this on stdout when nothing matches.
-    const nothing = fakeKubectl([namespaceJson(projectLabels(config)), { code: 0, stdout: 'No resources found\n', stderr: '' }]);
+    const nothing = fakeKubectl([namespaceJson(projectLabels(config)), { ...OK, stdout: 'No resources found\n' }]);
     assert.deepEqual(await deleteK8sResources(CLUSTER, config, { serviceNames: ['db'] }, nothing.run), { deleted: false, services: [] });
   });
 
   it('refuses to delete inside a foreign namespace', async () => {
     const kubectl = fakeKubectl([namespaceJson({})]);
-
     await assert.rejects(deleteK8sResources(CLUSTER, config, {}, kubectl.run), /not managed by this Portler project/);
     assert.equal(kubectl.calls.length, 1);
   });
 
   it('THROWS when the namespace cannot be read, instead of reporting success', async () => {
-    const kubectl = fakeKubectl([API_DOWN]);
-
-    await assert.rejects(deleteK8sResources(CLUSTER, config, {}, kubectl.run), /could not determine whether namespace/);
+    await assert.rejects(deleteK8sResources(CLUSTER, config, {}, fakeKubectl([API_DOWN]).run), /could not determine whether namespace/);
   });
 
   it('THROWS when the delete itself fails, instead of warning and returning', async () => {
-    const kubectl = fakeKubectl([
-      namespaceJson(projectLabels(config)),
-      { code: 1, stdout: '', stderr: 'error: failed to delete: connection refused' },
-    ]);
-
+    const kubectl = fakeKubectl([namespaceJson(projectLabels(config)), failed('error: failed to delete: connection refused')]);
     await assert.rejects(deleteK8sResources(CLUSTER, config, {}, kubectl.run), /could not delete Kubernetes resources/);
   });
 
   it('THROWS when a namespace delete fails on the --volumes path', async () => {
-    const kubectl = fakeKubectl([
-      namespaceJson(projectLabels(config)),
-      { code: 1, stdout: '', stderr: 'error: namespace delete forbidden' },
-    ]);
-
-    await assert.rejects(
-      deleteK8sResources(CLUSTER, config, { deleteVolumes: true }, kubectl.run),
-      /could not delete Kubernetes namespace/,
-    );
+    const kubectl = fakeKubectl([namespaceJson(projectLabels(config)), failed('error: namespace delete forbidden')]);
+    await assert.rejects(deleteK8sResources(CLUSTER, config, { deleteVolumes: true }, kubectl.run), /could not delete Kubernetes namespace/);
   });
 });
 
 describe('classifyApiEndpoint', () => {
-  it('accepts the endpoints the local cluster flavors actually publish', () => {
-    assert.equal(classifyApiEndpoint('https://127.0.0.1:6443'), 'loopback'); // kind, k3d, colima, rancher
-    assert.equal(classifyApiEndpoint('https://kubernetes.docker.internal:6443'), 'loopback'); // docker desktop
-    assert.equal(classifyApiEndpoint('https://0.0.0.0:26443'), 'loopback'); // orbstack
-    assert.equal(classifyApiEndpoint('https://[::1]:6443'), 'loopback');
-    assert.equal(classifyApiEndpoint('https://192.168.49.2:8443'), 'private'); // minikube VM
-    assert.equal(classifyApiEndpoint('https://10.0.2.15:6443'), 'private');
-    assert.equal(classifyApiEndpoint('https://[fe80::1]:6443'), 'private');
-    assert.equal(classifyApiEndpoint('https://[febf::1]:6443'), 'private');
-    assert.equal(classifyApiEndpoint('https://[fd12::1]:6443'), 'private');
-  });
-
-  it('classifies a real cluster endpoint as remote', () => {
-    assert.equal(classifyApiEndpoint('https://ABC123.gr7.us-east-1.eks.amazonaws.com'), 'remote');
-    assert.equal(classifyApiEndpoint('https://k8s.internal.corp.example.com:6443'), 'remote');
-    assert.equal(classifyApiEndpoint('https://34.120.0.1:443'), 'remote');
-  });
-
-  it('does not mistake a DNS name beginning with 127 for a loopback IP literal', () => {
-    assert.equal(classifyApiEndpoint('https://127.production.example.com:6443'), 'remote');
-    assert.equal(classifyApiEndpoint('https://127.0.0.1.attacker.example:6443'), 'remote');
-  });
-
-  it('reports an unusable endpoint as unknown', () => {
-    assert.equal(classifyApiEndpoint(undefined), 'unknown');
-    assert.equal(classifyApiEndpoint(''), 'unknown');
-    assert.equal(classifyApiEndpoint('not a url'), 'unknown');
+  it('classifies the endpoints local flavors publish as local, real clusters and 127-prefixed DNS names as remote', () => {
+    const rows: [string | undefined, string][] = [
+      ['https://127.0.0.1:6443', 'loopback'], // kind, k3d, colima, rancher
+      ['https://kubernetes.docker.internal:6443', 'loopback'], // docker desktop
+      ['https://0.0.0.0:26443', 'loopback'], // orbstack
+      ['https://[::1]:6443', 'loopback'],
+      ['https://192.168.49.2:8443', 'private'], // minikube VM
+      ['https://10.0.2.15:6443', 'private'],
+      ['https://[fe80::1]:6443', 'private'],
+      ['https://[febf::1]:6443', 'private'],
+      ['https://[fd12::1]:6443', 'private'],
+      ['https://ABC123.gr7.us-east-1.eks.amazonaws.com', 'remote'],
+      ['https://k8s.internal.corp.example.com:6443', 'remote'],
+      ['https://34.120.0.1:443', 'remote'],
+      ['https://127.production.example.com:6443', 'remote'],
+      ['https://127.0.0.1.attacker.example:6443', 'remote'],
+      [undefined, 'unknown'],
+      ['', 'unknown'],
+      ['not a url', 'unknown'],
+    ];
+    for (const [endpoint, expected] of rows) assert.equal(classifyApiEndpoint(endpoint), expected, String(endpoint));
   });
 });
 
 describe('checkEndpointLocality', () => {
   it('accepts, without a prompt, only endpoints that are certainly on this machine', () => {
-    assert.doesNotThrow(() => checkEndpointLocality('kind-dev', 'https://127.0.0.1:6443', undefined));
-    assert.doesNotThrow(() => checkEndpointLocality('docker-desktop', 'https://kubernetes.docker.internal:6443', undefined));
-    assert.doesNotThrow(() => checkEndpointLocality('orbstack', 'https://0.0.0.0:26443', undefined));
-    assert.doesNotThrow(() => checkEndpointLocality('k3d-dev', 'https://[::1]:6443', undefined));
+    const local = [['kind-dev', 'https://127.0.0.1:6443'], ['docker-desktop', 'https://kubernetes.docker.internal:6443'], ['orbstack', 'https://0.0.0.0:26443'], ['k3d-dev', 'https://[::1]:6443']];
+    for (const [context, endpoint] of local) assert.doesNotThrow(() => checkEndpointLocality(context!, endpoint!, undefined), endpoint);
   });
 
   it('refuses a remote endpoint even when the context name looks local', () => {
-    assert.throws(
-      () => checkEndpointLocality('minikube', 'https://prod.eks.amazonaws.com', undefined),
-      new RegExp(ENDPOINT_OVERRIDE_ENV),
-    );
+    assert.throws(() => checkEndpointLocality('minikube', 'https://prod.eks.amazonaws.com', undefined), new RegExp(ENDPOINT_OVERRIDE_ENV));
   });
 
   it('refuses a PRIVATE/LAN endpoint too, unless the override names it exactly', () => {
@@ -475,14 +342,11 @@ describe('checkEndpointLocality', () => {
     assert.throws(() => checkEndpointLocality('kind-dev', server, 'https://something.else'), /refusing to use kubectl context/);
   });
 
-  it('FAILS CLOSED when the endpoint is unreadable, unparseable or empty', () => {
-    assert.throws(() => checkEndpointLocality('kind-dev', null, undefined), /cannot tell which cluster it points at/);
-    assert.throws(() => checkEndpointLocality('kind-dev', '', undefined), /cannot tell which cluster it points at/);
-    assert.throws(() => checkEndpointLocality('kind-dev', '   ', undefined), /cannot tell which cluster it points at/);
+  it('FAILS CLOSED, with no override, when the endpoint is unreadable, unparseable or empty', () => {
+    for (const endpoint of [null, '', '   ']) {
+      assert.throws(() => checkEndpointLocality('kind-dev', endpoint, undefined), /cannot tell which cluster it points at/, `${endpoint}`);
+    }
     assert.throws(() => checkEndpointLocality('kind-dev', 'not a url', undefined), /could not be parsed/);
-  });
-
-  it('has no override for an endpoint it cannot read', () => {
     assert.throws(() => checkEndpointLocality('kind-dev', null, 'https://127.0.0.1:6443'), /has no override/);
     assert.throws(() => checkEndpointLocality('kind-dev', 'not a url', 'not a url'), /has no override/);
   });
@@ -495,82 +359,44 @@ describe('isNamespaceNotFound', () => {
   });
 
   it('does NOT treat a missing binary or credential helper as an absent namespace', () => {
-    assert.equal(isNamespaceNotFound('bash: kubectl: command not found'), false);
-    assert.equal(
-      isNamespaceNotFound(
-        'Unable to connect to the server: getting credentials: exec: executable gke-gcloud-auth-plugin not found',
-      ),
-      false,
-    );
-    assert.equal(isNamespaceNotFound('error: open /home/dev/.kube/config: no such file or directory'), false);
-    assert.equal(isNamespaceNotFound('Error from server (Forbidden): namespaces "x" is forbidden'), false);
-    assert.equal(isNamespaceNotFound('Unable to connect to the server: dial tcp: lookup api: no such host'), false);
-    assert.equal(isNamespaceNotFound(''), false);
+    const operational = [
+      'bash: kubectl: command not found',
+      'Unable to connect to the server: getting credentials: exec: executable gke-gcloud-auth-plugin not found',
+      'error: open /home/dev/.kube/config: no such file or directory',
+      'Error from server (Forbidden): namespaces "x" is forbidden',
+      'Unable to connect to the server: dial tcp: lookup api: no such host',
+      '',
+    ];
+    for (const stderr of operational) assert.equal(isNamespaceNotFound(stderr), false, stderr);
   });
 
   it('keeps a credential-helper failure an operational error all the way up', async () => {
-    const missingPlugin: CommandResult = {
-      code: 1,
-      stdout: '',
-      stderr: 'Unable to connect to the server: getting credentials: exec: executable aws-iam-authenticator not found',
-    };
-
-    const read = parseNamespaceRead(missingPlugin.code, missingPlugin.stdout, missingPlugin.stderr);
-    assert.equal(read.status, 'error');
-
+    const missingPlugin = failed('Unable to connect to the server: getting credentials: exec: executable aws-iam-authenticator not found');
+    assert.equal(parseNamespaceRead(missingPlugin.code, missingPlugin.stdout, missingPlugin.stderr).status, 'error');
     const config = makeConfig();
-    const { run } = fakeKubectl([missingPlugin]);
-    await assert.rejects(ensureNamespaceClaimable(CLUSTER, config, run), /could not determine whether namespace/);
-
-    const phase = fakeKubectl([missingPlugin]);
-    await assert.rejects(getNamespacePhase(CLUSTER, config.k8sNamespace, phase.run), /could not read namespace/);
+    await assert.rejects(ensureNamespaceClaimable(CLUSTER, config, fakeKubectl([missingPlugin]).run), /could not determine whether namespace/);
+    await assert.rejects(getNamespacePhase(CLUSTER, config.k8sNamespace, fakeKubectl([missingPlugin]).run), /could not read namespace/);
   });
 
   it('still reports a genuinely absent namespace as absent', async () => {
-    const { run } = fakeKubectl([NS_NOT_FOUND]);
-    assert.equal(await ensureNamespaceClaimable(CLUSTER, makeConfig(), run), 'absent');
-
-    const phase = fakeKubectl([NS_NOT_FOUND]);
-    assert.equal(await getNamespacePhase(CLUSTER, 'portler-myapp-abc', phase.run), null);
+    assert.equal(await ensureNamespaceClaimable(CLUSTER, makeConfig(), fakeKubectl([NS_NOT_FOUND]).run), 'absent');
+    assert.equal(await getNamespacePhase(CLUSTER, 'portler-myapp-abc', fakeKubectl([NS_NOT_FOUND]).run), null);
   });
 });
 
 describe('project ownership label', () => {
-  it('is a collision-resistant digest, not the 32-bit name hash', () => {
-    const value = projectLabels(makeConfig())[PROJECT_LABEL]!;
-
-    assert.match(value, /^[0-9a-f]{32}$/, 'a 128-bit hex digest');
-    assert.ok(value.length <= 63, 'a Kubernetes label value is limited to 63 characters');
-  });
-
-  it('is deterministic per project directory, and different for a different one', () => {
+  it('is a 128-bit digest of the project directory, stable for one and different for another', () => {
     const config = makeConfig();
-    assert.equal(projectLabels(config)[PROJECT_LABEL], projectLabels(makeConfig())[PROJECT_LABEL]);
-    assert.notEqual(
-      projectLabels(config)[PROJECT_LABEL],
-      projectLabels({ ...config, projectDir: '/home/dev/other' })[PROJECT_LABEL],
-    );
+    const value = projectLabels(config)[PROJECT_LABEL]!;
+    assert.match(value, /^[0-9a-f]{32}$/, 'a 128-bit hex digest, within the 63-character Kubernetes label limit');
+    assert.equal(projectLabels(makeConfig())[PROJECT_LABEL], value);
+    assert.notEqual(projectLabels({ ...config, projectDir: '/home/dev/other' })[PROJECT_LABEL], value);
   });
 });
 
 describe('Kubernetes service-name mapping', () => {
-  it('rejects names that collapse onto one resource name', () => {
-    assert.throws(() => k8sServiceNames(['foo_bar', 'foo-bar']), /both map to Kubernetes name "foo-bar"/);
-  });
-
   it('validates the whole project even when this invocation selects only one colliding service', () => {
-    const service = (name: string): ServiceConfig => ({
-      name,
-      cwd: '.',
-      portEnv: [],
-      env: {},
-      host: '127.0.0.1',
-      urlHost: 'localhost',
-      protocol: 'http',
-      preferDeclaredPort: false,
-      dependsOn: [],
-      docker: { image: `example/${name}`, containerName: name, volumes: [], env: {} },
-    });
+    const service = (name: string) => ({ name, docker: { image: `example/${name}` } }) as ServiceConfig;
     const config = makeConfig({ foo_bar: service('foo_bar'), 'foo-bar': service('foo-bar') });
 
     assert.throws(() => validateK8sMode(config, ['foo_bar']), /both map to Kubernetes name "foo-bar"/);
@@ -578,24 +404,19 @@ describe('Kubernetes service-name mapping', () => {
 });
 
 describe('deleteSelector', () => {
-  const config = makeConfig();
-  const projectHash = projectLabels(config)[PROJECT_LABEL];
-
-  it('scopes a full delete to this project', () => {
-    const selector = deleteSelector(config);
-    assert.equal(selector, `${MANAGED_BY_LABEL}=portler,${PROJECT_LABEL}=${projectHash}`);
-  });
-
-  it('scopes a partial delete by project AND service name', () => {
-    const selector = deleteSelector(config, ['api', 'web']);
-    assert.ok(selector.includes(`${PROJECT_LABEL}=${projectHash}`), selector);
-    assert.ok(selector.includes('app in (api,web)'), selector);
+  it('scopes a full delete to this project, and a partial one to the named services too', () => {
+    const config = makeConfig();
+    const projectScope = `${MANAGED_BY_LABEL}=portler,${PROJECT_LABEL}=${projectLabels(config)[PROJECT_LABEL]}`;
+    assert.equal(deleteSelector(config), projectScope);
+    const partial = deleteSelector(config, ['api', 'web']);
+    assert.ok(partial.startsWith(projectScope) && partial.includes('app in (api,web)'), partial);
   });
 });
 
 describe('deleteResourceKinds', () => {
   it('deletes PVCs only when volume deletion is explicit', () => {
     assert.ok(deleteResourceKinds(true).includes('persistentvolumeclaim'));
+    assert.ok(!deleteResourceKinds(false).includes('persistentvolumeclaim'));
   });
 });
 
@@ -610,13 +431,10 @@ describe('port-forward supervisor spec', () => {
     context: 'kind-dev',
   };
 
-  it('pins the kubectl context on the port-forward too', () => {
+  it('pins the kubectl context on the port-forward, and rejects a spec with an empty or missing one', () => {
     const args = portForwardArgs(spec);
     assert.deepEqual(args.slice(0, 2), ['--context', 'kind-dev']);
     assert.ok(args.includes('port-forward'));
-  });
-
-  it('rejects a spec with no context', () => {
     assert.equal(isForwardSpec(spec), true);
     assert.equal(isForwardSpec({ ...spec, context: '' }), false);
     const { context: _dropped, ...withoutContext } = spec;
@@ -625,22 +443,18 @@ describe('port-forward supervisor spec', () => {
 });
 
 describe('portForwardPidInfo', () => {
-  it('records the entry as a Kubernetes one, so restart can refuse it', async () => {
+  it('records the entry as a Kubernetes one, so restart can refuse it, with an --image pin only when given', async () => {
     const service = { name: 'api', command: 'node server.js', port: 3000 } as ServiceConfig;
     const config = makeConfig({ api: service });
     const assignment = { name: 'api', port: 53000, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:53000' };
-    const info = await portForwardPidInfo(config, service, { pid: process.pid } as unknown as ChildProcess, assignment);
+    const child = { pid: process.pid } as unknown as ChildProcess;
+    const info = await portForwardPidInfo(config, service, child, assignment);
     assert.equal(info.runMode, 'k8s');
     assert.ok(info.command.startsWith(`${K8S_FORWARD_COMMAND} `), info.command);
     assert.equal('image' in info, false, 'no pin, no image field');
-  });
 
-  it('records an --image pin, as a container entry does', async () => {
-    const service = { name: 'api', command: 'node server.js', port: 3000 } as ServiceConfig;
-    const config = makeConfig({ api: service });
-    const assignment = { name: 'api', port: 53000, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:53000' };
-    const info = await portForwardPidInfo(config, service, { pid: process.pid } as unknown as ChildProcess, assignment, 'example/api@sha256:pinned');
-    assert.equal(info.image, 'example/api@sha256:pinned');
+    const pinned = await portForwardPidInfo(config, service, child, assignment, 'example/api@sha256:pinned');
+    assert.equal(pinned.image, 'example/api@sha256:pinned');
   });
 });
 

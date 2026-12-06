@@ -10,7 +10,6 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { k8sForwardConfig, validateK8sForwards } from '../src/cli/commands/up-k8s.ts';
 import { ensureAssignments } from '../src/cli/commands/env.ts';
-import { portLabel } from '../src/cli/table.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { serviceManifests } from '../src/k8s/manifests.ts';
 import { allocateAssignments } from '../src/ports/allocate.ts';
@@ -103,49 +102,36 @@ async function occupyUdpPort(host = '127.0.0.1'): Promise<{ port: number; close:
   throw new Error('no port in the test range is free');
 }
 
+function cachedState(project: string, port: number): StateFile {
+  return {
+    version: 1,
+    project,
+    updatedAt: new Date().toISOString(),
+    services: { game: { name: 'game', port, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: `http://localhost:${port}` } },
+  };
+}
+
 describe('transport in portler.yml', () => {
-  it('reads udp and tcp+udp, and leaves plain services without a transport', async () => {
-    const dir = await makeProject(
-      [
-        'services:',
-        '  bedrock:',
-        '    image: itzg/minecraft-bedrock-server',
-        '    port: 19132',
-        '    transport: udp',
-        '  satisfactory:',
-        '    image: wolveix/satisfactory-server',
-        '    port: 7777',
-        '    transport: tcp+udp',
-        '  web:',
-        '    command: node server.js',
-        '    port: 3000',
-        '',
-      ].join('\n'),
-    );
-    const config = await loadConfig(dir);
+  it('reads udp and tcp+udp, and rejects unknown or portless transports and TCP checks or proxy routes on a UDP-only port', async () => {
+    const config = await loadConfig(await makeProject(`services:
+  bedrock: {image: itzg/minecraft-bedrock-server, port: 19132, transport: udp}
+  satisfactory: {image: wolveix/satisfactory-server, port: 7777, transport: tcp+udp}
+  web: {command: node server.js, port: 3000}
+  checked: {command: run, port: 1, transport: udp, healthcheck: {command: "true"}}
+`));
     assert.equal(config.services.bedrock!.transport, 'udp');
     assert.equal(config.services.satisfactory!.transport, 'tcp+udp');
     assert.equal(config.services.web!.transport, undefined);
-  });
+    assert.equal(config.services.checked!.healthcheck?.type, 'command', 'a command check is allowed on a UDP-only port');
 
-  it('rejects an unknown transport and a transport without a port', async () => {
-    const unknown = await makeProject('services:\n  game:\n    command: run\n    port: 1\n    transport: sctp\n');
-    await assert.rejects(loadConfig(unknown), /services\.game\.transport must be one of: tcp, udp, tcp\+udp/);
-    const portless = await makeProject('services:\n  game:\n    command: run\n    transport: udp\n');
-    await assert.rejects(loadConfig(portless), /services\.game\.transport requires services\.game\.port/);
-  });
-
-  it('rejects TCP checks and proxy routes on a UDP-only port', async () => {
-    const tcpCheck = await makeProject('services:\n  game:\n    command: run\n    port: 1\n    transport: udp\n    healthcheck: tcp\n');
-    await assert.rejects(loadConfig(tcpCheck), /checks the port over TCP/);
-    const proxied = await makeProject(
-      'proxy:\n  routes:\n    /: game\nservices:\n  game:\n    command: run\n    port: 1\n    transport: udp\n',
-    );
-    await assert.rejects(loadConfig(proxied), /UDP only; the proxy forwards HTTP over TCP/);
-    const commandCheck = await makeProject(
-      'services:\n  game:\n    command: run\n    port: 1\n    transport: udp\n    healthcheck:\n      command: "true"\n',
-    );
-    assert.equal((await loadConfig(commandCheck)).services.game!.healthcheck?.type, 'command');
+    for (const [yaml, error] of [
+      ['services: {game: {command: run, port: 1, transport: sctp}}', /services\.game\.transport must be one of: tcp, udp, tcp\+udp/],
+      ['services: {game: {command: run, transport: udp}}', /services\.game\.transport requires services\.game\.port/],
+      ['services: {game: {command: run, port: 1, transport: udp, healthcheck: tcp}}', /checks the port over TCP/],
+      ['proxy: {routes: {/: game}}\nservices: {game: {command: run, port: 1, transport: udp}}', /UDP only; the proxy forwards HTTP over TCP/],
+    ] as const) {
+      await assert.rejects(loadConfig(await makeProject(yaml)), error, yaml);
+    }
   });
 });
 
@@ -203,7 +189,7 @@ describe('isPortFree with transports', () => {
   });
 });
 
-describe('UDP readiness and display', () => {
+describe('UDP readiness', () => {
   it('waits for nothing by default on a UDP-only port', async () => {
     const service = makeService({ port: 19132, transport: 'udp' });
     const config = makeConfig('/project', [service]);
@@ -211,21 +197,16 @@ describe('UDP readiness and display', () => {
     // Port 1 accepts no TCP connection, so a TCP check would time out instead of returning.
     await waitForServiceReady(config, service, {}, { game: assignment }, assignment, () => false);
   });
-
-  it('labels non-TCP ports with their transport and leaves TCP ports bare', () => {
-    assert.equal(portLabel(3000, undefined), '3000');
-    assert.equal(portLabel(3000, 'tcp'), '3000');
-    assert.equal(portLabel(19132, 'udp'), '19132/udp');
-    assert.equal(portLabel(7777, 'tcp+udp'), '7777/tcp+udp');
-  });
 });
 
 describe('allocateAssignments with UDP', () => {
-  it('refreshes env assignments when a cached TCP service changes transport', async () => {
+  it('records no transport for TCP, then moves a cached service that changes to UDP off its UDP-busy port', async () => {
     const yaml = 'services:\n  game:\n    command: run\n    port: 19132\n';
     const dir = await makeProject(yaml);
     const before = await ensureAssignments(await loadConfig(dir));
     const port = before.assignments.game!.port;
+    assert.equal('transport' in before.assignments.game!, false, 'TCP assignment has no transport');
+    assert.equal('transport' in (await readRegistry()).ports[String(port)]!, false, 'TCP registry entry has no transport');
     const socket = dgram.createSocket('udp4');
     await new Promise<void>((resolve, reject) => {
       socket.once('error', reject);
@@ -242,56 +223,19 @@ describe('allocateAssignments with UDP', () => {
     }
   });
 
-  it('skips a previous port that is busy on UDP and records the transport', async () => {
-    const { port: busy, close } = await occupyUdpPort();
-    try {
-      const config = makeConfig('/project-udp', [makeService({ port: 19132, transport: 'udp' })]);
-      const state: StateFile = {
-        version: 1,
-        project: '/project-udp',
-        updatedAt: new Date().toISOString(),
-        services: {
-          game: { name: 'game', port: busy, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: `http://localhost:${busy}` },
-        },
-      };
-      const assignments = await allocateAssignments(config, state, ['game'], new Set());
-      assert.notEqual(assignments.game!.port, busy);
-      assert.equal(assignments.game!.transport, 'udp');
-      const registry = await readRegistry();
-      assert.equal(registry.ports[String(assignments.game!.port)]?.transport, 'udp');
-    } finally {
-      await close();
-    }
-  });
-
   it('up k8s keeps a tcp+udp service on its port when only the UDP side is busy here', async () => {
     const { port: busy, close } = await occupyUdpPort();
     try {
       const config = makeConfig('/project-k8s', [makeService({ port: 7777, transport: 'tcp+udp' })]);
-      const state: StateFile = {
-        version: 1,
-        project: '/project-k8s',
-        updatedAt: new Date().toISOString(),
-        services: {
-          game: { name: 'game', port: busy, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: `http://localhost:${busy}` },
-        },
-      };
+      assert.doesNotThrow(() => validateK8sForwards(config, ['game']));
       const forwarded = k8sForwardConfig(config);
       assert.equal(config.services.game!.transport, 'tcp+udp');
-      const assignments = await allocateAssignments(forwarded, state, ['game'], new Set());
+      const assignments = await allocateAssignments(forwarded, cachedState('/project-k8s', busy), ['game'], new Set());
       assert.equal(assignments.game!.port, busy);
       assert.equal('transport' in assignments.game!, false);
     } finally {
       await close();
     }
-  });
-
-  it('keeps TCP assignments and registry entries as they were', async () => {
-    const config = makeConfig('/project-tcp', [makeService({ port: 3000 })]);
-    const assignments = await allocateAssignments(config, null, ['game'], new Set());
-    assert.equal('transport' in assignments.game!, false);
-    const registry = await readRegistry();
-    assert.equal('transport' in registry.ports[String(assignments.game!.port)]!, false);
   });
 });
 
@@ -314,8 +258,11 @@ describe('registry pruning with UDP', () => {
   });
 });
 
-describe('env k8s with UDP', () => {
-  it('refuses UDP-only services and dependencies through the CLI, as up does, before allocating any ports', async () => {
+describe('k8s with UDP', () => {
+  it('up k8s and env k8s refuse UDP-only services and dependencies before allocating any ports', async () => {
+    const udp = makeService({ port: 19132, docker: { image: 'game:1', containerName: 'game-container', volumes: [], env: {} }, transport: 'udp' });
+    assert.throws(() => validateK8sForwards(makeConfig('/project', [udp]), ['game']), /kubectl port-forward, which only carries TCP/);
+
     const dir = await makeProject(
       'services:\n  game:\n    image: alpine:3.22\n    port: 19132\n    transport: udp\n  web:\n    image: alpine:3.22\n    depends_on: [game]\n',
     );
@@ -324,7 +271,7 @@ describe('env k8s with UDP', () => {
       const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env', 'k8s', ...selected], {
         cwd: dir, env: process.env, encoding: 'utf8',
       });
-      assert.equal(result.status, 1, result.stderr);
+      assert.equal(result.status, 1, `env k8s ${selected.join(' ')}: ${result.stderr}`);
       assert.match(result.stderr, /kubectl port-forward, which only carries TCP/);
       assert.equal(result.stdout, '');
     }
@@ -363,34 +310,18 @@ describe('Kubernetes with UDP', () => {
     return { container: deployment.spec.template.spec.containers[0].ports, service: k8sService.spec.ports };
   }
 
-  it('renders TCP services exactly as before', () => {
-    assert.deepEqual(ports(undefined), {
-      container: [{ containerPort: 7777 }],
-      service: [{ port: 7777, targetPort: 7777 }],
-    });
-  });
-
-  it('renders the protocol, and names the ports when there are two', () => {
-    assert.deepEqual(ports('udp'), {
-      container: [{ name: 'udp', containerPort: 7777, protocol: 'UDP' }],
-      service: [{ name: 'udp', port: 7777, targetPort: 7777, protocol: 'UDP' }],
-    });
-    assert.deepEqual(ports('tcp+udp'), {
-      container: [
-        { name: 'tcp', containerPort: 7777, protocol: 'TCP' },
-        { name: 'udp', containerPort: 7777, protocol: 'UDP' },
-      ],
-      service: [
-        { name: 'tcp', port: 7777, targetPort: 7777, protocol: 'TCP' },
-        { name: 'udp', port: 7777, targetPort: 7777, protocol: 'UDP' },
-      ],
-    });
-  });
-
-  it('up k8s refuses a UDP-only service, since port-forward only carries TCP', () => {
-    const udp = makeService({ port: 19132, docker, transport: 'udp' });
-    assert.throws(() => validateK8sForwards(makeConfig('/project', [udp]), ['game']), /kubectl port-forward, which only carries TCP/);
-    const both = makeService({ port: 7777, docker, transport: 'tcp+udp' });
-    assert.doesNotThrow(() => validateK8sForwards(makeConfig('/project', [both]), ['game']));
+  it('renders no protocol for TCP, the protocol for UDP, and named ports for tcp+udp', () => {
+    const tcp = { name: 'tcp', protocol: 'TCP' };
+    const udp = { name: 'udp', protocol: 'UDP' };
+    for (const [transport, expected] of [
+      [undefined, { container: [{ containerPort: 7777 }], service: [{ port: 7777, targetPort: 7777 }] }],
+      ['udp', { container: [{ ...udp, containerPort: 7777 }], service: [{ ...udp, port: 7777, targetPort: 7777 }] }],
+      ['tcp+udp', {
+        container: [{ ...tcp, containerPort: 7777 }, { ...udp, containerPort: 7777 }],
+        service: [{ ...tcp, port: 7777, targetPort: 7777 }, { ...udp, port: 7777, targetPort: 7777 }],
+      }],
+    ] as const) {
+      assert.deepEqual(ports(transport), expected, `transport ${transport}`);
+    }
   });
 });

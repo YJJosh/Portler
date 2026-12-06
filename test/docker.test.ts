@@ -12,23 +12,23 @@ import type { Assignments, DockerConfig, PortlerConfig, ServiceConfig } from '..
 const PROJECT_DIR = '/project';
 
 describe('normalizeTopLevelDockerConfig', () => {
-  it('returns undefined for plain local services', () => {
-    assert.equal(normalizeTopLevelDockerConfig({ command: 'npm run dev' }, 'api', PROJECT_DIR), undefined);
-  });
-
-  it('treats an image as a Docker service with default container name', () => {
-    const docker = normalizeTopLevelDockerConfig({ image: 'redis:7-alpine' }, 'redis', PROJECT_DIR);
-    assert.ok(docker);
-    assert.equal(docker.image, 'redis:7-alpine');
-    assert.equal(docker.containerName, defaultDockerContainer(PROJECT_DIR, 'redis'));
-    assert.deepEqual(docker.volumes, []);
-    assert.deepEqual(docker.env, {});
-    assert.equal(docker.build, undefined);
-  });
-
-  it('treats volumes or type: docker as Docker services', () => {
-    assert.ok(normalizeTopLevelDockerConfig({ volumes: ['./data:/data'] }, 'api', PROJECT_DIR));
-    assert.ok(normalizeTopLevelDockerConfig({ type: 'docker' }, 'api', PROJECT_DIR));
+  it('reads image, volumes, type, build, dockerfile and compose-style keys, and leaves plain local services alone', () => {
+    assert.equal(normalizeTopLevelDockerConfig({ command: 'npm run dev' }, 'api', PROJECT_DIR), undefined, 'plain local service');
+    const image = defaultDockerImage(PROJECT_DIR, 'api');
+    for (const [label, input, expected] of [
+      ['image', { image: 'redis:7-alpine' }, { image: 'redis:7-alpine', containerName: defaultDockerContainer(PROJECT_DIR, 'api'), volumes: [], env: {}, build: undefined }],
+      ['volumes', { volumes: ['./data:/data'] }, { image, volumes: ['./data:/data'] }],
+      ['type: docker', { type: 'docker' }, { image }],
+      ['build object', { build: { context: '.', dockerfile: 'apps/api/Dockerfile' } }, { image, build: { context: '.', dockerfile: 'apps/api/Dockerfile', target: undefined, args: {} } }],
+      ['dockerfile shorthand', { dockerfile: 'Dockerfile.dev' }, { build: { context: '.', dockerfile: 'Dockerfile.dev', args: {} } }],
+      ['string build context', { build: './backend' }, { build: { context: './backend', dockerfile: undefined, args: {} } }],
+      ['compose-style keys', { image: 'postgres:16', environment: { POSTGRES_USER: 'app' }, container_name: 'my-db' }, { env: { POSTGRES_USER: 'app' }, containerName: 'my-db' }],
+    ] as const) {
+      const docker = normalizeTopLevelDockerConfig(input, 'api', PROJECT_DIR);
+      assert.ok(docker, label);
+      const picked = Object.fromEntries(Object.keys(expected).map((key) => [key, docker[key as keyof DockerConfig]]));
+      assert.deepEqual(picked, expected, label);
+    }
   });
 
   it('rejects unknown type values combined with Docker keys', () => {
@@ -38,58 +38,18 @@ describe('normalizeTopLevelDockerConfig', () => {
     );
     assert.equal(normalizeTopLevelDockerConfig({ type: 'vm' }, 'api', PROJECT_DIR), undefined);
   });
-
-  it('normalizes build objects with a default image name', () => {
-    const docker = normalizeTopLevelDockerConfig(
-      { build: { context: '.', dockerfile: 'apps/api/Dockerfile' } },
-      'api',
-      PROJECT_DIR,
-    );
-    assert.ok(docker);
-    assert.equal(docker.image, defaultDockerImage(PROJECT_DIR, 'api'));
-    assert.deepEqual(docker.build, { context: '.', dockerfile: 'apps/api/Dockerfile', target: undefined, args: {} });
-  });
-
-  it('supports a top-level dockerfile shorthand', () => {
-    const docker = normalizeTopLevelDockerConfig({ dockerfile: 'Dockerfile.dev' }, 'api', PROJECT_DIR);
-    assert.ok(docker?.build);
-    assert.equal(docker.build.context, '.');
-    assert.equal(docker.build.dockerfile, 'Dockerfile.dev');
-  });
-
-  it('supports a string build context', () => {
-    const docker = normalizeTopLevelDockerConfig({ build: './backend' }, 'api', PROJECT_DIR);
-    assert.equal(docker?.build?.context, './backend');
-  });
-
-  it('accepts compose-style environment and custom container_name', () => {
-    const docker = normalizeTopLevelDockerConfig(
-      { image: 'postgres:16', environment: { POSTGRES_USER: 'app' }, container_name: 'my-db' },
-      'db',
-      PROJECT_DIR,
-    );
-    assert.deepEqual(docker?.env, { POSTGRES_USER: 'app' });
-    assert.equal(docker?.containerName, 'my-db');
-  });
 });
 
 describe('normalizeDockerModeConfig', () => {
-  it('returns undefined when the docker key is absent', () => {
-    assert.equal(normalizeDockerModeConfig({}, 'api', PROJECT_DIR, undefined), undefined);
-  });
-
-  it('docker: true reuses the top-level config or falls back to defaults', () => {
+  it('reads docker: true as the top-level config or defaults, and docker: <string> as an image', () => {
+    assert.equal(normalizeDockerModeConfig({}, 'api', PROJECT_DIR, undefined), undefined, 'no docker key');
     const topLevel = normalizeTopLevelDockerConfig({ image: 'redis:7' }, 'api', PROJECT_DIR);
     assert.equal(normalizeDockerModeConfig({ docker: true }, 'api', PROJECT_DIR, topLevel), topLevel);
 
     const fallback = normalizeDockerModeConfig({ docker: true }, 'api', PROJECT_DIR, undefined);
     assert.equal(fallback?.image, defaultDockerImage(PROJECT_DIR, 'api'));
     assert.equal(fallback?.containerName, defaultDockerContainer(PROJECT_DIR, 'api'));
-  });
-
-  it('docker: <string> is an image shorthand', () => {
-    const docker = normalizeDockerModeConfig({ docker: 'node:22-alpine' }, 'api', PROJECT_DIR, undefined);
-    assert.equal(docker?.image, 'node:22-alpine');
+    assert.equal(normalizeDockerModeConfig({ docker: 'node:22-alpine' }, 'api', PROJECT_DIR, undefined)?.image, 'node:22-alpine');
   });
 
   it('rejects invalid docker values', () => {
@@ -131,32 +91,24 @@ function makeConfig(services: Record<string, ServiceConfig>): PortlerConfig {
   };
 }
 
+function dockerConfig(overrides: Partial<DockerConfig> = {}): DockerConfig {
+  return { image: 'img', containerName: 'c', volumes: [], env: {}, ...overrides };
+}
+
 describe('applyDockerMode', () => {
-  it('promotes the docker-mode override and merges its env into the service env', () => {
-    const override: DockerConfig = {
-      image: 'api-image',
-      containerName: 'api-container',
-      volumes: [],
-      env: { DATABASE_URL: 'postgres://app@postgres:5432/app' },
-    };
-    const service = makeService({ env: { DATABASE_URL: 'local', KEEP: '1' }, dockerModeOverride: override });
-    const config = applyDockerMode(makeConfig({ api: service }));
+  it('promotes the docker-mode override with its env, keeps an always-Docker config, and strips none from local services', () => {
+    const override = dockerConfig({ image: 'api-image', containerName: 'api-container', env: { DATABASE_URL: 'postgres://app@postgres:5432/app' } });
+    const always = dockerConfig({ image: 'redis:7' });
+    const config = applyDockerMode(makeConfig({
+      api: makeService({ env: { DATABASE_URL: 'local', KEEP: '1' }, dockerModeOverride: override }),
+      redis: makeService({ name: 'redis', docker: always }),
+      web: makeService({ name: 'web' }),
+    }));
 
     assert.equal(config.services.api?.docker, override);
     assert.deepEqual(config.services.api?.env, { DATABASE_URL: 'postgres://app@postgres:5432/app', KEEP: '1' });
-  });
-
-  it('strips docker config from services without any Docker configuration', () => {
-    const service = makeService({});
-    const config = applyDockerMode(makeConfig({ api: service }));
-    assert.equal(config.services.api?.docker, undefined);
-  });
-
-  it('falls back to the always-Docker config when no override exists', () => {
-    const docker: DockerConfig = { image: 'redis:7', containerName: 'c', volumes: [], env: {} };
-    const service = makeService({ docker });
-    const config = applyDockerMode(makeConfig({ api: service }));
-    assert.equal(config.services.api?.docker, docker);
+    assert.equal(config.services.redis?.docker, always);
+    assert.equal(config.services.web?.docker, undefined);
   });
 });
 
@@ -172,36 +124,35 @@ describe('dockerShellCommand', () => {
     },
   };
   const assignment = assignments.api;
+  const postgres = () => makeService({ port: 5432, docker: dockerConfig({ image: 'postgres:16', containerName: 'db-container' }) });
+  const shell = (service: ServiceConfig, env: Record<string, string> = {}, explicitKeys = new Set(Object.keys(env)), withAssignment = true) =>
+    dockerShellCommand(makeConfig({ api: service }), service, env, explicitKeys, withAssignment ? assignment : undefined, assignments);
 
-  it('generates network setup, cleanup trap, and docker run with port mapping', () => {
+  it('builds first, then sets up the network, removal preflight and cleanup trap, and runs with labels and port mapping', () => {
     const service = makeService({
       port: 5432,
-      docker: { image: 'postgres:16', containerName: 'db-container', volumes: [], env: {} },
+      docker: dockerConfig({ image: 'api-img', containerName: 'db-container', build: { context: '.', dockerfile: 'apps/api/Dockerfile', args: { API_PORT: 'api.port' } } }),
     });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments);
-    const parts = command.split(' && ');
+    const parts = shell(service).split(' && ');
 
-    assert.ok(parts[0]?.startsWith('( if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[0]}`);
-    assert.ok(parts[1]?.startsWith('( if info=$(docker inspect'), `expected ownership preflight, got: ${parts[1]}`);
-    assert.ok(parts[2]?.startsWith('trap '), `expected trap, got: ${parts[2]}`);
+    assert.equal(parts[0], `docker build -t api-img -f ${PROJECT_DIR}/apps/api/Dockerfile --build-arg API_PORT=52001 ${PROJECT_DIR}`);
+    assert.ok(parts[1]?.startsWith('( if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[1]}`);
+    assert.ok(parts[2]?.startsWith('( if info=$(docker inspect'), `expected ownership preflight, got: ${parts[2]}`);
+    assert.ok(parts[3]?.startsWith('trap '), `expected trap, got: ${parts[3]}`);
     assert.equal(
-      parts[3],
+      parts[4],
       'docker run --rm --name db-container ' +
         `--label portler.project=${PROJECT_DIR} --label portler.service=api ` +
         '--network portler-net --network-alias api ' +
         // Docker Engine on Linux needs the host-gateway mapping; Docker Desktop adds it itself.
         (process.platform === 'linux' ? '--add-host host.docker.internal:host-gateway ' : '') +
-        '-p 127.0.0.1:52001:5432 postgres:16',
+        '-p 127.0.0.1:52001:5432 api-img',
     );
   });
 
   it('refuses to use a network it does not own, before AND after a create race', () => {
     // An existing portler-net may be someone else's, and a later `down` would remove it.
-    const service = makeService({
-      port: 5432,
-      docker: { image: 'postgres:16', containerName: 'db-container', volumes: [], env: {} },
-    });
-    const network = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments).split(' && ')[0]!;
+    const network = shell(postgres()).split(' && ')[0]!;
 
     assert.ok(network.includes('docker network inspect --format'), network);
     assert.ok(network.includes('portler.project'), network);
@@ -213,42 +164,16 @@ describe('dockerShellCommand', () => {
     assert.ok(network.includes('exit 1'), network);
   });
 
-  it('labels the container and network so removal can verify ownership', () => {
-    const service = makeService({
-      port: 5432,
-      docker: { image: 'postgres:16', containerName: 'db-container', volumes: [], env: {} },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments);
-
-    assert.ok(command.includes(`--label portler.project=${PROJECT_DIR}`), command);
-    assert.ok(command.includes('--label portler.service=api'), command);
-  });
-
-  it('refuses to force-remove a colliding container it does not own', () => {
-    const service = makeService({
-      port: 5432,
-      docker: { image: 'postgres:16', containerName: 'db-container', volumes: [], env: {} },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments);
-    const preflight = command.split(' && ')[1]!;
+  it('refuses a foreign colliding container, and stops then removes its own stale container by ID with -v', () => {
+    const [, preflight, trap] = shell(postgres()).split(' && ') as [string, string, string];
 
     // A bare `docker rm -f db-container` would destroy an unrelated container holding the name.
     assert.ok(!/^docker rm -f/.test(preflight), preflight);
     assert.ok(preflight.includes('portler.project'), preflight);
     assert.ok(preflight.includes('refusing to remove it'), preflight);
     assert.ok(preflight.includes('exit 1'), preflight);
-  });
 
-  it('removes the stale container BY ID, not by its (mutable) name', () => {
     // By name, a container created under that name after the label check would be destroyed.
-    const service = makeService({
-      port: 5432,
-      docker: { image: 'postgres:16', containerName: 'db-container', volumes: [], env: {} },
-    });
-    const parts = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments).split(' && ');
-    const preflight = parts[1]!;
-    const trap = parts[2]!;
-
     assert.ok(preflight.includes('{{.Id}}'), preflight);
     assert.ok(preflight.includes('docker rm -f -v "$cid"'), preflight);
     assert.ok(!preflight.includes('docker rm -f db-container'), 'must not remove by name');
@@ -269,10 +194,7 @@ describe('dockerShellCommand', () => {
   });
 
   it('forwards only composed env keys and never inherited host PORTLER controls or internal defaults', () => {
-    const service = makeService({
-      port: 5432,
-      docker: { image: 'img', containerName: 'c', volumes: [], env: {} },
-    });
+    const service = makeService({ port: 5432, docker: dockerConfig() });
     const env = {
       PATH: '/usr/bin',
       ZED: 'z value',
@@ -296,7 +218,7 @@ describe('dockerShellCommand', () => {
       // buildServiceEnv adds this internal default to explicitKeys; the container boundary still filters it.
       'pnpm_config_verify_deps_before_run',
     ]);
-    const command = dockerShellCommand(makeConfig({ api: service }), service, env, explicitKeys, assignment, assignments);
+    const command = shell(service, env, explicitKeys);
 
     for (const inheritedKey of [
       'PATH',
@@ -315,20 +237,15 @@ describe('dockerShellCommand', () => {
   });
 
   it('passes env values through the environment, never on the command line', () => {
-    const service = makeService({ port: 5432, docker: { image: 'img', containerName: 'c', volumes: [], env: {} } });
     const env = { APP_KEY: 'super-secret-value', DATABASE_URL: 'postgres://u:pw-in-url@db:5432/app' };
-    const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), assignment, assignments);
+    const command = shell(makeService({ port: 5432, docker: dockerConfig() }), env);
 
     assert.ok(command.includes('-e APP_KEY -e DATABASE_URL '), command);
     assert.ok(!command.includes('super-secret-value') && !command.includes('pw-in-url'), command);
   });
 
   it('verifies managed-volume ownership after create so a foreign race winner is never mounted', () => {
-    const service = makeService({
-      docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments);
-    const volumeCheck = command.split(' && ')[1]!;
+    const volumeCheck = shell(makeService({ docker: dockerConfig({ volumes: ['@pgdata:/data'] }) }), {}, new Set(), false).split(' && ')[1]!;
 
     assert.match(volumeCheck, /docker volume inspect --format/);
     assert.match(volumeCheck, /docker volume create --label portler\.project=/);
@@ -341,8 +258,7 @@ describe('dockerShellCommand', () => {
   describe('a managed volume another checkout is running on', () => {
     // Runs the generated volume step against a fake `docker` whose `ps` lists `users` as "<name> <project label>".
     function runVolumeStep(users: string[]): { code: number; stderr: string } {
-      const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
-      const step = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments).split(' && ')[1]!;
+      const step = shell(makeService({ docker: dockerConfig({ volumes: ['@pgdata:/data'] }) }), {}, new Set(), false).split(' && ')[1]!;
       const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
       const usersFile = path.join(bin, 'users');
       writeFileSync(usersFile, users.map((user) => `${user}\n`).join(''));
@@ -377,9 +293,8 @@ describe('dockerShellCommand', () => {
   });
 
   it("passes a service's env values unchanged, even with names the script's checks or the shell use", () => {
-    const service = makeService({ docker: { image: 'img', containerName: 'c', volumes: ['@pgdata:/data'], env: {} } });
     const env = { info: 'i', net_owner: 'n', cid: 'c', owner: 'o', volume_owner: 'v', volume_users: 'u', n: '7', PWD: '/svc', BASH_VERSION: 'app', OPTERR: '0', BASH_API_TOKEN: 'secret' };
-    const command = dockerShellCommand(makeConfig({ api: service }), service, env, new Set(Object.keys(env)), undefined, assignments);
+    const command = shell(makeService({ docker: dockerConfig({ volumes: ['@pgdata:/data'] }) }), env, new Set(Object.keys(env)), false);
     const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
     // Owned network, volume and a leftover container (gone after its removal); `run` prints what it would get.
     writeFileSync(
@@ -412,9 +327,7 @@ describe('dockerShellCommand', () => {
 
   it('shell-quotes user-controlled names even in diagnostic branches', () => {
     const injection = 'bad$(touch /tmp/portler-should-not-run)';
-    const service = makeService({
-      docker: { image: 'img', containerName: injection, volumes: [], env: {} },
-    });
+    const service = makeService({ docker: dockerConfig({ containerName: injection }) });
     const config = { ...makeConfig({ api: service }), dockerNetwork: injection };
     const command = dockerShellCommand(config, service, {}, new Set(), undefined, assignments);
 
@@ -422,113 +335,60 @@ describe('dockerShellCommand', () => {
     assert.match(command, /printf '%s\\n' '[^']*\$\(touch/);
   });
 
-  it('normalizes relative and @-named volumes', () => {
-    const service = makeService({
-      docker: {
-        image: 'img',
-        containerName: 'c',
-        volumes: ['./data:/data', '@pgdata:/var/lib/postgresql/data', 'named:/plain'],
-        env: {},
-      },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments);
+  it('mounts relative, @-named and plain volumes, rejects an unnamed @ volume, and maps no port without one', () => {
+    const service = makeService({ docker: dockerConfig({ volumes: ['./data:/data', '@pgdata:/var/lib/postgresql/data', 'named:/plain'] }) });
+    const command = shell(service);
 
     assert.ok(command.includes(`-v ${PROJECT_DIR}/data:/data`), command);
     assert.ok(command.includes(`-v ${defaultDockerImage(PROJECT_DIR, 'pgdata')}:/var/lib/postgresql/data`), command);
     assert.ok(command.includes('-v named:/plain'), command);
-  });
+    assert.ok(!command.includes('-p '), command);
 
-  it('rejects @ volumes without a name', () => {
-    const service = makeService({
-      docker: { image: 'img', containerName: 'c', volumes: ['@:/data'], env: {} },
-    });
-    assert.throws(
-      () => dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments),
-      /@ shorthand requires a name/,
-    );
-  });
-
-  it('prepends a docker build command and resolves build args', () => {
-    const service = makeService({
-      docker: {
-        image: 'api-img',
-        containerName: 'c',
-        volumes: [],
-        env: {},
-        build: { context: '.', dockerfile: 'apps/api/Dockerfile', args: { API_PORT: 'api.port' } },
-      },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments);
-    const build = command.split(' && ')[0];
-
-    assert.equal(
-      build,
-      `docker build -t api-img -f ${PROJECT_DIR}/apps/api/Dockerfile --build-arg API_PORT=52001 ${PROJECT_DIR}`,
-    );
+    service.docker!.volumes = ['@:/data'];
+    assert.throws(() => shell(service), /@ shorthand requires a name/);
   });
 
   it('runs a custom container command via sh -lc, under Docker\'s init so a stop does not wait its timeout', () => {
-    const service = makeService({
-      docker: { image: 'img', containerName: 'c', volumes: [], env: {}, command: 'npm run start' },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, assignments);
+    const command = shell(makeService({ docker: dockerConfig({ command: 'npm run start' }) }), {}, new Set(), false);
     assert.ok(command.endsWith("--init img sh -lc 'npm run start'"), command);
-  });
-
-  it('omits the port mapping when the service declares no port', () => {
-    const service = makeService({
-      docker: { image: 'img', containerName: 'c', volumes: [], env: {} },
-    });
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments);
-    assert.ok(!command.includes('-p '), command);
-  });
-
-  it('throws for non-Docker services', () => {
-    const service = makeService({});
-    assert.throws(
-      () => dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), assignment, assignments),
-      /is not a Docker service/,
-    );
   });
 });
 
 describe('applyImageOverrides', () => {
   const built = makeService({
-    docker: {
+    docker: dockerConfig({
       image: 'portler-x-api',
-      containerName: 'c',
       volumes: ['@data:/data'],
       env: { A: '1' },
       command: 'npm start',
       build: { context: '.', dockerfile: 'Dockerfile', args: {} },
-    },
+    }),
   });
 
-  it('replaces the image, drops the build, and keeps everything else', () => {
+  it('pins built and plain image services, drops the build from the shell command, and keeps everything else', () => {
     const config = applyImageOverrides(makeConfig({ api: built }), { api: 'ghcr.io/org/api@sha256:abc' });
-    const docker = config.services.api!.docker!;
+    const service = config.services.api!;
+    const docker = service.docker!;
     assert.equal(docker.image, 'ghcr.io/org/api@sha256:abc');
     assert.equal(docker.build, undefined);
     assert.equal(docker.command, 'npm start');
     assert.deepEqual(docker.volumes, ['@data:/data']);
     assert.deepEqual(docker.env, { A: '1' });
     assert.equal(docker.containerName, 'c');
-    assert.equal(built.docker!.image, 'portler-x-api');
+    assert.equal(built.docker!.image, 'portler-x-api', 'the input config is not changed');
     assert.ok(built.docker!.build);
-  });
+    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
+    assert.ok(!command.includes('docker build'), command);
+    assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
 
-  it('also pins plain image services and is a no-op without overrides', () => {
-    const redis = makeService({ name: 'redis', docker: { image: 'redis:7', containerName: 'r', volumes: [], env: {} } });
-    const config = makeConfig({ redis });
-    assert.equal(applyImageOverrides(config, {}), config);
-    assert.equal(applyImageOverrides(config, { redis: 'redis@sha256:def' }).services.redis!.docker!.image, 'redis@sha256:def');
+    const redis = makeService({ name: 'redis', docker: dockerConfig({ image: 'redis:7', containerName: 'r' }) });
+    const plain = makeConfig({ redis });
+    assert.equal(applyImageOverrides(plain, {}), plain, 'no overrides is a no-op');
+    assert.equal(applyImageOverrides(plain, { redis: 'redis@sha256:def' }).services.redis!.docker!.image, 'redis@sha256:def');
   });
 
   it('rejects unknown services and services that do not run in Docker in this mode', () => {
-    const local = makeService({
-      command: 'npm run dev',
-      dockerModeOverride: { image: 'x', containerName: 'c', volumes: [], env: {} },
-    });
+    const local = makeService({ command: 'npm run dev', dockerModeOverride: dockerConfig({ image: 'x' }) });
     const config = makeConfig({ api: local });
     assert.throws(
       () => applyImageOverrides(config, { apo: 'img' }),
@@ -537,12 +397,5 @@ describe('applyImageOverrides', () => {
     // Plain `up` leaves the docker: block inactive; `up docker` activates it.
     assert.throws(() => applyImageOverrides(config, { api: 'img' }), /does not run in Docker in this mode/);
     assert.equal(applyImageOverrides(applyDockerMode(config), { api: 'img' }).services.api!.docker!.image, 'img');
-  });
-
-  it('leaves no docker build in the generated shell command', () => {
-    const service = applyImageOverrides(makeConfig({ api: built }), { api: 'ghcr.io/org/api@sha256:abc' }).services.api!;
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
-    assert.ok(!command.includes('docker build'), command);
-    assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
   });
 });

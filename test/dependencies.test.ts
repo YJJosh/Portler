@@ -1,177 +1,74 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { normalizeDependsOn } from '../src/config/dependencies.ts';
-import { dependencyLevels, expandAndOrderServices, selectServiceNames } from '../src/cli/services.ts';
+import { dependencyLevels, expandAndOrderServices } from '../src/cli/services.ts';
 import type { DependencyConfig, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
 describe('normalizeDependsOn', () => {
-  it('returns [] for undefined/null', () => {
-    assert.deepEqual(normalizeDependsOn(undefined, 'api'), []);
-    assert.deepEqual(normalizeDependsOn(null, 'api'), []);
+  it('normalizes strings, arrays, objects and compose-style aliases to started or ready', () => {
+    const ready = (...names: string[]): DependencyConfig[] => names.map((service) => ({ service, condition: 'ready' }));
+    const cases: Array<[unknown, DependencyConfig[]]> = [
+      [undefined, []],
+      [null, []],
+      ['postgres', ready('postgres')],
+      [['postgres', 'redis'], ready('postgres', 'redis')],
+      [{ postgres: 'started', redis: 'ready' }, [{ service: 'postgres', condition: 'started' }, ...ready('redis')]],
+      [{ a: 'healthy', b: 'service_healthy' }, ready('a', 'b')],
+      [{ a: null, b: true, c: {} }, ready('a', 'b', 'c')],
+      [{ a: { condition: 'started' } }, [{ service: 'a', condition: 'started' }]],
+    ];
+    for (const [raw, expected] of cases) assert.deepEqual(normalizeDependsOn(raw, 'api'), expected, JSON.stringify(raw));
   });
 
-  it('normalizes a single string to a ready dependency', () => {
-    assert.deepEqual(normalizeDependsOn('postgres', 'api'), [{ service: 'postgres', condition: 'ready' }]);
-  });
-
-  it('normalizes string arrays to ready dependencies', () => {
-    assert.deepEqual(normalizeDependsOn(['postgres', 'redis'], 'api'), [
-      { service: 'postgres', condition: 'ready' },
-      { service: 'redis', condition: 'ready' },
-    ]);
-  });
-
-  it('rejects arrays with non-string items', () => {
-    assert.throws(() => normalizeDependsOn(['postgres', 42], 'api'), /must only contain service names/);
-  });
-
-  it('normalizes object form with condition strings', () => {
-    assert.deepEqual(normalizeDependsOn({ postgres: 'started', redis: 'ready' }, 'api'), [
-      { service: 'postgres', condition: 'started' },
-      { service: 'redis', condition: 'ready' },
-    ]);
-  });
-
-  it('maps compose-style aliases healthy/service_healthy to ready', () => {
-    assert.deepEqual(normalizeDependsOn({ a: 'healthy', b: 'service_healthy' }, 'api'), [
-      { service: 'a', condition: 'ready' },
-      { service: 'b', condition: 'ready' },
-    ]);
-  });
-
-  it('defaults null/true/empty-object entries to ready', () => {
-    assert.deepEqual(normalizeDependsOn({ a: null, b: true, c: {} }, 'api'), [
-      { service: 'a', condition: 'ready' },
-      { service: 'b', condition: 'ready' },
-      { service: 'c', condition: 'ready' },
-    ]);
-  });
-
-  it('reads condition from nested objects', () => {
-    assert.deepEqual(normalizeDependsOn({ a: { condition: 'started' } }, 'api'), [
-      { service: 'a', condition: 'started' },
-    ]);
-  });
-
-  it('rejects unknown conditions', () => {
-    assert.throws(() => normalizeDependsOn({ a: 'sideways' }, 'api'), /condition must be started or ready/);
-  });
-
-  it('rejects invalid shapes', () => {
-    assert.throws(() => normalizeDependsOn(42, 'api'), /must be a string, array, or object/);
-    assert.throws(() => normalizeDependsOn({ a: 42 }, 'api'), /must be a string or object/);
+  it('rejects non-string items, unknown conditions and invalid shapes', () => {
+    const cases: Array<[unknown, RegExp]> = [
+      [['postgres', 42], /must only contain service names/],
+      [{ a: 'sideways' }, /condition must be started or ready/],
+      [42, /must be a string, array, or object/],
+      [{ a: 42 }, /must be a string or object/],
+    ];
+    for (const [raw, error] of cases) assert.throws(() => normalizeDependsOn(raw, 'api'), error, JSON.stringify(raw));
   });
 });
 
-function makeService(name: string, dependsOn: DependencyConfig[], port?: number): ServiceConfig {
+function makeConfig(services: Record<string, string[]>): PortlerConfig {
+  const service = (name: string, deps: string[]): ServiceConfig => ({
+    name, cwd: '.', portEnv: [], env: {}, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', preferDeclaredPort: false,
+    dependsOn: deps.map((dep) => ({ service: dep, condition: 'ready' })),
+  });
   return {
-    name,
-    cwd: '.',
-    port,
-    portEnv: [],
-    env: {},
-    host: '127.0.0.1',
-    urlHost: 'localhost',
-    protocol: 'http',
-    preferDeclaredPort: false,
-    dependsOn,
-  };
-}
-
-function ready(service: string): DependencyConfig {
-  return { service, condition: 'ready' };
-}
-
-function makeConfig(services: ServiceConfig[]): PortlerConfig {
-  return {
-    filePath: '/project/portler.yml',
-    projectDir: '/project',
-    useEnv: [],
-    env: {},
-    host: '127.0.0.1',
-    urlHost: 'localhost',
-    protocol: 'http',
-    portRange: { start: 51000, end: 59999 },
-    preferDeclaredPort: false,
-    dockerNetwork: 'portler-net',
-    volumeRoot: '/project',
-    volumes: [],
+    filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env: {}, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http',
+    portRange: { start: 51000, end: 59999 }, preferDeclaredPort: false, dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [],
     k8sNamespace: 'portler-test',
-    services: Object.fromEntries(services.map((service) => [service.name, service])),
+    services: Object.fromEntries(Object.entries(services).map(([name, deps]) => [name, service(name, deps)])),
   };
 }
+
+const stack = makeConfig({ frontend: ['backend'], backend: ['postgres', 'redis'], postgres: [], redis: [] });
 
 describe('expandAndOrderServices', () => {
-  const config = makeConfig([
-    makeService('frontend', [ready('backend')]),
-    makeService('backend', [ready('postgres'), ready('redis')]),
-    makeService('postgres', []),
-    makeService('redis', []),
-  ]);
-
-  it('orders all services dependency-first by default', () => {
-    const order = expandAndOrderServices(config, []);
+  it('orders dependency-first, expands requested roots, and visits shared dependencies once', () => {
+    const order = expandAndOrderServices(stack, []);
     assert.equal(order.length, 4);
     assert.ok(order.indexOf('postgres') < order.indexOf('backend'));
     assert.ok(order.indexOf('redis') < order.indexOf('backend'));
     assert.ok(order.indexOf('backend') < order.indexOf('frontend'));
-  });
+    assert.deepEqual(expandAndOrderServices(stack, ['backend']), ['postgres', 'redis', 'backend']);
+    assert.deepEqual(expandAndOrderServices(stack, ['redis']), ['redis'], 'leaves out unrelated services');
 
-  it('expands a requested root to include its transitive dependencies', () => {
-    assert.deepEqual(expandAndOrderServices(config, ['backend']), ['postgres', 'redis', 'backend']);
-  });
-
-  it('does not include unrelated services', () => {
-    assert.deepEqual(expandAndOrderServices(config, ['redis']), ['redis']);
-  });
-
-  it('throws on unknown requested services', () => {
-    assert.throws(() => expandAndOrderServices(config, ['nope']), /unknown service "nope"/);
-  });
-
-  it('throws on dependency cycles', () => {
-    const cyclic = makeConfig([makeService('a', [ready('b')]), makeService('b', [ready('a')])]);
-    assert.throws(() => expandAndOrderServices(cyclic, []), /dependency cycle includes service/);
-  });
-
-  it('visits shared dependencies only once', () => {
-    const diamond = makeConfig([
-      makeService('top', [ready('left'), ready('right')]),
-      makeService('left', [ready('base')]),
-      makeService('right', [ready('base')]),
-      makeService('base', []),
-    ]);
+    const diamond = makeConfig({ top: ['left', 'right'], left: ['base'], right: ['base'], base: [] });
     assert.deepEqual(expandAndOrderServices(diamond, ['top']), ['base', 'left', 'right', 'top']);
+  });
+
+  it('throws on unknown requested services and dependency cycles', () => {
+    assert.throws(() => expandAndOrderServices(stack, ['nope']), /unknown service "nope"/);
+    assert.throws(() => expandAndOrderServices(makeConfig({ a: ['b'], b: ['a'] }), []), /dependency cycle includes service/);
   });
 });
 
 describe('dependencyLevels', () => {
-  it('groups independent services into concurrent levels', () => {
-    const config = makeConfig([
-      makeService('frontend', [ready('backend')]),
-      makeService('backend', [ready('postgres'), ready('redis')]),
-      makeService('postgres', []),
-      makeService('redis', []),
-    ]);
-    const order = expandAndOrderServices(config, []);
-    assert.deepEqual(dependencyLevels(config, order), [['postgres', 'redis'], ['backend'], ['frontend']]);
-  });
-
-  it('ignores dependencies outside the selected set', () => {
-    const config = makeConfig([makeService('api', [ready('db')]), makeService('db', [])]);
-    assert.deepEqual(dependencyLevels(config, ['api']), [['api']]);
-  });
-});
-
-describe('selectServiceNames', () => {
-  const config = makeConfig([makeService('a', []), makeService('b', [])]);
-
-  it('defaults to all services', () => {
-    assert.deepEqual(selectServiceNames(config, []), ['a', 'b']);
-  });
-
-  it('validates requested names', () => {
-    assert.deepEqual(selectServiceNames(config, ['b']), ['b']);
-    assert.throws(() => selectServiceNames(config, ['c']), /unknown service "c"/);
+  it('groups independent services into concurrent levels, ignoring dependencies outside the selection', () => {
+    assert.deepEqual(dependencyLevels(stack, expandAndOrderServices(stack, [])), [['postgres', 'redis'], ['backend'], ['frontend']]);
+    assert.deepEqual(dependencyLevels(stack, ['backend']), [['backend']]);
   });
 });

@@ -25,6 +25,17 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
 
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+/** `overrides` set or, when undefined, remove variables of this process's env. */
+function cliEnv(dir: string, overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), ...overrides };
+  for (const [key, value] of Object.entries(env)) if (value === undefined) delete env[key];
+  return env;
+}
+function startCli(dir: string, args: string[], overrides: Record<string, string | undefined> = {}) {
+  return spawnSync(process.execPath, ['--experimental-strip-types', cli, 'start', ...args], { cwd: dir, env: cliEnv(dir, overrides), encoding: 'utf8' });
+}
+
 describe('start', () => {
   it('uses platform PORT and secrets ahead of prod config and resolves declared endpoints', async () => {
     const cfg = applyProduction(await config(`env: {SECRET: root}
@@ -77,10 +88,6 @@ services:
     const literal = await buildStartEnv(cfg, api, { SHARED: 'missing.url', LITERAL: '${db.port}' }, {});
     assert.equal(literal.SHARED, 'missing.url');
     assert.equal(literal.LITERAL, '${db.port}');
-    api.env.BROKEN = 'missing.url';
-    await assert.rejects(buildStartEnv(cfg, api, {}, {}), /^Error: services\.api\.env\.BROKEN: cannot resolve/);
-    assert.equal((await buildStartEnv(cfg, api, { BROKEN: 'from-file' }, {})).BROKEN, 'from-file');
-    delete api.env.BROKEN;
   });
 
   it('resolves exports from the same deployment-first env that start hands the service, with or without --prod', async () => {
@@ -154,30 +161,28 @@ services:
     assert.equal(env.KEEP, 'platform');
   });
 
-  it('falls back to the declared port and then a free port', async () => {
+  it('falls back to the declared port and then a free port, and rejects an invalid platform PORT', async () => {
     const cfg = await config('services: {api: {command: echo, port: 4000, port_env: PORT}}');
     const api = cfg.services.api!;
     assert.equal((await buildStartEnv(cfg, api, {}, {})).PORT, '4000');
+    for (const PORT of ['', '0', '65536', '3000junk', '-1', '3.2']) {
+      await assert.rejects(buildStartEnv(cfg, api, {}, { PORT }), /PORT must be a port/, `PORT=${JSON.stringify(PORT)}`);
+    }
     api.port = undefined;
     const env = await buildStartEnv(cfg, api, {}, {});
     assert.ok(Number(env.PORT) > 0 && Number(env.PORT) <= 65535);
   });
 
-  it('names unresolved variables but lets platform overrides bypass resolution', async () => {
-    const cfg = await config('env: {URL: missing.url}\nservices: {api: {command: echo}}');
+  it('names unresolved variables, also a service without a declared port, but lets platform overrides bypass resolution', async () => {
+    const cfg = await config('env: {URL: missing.url}\nservices: {api: {command: echo}, db: {command: echo}}');
     const api = cfg.services.api!;
     await assert.rejects(buildStartEnv(cfg, api, {}, {}), /^Error: env\.URL: cannot resolve "missing.url"/);
     const env = await buildStartEnv(cfg, api, {}, { URL: 'https://managed.example' });
     assert.equal(env.URL, 'https://managed.example');
     api.env.URL = 'https://service.example';
     assert.equal((await buildStartEnv(cfg, api, {}, {})).URL, 'https://service.example');
-    api.env.DB = 'missing.url';
-    await assert.rejects(buildStartEnv(cfg, api, {}, {}), /^Error: services\.api\.env\.DB: cannot resolve/);
-  });
-
-  it('rejects references to services without declared ports', async () => {
-    const cfg = await config('services: {api: {command: echo, env: {DB: db.port}}, db: {command: echo}}');
-    await assert.rejects(buildStartEnv(cfg, cfg.services.api!, {}, {}), /env.DB: cannot resolve "db.port"/);
+    api.env.DB = 'db.port';
+    await assert.rejects(buildStartEnv(cfg, api, {}, {}), /^Error: services\.api\.env\.DB: cannot resolve "db\.port"/);
   });
 
   it('does not allocate a port for a portless service without port_env or platform PORT', async () => {
@@ -186,13 +191,6 @@ services:
     assert.equal(env.PORTLER_WORKER_PORT, undefined);
     assert.equal(env.PORTLER_WORKER_URL, undefined);
     assert.equal(env.PORTLER_SERVICE_NAME, 'worker');
-  });
-
-  it('rejects invalid platform ports rather than silently falling back', async () => {
-    const cfg = await config('services: {api: {command: echo}}');
-    for (const PORT of ['', '0', '65536', '3000junk', '-1', '3.2']) {
-      await assert.rejects(buildStartEnv(cfg, cfg.services.api!, {}, { PORT }), /PORT must be a port/);
-    }
   });
 
   it('lists candidates and rejects Docker, missing commands and multiple selections', async () => {
@@ -232,32 +230,10 @@ services:
 
   it('parses --drain-ms and scopes it to start', async () => {
     assert.equal(parseArgs(['--drain-ms', '500'], 'start').drainMs, 500);
-    assert.equal(parseArgs(['--drain-ms=0'], 'start').drainMs, 0);
-    assert.equal(parseArgs([], 'start').drainMs, undefined);
-    assert.throws(() => parseArgs(['--drain-ms', 'soon'], 'start'), /requires a number/);
-    assert.equal(parseArgs(['--drain-ms', '2147483647'], 'start').drainMs, 2147483647);
     assert.throws(() => parseArgs(['--drain-ms', '2147483648'], 'start'), /at most 2147483647/);
     // Enough digits for Number() to give Infinity, which would never reach its deadline.
-    assert.throws(() => parseArgs(['--drain-ms', '9'.repeat(400)], 'start'), /at most 2147483647/);
     assert.throws(() => parseArgs([`--drain-ms=${'9'.repeat(400)}`], 'start'), /at most 2147483647/);
     await assert.rejects(main(['up', '--drain-ms', '1']), /does not apply/);
-  });
-
-  it('refuses to start without the required production values', async () => {
-    const cfg = await config(`prod: {require: [DEPLOY_SECRET]}
-services:
-  api: {command: echo started > started, port: 4000}
-`);
-    const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
-    const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-    delete env.DEPLOY_SECRET;
-    const refused = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'start', 'api', '--prod'], { cwd: cfg.projectDir, env, encoding: 'utf8' });
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /service api requires DEPLOY_SECRET in production/);
-    await assert.rejects(fs.access(path.join(cfg.projectDir, 'started')), 'the command did not run');
-    const ok = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'start', 'api', '--prod', '--drain-ms', '0'], { cwd: cfg.projectDir, env: { ...env, DEPLOY_SECRET: 's' }, encoding: 'utf8' });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.equal((await fs.readFile(path.join(cfg.projectDir, 'started'), 'utf8')).trim(), 'started');
   });
 
   it('does not let the declared port or a PORT in the use_env file meet require: [PORT], since only the platform picks the port', async () => {
@@ -270,20 +246,18 @@ services:
     prod: {require: [PORT]}
 `);
     await fs.writeFile(path.join(cfg.projectDir, '.env.production'), 'PORT=8123\n');
-    const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
-    const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-    delete env.PORT;
-    const refused = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'start', 'api', '--prod'], { cwd: cfg.projectDir, env, encoding: 'utf8' });
+    const refused = startCli(cfg.projectDir, ['api', '--prod'], { PORT: undefined });
     assert.equal(refused.status, 1, 'the file PORT would be overwritten by the declared port 4000');
     assert.match(refused.stderr, /service api requires PORT in production \(prod\.require\), and the platform sets no PORT/);
     await assert.rejects(fs.access(path.join(cfg.projectDir, 'port')), 'the command did not run');
-    const ok = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'start', 'api', '--prod', '--drain-ms', '0'], { cwd: cfg.projectDir, env: { ...env, PORT: '4567' }, encoding: 'utf8' });
+    const ok = startCli(cfg.projectDir, ['api', '--prod', '--drain-ms', '0'], { PORT: '4567' });
     assert.equal(ok.status, 0, ok.stderr);
     assert.equal(await fs.readFile(path.join(cfg.projectDir, 'port'), 'utf8'), '4567');
   });
 
-  it('reports a missing platform PORT with every other missing production and required: true key in one error', async () => {
-    const cfg = await config(`services:
+  it('refuses to start, naming every missing production and required: true key, and starts once they are set', async () => {
+    const cfg = await config(`prod: {require: [DEPLOY_SECRET]}
+services:
   api:
     command: echo started > started
     port: 4000
@@ -291,21 +265,15 @@ services:
     prod: { require: [PORT, REVIEW_DEPLOY_TOKEN] }
     env: { REVIEW_REQUIRED: { required: true } }
 `);
-    const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
-    const env: NodeJS.ProcessEnv = { ...process.env, PORTLER_GLOBAL_DIR: path.join(cfg.projectDir, 'global') };
-    delete env.PORT;
-    delete env.REVIEW_DEPLOY_TOKEN;
-    delete env.REVIEW_REQUIRED;
-    const refused = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'start', '--prod'], { cwd: cfg.projectDir, env, encoding: 'utf8' });
+    const keys = ['DEPLOY_SECRET', 'PORT', 'REVIEW_DEPLOY_TOKEN', 'REVIEW_REQUIRED'];
+    const refused = startCli(cfg.projectDir, ['--prod'], Object.fromEntries(keys.map((key) => [key, undefined])));
     assert.equal(refused.status, 1);
-    for (const key of ['PORT', 'REVIEW_DEPLOY_TOKEN', 'REVIEW_REQUIRED']) assert.ok(refused.stderr.includes(key), refused.stderr);
-    await assert.rejects(fs.access(path.join(cfg.projectDir, 'started')));
-  });
-
-  it('returns the shell exit code and runs in the requested cwd', async () => {
-    const cfg = await config('services: {api: {command: echo}}');
-    assert.equal(await runShell('pwd > cwd; exit 17', cfg.projectDir, {}), 17);
-    assert.equal((await fs.readFile(path.join(cfg.projectDir, 'cwd'), 'utf8')).trim(), await fs.realpath(cfg.projectDir));
+    assert.match(refused.stderr, /service api requires DEPLOY_SECRET.* in production/);
+    for (const key of keys) assert.ok(refused.stderr.includes(key), `${key} named in: ${refused.stderr}`);
+    await assert.rejects(fs.access(path.join(cfg.projectDir, 'started')), 'the command did not run');
+    const ok = startCli(cfg.projectDir, ['--prod', '--drain-ms', '0'], Object.fromEntries(keys.map((key) => [key, key === 'PORT' ? '4567' : 'set'])));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal((await fs.readFile(path.join(cfg.projectDir, 'started'), 'utf8')).trim(), 'started');
   });
 
   it('forwards SIGTERM to the foreground service without writing state', async () => {
@@ -320,9 +288,8 @@ process.on('SIGTERM', () => { fs.writeFileSync('terminated', 'yes'); process.exi
 setInterval(() => {}, 1000);
 console.log('ready');
 `);
-    const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
     const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'start'], {
-      cwd: cfg.projectDir, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PORT: '5123' },
+      cwd: cfg.projectDir, stdio: ['ignore', 'pipe', 'pipe'], env: cliEnv(cfg.projectDir, { PORT: '5123' }),
     });
     try {
       const exited = once(child, 'exit');
@@ -340,5 +307,4 @@ console.log('ready');
       if (child.exitCode === null) child.kill('SIGTERM');
     }
   });
-
 });

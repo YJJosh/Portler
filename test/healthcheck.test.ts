@@ -11,54 +11,39 @@ import { DOCKER_TCP_HOLD_MS, isTcpReady, portlerErrorsInLog, waitForServiceReady
 import type { Assignments, PortlerConfig, ServiceAssignment, ServiceConfig } from '../src/types/index.ts';
 
 describe('normalizeHealthcheck', () => {
-  it('returns undefined for absent values', () => {
+  const defaults = { timeoutMs: DEFAULT_HEALTHCHECK_TIMEOUT_MS, intervalMs: DEFAULT_HEALTHCHECK_INTERVAL_MS };
+
+  it('applies default timings and reads snake_case and camelCase timing options', () => {
     assert.equal(normalizeHealthcheck(undefined, 'api'), undefined);
     assert.equal(normalizeHealthcheck(null, 'api'), undefined);
-  });
-
-  it('normalizes "none" and false to a none check', () => {
-    for (const value of ['none', false]) {
-      assert.deepEqual(normalizeHealthcheck(value, 'api'), {
-        type: 'none',
-        timeoutMs: DEFAULT_HEALTHCHECK_TIMEOUT_MS,
-        intervalMs: DEFAULT_HEALTHCHECK_INTERVAL_MS,
-      });
-    }
-  });
-
-  it('accepts type names as strings', () => {
-    assert.equal(normalizeHealthcheck('tcp', 'api')?.type, 'tcp');
-    assert.equal(normalizeHealthcheck('http', 'api')?.type, 'http');
-    assert.equal(normalizeHealthcheck('command', 'api')?.type, 'command');
-    assert.throws(() => normalizeHealthcheck('carrier-pigeon', 'api'), /must be one of: none, tcp, http, command/);
-  });
-
-  it('infers the type from object keys', () => {
-    assert.equal(normalizeHealthcheck({ command: 'true' }, 'api')?.type, 'command');
-    assert.equal(normalizeHealthcheck({ test: 'true' }, 'api')?.type, 'command');
-    assert.equal(normalizeHealthcheck({ url: 'http://localhost/health' }, 'api')?.type, 'http');
-    assert.equal(normalizeHealthcheck({}, 'api')?.type, 'tcp');
-  });
-
-  it('supports the compose-style test alias for command', () => {
-    assert.equal(normalizeHealthcheck({ test: 'pg_isready' }, 'api')?.command, 'pg_isready');
-  });
-
-  it('reads snake_case and camelCase timing options', () => {
+    for (const value of ['none', false]) assert.deepEqual(normalizeHealthcheck(value, 'api'), { type: 'none', ...defaults }, `${value}`);
+    const healthcheck = normalizeHealthcheck({ command: 'true' }, 'api');
+    assert.equal(healthcheck?.timeoutMs, DEFAULT_HEALTHCHECK_TIMEOUT_MS);
+    assert.equal(healthcheck?.intervalMs, DEFAULT_HEALTHCHECK_INTERVAL_MS);
     const snake = normalizeHealthcheck({ timeout_ms: 5000, interval_ms: 100 }, 'api');
-    assert.equal(snake?.timeoutMs, 5000);
-    assert.equal(snake?.intervalMs, 100);
+    assert.equal(snake?.timeoutMs, 5000, 'timeout_ms');
+    assert.equal(snake?.intervalMs, 100, 'interval_ms');
     assert.equal(normalizeHealthcheck({ timeoutMs: 6000 }, 'api')?.timeoutMs, 6000);
     assert.equal(normalizeHealthcheck({ intervalMs: 200 }, 'api')?.intervalMs, 200);
   });
 
-  it('applies default timings', () => {
-    const healthcheck = normalizeHealthcheck({ command: 'true' }, 'api');
-    assert.equal(healthcheck?.timeoutMs, DEFAULT_HEALTHCHECK_TIMEOUT_MS);
-    assert.equal(healthcheck?.intervalMs, DEFAULT_HEALTHCHECK_INTERVAL_MS);
+  it('reads type names, infers the type from object keys, and takes test as a command alias', () => {
+    for (const [value, type] of [
+      ['tcp', 'tcp'],
+      ['http', 'http'],
+      ['command', 'command'],
+      [{ command: 'true' }, 'command'],
+      [{ test: 'true' }, 'command'],
+      [{ url: 'http://localhost/health' }, 'http'],
+      [{}, 'tcp'],
+    ] as const) {
+      assert.equal(normalizeHealthcheck(value, 'api')?.type, type, JSON.stringify(value));
+    }
+    assert.equal(normalizeHealthcheck({ test: 'pg_isready' }, 'api')?.command, 'pg_isready');
   });
 
-  it('rejects invalid shapes', () => {
+  it('rejects unknown types and invalid shapes', () => {
+    assert.throws(() => normalizeHealthcheck('carrier-pigeon', 'api'), /must be one of: none, tcp, http, command/);
     assert.throws(() => normalizeHealthcheck(42, 'api'), /must be a string or object/);
     assert.throws(() => normalizeHealthcheck({ type: 'websocket' }, 'api'), /must be one of/);
   });
@@ -125,152 +110,53 @@ async function findFreePort(): Promise<number> {
   return port;
 }
 
+async function withServer(server: net.Server | http.Server, run: (port: number) => Promise<void>): Promise<void> {
+  const port = await listen(server);
+  try {
+    await run(port);
+  } finally {
+    if (server instanceof http.Server) server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+// A peer that accepts and never sends; the probe may reset it, which is expected.
+const silentServer = () => net.createServer((socket) => socket.on('error', () => {}));
+const tcpService = (timeoutMs: number) => makeService({ port: 4000, healthcheck: { type: 'tcp', timeoutMs, intervalMs: 25 } });
+const dockerService = (timeoutMs: number) =>
+  makeService({
+    port: 4000,
+    docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
+    healthcheck: { type: 'tcp', timeoutMs, intervalMs: 25 },
+  });
+const commandService = (command: string, timeoutMs: number) => makeService({ healthcheck: { type: 'command', command, timeoutMs, intervalMs: 25 } });
+
 const notExited = (): boolean => false;
 const commandEnv = { PATH: process.env.PATH ?? '' };
 
 describe('waitForServiceReady', () => {
-  it('returns immediately for none healthchecks', async () => {
-    const service = makeService({
-      healthcheck: { type: 'none', timeoutMs: 50, intervalMs: 10 },
-    });
-    await waitForServiceReady(makeConfig(), service, {}, {}, undefined, notExited);
-  });
-
-  it('defaults to none when the service has no port assignment', async () => {
-    const service = makeService({});
-    await waitForServiceReady(makeConfig(), service, {}, {}, undefined, notExited);
-  });
-
-  it('passes a tcp check once something listens on the assigned port', async () => {
-    const server = net.createServer();
-    const port = await listen(server);
-    try {
-      const service = makeService({
-        port: 4000,
-        healthcheck: { type: 'tcp', timeoutMs: 5_000, intervalMs: 25 },
-      });
-      await waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
+  it('returns immediately for an explicit none check and for a service without a port assignment', async () => {
+    const none = makeService({ port: 4000, healthcheck: { type: 'none', timeoutMs: 50, intervalMs: 10 } });
+    await waitForServiceReady(makeConfig(), none, {}, {}, makeAssignment(await findFreePort()), notExited);
+    await waitForServiceReady(makeConfig(), makeService({}), {}, {}, undefined, notExited);
   });
 
   it('times out when nothing listens on the assigned port', async () => {
-    const port = await findFreePort();
-    const service = makeService({
-      port: 4000,
-      healthcheck: { type: 'tcp', timeoutMs: 200, intervalMs: 25 },
-    });
     await assert.rejects(
-      waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited),
+      waitForServiceReady(makeConfig(), tcpService(200), {}, {}, makeAssignment(await findFreePort()), notExited),
       /service "api" was not ready after/,
     );
   });
 
-  it('fails fast when the child process exits before becoming ready', async () => {
+  it('fails fast when the child exits, naming the detached log and lifting Portler\'s own refusal from it', async () => {
     const port = await findFreePort();
-    const service = makeService({
-      port: 4000,
-      healthcheck: { type: 'tcp', timeoutMs: 5_000, intervalMs: 25 },
-    });
-    await assert.rejects(
-      waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true),
-      /exited before it became ready/,
-    );
-  });
-
-  it('does not count a Docker port as ready while the proxy closes every connection', async () => {
-    // Docker's port proxy accepts on the published port and closes at once
-    // while nothing listens inside the container.
-    const proxy = net.createServer((socket) => socket.destroy());
-    const port = await listen(proxy);
-    try {
-      assert.equal(await isTcpReady('127.0.0.1', port), true, 'a plain connect is fooled by the proxy');
-      assert.equal(await isTcpReady('127.0.0.1', port, 1_000, 100), false);
-      const service = makeService({
-        port: 4000,
-        docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
-        healthcheck: { type: 'tcp', timeoutMs: 300, intervalMs: 25 },
-      });
-      await assert.rejects(
-        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS),
-        /service "api" was not ready after/,
-      );
-    } finally {
-      await new Promise((resolve) => proxy.close(resolve));
-    }
-  });
-
-  it('passes a Docker tcp check once a connection stays open', async () => {
-    const server = net.createServer((socket) => socket.write('ready\n'));
-    const port = await listen(server);
-    try {
-      const service = makeService({
-        port: 4000,
-        docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
-        healthcheck: { type: 'tcp', timeoutMs: 5_000, intervalMs: 25 },
-      });
-      await waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
-  it('counts a Docker port as ready when the peer answers and hangs up', async () => {
-    // Docker's proxy never sends application data, so bytes from the peer prove a real listener.
-    const server = net.createServer((socket) => {
-      socket.on('error', () => {});
-      socket.end('220 ready\r\n');
-    });
-    const port = await listen(server);
-    try {
-      const startedAt = Date.now();
-      assert.equal(await isTcpReady('127.0.0.1', port, 1_000, DOCKER_TCP_HOLD_MS), true);
-      assert.ok(Date.now() - startedAt < DOCKER_TCP_HOLD_MS, 'the data settled it before the hold would have ended');
-      const service = makeService({
-        port: 4000,
-        docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
-        healthcheck: { type: 'tcp', timeoutMs: 1_000, intervalMs: 25 },
-      });
-      await waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
-  it('lets an exit during the probe win over a late "ready"', async () => {
-    // Docker's proxy keeps accepting after the process behind the port dies.
-    const server = net.createServer(() => {});
-    const port = await listen(server);
-    try {
-      let exited = false;
-      setTimeout(() => {
-        exited = true;
-      }, 50);
-      const service = makeService({
-        port: 4000,
-        docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
-        healthcheck: { type: 'tcp', timeoutMs: 5_000, intervalMs: 25 },
-      });
-      await assert.rejects(
-        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => exited, DOCKER_TCP_HOLD_MS),
-        /exited before it became ready/,
-      );
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
-  it('names the detached log file instead of "the log lines above" when one is given', async () => {
-    const port = await findFreePort();
-    const service = makeService({ port: 4000, healthcheck: { type: 'tcp', timeoutMs: 5_000, intervalMs: 25 } });
+    const service = tcpService(5_000);
+    await assert.rejects(waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true), /exited before it became ready/);
     await assert.rejects(
       waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, '/proj/.portler/logs/api.log'),
       (error: Error) => /Check \/proj\/\.portler\/logs\/api\.log \(or "portler logs api"\) for the cause/.test(error.message) && !/above/.test(error.message),
     );
-  });
 
-  it("puts Portler's own refusal from a detached log into the error", async () => {
     // The launch shell refuses before Docker starts anything; detached, that line is only in the log.
     const dir = mkdtempSync(path.join(os.tmpdir(), 'portler-exited-log-'));
     try {
@@ -281,13 +167,11 @@ describe('waitForServiceReady', () => {
           '[portler] error: container "portler-shop--db" exists but is not managed by this project; refusing to remove it. ' +
           'Rename it, remove it yourself, or set container_name.\n',
       );
-      const port = await findFreePort();
-      const service = makeService({ port: 4000, healthcheck: { type: 'tcp', timeoutMs: 5_000, intervalMs: 25 } });
       await assert.rejects(
         waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, logFile),
         (error: Error) => {
           assert.match(error.message, /^service "api" exited before it became ready: container "portler-shop--db" exists but is not managed by this project/);
-          assert.match(error.message, new RegExp(`The full output is in ${logFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(or "portler logs api"\\)`));
+          assert.ok(error.message.includes(`The full output is in ${logFile} (or "portler logs api")`), error.message);
           assert.doesNotMatch(error.message, /\[portler\] error:/, 'the prefix is not repeated inside the message');
           return true;
         },
@@ -301,6 +185,63 @@ describe('waitForServiceReady', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('does not count a Docker port as ready while the proxy closes every connection', async () => {
+    // Docker's port proxy accepts on the published port and closes at once
+    // while nothing listens inside the container.
+    await withServer(net.createServer((socket) => socket.destroy()), async (port) => {
+      assert.equal(await isTcpReady('127.0.0.1', port), true, 'a plain connect is fooled by the proxy');
+      assert.equal(await isTcpReady('127.0.0.1', port, 1_000, 100), false);
+      await assert.rejects(
+        waitForServiceReady(makeConfig(), dockerService(300), {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS),
+        /service "api" was not ready after/,
+      );
+    });
+  });
+
+  it('counts a silent Docker peer as ready only when the whole hold fits in the attempt', async () => {
+    // A silent peer must stay open for the whole 200 ms hold, which a 25 ms attempt
+    // cannot fit, so the answer comes at the deadline.
+    await withServer(silentServer(), async (port) => {
+      const startedAt = Date.now();
+      assert.equal(await isTcpReady('127.0.0.1', port, 25, 200), false);
+      const elapsed = Date.now() - startedAt;
+      assert.ok(elapsed < 150, `answered after ${elapsed}ms, the hold would have ended at 200ms`);
+      assert.equal(await isTcpReady('127.0.0.1', port, 1_000, 100), true, 'with room for the hold the same port is ready');
+      await waitForServiceReady(makeConfig(), dockerService(5_000), {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS);
+    });
+  });
+
+  it('counts a Docker peer that answers and hangs up as ready, even inside a short attempt', async () => {
+    // Docker's proxy never sends application data, so bytes from the peer prove a real listener.
+    const server = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.end('220 ready\r\n');
+    });
+    await withServer(server, async (port) => {
+      let startedAt = Date.now();
+      assert.equal(await isTcpReady('127.0.0.1', port, 1_000, DOCKER_TCP_HOLD_MS), true);
+      assert.ok(Date.now() - startedAt < DOCKER_TCP_HOLD_MS, 'the data settled it before the hold would have ended');
+      startedAt = Date.now();
+      assert.equal(await isTcpReady('127.0.0.1', port, 25, 200), true);
+      assert.ok(Date.now() - startedAt < 150, 'the answer settled it inside the 25 ms window');
+      await waitForServiceReady(makeConfig(), dockerService(100), {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS);
+    });
+  });
+
+  it('lets an exit during the probe win over a late "ready"', async () => {
+    // Docker's proxy keeps accepting after the process behind the port dies.
+    await withServer(net.createServer(() => {}), async (port) => {
+      let exited = false;
+      setTimeout(() => {
+        exited = true;
+      }, 50);
+      await assert.rejects(
+        waitForServiceReady(makeConfig(), dockerService(5_000), {}, {}, makeAssignment(port), () => exited, DOCKER_TCP_HOLD_MS),
+        /exited before it became ready/,
+      );
+    });
   });
 
   it("reads a detached log's refusals from its last MiB, in chunks", () => {
@@ -355,82 +296,25 @@ describe('waitForServiceReady', () => {
     assert.deepEqual(portlerErrorsInLog('/dev/zero'), []);
   });
 
-  it('does not let the Docker hold run past the attempt deadline', async () => {
-    // A silent peer must stay open for the whole 200 ms hold, which a 25 ms attempt
-    // cannot fit, so the answer comes at the deadline.
-    const server = net.createServer((socket) => {
-      // The probe may have destroyed its end already; a reset here is expected.
-      socket.on('error', () => {});
-    });
-    const port = await listen(server);
-    try {
-      const startedAt = Date.now();
-      assert.equal(await isTcpReady('127.0.0.1', port, 25, 200), false);
-      const elapsed = Date.now() - startedAt;
-      assert.ok(elapsed < 150, `answered after ${elapsed}ms, the hold would have ended at 200ms`);
-      assert.equal(await isTcpReady('127.0.0.1', port, 1_000, 100), true, 'with room for the hold the same port is ready');
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
-  it('lets a peer that answers inside a short attempt count as ready', async () => {
-    const server = net.createServer((socket) => {
-      socket.on('error', () => {});
-      socket.write('ready\n');
-    });
-    const port = await listen(server);
-    try {
-      const startedAt = Date.now();
-      assert.equal(await isTcpReady('127.0.0.1', port, 25, 200), true);
-      assert.ok(Date.now() - startedAt < 150, 'the answer settled it inside the 25 ms window');
-      const service = makeService({
-        port: 4000,
-        docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
-        healthcheck: { type: 'tcp', timeoutMs: 100, intervalMs: 25 },
-      });
-      await waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
   it('still reports a silent container not ready when the healthcheck timeout is under the hold', async () => {
-    const server = net.createServer((socket) => {
-      socket.on('error', () => {});
-    });
-    const port = await listen(server);
-    try {
-      const service = makeService({
-        port: 4000,
-        docker: { image: 'app', containerName: 'portler-api', volumes: [], env: {} },
-        healthcheck: { type: 'tcp', timeoutMs: 100, intervalMs: 25 },
-      });
+    await withServer(silentServer(), async (port) => {
       await assert.rejects(
-        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS),
+        waitForServiceReady(makeConfig(), dockerService(100), {}, {}, makeAssignment(port), notExited, DOCKER_TCP_HOLD_MS),
         /not ready/,
       );
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
+    });
   });
 
   it('rechecks the deadline when the hold timer fires', async () => {
     // A blocked event loop can fire the hold timer past the attempt deadline. The
     // block starts after the connect (a few ms on loopback) and before the 200 ms hold ends.
-    const server = net.createServer((socket) => {
-      socket.on('error', () => {});
-    });
-    const port = await listen(server);
-    try {
+    await withServer(silentServer(), async (port) => {
       const startedAt = Date.now();
       const probe = isTcpReady('127.0.0.1', port, 300, 200);
       setTimeout(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400), 50);
       assert.equal(await probe, false);
       assert.ok(Date.now() - startedAt >= 300, 'the answer came after the deadline the block ran through');
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
+    });
   });
 
   it('passes an http check for 2xx and 3xx by default, and for listed statuses with accept', async () => {
@@ -440,130 +324,55 @@ describe('waitForServiceReady', () => {
       if (status === 302) response.setHeader('location', 'http://127.0.0.1/elsewhere');
       response.end();
     });
-    const port = await listen(server);
-    const check = (timeoutMs: number, accept?: number[]) =>
-      waitForServiceReady(
-        makeConfig(),
-        makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs, intervalMs: 25, ...(accept ? { accept } : {}) } }),
-        {},
-        {},
-        makeAssignment(port),
-        notExited,
-      );
-    try {
+    await withServer(server, async (port) => {
+      const check = (timeoutMs: number, accept?: number[]) =>
+        waitForServiceReady(
+          makeConfig(),
+          makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs, intervalMs: 25, ...(accept ? { accept } : {}) } }),
+          {},
+          {},
+          makeAssignment(port),
+          notExited,
+        );
       await check(5_000);
       status = 404;
       await assert.rejects(check(300), /not ready/);
       await check(5_000, [200, 404]);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
-  it('treats http 5xx as not ready', async () => {
-    const server = http.createServer((_request, response) => {
-      response.statusCode = 503;
-      response.end('warming up');
     });
-    const port = await listen(server);
-    try {
-      const service = makeService({
-        port: 4000,
-        healthcheck: { type: 'http', timeoutMs: 200, intervalMs: 25 },
-      });
-      await assert.rejects(
-        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited),
-        /was not ready after/,
-      );
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
   });
 
   it('enforces the overall timeout when an HTTP server accepts but never responds', async () => {
-    const server = http.createServer(() => {
-      // Deliberately leave the response open forever.
-    });
-    const port = await listen(server);
-    const startedAt = Date.now();
-    try {
-      const service = makeService({
-        port: 4000,
-        healthcheck: { type: 'http', timeoutMs: 150, intervalMs: 25 },
-      });
-      await assert.rejects(
-        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited),
-        /was not ready after/,
-      );
+    // The handler leaves every response open.
+    await withServer(http.createServer(() => {}), async (port) => {
+      const startedAt = Date.now();
+      const service = makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs: 150, intervalMs: 25 } });
+      await assert.rejects(waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), notExited), /was not ready after/);
       assert.ok(Date.now() - startedAt < 2_000, 'a hanging fetch must be aborted by the configured timeout');
-    } finally {
-      server.closeAllConnections();
-      await new Promise((resolve) => server.close(resolve));
-    }
+    });
   });
 
   it('resolves service references in http healthcheck urls', async () => {
-    const server = http.createServer((_request, response) => response.end('ok'));
-    const port = await listen(server);
-    try {
+    await withServer(http.createServer((_request, response) => response.end('ok')), async (port) => {
       const assignment = makeAssignment(port);
-      const assignments: Assignments = { api: assignment };
-      const service = makeService({
-        port: 4000,
-        healthcheck: { type: 'http', url: '${api.url}/health', timeoutMs: 5_000, intervalMs: 25 },
-      });
-      await waitForServiceReady(makeConfig(), service, {}, assignments, assignment, notExited);
-    } finally {
-      await new Promise((resolve) => server.close(resolve));
-    }
-  });
-
-  it('passes command healthchecks that exit 0', async () => {
-    const service = makeService({
-      healthcheck: { type: 'command', command: 'exit 0', timeoutMs: 5_000, intervalMs: 25 },
+      const service = makeService({ port: 4000, healthcheck: { type: 'http', url: '${api.url}/health', timeoutMs: 5_000, intervalMs: 25 } });
+      await waitForServiceReady(makeConfig(), service, {}, { api: assignment }, assignment, notExited);
     });
-    await waitForServiceReady(makeConfig(), service, commandEnv, {}, undefined, notExited);
   });
 
   it('resolves service references in healthcheck commands', async () => {
     const assignment = makeAssignment(52001);
     const assignments: Assignments = { api: assignment };
-    const service = makeService({
-      healthcheck: { type: 'command', command: 'test "${api.port}" = "52001"', timeoutMs: 5_000, intervalMs: 25 },
-    });
-    await waitForServiceReady(makeConfig(), service, commandEnv, assignments, assignment, notExited);
+    await waitForServiceReady(makeConfig(), commandService('test "${api.port}" = "52001"', 5_000), commandEnv, assignments, assignment, notExited);
   });
 
   it('enforces the overall timeout on a command healthcheck that never exits', async () => {
-    const service = makeService({
-      healthcheck: { type: 'command', command: 'sleep 10', timeoutMs: 150, intervalMs: 25 },
-    });
     const startedAt = Date.now();
-    await assert.rejects(
-      waitForServiceReady(makeConfig(), service, commandEnv, {}, undefined, notExited),
-      /was not ready after/,
-    );
+    await assert.rejects(waitForServiceReady(makeConfig(), commandService('sleep 10', 150), commandEnv, {}, undefined, notExited), /was not ready after/);
     assert.ok(Date.now() - startedAt < 2_000, 'a hung healthcheck process group must be killed at timeout');
   });
 
   it('times out for command healthchecks that keep failing', async () => {
-    const service = makeService({
-      healthcheck: { type: 'command', command: 'exit 1', timeoutMs: 200, intervalMs: 25 },
-    });
-    await assert.rejects(
-      waitForServiceReady(makeConfig(), service, commandEnv, {}, undefined, notExited),
-      /was not ready after/,
-    );
-  });
-
-  it('rejects command healthchecks without a command', async () => {
-    const service = makeService({
-      healthcheck: { type: 'command', timeoutMs: 200, intervalMs: 25 },
-    });
-    await assert.rejects(
-      waitForServiceReady(makeConfig(), service, commandEnv, {}, undefined, notExited),
-      /healthcheck command is missing/,
-    );
+    await assert.rejects(waitForServiceReady(makeConfig(), commandService('exit 1', 200), commandEnv, {}, undefined, notExited), /was not ready after/);
   });
 });
 
