@@ -40,29 +40,20 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-it('names an image pull failure and how to get the image there', async () => {
-  process.env.FAKE_PODS = pods({ reason: 'ImagePullBackOff', message: 'Back-off pulling image "app:latest"\nmore' });
-  await assert.rejects(waitForRollout(cluster, config, 'web', 'web'), (error: Error) => {
-    assert.match(error.message, /web's pod did not start: ImagePullBackOff: Back-off pulling image "app:latest"$/m);
-    assert.match(error.message, /must pull it from a registry/);
-    return true;
-  });
-});
-
-it('names other waiting reasons without the image hint', async () => {
-  process.env.FAKE_PODS = pods({ reason: 'CrashLoopBackOff' }, { reason: 'ContainerCreating' });
-  await assert.rejects(waitForRollout(cluster, config, 'web', 'web'), (error: Error) => {
-    assert.match(error.message, /web's pod did not start: CrashLoopBackOff$/m);
-    assert.doesNotMatch(error.message, /registry|ContainerCreating/);
-    return true;
-  });
-});
-
-it('keeps the original error when the pods cannot be read or show nothing', async () => {
-  for (const value of ['fail', pods()]) {
+it('names why the pod did not start, with the image hint only for a pull failure, else keeps the rollout error', async () => {
+  const rows: Array<[string, string, RegExp[], RegExp?]> = [
+    ['image pull', pods({ reason: 'ImagePullBackOff', message: 'Back-off pulling image "app:latest"\nmore' }),
+      [/web's pod did not start: ImagePullBackOff: Back-off pulling image "app:latest"$/m, /must pull it from a registry/]],
+    ['crash loop', pods({ reason: 'CrashLoopBackOff' }, { reason: 'ContainerCreating' }),
+      [/web's pod did not start: CrashLoopBackOff$/m], /registry|ContainerCreating/],
+    ['pods unreadable', 'fail', [/^command failed \(exit 1\): kubectl .*rollout status/], /did not start/],
+    ['no pods', pods(), [/^command failed \(exit 1\): kubectl .*rollout status/], /did not start/],
+  ];
+  for (const [name, value, present, absent] of rows) {
     process.env.FAKE_PODS = value;
     await assert.rejects(waitForRollout(cluster, config, 'web', 'web'), (error: Error) => {
-      assert.doesNotMatch(error.message, /did not start/);
+      for (const pattern of present) assert.match(error.message, pattern, name);
+      if (absent) assert.doesNotMatch(error.message, absent, name);
       return true;
     });
   }

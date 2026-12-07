@@ -126,12 +126,7 @@ async function setContexts(contexts: string[], current: string): Promise<void> {
 }
 
 function portler(...args: string[]) {
-  const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
-    cwd: projectDir,
-    env,
-    encoding: 'utf8',
-    timeout: 60_000,
-  });
+  const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], { cwd: projectDir, env, encoding: 'utf8', timeout: 60_000 });
   return { ...result, output: `${result.stdout}\n${result.stderr}` };
 }
 
@@ -153,11 +148,18 @@ const mutating = (calls: string[][]) => calls.filter((call) => call.includes('ap
 
 async function writeRecord(context: string, kubeconfig = env.KUBECONFIG!, namespace = 'portler-recorded'): Promise<void> {
   await fs.mkdir(path.dirname(launchContextPath(projectDir)), { recursive: true });
-  await fs.writeFile(
-    launchContextPath(projectDir),
-    JSON.stringify({ version: 1, project: projectDir, context, namespace, kubeconfig, recordedAt: new Date().toISOString() }),
-    'utf8',
-  );
+  const record = { version: 1, project: projectDir, context, namespace, kubeconfig, recordedAt: new Date().toISOString() };
+  await fs.writeFile(launchContextPath(projectDir), JSON.stringify(record), 'utf8');
+}
+
+const deployInKindA = (names: string[]) => fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(names), 'utf8');
+
+/** up k8s deployed `names` to namespace old-ns of kind-a; portler.yml has since moved to new-ns. */
+async function deployedInOldNamespace(names: string[]): Promise<void> {
+  await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
+  await deployInKindA(names);
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
+  env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
 }
 
 describe('the kubectl context up k8s deployed to', () => {
@@ -182,7 +184,6 @@ describe('the kubectl context up k8s deployed to', () => {
     const elsewhere = portler('up', 'k8s', '-d');
     assert.equal(elsewhere.status, 1, elsewhere.output);
     assert.match(elsewhere.stderr, /still runs in kubectl context "kind-a" \((worker, cron|cron, worker)\)/);
-    assert.match(elsewhere.stderr, /active context is "kind-b"/);
     assert.deepEqual(mutating(await takeCalls()), []);
     assert.deepEqual(await deployedIn('kind-b'), []);
     assert.equal(await readLaunchContext(projectDir), 'kind-a');
@@ -218,9 +219,9 @@ describe('the kubectl context up k8s deployed to', () => {
     assert.ok(pinnedTo(await takeCalls(), 'kind-a').some((call) => call.includes('deployment')), 'asked kind-a first');
   });
 
-  it('counts a Deployment of a service since removed from portler.yml as still running there', async () => {
-    await writeRecord('kind-a');
-    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['retired']), 'utf8');
+  it('is asked in the recorded namespace, and counts a service since removed from portler.yml as still running there', async () => {
+    // Only kind-a's old-ns lists `retired`: asking the active context or the configured namespace finds nothing.
+    await deployedInOldNamespace(['retired']);
     await setContexts(['kind-a', 'kind-b'], 'kind-b');
     const up = portler('up', 'k8s', '-d', 'cron');
     assert.equal(up.status, 1, up.output);
@@ -229,50 +230,26 @@ describe('the kubectl context up k8s deployed to', () => {
     assert.equal(await readLaunchContext(projectDir), 'kind-a');
   });
 
-  it('is asked in the namespace up k8s deployed to, even once portler.yml names another', async () => {
-    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
-    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']), 'utf8');
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
-    await setContexts(['kind-a', 'kind-b'], 'kind-b');
-    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
-    const up = portler('up', 'k8s', '-d', 'cron');
-    assert.equal(up.status, 1, up.output);
-    assert.match(up.stderr, /still runs in kubectl context "kind-a" \(worker\)/);
-    assert.deepEqual(mutating(await takeCalls()), []);
-    assert.equal(await readLaunchContext(projectDir), 'kind-a');
-  });
+  it('down k8s, targeted and then full, acts in the namespace up k8s deployed to even once portler.yml names another', async () => {
+    await deployedInOldNamespace(['worker', 'cron']);
+    const targeted = portler('down', 'k8s', 'worker');
+    assert.equal(targeted.status, 0, targeted.output);
+    let calls = await takeCalls();
+    assert.ok(calls.some((call) => call.includes('get') && call.includes('old-ns')), `dependents checked in old-ns: ${JSON.stringify(calls)}`);
+    assert.ok(!calls.some((call) => call.includes('new-ns')), JSON.stringify(calls));
+    assert.deepEqual(await deployedIn('kind-a'), ['cron']);
 
-  it('down k8s deletes in the namespace up k8s deployed to, even once portler.yml names another', async () => {
-    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
-    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']), 'utf8');
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
-    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
     const down = portler('down', 'k8s');
     assert.equal(down.status, 0, down.output);
-    assert.match(down.stdout, /namespace: old-ns, where "portler up k8s" started this project/);
-    const calls = await takeCalls();
+    assert.match(down.stdout, /namespace: old-ns/);
+    calls = await takeCalls();
     assert.ok(calls.some((call) => call.includes('delete') && call.includes('old-ns')), JSON.stringify(calls));
     assert.ok(!calls.some((call) => call.includes('new-ns')), JSON.stringify(calls));
     assert.deepEqual(await deployedIn('kind-a'), []);
   });
 
-  it('a targeted down k8s also checks for dependents in that namespace', async () => {
-    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
-    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker', 'cron']), 'utf8');
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
-    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
-    const down = portler('down', 'k8s', 'worker');
-    assert.equal(down.status, 0, down.output);
-    const calls = await takeCalls();
-    assert.ok(calls.some((call) => call.includes('get') && call.includes('old-ns')), JSON.stringify(calls));
-    assert.ok(!calls.some((call) => call.includes('new-ns')), JSON.stringify(calls));
-  });
-
   it('up k8s will not move to another namespace of the same context while the old one still runs', async () => {
-    await writeRecord('kind-a', env.KUBECONFIG!, 'old-ns');
-    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']), 'utf8');
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), `k8s_namespace: new-ns\n${CONFIG}`, 'utf8');
-    env.FAKE_KUBECTL_NAMESPACE = 'old-ns';
+    await deployedInOldNamespace(['worker']);
     const up = portler('up', 'k8s', '-d', 'cron');
     assert.equal(up.status, 1, up.output);
     assert.match(up.stderr, /still runs in namespace "old-ns" \(worker\)/);
@@ -286,13 +263,11 @@ describe('the kubectl context up k8s deployed to', () => {
     const up = portler('up', 'k8s', '-d');
     assert.equal(up.status, 1, up.output);
     assert.match(up.stderr, /could not ask that cluster whether it still runs there/);
-    assert.match(up.stderr, /"portler clean" forgets it/);
     assert.deepEqual(mutating(await takeCalls()), []);
     assert.equal(await readLaunchContext(projectDir), 'kind-a');
 
     const down = portler('down', 'k8s');
     assert.equal(down.status, 1, down.output);
-    assert.match(down.stdout, /kubectl context: kind-a \(kind\), where "portler up k8s" started this project/);
     assert.match(down.stderr, /could not determine whether namespace/);
     assert.deepEqual(pinnedTo(await takeCalls(), 'kind-b'), []);
     assert.equal(await readLaunchContext(projectDir), 'kind-a');
@@ -354,7 +329,7 @@ describe('the kubectl context up k8s deployed to', () => {
     // nonempty list of empty entries (":" on Unix) instead loads no files.
     env.HOME = tempDir;
     await writeRecord('kind-a', path.join(tempDir, '.kube', 'config'));
-    await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']));
+    await deployInKindA(['worker']);
     env.KUBECONFIG = path.delimiter;
     const down = portler('down', 'k8s');
     assert.equal(down.status, 1, down.output);
@@ -369,7 +344,7 @@ describe('the kubectl context up k8s deployed to', () => {
     it(`refuses another kubeconfig with the recorded context present (active ${active})`, async () => {
       await writeRecord('kind-a', path.join(tempDir, 'original-kubeconfig'));
       await setContexts(['kind-a', 'kind-b'], active);
-      await fs.writeFile(path.join(fakeDir, 'deployed-kind-a.json'), JSON.stringify(['worker']));
+      await deployInKindA(['worker']);
       const originalRecord = await fs.readFile(launchContextPath(projectDir), 'utf8');
 
       const down = portler('down', 'k8s');

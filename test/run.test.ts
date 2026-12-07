@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { parseArgs } from '../src/cli/args.ts';
 import { loadConfig } from '../src/config/loader.ts';
 
 const CONFIG = `env:
@@ -88,10 +87,10 @@ describe('portler run', () => {
     assert.match(result.stdout, /^where +pwd$/m);
   });
 
-  it('runs a task with its service env, appending the words after --', () => {
-    const result = run('migrate', '--', '--to', 'two words');
+  it('runs a task with its service env, appending the words after --, flags among them', () => {
+    const result = run('migrate', '--', '--to', 'two words', '--prod');
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^migrate api postgres:\/\/postgres:postgres@localhost:\d+\/app --to two words$/m);
+    assert.match(result.stdout, /^migrate api postgres:\/\/postgres:postgres@localhost:\d+\/app --to two words --prod$/m, 'a --prod after -- belongs to the task, not to run');
     const where = run('where');
     assert.equal(where.stdout.trim(), projectDir, 'a task without a service runs in the project root');
   });
@@ -118,12 +117,6 @@ describe('portler run', () => {
     assert.match(run('api').stderr, /"api" is a service: put the command to run after "--"/);
     assert.match(run('migrat').stderr, /unknown task or service "migrat".*did you mean "migrate"/);
     assert.match(run('api', 'ls').stderr, /put the command after "--": portler run api -- ls/);
-  });
-
-  it('keeps the words after -- apart from the flags and names', () => {
-    const parsed = parseArgs(['api', '--', 'psql', '-c', 'select 1', '--prod'], 'run');
-    assert.deepEqual(parsed.passthrough, ['psql', '-c', 'select 1', '--prod']);
-    assert.equal(parsed.prod, undefined, 'a flag after -- belongs to the command');
   });
 
   it('validates tasks when the config loads', async () => {

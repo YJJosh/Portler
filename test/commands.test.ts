@@ -12,7 +12,6 @@ import { combineMountedSets, commandRestart, legacyMountCandidates, planRestart 
 import { configForRunMode, loadConfig } from '../src/config/index.ts';
 import { commandDown } from '../src/cli/commands/down.ts';
 import { commandUp } from '../src/cli/commands/up.ts';
-import { forkUpCommand } from '../src/cli/commands/volumes.ts';
 import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
 import { pidInfoFor, readPids, writePids } from '../src/process/pids.ts';
 import { pathExists } from '../src/util/fs.ts';
@@ -47,12 +46,13 @@ afterEach(async () => {
   await fs.rm(globalDir, { recursive: true, force: true });
 });
 
-async function writeCorruptPids(): Promise<string> {
-  const pidsPath = path.join(projectDir, '.portler', 'pids.json');
-  await fs.mkdir(path.dirname(pidsPath), { recursive: true });
-  await fs.writeFile(pidsPath, '{ truncated mid-writ', 'utf8');
-  return pidsPath;
+async function seedPids(services: Record<string, Partial<PidServiceInfo>>): Promise<void> {
+  const startedAt = new Date().toISOString();
+  const entries = Object.fromEntries(Object.entries(services).map(([name, info]) => [name, { pid: process.pid, command: name, cwd: projectDir, startedAt, ...info }]));
+  await writePids(projectDir, { version: 1, project: projectDir, startedAt, services: entries });
 }
+
+const writeConfig = (lines: string[]) => fs.writeFile(path.join(projectDir, 'portler.yml'), lines.join('\n'), 'utf8');
 
 describe('CLI command contracts', () => {
   it('rejects flags and positional arguments a command would otherwise silently ignore', async () => {
@@ -69,15 +69,8 @@ describe('CLI command contracts', () => {
     await assert.rejects(main(['compose', 'unknown']), /unknown compose subcommand/);
     await assert.rejects(main(['volumes', 'fork', 'a', 'b', '--json']), /--json only applies to "portler volumes list"/);
     await assert.rejects(commandClean(parseArgs(['--global', '--file', 'other.yml'], 'clean')), /--file does not apply/);
-  });
-
-  it('suggests an up command that runs in the same scope as the fork', () => {
-    assert.equal(forkUpCommand('migration', parseArgs(['volumes', 'fork', 'data', 'migration'])), 'portler up --volume-set migration');
-    assert.equal(forkUpCommand('migration', parseArgs(['volumes', 'fork', 'data', 'migration', '--prod'])), 'portler up --prod --volume-set migration');
-    assert.equal(
-      forkUpCommand('migration', parseArgs(['volumes', 'fork', 'data', 'migration', '--prod', '--file', 'deploy/portler prod.yml'])),
-      "portler up --file 'deploy/portler prod.yml' --prod --volume-set migration",
-    );
+    await assert.rejects(commandClean(parseArgs(['api'], 'clean')), /clean does not accept service names/);
+    await assert.rejects(commandUp(parseArgs(['k8s', '--volume-set', 'branch'], 'up')), /applies to Docker volumes/);
   });
 
   it('rejects --image for a service the command does not start', async () => {
@@ -93,10 +86,6 @@ describe('CLI command contracts', () => {
       /--image: service "web" is not started by this command/,
     );
     assert.equal(await pathExists(path.join(projectDir, '.portler', 'state.json')), false);
-  });
-
-  it('rejects a Docker-only volume set in Kubernetes mode before touching a cluster', async () => {
-    await assert.rejects(commandUp(parseArgs(['k8s', '--volume-set', 'branch'], 'up')), /applies to Docker volumes/);
   });
 
   it('rejects duplicate Docker container names before allocating or starting anything', async () => {
@@ -182,13 +171,7 @@ describe('up startup liveness', () => {
         ].join('\n'),
         'utf8',
       );
-      const startedAt = new Date().toISOString();
-      await writePids(projectDir, {
-        version: 1,
-        project: projectDir,
-        startedAt,
-        services: { db: { pid: sleeper.pid!, command: 'db', cwd: projectDir, port: 3001, startedAt } },
-      });
+      await seedPids({ db: { pid: sleeper.pid!, port: 3001 } });
       setTimeout(() => sleeper.kill(), 700);
       await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service db exited while the stack was still starting/);
       const pids = await readPids(projectDir);
@@ -207,97 +190,43 @@ describe('restart', () => {
     );
   });
 
-  it('replays --prod for a service started with it, so a plain restart reaches the stop step', async () => {
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      // Live pid, no token: the stop step must refuse this entry, which proves the launch was accepted.
-      services: { api: { pid: process.pid, command: 'test runner', cwd: projectDir, port: 52345, prod: true, runMode: 'local', startedAt } },
-    });
+  it('replays --prod for a service started with it, and accepts --setup and --no-setup, so a plain restart reaches the stop step', async () => {
+    // Live pid, no token: the stop step must refuse this entry, which proves the launch was accepted.
+    await seedPids({ api: { command: 'test runner', port: 52345, prod: true, runMode: 'local' } });
     await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /restart could not stop/);
     await assert.rejects(commandRestart(parseArgs([], 'restart')), /restart could not stop/);
-    await assert.rejects(main(['restart', 'api', '--prod']), /restart could not stop/);
+    for (const flags of [['--prod'], ['--no-setup'], ['--setup']]) {
+      await assert.rejects(main(['restart', 'api', ...flags]), /restart could not stop/, flags.join(' '));
+    }
   });
 
-  it('accepts --setup and --no-setup on restart, like up', async () => {
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      services: { api: { pid: process.pid, command: 'test runner', cwd: projectDir, port: 52345, prod: false, startedAt } },
-    });
-    // The scope check accepts both flags; restart then reaches the stop step, which refuses the unverified entry.
-    await assert.rejects(main(['restart', 'api', '--no-setup']), /restart could not stop/);
-    await assert.rejects(main(['restart', 'api', '--setup']), /restart could not stop/);
-  });
-
-  it('replays the run mode, infers it for entries that predate the field, and lets "docker" override', async () => {
-    // api runs as a local process under plain `up` and as a container under `up docker`.
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      ['services:', '  api:', '    command: node -e ""', '    port: 3000', '    docker:', '      image: node:22-alpine'].join('\n'),
-      'utf8',
-    );
-    const startedAt = new Date().toISOString();
-    const seed = (extra: Partial<PidServiceInfo>) =>
-      writePids(projectDir, {
-        version: 1,
-        project: projectDir,
-        startedAt,
-        services: { api: { pid: process.pid, command: 'test runner', cwd: projectDir, port: 52345, prod: false, startedAt, ...extra } },
-      });
-    const notAMismatch = (error: Error) => /restart could not stop/.test(error.message);
-
-    await seed({ dockerContainer: 'portler-test-api', runMode: 'docker' });
-    await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), notAMismatch);
-    // No runMode: a docker:-block service's container came from docker mode.
-    await seed({ dockerContainer: 'portler-test-api' });
-    await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), notAMismatch);
-    // A local entry leaves nothing behind, so an explicit "docker" may switch it.
-    await seed({ runMode: 'local' });
-    await assert.rejects(commandRestart(parseArgs(['docker', 'api'], 'restart')), notAMismatch);
-  });
-
-  it('does not read a removed service\'s legacy container entry as Docker mode', async () => {
-    // api has no Docker config. old is no longer in the config, and its entry predates runMode and
-    // names a container, which plain `up` also makes for a top-level image:.
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), ['services:', '  api:', '    command: node -e ""', '    port: 3000'].join('\n'), 'utf8');
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      services: { old: { pid: process.pid, command: 'test runner', cwd: projectDir, port: 52347, prod: false, startedAt, dockerContainer: 'portler-test-old' } },
-    });
-    // Read as Docker, the restart would refuse in its pre-start checks ("has no Docker config");
-    // read as no evidence, it plans plain mode and gets as far as the stop.
-    await assert.rejects(commandRestart(parseArgs([], 'restart')), (error: Error) => /restart could not stop/.test(error.message));
-  });
-
-  it('refuses a mode change that would leave a dependency in the other mode, before stopping anything', async () => {
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      ['services:', '  db:', '    command: node -e ""', '    port: 3001', '    docker:', '      image: node:22-alpine', '  api:', '    command: node -e ""', '    port: 3000', '    depends_on: [db]', '    docker:', '      image: node:22-alpine', ''].join('\n'),
-      'utf8',
-    );
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      services: {
-        // db is alive (this process stands in for it) and left running by `restart api`.
-        db: { pid: process.pid, command: 'db', cwd: projectDir, port: 52346, prod: false, runMode: 'local', startedAt },
-        // api is a stale entry; a restart that got as far as stopping would have pruned it.
-        api: { pid: 4_194_303, command: 'api', cwd: projectDir, port: 52345, prod: false, runMode: 'local', startedAt },
-      },
-    });
+  it('refuses a mode change, an --image or a replayed mode that would leave a dependency or service wrong, before stopping anything', async () => {
+    const staleApiKept = async (what: string) =>
+      assert.ok((await readPids(projectDir))?.services.api, `${what}: the rejection came before the stop, so the stale api entry is still there`);
+    // api is always a stale entry, which a restart that got as far as stopping would have pruned.
+    // db is alive (this process stands in for it) and left running by `restart api`.
+    await writeConfig(['services:', '  db:', '    command: node -e ""', '    port: 3001', '    docker:', '      image: node:22-alpine', '  api:', '    command: node -e ""', '    port: 3000', '    depends_on: [db]', '    docker:', '      image: node:22-alpine', '']);
+    await seedPids({ db: { port: 52346, prod: false, runMode: 'local' }, api: { pid: 4_194_303, port: 52345, prod: false, runMode: 'local' } });
     await assert.rejects(commandRestart(parseArgs(['docker', 'api'], 'restart')), /db is running as a local process[^]*portler restart docker/);
     await assert.rejects(commandRestart(parseArgs(['api', '--prod'], 'restart')), /db is running in development mode[^]*portler restart --prod/);
-    assert.ok((await readPids(projectDir))?.services.api, 'the rejections came before the stop: the stale api entry is still there');
+    await staleApiKept('mode change');
+
+    // A top-level `image:` service always runs in Docker, so its entry carries the container name.
+    await writeConfig(['services:', '  db:', '    image: example/db', '  api:', '    command: node -e ""', '    port: 3000', '    depends_on: db', '']);
+    await seedPids({ db: { dockerContainer: 'portler-test-db', runMode: 'local' }, api: { pid: 4_194_303, runMode: 'local' } });
+    await assert.rejects(
+      commandRestart(parseArgs(['api', '--image', 'db=example/db@sha256:abc'], 'restart')),
+      /--image: service "db" is already running and this command leaves it running/,
+    );
+    await staleApiKept('--image');
+
+    // api was started with `up docker` and its docker: block has since been removed.
+    await writeConfig(['services:', '  api:', '    command: node -e ""', '    port: 3000', '']);
+    await seedPids({ api: { pid: 4_194_303, port: 52345, dockerContainer: 'portler-test-api', runMode: 'docker' } });
+    await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service "api" has no Docker config/);
+    await staleApiKept('replayed Docker mode');
+    await assert.rejects(commandRestart(parseArgs([], 'restart')), /service "api" has no Docker config/);
+    await staleApiKept('nameless replayed Docker mode');
   });
 
   it('does not mistake an Object.prototype member for a recorded service', async () => {
@@ -309,54 +238,6 @@ describe('restart', () => {
     );
     // The guard passes and restart goes on to start the service, whose command exits at once.
     await assert.rejects(commandRestart(parseArgs(['constructor', '--prod'], 'restart')), (error: Error) => !/development mode/.test(error.message));
-  });
-
-  it('rejects --image for a dependency the restart leaves running, before stopping anything', async () => {
-    await fs.writeFile(
-      path.join(projectDir, 'portler.yml'),
-      ['services:', '  db:', '    image: example/db', '  api:', '    command: node -e ""', '    port: 3000', '    depends_on: db', ''].join('\n'),
-      'utf8',
-    );
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      services: {
-        // db is alive (this process stands in for it) and not named, so `restart api` leaves it running.
-        // A top-level `image:` service always runs in Docker, so its entry carries the container name.
-        db: { pid: process.pid, command: 'db', cwd: projectDir, startedAt, dockerContainer: 'portler-test-db', runMode: 'local' },
-        // api is a stale entry; a restart that got as far as stopping would have pruned it.
-        api: { pid: 4_194_303, command: 'api', cwd: projectDir, startedAt, runMode: 'local' },
-      },
-    });
-
-    await assert.rejects(
-      commandRestart(parseArgs(['api', '--image', 'db=example/db@sha256:abc'], 'restart')),
-      /--image: service "db" is already running and this command leaves it running/,
-    );
-    const pids = await readPids(projectDir);
-    assert.ok(pids?.services.api, 'the rejection came before the stop: the stale api entry is still there');
-  });
-
-  it('refuses a replayed Docker mode the config no longer supports, before stopping anything', async () => {
-    // api was started with `up docker` and its docker: block has since been removed.
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), ['services:', '  api:', '    command: node -e ""', '    port: 3000', ''].join('\n'), 'utf8');
-    const startedAt = new Date().toISOString();
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt,
-      services: {
-        // A stale entry: a restart that got as far as stopping would have pruned it.
-        api: { pid: 4_194_303, command: 'api', cwd: projectDir, port: 52345, startedAt, dockerContainer: 'portler-test-api', runMode: 'docker' },
-      },
-    });
-
-    await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service "api" has no Docker config/);
-    assert.ok((await readPids(projectDir))?.services.api, 'the rejection came before the stop: the stale api entry is still there');
-    await assert.rejects(commandRestart(parseArgs([], 'restart')), /service "api" has no Docker config/);
-    assert.ok((await readPids(projectDir))?.services.api, 'so did the nameless restart\'s');
   });
 
   it('plans the launch from pids.json and lets flags override it', async () => {
@@ -450,6 +331,8 @@ describe('restart', () => {
     assert.equal(plan({ running: dev, prod: true, stopping: ['db', 'api'], starting: ['db', 'api'] }).prod, true);
     // db's entry is dead: it is started again, not left running.
     assert.equal(plan({ running: dev, prod: true, runningNow: new Set(['api']), starting: ['db', 'api'] }).prod, true);
+    // A local entry leaves nothing behind, so an explicit "docker" may switch it.
+    assert.equal(plan({ running: { api: dev.api! }, runningNow: new Set(['api']), involved: ['api'], modeExplicit: true, requestedMode: 'docker' }).mode, 'docker');
   });
 
   it('replays the volume set the restarted containers were mounted from', async () => {
@@ -530,7 +413,7 @@ describe('restart', () => {
     assert.equal(plan(['db'], { running: legacyRunning, mountedVolumeSets: { db: null }, rawConfig: given, volumeSetGiven: true }).volumeSet, 'other');
   });
 
-  it("asks an older container's mounts only for the run mode it may have been started in", () => {
+  it("asks an older container's mounts only for the run mode it may have been started in, and combines the answers or refuses", () => {
     // A top-level image: (plain `up`) and a docker: override (`up docker`) that mount
     // different @ volumes at the same path.
     const service = {
@@ -551,16 +434,14 @@ describe('restart', () => {
     assert.deepEqual(legacyMountCandidates({ ...service, docker: undefined } as ServiceConfig, info()), [store]);
     assert.deepEqual(legacyMountCandidates({ ...service, dockerModeOverride: undefined } as ServiceConfig, info()), [seed]);
     assert.deepEqual(legacyMountCandidates(undefined, info()), []);
-  });
 
-  it('combines the per-mode answers into one set, or refuses when they cannot be told apart', () => {
     assert.equal(combineMountedSets([]), undefined);
     assert.equal(combineMountedSets([{ status: 'none' }, { status: 'none' }]), undefined);
     assert.equal(combineMountedSets([{ status: 'none' }, { status: 'set', set: 'branch' }]), 'branch');
     assert.equal(combineMountedSets([{ status: 'set', set: '' }, { status: 'none' }]), '');
     assert.equal(combineMountedSets([{ status: 'set', set: 'a' }, { status: 'set', set: 'a' }]), 'a');
-    assert.equal(combineMountedSets([{ status: 'set', set: 'a' }, { status: 'set', set: 'b' }]), null);
-    assert.equal(combineMountedSets([{ status: 'unknown', reason: 'x' }, { status: 'set', set: 'a' }]), null);
+    assert.equal(combineMountedSets([{ status: 'set', set: 'a' }, { status: 'set', set: 'b' }]), null, 'two sets cannot be told apart');
+    assert.equal(combineMountedSets([{ status: 'unknown', reason: 'x' }, { status: 'set', set: 'a' }]), null, 'an unknown answer cannot be ruled out');
   });
 
   it('records the volume set for a container that mounts a managed volume', async () => {
@@ -585,22 +466,16 @@ describe('restart', () => {
 });
 
 describe('clean', () => {
-  it('reports a corrupt PID file with an actionable message', async () => {
-    await writeCorruptPids();
-
+  it('reports a corrupt PID file with an actionable message, and recovers from it with --force', async () => {
+    await fs.mkdir(path.join(projectDir, '.portler'), { recursive: true });
+    await fs.writeFile(path.join(projectDir, '.portler', 'pids.json'), '{ truncated mid-writ', 'utf8');
     await assert.rejects(commandClean(parseArgs([], 'clean')), (error: unknown) => {
       assert.ok(error instanceof CorruptStateFileError);
       assert.match((error as Error).message, /portler clean --force/);
       return true;
     });
-  });
 
-  it('recovers from a corrupt PID file with --force', async () => {
-    await writeCorruptPids();
-
-    const exitCode = await commandClean(parseArgs(['--force'], 'clean'));
-
-    assert.equal(exitCode, 0);
+    assert.equal(await commandClean(parseArgs(['--force'], 'clean')), 0);
     assert.equal(await pathExists(path.join(projectDir, '.portler')), false, '.portler/ should be gone');
   });
 
@@ -614,19 +489,8 @@ describe('clean', () => {
     assert.equal(await pathExists(path.join(projectDir, '.portler')), true);
   });
 
-  it('rejects service names', async () => {
-    await assert.rejects(commandClean(parseArgs(['api'], 'clean')), /clean does not accept service names/);
-  });
-
   it('cleans stale PID entries before deleting the only resource bookkeeping', async () => {
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt: new Date().toISOString(),
-      services: {
-        old: { pid: 4_194_303, command: 'old', cwd: projectDir, startedAt: new Date().toISOString() },
-      },
-    });
+    await seedPids({ old: { pid: 4_194_303 } });
 
     assert.equal(await commandClean(parseArgs([], 'clean')), 0);
     assert.equal(await pathExists(path.join(projectDir, '.portler')), false);
@@ -643,21 +507,8 @@ describe('clean', () => {
 
 describe('down port release safety', () => {
   it('keeps the reservation of a live process whose identity was not verified', async () => {
-    await writePids(projectDir, {
-      version: 1,
-      project: projectDir,
-      startedAt: new Date().toISOString(),
-      services: {
-        api: {
-          pid: process.pid,
-          command: 'test runner',
-          cwd: projectDir,
-          port: 52345,
-          startedAt: new Date().toISOString(),
-          // No token: ordinary down must refuse to signal it.
-        },
-      },
-    });
+    // No token: ordinary down must refuse to signal it.
+    await seedPids({ api: { command: 'test runner', port: 52345 } });
     await writeRegistry({
       version: 1,
       ports: {

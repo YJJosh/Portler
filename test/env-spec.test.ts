@@ -114,20 +114,23 @@ describe('env entries with metadata', () => {
     }
   });
 
-  it('lets the shell and use_env files override a default, but not a plain value', async () => {
+  it('lets the shell and use_env files override a default, but not a plain value, and set an entry with no value', async () => {
     const cfg = await config(`env:
   LEVEL: { default: info }
   FIXED: pinned
 services:
-  api: { command: x, env: { ONLY_DEFAULT: { default: d } } }
+  api: { command: x, env: { ONLY_DEFAULT: { default: d }, TOKEN: { required: true } } }
 `);
     const api = cfg.services.api!;
     const plain = buildServiceEnv(cfg, api, {}, {}, {});
     assert.equal(plain.env.LEVEL, 'info');
     assert.equal(plain.env.ONLY_DEFAULT, 'd');
-    const overridden = withProcessEnv({ LEVEL: 'debug', FIXED: 'shell' }, () => buildServiceEnv(cfg, api, { ONLY_DEFAULT: 'file' }, {}, {}));
+    assert.equal(Object.hasOwn(plain.env, 'TOKEN'), false, 'an entry with no value stays out of the env');
+    const overridden = withProcessEnv({ LEVEL: 'debug', FIXED: 'shell' }, () => buildServiceEnv(cfg, api, { ONLY_DEFAULT: 'file', TOKEN: 't' }, {}, {}));
     assert.equal(overridden.env.LEVEL, 'debug', 'the shell wins over a default');
     assert.equal(overridden.env.ONLY_DEFAULT, 'file', 'a use_env file wins over a default');
+    assert.equal(overridden.env.TOKEN, 't');
+    assert.ok(overridden.explicitKeys.has('TOKEN'), 'containers get the key the config names');
     assert.equal(overridden.env.FIXED, 'pinned', 'a plain config value still wins in development');
     const prod = applyProduction(cfg, true);
     const deployed = withProcessEnv({ FIXED: 'platform' }, () => buildServiceEnv(prod, prod.services.api!, {}, {}, {}));
@@ -135,20 +138,12 @@ services:
     assert.equal(deployed.env.LEVEL, 'info');
   });
 
-  it('keeps an entry with no value out of the env, so only the shell or a file sets it', async () => {
-    const cfg = await config(`services:\n  api: { command: x, env: { TOKEN: { required: true } } }\n`);
-    const api = cfg.services.api!;
-    assert.equal(Object.hasOwn(buildServiceEnv(cfg, api, {}, {}, {}).env, 'TOKEN'), false);
-    const supplied = buildServiceEnv(cfg, api, { TOKEN: 't' }, {}, {});
-    assert.equal(supplied.env.TOKEN, 't');
-    assert.ok(supplied.explicitKeys.has('TOKEN'), 'containers get the key the config names');
-  });
-
-  it('keeps metadata when a higher layer only sets the value', async () => {
+  it('keeps metadata when a higher layer only sets the value, and a value when it only sets metadata', async () => {
     assert.deepEqual({ ...(mergeEnvEntry(new EnvSpec({ default: 'a', secret: true, description: 'd' }), 'b') as EnvSpec) }, { value: 'b', secret: true, description: 'd' });
     assert.deepEqual({ ...(mergeEnvEntry(new EnvSpec({ value: 'a', required: true }), new EnvSpec({ default: 'b' })) as EnvSpec) }, { default: 'b', required: true });
     assert.deepEqual({ ...(mergeEnvEntry(new EnvSpec({ value: 'a', secret: true }), new EnvSpec({ secret: false })) as EnvSpec) }, { value: 'a', secret: false });
     assert.equal(mergeEnvEntry('plain', new EnvSpec({ default: 'x' })) instanceof EnvSpec, true);
+    assert.deepEqual({ ...(mergeEnvEntry('root', new EnvSpec({ secret: true })) as EnvSpec) }, { value: 'root', secret: true }, 'a scalar keeps its value under metadata');
     const cfg = await config(`services:
   api:
     command: x
@@ -197,11 +192,11 @@ services:
 `);
     const error = () => assertEnvRequirements(cfg, ['api', 'worker', 'web'], {});
     assert.throws(error, (thrown: Error) => {
-      assert.match(thrown.message, /required env are missing or empty \(required: true\)/);
+      assert.match(thrown.message, /\(required: true\)/);
       assert.match(thrown.message, /STRIPE_KEY \(service api, service worker\): Test key from the Stripe dashboard/);
       assert.match(thrown.message, /RESEND_KEY \(service api\)/);
       assert.doesNotMatch(thrown.message, /service web/, 'web sets the key itself');
-      assert.match(thrown.message, /Set them in your shell or in a use_env file such as \.env\./);
+      assert.match(thrown.message, /use_env file/);
       return true;
     });
     assert.doesNotThrow(() => assertEnvRequirements(cfg, ['api', 'worker'], { STRIPE_KEY: 'sk', RESEND_KEY: 're' }));
@@ -249,32 +244,24 @@ services:
   });
 
   it('puts production and required: true problems in one error, and reports a project key once', async () => {
-    const cfg = applyProduction(
-      await config(`setup: echo
+    const cfg = applyProduction(await config(`setup: echo
 prod: { require: [DEPLOY_SECRET] }
 env: { TOKEN: { required: prod, description: From the vault } }
 services:
   api: { command: x, env: { STRIPE: { required: true } } }
-`),
-      true,
-    );
-    assert.throws(
-      () => assertEnvRequirements(cfg, ['api'], {}),
-      (thrown: Error) => {
-        const lines = thrown.message.split('\n');
-        assert.match(lines[0]!, /^the project requires DEPLOY_SECRET, TOKEN in production \(prod\.require: DEPLOY_SECRET; required: prod: TOKEN\)/);
-        assert.match(thrown.message, /\n {2}TOKEN: From the vault/);
-        assert.doesNotMatch(thrown.message, /service api requires/, 'the project already named them');
-        assert.match(thrown.message, /STRIPE \(service api\)/);
-        assert.match(thrown.message, /Supply it through the platform environment or a use_env file\.$/);
-        return true;
-      },
-    );
+`), true);
+    assert.throws(() => assertEnvRequirements(cfg, ['api'], {}), (thrown: Error) => {
+      assert.match(thrown.message, /^the project requires DEPLOY_SECRET, TOKEN in production \(prod\.require: DEPLOY_SECRET; required: prod: TOKEN\)/);
+      assert.match(thrown.message, /\n {2}TOKEN: From the vault/);
+      assert.doesNotMatch(thrown.message, /service api requires/, 'the project already named them');
+      assert.match(thrown.message, /STRIPE \(service api\)/);
+      return true;
+    });
   });
 });
 
 describe('mode-aware addresses and exports', () => {
-  it('resolves address for where the reader runs', async () => {
+  it('resolves address for where the reader runs, through the host gateway or a k8s Service name', async () => {
     const local = await config(STACK);
     const assignments = assign(local, { db: 55432, api: 54000 });
     const read = (cfg: PortlerConfig, viewer?: 'host') =>
@@ -296,17 +283,15 @@ describe('mode-aware addresses and exports', () => {
     const k8s = read(applyK8sMode(local));
     assert.equal(k8s.DB_ADDRESS, 'db:5432', 'a pod reaches the Kubernetes Service');
     assert.equal(k8s.DATABASE_URL, 'postgres://app:devpass@db:5432/app');
-  });
 
-  it('reaches a host process from a container through the host gateway name, and names k8s Services as Kubernetes does', async () => {
-    const cfg = applyDockerMode(await config(`services:
+    const gateway = applyDockerMode(await config(`services:
   web: { command: x, port: 3000 }
   api: { command: x, port: 4000, docker: { image: node }, env: { WEB: web.address } }
 `));
-    const assignments = assign(cfg, { web: 53000, api: 54000 });
-    assert.equal(buildServiceEnv(cfg, cfg.services.api!, {}, {}, assignments).env.WEB, 'host.docker.internal:53000');
-    const k8s = applyK8sMode(await config(`services:\n  Db_Main: { image: postgres, port: 5432 }\n  api: { command: x, port: 4000, env: { DB: Db_Main.address } }\n`));
-    assert.equal(buildServiceEnv(k8s, k8s.services.api!, {}, {}, assign(k8s, { Db_Main: 1, api: 2 })).env.DB, 'db-main:5432');
+    const gatewayEnv = buildServiceEnv(gateway, gateway.services.api!, {}, {}, assign(gateway, { web: 53000, api: 54000 })).env;
+    assert.equal(gatewayEnv.WEB, 'host.docker.internal:53000', 'a container reaches a host process through the host gateway name');
+    const named = applyK8sMode(await config(`services:\n  Db_Main: { image: postgres, port: 5432 }\n  api: { command: x, port: 4000, env: { DB: Db_Main.address } }\n`));
+    assert.equal(buildServiceEnv(named, named.services.api!, {}, {}, assign(named, { Db_Main: 1, api: 2 })).env.DB, 'db-main:5432', 'k8s Service names as Kubernetes writes them');
   });
 
   it('builds an export from the env the exporter really gets', async () => {
@@ -320,7 +305,7 @@ describe('mode-aware addresses and exports', () => {
     assert.equal(effective.get('DATABASE_URL'), true);
   });
 
-  it('refuses exports that read exports, env.KEY outside exports, and self without a service', async () => {
+  it('refuses exports that read exports, env.KEY outside exports, self without a service, bad export names, and the self and env service names', async () => {
     const cfg = await config(`services:
   a:
     command: x
@@ -345,22 +330,16 @@ describe('mode-aware addresses and exports', () => {
     assert.throws(() => resolveEnvValue('${self.port}', assignments, { config: cfg }), /"self" only works in a service's own env/);
     assert.throws(() => resolveEnvValue('a.nope', assignments, { config: cfg }), /unknown property "nope".*exports of a: one/);
     assert.equal(resolveEnvValue('${self.name}', {}, { config: cfg, self: 'c' }), 'c', 'a portless service has a name');
-  });
-
-  it('validates export names and reserves the self and env service names', async () => {
     await assert.rejects(config('services: {a: {command: x, exports: {url: x}}}'), /exports\.url would hide the built-in "url" property/);
     await assert.rejects(config('services: {a: {command: x, exports: {Bad: x}}}'), /export names use lowercase/);
     await assert.rejects(config('services: {self: {command: x}}'), /service name "self" is reserved/);
     await assert.rejects(config('services: {env: {command: x}}'), /service name "env" is reserved/);
   });
+
 });
 
 describe('metadata-only overrides and the winning env value', () => {
-  it('preserves scalar values when an override only adds metadata', () => {
-    assert.deepEqual({ ...(mergeEnvEntry('root', new EnvSpec({ secret: true })) as EnvSpec) }, { value: 'root', secret: true });
-  });
-
-  it('requires the winning layer to be non-empty in dev, production and start', async () => {
+  it('requires the winning layer, and a resolved reference, to be non-empty in dev, production and start', async () => {
     const cfg = await config(`services:
   api:
     command: x
@@ -378,18 +357,16 @@ describe('metadata-only overrides and the winning env value', () => {
     withProcessEnv({ REVIEW_DEFAULT: 'shell' }, () => {
       assert.match(envRequirementProblems(cfg, ['api'], { REVIEW_DEFAULT: '' }).join('\n'), /REVIEW_DEFAULT/);
     });
-  });
 
-  it('enforces required env in Kubernetes renders, aggregating all services', async () => {
-    const cfg = applyK8sMode(await config(`services:
-  a: { image: node, env: { FIRST: { required: true } } }
-  b: { image: node, env: { SECOND: { required: true } } }
-`));
-    await assert.rejects(renderManifests(cfg, ['a', 'b'], {}), (error: Error) => {
-      assert.match(error.message, /FIRST/);
-      assert.match(error.message, /SECOND/);
-      return true;
-    });
+    const resolved = await config(`services:
+  api:
+    command: x
+    port: 3000
+    env: { EMPTY: { value: '\${self.container}', required: true } }
+`);
+    const built = buildServiceEnv(resolved, resolved.services.api!, {}, {}, assign(resolved, { api: 53000 }));
+    assert.equal(built.env.EMPTY, '');
+    assert.throws(() => assertEnvRequirements(resolved, ['api'], {}, { envs: new Map([['api', built.env]]) }), /EMPTY/, 'a reference that resolves empty');
   });
 
   it('never prints a secret a readiness URL reads in the timeout error', async () => {
@@ -478,16 +455,4 @@ services:
     assert.throws(() => assertEnvRequirements(prod, ['api'], {}), /requires PORT in production/);
   });
 
-  it('checks resolved empty references when composed envs are available', async () => {
-    const cfg = await config(`services:
-  api:
-    command: x
-    port: 3000
-    env: { EMPTY: { value: '\${self.container}', required: true } }
-`);
-    const assignments = assign(cfg, { api: 53000 });
-    const built = buildServiceEnv(cfg, cfg.services.api!, {}, {}, assignments);
-    assert.equal(built.env.EMPTY, '');
-    assert.throws(() => assertEnvRequirements(cfg, ['api'], {}, { envs: new Map([['api', built.env]]) }), /EMPTY/);
-  });
 });

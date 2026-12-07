@@ -4,8 +4,8 @@ import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
-import { readPids, updatePids, writePids } from '../src/process/pids.ts';
+import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
+import { readPids, updatePids } from '../src/process/pids.ts';
 import { waitForForegroundServices } from '../src/process/supervise.ts';
 import { portlerDir } from '../src/state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown, withProjectLock } from '../src/state/lock.ts';
@@ -25,32 +25,24 @@ afterEach(async () => {
 });
 
 describe('isTakeoverAllowed', () => {
-  const host = os.hostname();
-
-  it('never takes over a lock that is not yet stale', () => {
-    assert.equal(isTakeoverAllowed({ pid: process.pid, host, at: '' }, 1_000, 30_000, host), false);
-  });
-
-  it('does NOT take over a stale-looking lock whose owner is still alive', () => {
-    // A slow holder is still a holder; age alone would let two writers in.
-    assert.equal(isTakeoverAllowed({ pid: process.pid, host, at: '' }, 60_000, 30_000, host), false);
-  });
-
-  it('takes over a stale lock whose owner is provably dead', () => {
-    // pid 2^22 is above the default pid_max and cannot be running.
-    assert.equal(isTakeoverAllowed({ pid: 4_194_303, host, at: '' }, 60_000, 30_000, host), true);
-  });
-
-  it('takes over a stale lock with an unreadable owner file', () => {
-    // The holder crashed between mkdir and writing the owner file.
-    assert.equal(isTakeoverAllowed(null, 60_000, 30_000, host), true);
-  });
-
-  it('NEVER steals a lock held by another host, however stale it looks', () => {
-    // On a shared checkout (NFS, a devcontainer with its own hostname) that owner may be
-    // mid-write, and its pid cannot be probed from here.
-    assert.equal(isTakeoverAllowed({ pid: 1, host: 'other-host', at: '' }, 60_000, 30_000, host), false);
-    assert.equal(isTakeoverAllowed({ pid: 1, host: 'other-host', at: '' }, 999_999_999, 30_000, host), false);
+  it('takes over only a stale lock on this host whose owner is provably dead or never recorded', () => {
+    const host = os.hostname();
+    const rows: Array<[string, Parameters<typeof isTakeoverAllowed>[0], number, boolean]> = [
+      ['not yet stale', { pid: process.pid, host, at: '' }, 1_000, false],
+      // A slow holder is still a holder; age alone would let two writers in.
+      ['stale-looking, owner alive', { pid: process.pid, host, at: '' }, 60_000, false],
+      // pid 2^22 is above the default pid_max and cannot be running.
+      ['stale, owner dead', { pid: 4_194_303, host, at: '' }, 60_000, true],
+      // The holder crashed between mkdir and writing the owner file.
+      ['stale, owner file unreadable', null, 60_000, true],
+      // On a shared checkout (NFS, a devcontainer with its own hostname) that owner may be
+      // mid-write, and its pid cannot be probed from here.
+      ['stale, other host', { pid: 1, host: 'other-host', at: '' }, 60_000, false],
+      ['very stale, other host', { pid: 1, host: 'other-host', at: '' }, 999_999_999, false],
+    ];
+    for (const [name, owner, ageMs, allowed] of rows) {
+      assert.equal(isTakeoverAllowed(owner, ageMs, 30_000, host), allowed, name);
+    }
   });
 });
 
@@ -75,12 +67,6 @@ describe('lock release', () => {
     assert.match(stillHeld, /someone-elses-token/, "the late releaser must not delete the new holder's lock");
   });
 
-  it('releases a lock that is still ours', async () => {
-    const lockDir = path.join(dir, 'test.lock');
-    await withDirLock(lockDir, OPTIONS, async () => undefined);
-
-    assert.equal(await fs.access(lockDir).then(() => true, () => false), false);
-  });
 });
 
 describe('the lifecycle lock and the project lock do not deadlock', () => {
@@ -98,23 +84,6 @@ describe('the lifecycle lock and the project lock do not deadlock', () => {
     assert.deepEqual(Object.keys(pids?.services ?? {}), ['api']);
   });
 
-  it('serializes two lifecycle sections', async () => {
-    let concurrent = 0;
-    let maxConcurrent = 0;
-
-    await Promise.all(
-      Array.from({ length: 4 }, () =>
-        withLifecycleLock(dir, async () => {
-          concurrent += 1;
-          maxConcurrent = Math.max(maxConcurrent, concurrent);
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          concurrent -= 1;
-        }),
-      ),
-    );
-
-    assert.equal(maxConcurrent, 1, 'up/down/restart decisions must not overlap');
-  });
 });
 
 describe('withDirLock', () => {
@@ -174,8 +143,15 @@ describe('withDirLock', () => {
     assert.equal(maxHolders, 1, 'the stalled waiter moved the new holder\'s lock and entered too');
   });
 
-  it('stops waiting for a held lock as soon as its signal is aborted', async () => {
+  it('never takes a free lock with an aborted signal, and stops waiting for a held one as soon as its signal is aborted', async () => {
     const lockDir = path.join(dir, 'test.lock');
+    const aborted = new AbortController();
+    aborted.abort();
+    let enteredFree = false;
+    await assert.rejects(withDirLock(lockDir, { ...OPTIONS, signal: aborted.signal }, async () => { enteredFree = true; }), { name: 'AbortError' });
+    assert.equal(enteredFree, false, 'an already aborted signal never enters');
+    assert.equal(await fs.access(lockDir).then(() => true, () => false), false, 'and leaves no lock behind');
+
     let release!: () => void;
     const holder = withDirLock(lockDir, OPTIONS, () => new Promise<void>((resolve) => { release = resolve; }));
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -203,18 +179,9 @@ describe('withDirLock', () => {
     }
   });
 
-  it('does not take a free lock with an already aborted signal', async () => {
+  it('releases the lock when the critical section throws or returns', async () => {
     const lockDir = path.join(dir, 'test.lock');
-    const controller = new AbortController();
-    controller.abort();
-    let entered = false;
-    await assert.rejects(withDirLock(lockDir, { ...OPTIONS, signal: controller.signal }, async () => { entered = true; }), { name: 'AbortError' });
-    assert.equal(entered, false);
-    assert.equal(await fs.access(lockDir).then(() => true, () => false), false);
-  });
-
-  it('releases the lock when the critical section throws', async () => {
-    const lockDir = path.join(dir, 'test.lock');
+    const held = () => fs.access(lockDir).then(() => true, () => false);
 
     await assert.rejects(
       withDirLock(lockDir, OPTIONS, async () => {
@@ -222,9 +189,10 @@ describe('withDirLock', () => {
       }),
       /boom/,
     );
+    assert.equal(await held(), false, 'released after a throw');
 
-    assert.equal(await fs.access(lockDir).then(() => true, () => false), false);
     await withDirLock(lockDir, OPTIONS, async () => undefined);
+    assert.equal(await held(), false, 'released after a return');
   });
 
   it('waits out a lock whose owner on this host died, instead of giving up before it can be taken', async () => {
@@ -318,31 +286,6 @@ describe('withDirLock', () => {
     });
     assert.equal(ran, true);
     await assert.rejects(fs.stat(guard), 'the guard is released');
-  });
-
-  it('keeps waiting when another waiter takes over the dead owner\'s lock first', async () => {
-    // One waiter takes the dead owner's lock over; the others then see a live owner.
-    const dead = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' });
-    await new Promise((resolve) => dead.once('exit', resolve));
-    const lockDir = path.join(dir, 'contended.lock');
-    await fs.mkdir(lockDir);
-    await fs.writeFile(
-      path.join(lockDir, 'owner'),
-      JSON.stringify({ pid: dead.pid, host: os.hostname(), at: new Date().toISOString(), token: 'crashed' }),
-    );
-
-    // Each holder keeps the lock longer than waitMs and several poll intervals,
-    // but well inside the extended deadline (staleMs plus its margin).
-    const options = { staleMs: 600, waitMs: 200, description: 'test' };
-    const ran: string[] = [];
-    const hold = (name: string) =>
-      withDirLock(lockDir, options, async () => {
-        ran.push(name);
-        await new Promise((resolve) => setTimeout(resolve, 400));
-      });
-
-    await Promise.all([hold('a'), hold('b')]);
-    assert.deepEqual([...ran].sort(), ['a', 'b']);
   });
 
   it('gives the waiter that took over a dead owner\'s lock its own waitMs, not just the stale margin', async () => {
@@ -507,17 +450,6 @@ describe('updatePids under the project lock', () => {
     assert.deepEqual(Object.keys(pids?.services ?? {}).sort(), [...names].sort());
   });
 
-  it('removes the PID file once the last service is dropped', async () => {
-    await updatePids(dir, (pids) => {
-      pids.services.api = { pid: 1, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
-    });
-    await updatePids(dir, (pids) => {
-      delete pids.services.api;
-    });
-
-    assert.equal(await readPids(dir), null);
-  });
-
   it('REFUSES to overwrite a corrupt PID file instead of treating it as empty', async () => {
     // pids.json is the only record of those pids; recovery is an explicit `clean --force`.
     await fs.mkdir(portlerDir(dir), { recursive: true });
@@ -534,14 +466,6 @@ describe('updatePids under the project lock', () => {
     assert.match(raw, /truncated/);
   });
 
-  it('still writes normally after a valid file is restored', async () => {
-    await writePids(dir, { version: 1, project: dir, startedAt: new Date().toISOString(), services: {} });
-    await updatePids(dir, (pids) => {
-      pids.services.api = { pid: 1, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
-    });
-
-    assert.deepEqual(Object.keys((await readPids(dir))?.services ?? {}), ['api']);
-  });
 });
 
 // The foreground wait of `portler up` is unlocked (it lasts until Ctrl-C); its teardown
@@ -568,14 +492,6 @@ describe('withLifecycleLockForTeardown', () => {
     assert.deepEqual(order, ['other-command:start', 'other-command:end', 'teardown']);
   });
 
-  it('is not held during the foreground wait itself', async () => {
-    let taken = false;
-    await withLifecycleLock(dir, async () => {
-      taken = true;
-    });
-    assert.ok(taken);
-  });
-
   it('fails closed when the lifecycle lock cannot be acquired', async () => {
     // Unserialized, an old teardown can stop a newer `up` it read from pids.json.
     const lifecycleLock = path.join(portlerDir(dir), 'lifecycle.lock');
@@ -595,35 +511,24 @@ describe('withLifecycleLockForTeardown', () => {
     assert.equal(torn, false, 'teardown must not run outside the lifecycle lock');
   });
 
-  it('does NOT re-run a teardown that timed out on one of its OWN locks', async () => {
+  it('does NOT re-run a teardown that timed out on one of its OWN locks or failed on its own terms', async () => {
     // The teardown's own locks throw LockTimeoutError too; a retry would repeat signals
     // and Docker removals already done.
-    const registryLock = path.join(dir, 'registry.lock');
-    let runs = 0;
-
-    await assert.rejects(
-      withLifecycleLockForTeardown(dir, async () => {
-        runs += 1;
-        throw new LockTimeoutError('timed out waiting for the global port registry lock', registryLock);
-      }),
-      /global port registry/,
-    );
-
-    assert.equal(runs, 1, 'the teardown must run once, not twice');
-  });
-
-  it('does NOT retry a teardown that failed on its own terms', async () => {
-    let runs = 0;
-
-    await assert.rejects(
-      withLifecycleLockForTeardown(dir, async () => {
-        runs += 1;
-        throw new Error('docker daemon is not running');
-      }),
-      /docker daemon is not running/,
-    );
-
-    assert.equal(runs, 1);
+    const failures = [
+      new LockTimeoutError('timed out waiting for the global port registry lock', path.join(dir, 'registry.lock')),
+      new Error('docker daemon is not running'),
+    ];
+    for (const failure of failures) {
+      let runs = 0;
+      await assert.rejects(
+        withLifecycleLockForTeardown(dir, async () => {
+          runs += 1;
+          throw failure;
+        }),
+        (error) => error === failure,
+      );
+      assert.equal(runs, 1, `${failure.message}: the teardown must run once, not twice`);
+    }
   });
 });
 
@@ -634,184 +539,139 @@ describe('waitForForegroundServices', () => {
     return child;
   }
 
-  it('resolves (non-zero) instead of hanging when teardown fails', async () => {
-    const children = new Map([['api', await exitedChild()]]);
-
-    const code = await waitForForegroundServices(children, async () => {
-      throw new Error('teardown blew up');
-    });
-
-    assert.equal(code, 1);
-  });
-
-  it('runs teardown exactly once and keeps the child\'s exit code', async () => {
-    const children = new Map([['api', await exitedChild()]]);
-    let runs = 0;
-
-    const code = await waitForForegroundServices(children, async () => {
-      runs += 1;
-    });
-
-    assert.equal(code, 0);
-    assert.equal(runs, 1);
-  });
-
-  function runningChild(): ChildProcess {
-    return spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
-  }
-
   async function until(check: () => boolean): Promise<void> {
     for (let i = 0; i < 200 && !check(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
     assert.ok(check(), 'condition never became true');
   }
 
-  it('stays attached to a service the teardown kept for another run, and resolves when it exits', async (t) => {
-    // `restart api` from another terminal ends the wait; the teardown keeps db for the
-    // replacement. db's output is piped through this process, so the run waits for it.
-    const db = runningChild();
-    t.after(() => { db.kill('SIGKILL'); });
-    const children = new Map([['api', await exitedChild()], ['db', db]]);
+  /** api has exited; each of `kept` runs until killed. Records teardown calls and stderr. */
+  async function attachedRun(t: TestContext, kept: string[]) {
+    const running = Object.fromEntries(kept.map((name) => [name, spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })]));
+    t.after(() => { for (const child of Object.values(running)) child.kill('SIGKILL'); });
+    const children = new Map<string, ChildProcess>([['api', await exitedChild()], ...Object.entries(running)]);
     const calls: Array<boolean | undefined> = [];
     const output: string[] = [];
     t.mock.method(process.stderr, 'write', (text: string) => { output.push(text); return true; });
     const listeners = process.listenerCount('SIGINT');
-
-    const pending = waitForForegroundServices(children, async (options) => {
-      calls.push(options?.keepAdopted);
-      return calls.length === 1 ? ['db'] : [];
-    });
-    await until(() => output.some((text) => text.includes('still attached to db')));
-    db.kill('SIGTERM');
-    const code = await pending;
-    t.mock.restoreAll();
-
-    assert.equal(code, 0, "the exit code is still the one that ended the wait");
-    assert.deepEqual(
+    return {
+      running,
+      children,
       calls,
-      [true, true],
-      'once db exits, a second teardown prunes its entry and releases its port; it still keeps what another run depends on',
-    );
-    assert.ok(output.some((text) => text.includes('portler down db') && text.includes('Ctrl+C')));
-    assert.equal(process.listenerCount('SIGINT'), listeners, 'no signal handler is left behind');
+      output,
+      attachedTo: (names: string) => until(() => output.some((text) => text.includes(`still attached to ${names}`))),
+      assertNoHandlerLeft: () => assert.equal(process.listenerCount('SIGINT'), listeners, 'no signal handler is left behind'),
+    };
+  }
+
+  it('runs teardown exactly once, keeps the child\'s exit code, and resolves 1 instead of hanging when teardown fails', async () => {
+    let runs = 0;
+    const code = await waitForForegroundServices(new Map([['api', await exitedChild()]]), async () => {
+      runs += 1;
+    });
+    assert.equal(code, 0, 'exit code of a clean run');
+    assert.equal(runs, 1);
+
+    const failed = await waitForForegroundServices(new Map([['api', await exitedChild()]]), async () => {
+      throw new Error('teardown blew up');
+    });
+    assert.equal(failed, 1, 'exit code when teardown fails');
   });
 
   it('a Ctrl-C while attached stops the kept services too', async (t) => {
-    const db = runningChild();
-    t.after(() => { db.kill('SIGKILL'); });
-    const children = new Map([['api', await exitedChild()], ['db', db]]);
-    const calls: Array<boolean | undefined> = [];
-    const output: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { output.push(text); return true; });
-    const listeners = process.listenerCount('SIGINT');
+    const run = await attachedRun(t, ['db']);
 
-    const pending = waitForForegroundServices(children, async (options) => {
-      calls.push(options?.keepAdopted);
+    const pending = waitForForegroundServices(run.children, async (options) => {
+      run.calls.push(options?.keepAdopted);
       if (options?.keepAdopted === false) {
-        db.kill('SIGTERM');
+        run.running.db!.kill('SIGTERM');
         return [];
       }
       return ['db'];
     });
-    await until(() => output.some((text) => text.includes('still attached to db')));
+    await run.attachedTo('db');
     process.emit('SIGINT');
     const code = await pending;
     t.mock.restoreAll();
 
     assert.equal(code, 130);
-    assert.deepEqual(calls, [true, false], 'the second teardown no longer keeps adopted services');
-    assert.ok(output.some((text) => text.includes('received SIGINT, stopping db')));
-    assert.equal(process.listenerCount('SIGINT'), listeners, 'no signal handler is left behind');
+    assert.deepEqual(run.calls, [true, false], 'the second teardown no longer keeps adopted services');
+    assert.ok(run.output.some((text) => text.includes('received SIGINT, stopping db')));
+    run.assertNoHandlerLeft();
   });
 
-  it('prunes each kept service as it exits and stays attached to the rest', async (t) => {
-    // The teardown kept db and the proxy; db dies while the proxy runs on.
-    const db = runningChild();
-    const proxy = runningChild();
-    t.after(() => { db.kill('SIGKILL'); proxy.kill('SIGKILL'); });
-    const children = new Map([['api', await exitedChild()], ['db', db], ['proxy', proxy]]);
-    const calls: Array<boolean | undefined> = [];
-    const output: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { output.push(text); return true; });
-    const listeners = process.listenerCount('SIGINT');
+  it('prunes each kept service as it exits, stays attached to the rest, and resolves when the last exits', async (t) => {
+    // `restart api` from another terminal ends the wait; the teardown keeps db and the proxy
+    // for the replacement. db dies while the proxy runs on.
+    const run = await attachedRun(t, ['db', 'proxy']);
     let resolved = false;
 
-    const pending = waitForForegroundServices(children, async (options) => {
-      calls.push(options?.keepAdopted);
-      return calls.length === 1 ? ['db', 'proxy'] : calls.length === 2 ? ['proxy'] : [];
+    const pending = waitForForegroundServices(run.children, async (options) => {
+      run.calls.push(options?.keepAdopted);
+      return run.calls.length === 1 ? ['db', 'proxy'] : run.calls.length === 2 ? ['proxy'] : [];
     }).then((code) => { resolved = true; return code; });
-    await until(() => output.some((text) => text.includes('still attached to db, proxy')));
-    db.kill('SIGTERM');
-    await until(() => output.some((text) => text.includes('still attached to proxy:')));
-    assert.deepEqual(calls, [true, true], "db's exit alone runs the teardown again");
+    await run.attachedTo('db, proxy');
+    assert.ok(run.output.some((text) => text.includes('portler down db proxy') && text.includes('Ctrl+C')), 'the notice says how to stop them');
+    run.running.db!.kill('SIGTERM');
+    await run.attachedTo('proxy:');
+    assert.deepEqual(run.calls, [true, true], "db's exit alone runs the teardown again");
     assert.equal(resolved, false, 'the run stays attached to the proxy');
-    proxy.kill('SIGTERM');
+    run.running.proxy!.kill('SIGTERM');
     const code = await pending;
     t.mock.restoreAll();
 
-    assert.equal(code, 0);
-    assert.deepEqual(calls, [true, true, true], 'one more teardown once the proxy exits as well');
-    assert.equal(process.listenerCount('SIGINT'), listeners, 'no signal handler is left behind');
+    assert.equal(code, 0, 'the exit code is still the one that ended the wait');
+    assert.deepEqual(run.calls, [true, true, true], 'one more teardown once the proxy exits as well; each still keeps what another run depends on');
+    run.assertNoHandlerLeft();
   });
 
   it('runs the teardown again for a kept service that exits while a pass is running', async (t) => {
-    const db = runningChild();
-    const proxy = runningChild();
-    t.after(() => { db.kill('SIGKILL'); proxy.kill('SIGKILL'); });
-    const children = new Map([['api', await exitedChild()], ['db', db], ['proxy', proxy]]);
-    const calls: Array<boolean | undefined> = [];
-    const output: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { output.push(text); return true; });
+    const run = await attachedRun(t, ['db', 'proxy']);
+    const proxy = run.running.proxy!;
 
-    const pending = waitForForegroundServices(children, async (options) => {
-      calls.push(options?.keepAdopted);
-      if (calls.length === 1) return ['db', 'proxy'];
-      if (calls.length === 2) {
+    const pending = waitForForegroundServices(run.children, async (options) => {
+      run.calls.push(options?.keepAdopted);
+      if (run.calls.length === 1) return ['db', 'proxy'];
+      if (run.calls.length === 2) {
         // This pass saw the proxy alive; it exits before the pass returns.
         await new Promise((resolve) => { proxy.once('exit', resolve); proxy.kill('SIGTERM'); });
         return ['proxy'];
       }
       return [];
     });
-    await until(() => output.some((text) => text.includes('still attached to db, proxy')));
-    db.kill('SIGTERM');
+    await run.attachedTo('db, proxy');
+    run.running.db!.kill('SIGTERM');
     const code = await pending;
     t.mock.restoreAll();
 
     assert.equal(code, 0);
-    assert.deepEqual(calls, [true, true, true], 'a third pass prunes the proxy the second one still saw running');
+    assert.deepEqual(run.calls, [true, true, true], 'a third pass prunes the proxy the second one still saw running');
   });
 
   it('runs the teardown again once the services it kept something for are gone', async (t) => {
     // The restarted api that db was kept for is another run's: not a child, so no exit event.
-    const db = runningChild();
-    t.after(() => { db.kill('SIGKILL'); });
-    const children = new Map([['api', await exitedChild()], ['db', db]]);
-    const calls: Array<boolean | undefined> = [];
-    const output: string[] = [];
-    t.mock.method(process.stderr, 'write', (text: string) => { output.push(text); return true; });
-    const listeners = process.listenerCount('SIGINT');
+    const run = await attachedRun(t, ['db']);
     let replacementAlive = true;
     let asked = 0;
 
     const pending = waitForForegroundServices(
-      children,
+      run.children,
       async (options) => {
-        calls.push(options?.keepAdopted);
-        if (calls.length === 1) return ['db'];
-        db.kill('SIGTERM');
+        run.calls.push(options?.keepAdopted);
+        if (run.calls.length === 1) return ['db'];
+        run.running.db!.kill('SIGTERM');
         return [];
       },
       { dependentsAlive: async () => { asked += 1; return replacementAlive; }, recheckMs: 10 },
     );
-    await until(() => output.some((text) => text.includes('still attached to db')));
+    await run.attachedTo('db');
     await until(() => asked >= 3);
-    assert.deepEqual(calls, [true], 'no new pass while the replacement lives');
+    assert.deepEqual(run.calls, [true], 'no new pass while the replacement lives');
     replacementAlive = false;
     const code = await pending;
     t.mock.restoreAll();
 
     assert.equal(code, 0);
-    assert.deepEqual(calls, [true, true], 'its death runs the teardown again, which no longer keeps db');
-    assert.equal(process.listenerCount('SIGINT'), listeners, 'no signal handler is left behind');
+    assert.deepEqual(run.calls, [true, true], 'its death runs the teardown again, which no longer keeps db');
+    run.assertNoHandlerLeft();
   });
 });

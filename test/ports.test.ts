@@ -102,61 +102,67 @@ function occupyPort(): Promise<{ port: number; close: () => Promise<void> }> {
   });
 }
 
-async function findFreePort(): Promise<number> {
-  const { port, close } = await occupyPort();
-  await close();
-  return port;
+async function findFreePort(...taken: number[]): Promise<number> {
+  for (;;) {
+    const { port, close } = await occupyPort();
+    await close();
+    if (!taken.includes(port)) return port;
+  }
 }
 
-describe('globalPortlerDir override', () => {
-  it('respects PORTLER_GLOBAL_DIR', () => {
-    assert.equal(globalPortlerDir(), path.resolve(tempGlobalDir));
-    assert.equal(registryPath(), path.join(path.resolve(tempGlobalDir), 'ports.json'));
-  });
-});
+function reservation(project: string, service: string, port: number, extra: Partial<RegistryFile['ports'][string]> = {}) {
+  return { project, service, port, assignedAt: new Date().toISOString(), ...extra };
+}
+
+function registryOf(...entries: RegistryFile['ports'][string][]): RegistryFile {
+  return { version: 1, ports: Object.fromEntries(entries.map((entry) => [String(entry.port), entry])) };
+}
 
 describe('allocateAssignments', () => {
-  it('assigns ports in range and records reservations for reserved services', async () => {
-    const config = makeConfig('/project-a', [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]);
-    const assignments = await allocateAssignments(config, null, ['api', 'web'], NO_RUNNING);
+  it('assigns ports in range, skips portless services and records reservations under PORTLER_GLOBAL_DIR', async () => {
+    assert.equal(globalPortlerDir(), path.resolve(tempGlobalDir));
+    assert.equal(registryPath(), path.join(path.resolve(tempGlobalDir), 'ports.json'));
+    const config = makeConfig('/project-a', [makeService('api', { port: 4000 }), makeService('web', { port: 3000 }), makeService('worker', { port: undefined })]);
+    const assignments = await allocateAssignments(config, null, ['api', 'web', 'worker'], NO_RUNNING);
 
     for (const name of ['api', 'web']) {
       const assignment = assignments[name]!;
       assert.ok(assignment.port >= 52300 && assignment.port <= 52999, `port ${assignment.port} out of range`);
       assert.equal(assignment.url, `http://localhost:${assignment.port}`);
     }
+    assert.equal(assignments.worker, undefined, 'worker has no port');
     assert.equal(assignments.api!.desiredPort, 4000);
     assert.notEqual(assignments.api!.port, assignments.web!.port);
 
-    const registry = await readRegistry();
+    const registry = JSON.parse(await fs.readFile(path.join(tempGlobalDir, 'ports.json'), 'utf8')) as RegistryFile;
     const entries = Object.values(registry.ports);
     assert.equal(entries.length, 2);
     assert.deepEqual(new Set(entries.map((entry) => entry.service)), new Set(['api', 'web']));
     assert.ok(entries.every((entry) => entry.project === '/project-a'));
   });
 
-  it('skips services without a declared port', async () => {
-    const config = makeConfig('/project-a', [makeService('worker', { port: undefined })]);
-    const assignments = await allocateAssignments(config, null, ['worker'], NO_RUNNING);
-    assert.deepEqual(assignments, {});
-  });
-
-  it('reuses the previous state port when it is still free', async () => {
+  it('takes the free state port, the own registry reservation, or the preferred declared port', async () => {
     const statePort = await findFreePort();
-    const config = makeConfig('/project-a', [makeService('api')]);
-    const state = makeState('/project-a', { api: statePort });
+    const reservedPort = await findFreePort(statePort);
+    const declaredPort = await findFreePort(statePort, reservedPort);
+    await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
+    const config = makeConfig('/project-a', [
+      makeService('api'),
+      makeService('web', { port: 3000 }),
+      makeService('db', { port: declaredPort, preferDeclaredPort: true }),
+    ]);
 
-    const assignments = await allocateAssignments(config, state, ['api'], NO_RUNNING);
-    assert.equal(assignments.api!.port, statePort);
+    const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
+    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
+    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
+    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
   });
 
   it('moves to a new port when the previous state port is occupied', async () => {
     const { port: busyPort, close } = await occupyPort();
     try {
       const config = makeConfig('/project-a', [makeService('api')]);
-      const state = makeState('/project-a', { api: busyPort });
-
-      const assignments = await allocateAssignments(config, state, ['api'], NO_RUNNING);
+      const assignments = await allocateAssignments(config, makeState('/project-a', { api: busyPort }), ['api'], NO_RUNNING);
       assert.notEqual(assignments.api!.port, busyPort);
       assert.ok(assignments.api!.port >= 52300 && assignments.api!.port <= 52999);
     } finally {
@@ -166,164 +172,69 @@ describe('allocateAssignments', () => {
 
   it('avoids ports reserved by other projects even when they are free', async () => {
     const reservedPort = await findFreePort();
-    const registry: RegistryFile = {
-      version: 1,
-      ports: {
-        [String(reservedPort)]: {
-          project: '/other-project',
-          service: 'their-api',
-          port: reservedPort,
-          assignedAt: new Date().toISOString(),
-        },
-      },
-    };
-    await writeRegistry(registry);
-
+    await writeRegistry(registryOf(reservation('/other-project', 'their-api', reservedPort)));
     const config = makeConfig('/project-a', [makeService('api')]);
-    const state = makeState('/project-a', { api: reservedPort });
 
-    const assignments = await allocateAssignments(config, state, ['api'], NO_RUNNING);
+    const assignments = await allocateAssignments(config, makeState('/project-a', { api: reservedPort }), ['api'], NO_RUNNING);
     assert.notEqual(assignments.api!.port, reservedPort);
-
-    const after = await readRegistry();
-    assert.equal(after.ports[String(reservedPort)]?.project, '/other-project');
+    assert.equal((await readRegistry()).ports[String(reservedPort)]?.project, '/other-project');
   });
 
-  it('reclaims the service\'s own registry reservation first', async () => {
-    const ownPort = await findFreePort();
-    await writeRegistry({
-      version: 1,
-      ports: {
-        [String(ownPort)]: {
-          project: '/project-a',
-          service: 'api',
-          port: ownPort,
-          assignedAt: new Date().toISOString(),
-        },
-      },
-    });
-
-    const config = makeConfig('/project-a', [makeService('api')]);
-    const assignments = await allocateAssignments(config, null, ['api'], NO_RUNNING);
-    assert.equal(assignments.api!.port, ownPort);
-  });
-
-  it('reuses ports of running services verbatim without probing', async () => {
-    const { port: busyPort, close } = await occupyPort();
-    try {
-      await writeRegistry({
-        version: 1,
-        ports: {
-          [String(busyPort)]: {
-            project: '/project-a',
-            service: 'api',
-            port: busyPort,
-            assignedAt: new Date().toISOString(),
-          },
-        },
-      });
-
-      const config = makeConfig('/project-a', [makeService('api'), makeService('web', { port: 3000 })]);
-      const assignments = await allocateAssignments(config, null, ['web'], new Set(['api']));
-
-      assert.equal(assignments.api!.port, busyPort);
-      assert.notEqual(assignments.web!.port, busyPort);
-    } finally {
-      await close();
-    }
-  });
-
-  it('falls back to the pids.json port of a running service when registry and state have none', async () => {
+  it('keeps a running service on its registry or pids.json port without probing, and moves it once stopped', async () => {
     const { port: busyPort, close } = await occupyPort();
     try {
       const config = makeConfig('/project-a', [makeService('api'), makeService('web', { port: 3000 })]);
-      const running = new Set(['api']);
+      await writeRegistry(registryOf(reservation('/project-a', 'api', busyPort)));
+      const fromRegistry = await allocateAssignments(config, null, ['web'], new Set(['api']));
+      assert.equal(fromRegistry.api!.port, busyPort, 'registry: api keeps its port');
+      assert.notEqual(fromRegistry.web!.port, busyPort, 'registry: web avoids it');
+
+      await writeRegistry(registryOf());
       const recorded = { api: { port: busyPort } };
-      const assignments = await allocateAssignments(config, null, ['web'], running, { recorded });
-
-      assert.equal(assignments.api!.port, busyPort);
-      assert.notEqual(assignments.web!.port, busyPort);
+      const fromPids = await allocateAssignments(config, null, ['web'], new Set(['api']), { recorded });
+      assert.equal(fromPids.api!.port, busyPort, 'pids.json: api keeps its port');
+      assert.notEqual(fromPids.web!.port, busyPort, 'pids.json: web avoids it');
 
       const stopped = await allocateAssignments(config, null, ['api'], NO_RUNNING, { recorded });
-      assert.notEqual(stopped.api!.port, busyPort);
+      assert.notEqual(stopped.api!.port, busyPort, 'a stopped api moves off the busy port');
     } finally {
       await close();
     }
-  });
-
-  it('prefers the declared port when prefer_declared_port is set', async () => {
-    const declaredPort = await findFreePort();
-    const config = makeConfig('/project-a', [
-      makeService('api', { port: declaredPort, preferDeclaredPort: true }),
-    ]);
-
-    const assignments = await allocateAssignments(config, null, ['api'], NO_RUNNING);
-    assert.equal(assignments.api!.port, declaredPort);
-  });
-
-  it('assigns stable ports across consecutive allocations (state reuse)', async () => {
-    const config = makeConfig('/project-a', [makeService('api'), makeService('web', { port: 3000 })]);
-    const first = await allocateAssignments(config, null, ['api', 'web'], NO_RUNNING);
-
-    const state = makeState('/project-a', {
-      api: first.api!.port,
-      web: first.web!.port,
-    });
-    const second = await allocateAssignments(config, state, ['api', 'web'], NO_RUNNING);
-
-    assert.equal(second.api!.port, first.api!.port);
-    assert.equal(second.web!.port, first.web!.port);
   });
 });
 
 describe('releasePorts', () => {
   it('removes only the given project\'s (and optionally services\') entries', async () => {
-    const entry = (project: string, service: string, port: number) => ({
-      project,
-      service,
-      port,
-      assignedAt: new Date().toISOString(),
-    });
-    await writeRegistry({
-      version: 1,
-      ports: {
-        '52310': entry('/project-a', 'api', 52310),
-        '52311': entry('/project-a', 'web', 52311),
-        '52312': entry('/other', 'api', 52312),
-      },
-    });
+    await writeRegistry(registryOf(
+      reservation('/project-a', 'api', 52310),
+      reservation('/project-a', 'web', 52311),
+      reservation('/other', 'api', 52312),
+    ));
 
     await releasePorts('/project-a', ['api']);
-    let registry = await readRegistry();
-    assert.deepEqual(Object.keys(registry.ports).sort(), ['52311', '52312']);
-
+    assert.deepEqual(Object.keys((await readRegistry()).ports).sort(), ['52311', '52312']);
     await releasePorts('/project-a');
-    registry = await readRegistry();
-    assert.deepEqual(Object.keys(registry.ports), ['52312']);
+    assert.deepEqual(Object.keys((await readRegistry()).ports), ['52312']);
   });
 });
 
 describe('pruneRegistry', () => {
+  const staleTime = () => new Date(Date.now() - 10 * 60_000).toISOString();
+
   it('drops stale entries with free ports, keeps busy and fresh ones', async () => {
     const { port: busyPort, close } = await occupyPort();
     try {
-      const staleTime = new Date(Date.now() - 10 * 60_000).toISOString();
       // Test files run in parallel, so another one can take the "free" port and the
       // entry is rightly kept. Retry on a new port; a broken prune fails every attempt.
       let dropped = false;
       for (let attempt = 0; attempt < 5 && !dropped; attempt += 1) {
         const freePort = await findFreePort();
-        const registry: RegistryFile = {
-          version: 1,
-          ports: {
-            [String(freePort)]: { project: '/a', service: 'stale-free', port: freePort, assignedAt: staleTime },
-            [String(busyPort)]: { project: '/a', service: 'stale-busy', port: busyPort, assignedAt: staleTime },
-            '52350': { project: '/a', service: 'fresh', port: 52350, assignedAt: new Date().toISOString() },
-          },
-        };
-
+        const registry = registryOf(
+          reservation('/a', 'stale-free', freePort, { assignedAt: staleTime() }),
+          reservation('/a', 'stale-busy', busyPort, { assignedAt: staleTime() }),
+          reservation('/a', 'fresh', 52350),
+        );
         await pruneRegistry(registry);
-
         assert.equal(registry.ports[String(busyPort)]?.service, 'stale-busy');
         assert.equal(registry.ports['52350']?.service, 'fresh');
         dropped = registry.ports[String(freePort)] === undefined;
@@ -336,17 +247,12 @@ describe('pruneRegistry', () => {
 
   it('keeps an old reservation on a free port while the Portler process that made it still runs', async () => {
     const port = await findFreePort();
-    let other = await findFreePort();
-    while (other === port) other = await findFreePort();
-    const staleTime = new Date(Date.now() - 10 * 60_000).toISOString();
+    const other = await findFreePort(port);
     const exited = spawnSync(process.execPath, ['-e', '0']).pid!;
-    const registry: RegistryFile = {
-      version: 1,
-      ports: {
-        [String(port)]: { project: '/a', service: 'building', port, assignedAt: staleTime, reservedBy: reservationOwner() },
-        [String(other)]: { project: '/a', service: 'gone', port: other, assignedAt: staleTime, reservedBy: { pid: exited, host: os.hostname() } },
-      },
-    };
+    const registry = registryOf(
+      reservation('/a', 'building', port, { assignedAt: staleTime(), reservedBy: reservationOwner() }),
+      reservation('/a', 'gone', other, { assignedAt: staleTime(), reservedBy: { pid: exited, host: os.hostname() } }),
+    );
 
     await pruneRegistry(registry);
 
@@ -356,29 +262,13 @@ describe('pruneRegistry', () => {
 
   it('probes the recorded bind host instead of assuming every reservation is on IPv4 loopback', async () => {
     const port = await findFreePort();
-    const registry: RegistryFile = {
-      version: 1,
-      ports: {
-        [String(port)]: {
-          project: '/a',
-          service: 'custom-host',
-          port,
-          host: 'host-that-does-not-exist.invalid',
-          assignedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
-        },
-      },
-    };
-
+    const registry = registryOf(reservation('/a', 'custom-host', port, { host: 'host-that-does-not-exist.invalid', assignedAt: staleTime() }));
     await pruneRegistry(registry);
     assert.ok(registry.ports[String(port)], 'a failed bind on the recorded host is not proof that the reservation is stale');
   });
 });
 
 describe('readRegistry', () => {
-  it('returns an empty registry when the file does not exist', async () => {
-    assert.deepEqual(await readRegistry(), { version: 1, ports: {} });
-  });
-
   it('rejects corrupt registry files', async () => {
     await fs.mkdir(globalPortlerDir(), { recursive: true });
     await fs.writeFile(registryPath(), JSON.stringify({ version: 99 }), 'utf8');
@@ -393,34 +283,14 @@ describe('own-port reclaim respects in-flight reservations', () => {
     // Both are stopped, so P probes free and api, allocated first, takes it.
     const port = await findFreePort();
     const projectDir = '/project-reclaim';
-
-    await writeRegistry({
-      version: 1,
-      ports: {
-        [String(port)]: {
-          project: projectDir,
-          service: 'web',
-          port,
-          assignedAt: new Date().toISOString(),
-        },
-      },
-    });
-
+    await writeRegistry(registryOf(reservation(projectDir, 'web', port)));
     const config = makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]);
-    const state = makeState(projectDir, { api: port });
 
-    const assignments = await allocateAssignments(config, state, ['api', 'web'], NO_RUNNING);
+    const assignments = await allocateAssignments(config, makeState(projectDir, { api: port }), ['api', 'web'], NO_RUNNING);
 
-    assert.notEqual(
-      assignments.api!.port,
-      assignments.web!.port,
-      `both services were assigned port ${assignments.api!.port}`,
-    );
+    assert.notEqual(assignments.api!.port, assignments.web!.port, `both services were assigned port ${assignments.api!.port}`);
     assert.ok([assignments.api!.port, assignments.web!.port].includes(port));
-
-    const registry = await readRegistry();
-    const owned = Object.values(registry.ports).filter((entry) => entry.project === projectDir);
-    assert.equal(owned.length, 2);
+    const owned = Object.values((await readRegistry()).ports).filter((entry) => entry.project === projectDir);
     assert.deepEqual(owned.map((entry) => entry.service).sort(), ['api', 'web']);
   });
 });

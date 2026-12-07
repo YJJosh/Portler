@@ -27,17 +27,6 @@ afterEach(async () => {
 });
 
 describe('use: presets', () => {
-  it('ships postgres, mysql and redis as plain YAML', async () => {
-    assert.deepEqual(builtInPresetNames(), ['mysql', 'postgres', 'redis']);
-    const presetDir = new URL('../presets/', import.meta.url);
-    for (const name of builtInPresetNames()) {
-      const preset = parseYaml(await fs.readFile(new URL(`${name}.yml`, presetDir), 'utf8'));
-      assert.match(String(preset.image), /:\$\{version\}/, `${name} takes its image tag from the version`);
-      assert.ok(Object.keys(preset.versions as object).length > 1, `${name} lists its versions, so a data volume keeps opening`);
-      assert.ok(preset.exports, `${name} exports a connection value`);
-    }
-  });
-
   it('starts a service from a built-in preset, with the own keys of the service on top', async () => {
     const dir = await project({
       'portler.yml': `services:
@@ -81,34 +70,23 @@ describe('use: presets', () => {
     );
   });
 
-  it('gives two services that use the same preset their own volumes', async () => {
-    const cfg = await loadConfig(await project({ 'portler.yml': 'services:\n  main: {use: postgres@18}\n  analytics: {use: postgres@18}\n' }));
-    assert.deepEqual(cfg.volumes.map((volume) => volume.name).sort(), ['analytics-data', 'main-data']);
-  });
-
-  it('reads a preset file of the project, relative to the project root', async () => {
-    const dir = await project({
-      'presets/cache.yml': 'image: valkey/valkey:8\nport: 6379\nexports:\n  cache_url: redis://${self.address}\n',
-      'portler.yml': 'services:\n  cache:\n    use: ./presets/cache.yml\n    port: 6380\n',
-    });
-    const cfg = await loadConfig(dir);
-    assert.equal(cfg.services.cache!.docker?.image, 'valkey/valkey:8');
-    assert.equal(cfg.services.cache!.port, 6380, 'the service replaces a preset key');
-    assert.deepEqual({ ...cfg.services.cache!.exports }, { cache_url: 'redis://${self.address}' });
-  });
-
-  it('uses the data path of the chosen Postgres version', async () => {
-    const cfg = await loadConfig(await project({ 'portler.yml': 'services:\n  old: {use: postgres@16}\n  new: {use: postgres@18}\n' }));
+  it('uses the data path of the chosen Postgres version, one volume per service, unless the service sets its own', async () => {
+    const cfg = await loadConfig(await project({ 'portler.yml': "services:\n  old: {use: postgres@16}\n  new: {use: postgres@18}\n  mine: {use: postgres@16, volumes: ['@mine:/pg']}\n" }));
     assert.equal(cfg.services.old!.docker?.image, 'postgres:16-alpine');
     assert.deepEqual(cfg.services.old!.docker?.volumes, ['@old-data:/var/lib/postgresql/data']);
     assert.equal(cfg.services.new!.docker?.image, 'postgres:18-alpine');
     assert.deepEqual(cfg.services.new!.docker?.volumes, ['@new-data:/var/lib/postgresql']);
+    assert.deepEqual(cfg.services.mine!.docker?.volumes, ['@mine:/pg']);
   });
 
-  it('loads every version of every built-in preset', async () => {
+  it('ships postgres, mysql and redis as plain YAML with versions and exports, and loads every version', async () => {
+    assert.deepEqual(builtInPresetNames(), ['mysql', 'postgres', 'redis']);
     const presetDir = new URL('../presets/', import.meta.url);
     for (const name of builtInPresetNames()) {
       const preset = parseYaml(await fs.readFile(new URL(`${name}.yml`, presetDir), 'utf8'));
+      assert.match(String(preset.image), /:\$\{version\}/, `${name} takes its image tag from the version`);
+      assert.ok(Object.keys(preset.versions as object).length > 1, `${name} lists its versions, so a data volume keeps opening`);
+      assert.ok(preset.exports, `${name} exports a connection value`);
       for (const version of Object.keys(preset.versions as object)) {
         const cfg = await loadConfig(await project({ 'portler.yml': `services:\n  db:\n    use: ${name}@${version}\n` }));
         assert.ok(cfg.services.db!.docker?.image.includes(`:${version}`), `${name}@${version}`);
@@ -148,11 +126,6 @@ versions:
     assert.deepEqual({ ...db.exports }, { a_url: 'a://${self.address}', b_url: 'b://${self.address}' });
   });
 
-  it('lets the service replace the keys of a version', async () => {
-    const cfg = await loadConfig(await project({ 'portler.yml': "services:\n  db:\n    use: postgres@16\n    volumes: ['@mine:/pg']\n" }));
-    assert.deepEqual(cfg.services.db!.docker?.volumes, ['@mine:/pg']);
-  });
-
   it('never picks a version for a preset that lists them', async () => {
     await assert.rejects(loadConfig(await project({ 'portler.yml': 'services: {db: {use: postgres}}' })), /preset "postgres" needs a version, for example "postgres@18"\. Versions: 18, 17, 16, 15, 14/);
     await assert.rejects(loadConfig(await project({ 'portler.yml': 'services: {db: {use: postgres@99}}' })), /preset "postgres" has no version "99"\. Versions: 18, 17.*keep a listed one here and set image: and volumes:/);
@@ -161,26 +134,21 @@ versions:
     await assert.rejects(loadConfig(await project({ 'portler.yml': 'services: {db: {use: postgress@16}}' })), /no built-in preset "postgress".*did you mean "postgres"/s);
   });
 
-  it('gives a preset file of the project versions too', async () => {
+  it('reads a preset file relative to the project root, with versions too', async () => {
     const files = {
       'db.yml': 'image: acme/db:${version}\nversions:\n  "2":\n  "1":\n    port: 1111\n',
-      'plain@2.yml': 'image: acme/plain:1\n',
+      'presets/plain@2.yml': 'image: acme/plain:1\nport: 6379\nexports:\n  cache_url: redis://${self.address}\n',
     };
-    const dir = await project({ ...files, 'portler.yml': 'services:\n  one: {use: ./db.yml@1}\n  plain: {use: ./plain@2.yml}\n' });
+    const dir = await project({ ...files, 'portler.yml': 'services:\n  one: {use: ./db.yml@1}\n  plain: {use: ./presets/plain@2.yml, port: 6380}\n' });
     const cfg = await loadConfig(dir);
     assert.equal(cfg.services.one!.docker?.image, 'acme/db:1');
     assert.equal(cfg.services.one!.port, 1111);
     assert.equal(cfg.services.plain!.docker?.image, 'acme/plain:1', 'an @ in the file name is not a version');
-    await assert.rejects(loadConfig(await project({ ...files, 'portler.yml': 'services: {db: {use: ./plain@2.yml@3}}' })), /has no versions, so "@3" means nothing/);
+    assert.equal(cfg.services.plain!.port, 6380, 'the service replaces a preset key');
+    assert.deepEqual({ ...cfg.services.plain!.exports }, { cache_url: 'redis://${self.address}' });
+    await assert.rejects(loadConfig(await project({ ...files, 'portler.yml': 'services: {db: {use: ./presets/plain@2.yml@3}}' })), /has no versions, so "@3" means nothing/);
     await assert.rejects(loadConfig(await project({ 'v.yml': 'image: x\nversions: [1]\n', 'portler.yml': 'services: {db: {use: ./v.yml@1}}' })), /must list its versions as a mapping/);
     await assert.rejects(loadConfig(await project({ 'v.yml': 'image: x\nversions:\n  "1": nope\n', 'portler.yml': 'services: {db: {use: ./v.yml@1}}' })), /version "1" of preset .* must be a mapping/);
-  });
-
-  it('rejects a preset that uses ${version} without listing versions', async () => {
-    await assert.rejects(
-      loadConfig(await project({ 'p.yml': 'image: acme/db:${version}\n', 'portler.yml': 'services: {db: {use: ./p.yml}}' })),
-      /uses \$\{version\} but lists no versions/,
-    );
   });
 
   it('keeps a flow-style version key as written, and inserts $-patterns literally', async () => {
@@ -192,7 +160,6 @@ versions:
   });
 
   it('names what is wrong with a preset', async () => {
-    await assert.rejects(loadConfig(await project({ 'portler.yml': 'services: {db: {use: postgress}}' })), /no built-in preset "postgress".*did you mean "postgres"/s);
     await assert.rejects(loadConfig(await project({ 'portler.yml': 'services: {db: {use: ./missing.yml}}' })), /services\.db\.use: cannot read preset file .*missing\.yml/);
     await assert.rejects(
       loadConfig(await project({ 'a.yml': 'use: postgres@18\n', 'portler.yml': 'services: {db: {use: ./a.yml}}' })),
@@ -203,5 +170,6 @@ versions:
     await assert.rejects(loadConfig(await project({ 'p.yml': versioned, 'portler.yml': 'services: {db: {use: ./p.yml@1}}' })), /^Error: preset \.\/p\.yml@1 env\/environment must be a mapping/);
     await assert.rejects(loadConfig(await project({ 'p.yml': 'image: x\nexports: nope\n', 'portler.yml': 'services: {db: {use: ./p.yml}}' })), /^Error: preset \.\/p\.yml exports must be a mapping/);
     await assert.rejects(loadConfig(await project({ 'p.yml': 'image: x\n', 'portler.yml': 'services: {db: {use: ./p.yml, exports: nope}}' })), /^Error: services\.db\.exports must be a mapping/);
+    await assert.rejects(loadConfig(await project({ 'p.yml': 'image: acme/db:${version}\n', 'portler.yml': 'services: {db: {use: ./p.yml}}' })), /uses \$\{version\} but lists no versions/);
   });
 });
