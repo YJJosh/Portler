@@ -5,6 +5,10 @@
 # end_of_life is the last day a major version gets fixes; `up` warns after it.
 image: postgres:${version}-alpine
 port: 5432
+# A database with a well-known development password stays on this machine under
+# up --share; set share: true on the service to share it anyway. generate: true
+# keeps that password out of --prod and portler start: the deployment supplies one.
+share: false
 volumes:
   - '@${self.name}-data:/var/lib/postgresql'
 versions:
@@ -28,7 +32,7 @@ versions:
       - '@${self.name}-data:/var/lib/postgresql/data'
 env:
   POSTGRES_USER: { default: postgres }
-  POSTGRES_PASSWORD: { default: postgres, secret: true }
+  POSTGRES_PASSWORD: { default: postgres, secret: true, generate: true }
   POSTGRES_DB: { default: app }
 healthcheck:
   # Over TCP: while the image creates the database on first start, its

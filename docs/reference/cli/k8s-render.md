@@ -25,7 +25,7 @@ Without `--prod` or `--release`, `portler k8s render` generates the same manifes
 With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, deterministic stdout renderer** suitable for `kubectl apply -f -`, kustomize, or GitOps:
 
 - Writes no `.portler/` state, allocates no host ports, and reads no host env (including `PORTLER_VOLUME_SET`), `.env` files, or `~/.portler/secrets/`.
-- With `--release <path>`, verifies `portler.sha256` when present (failing closed on mismatch and warning if an external config omits it), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded configs, and pins service images to `images.<service>.ref`.
+- With `--release <path>`, verifies `portler.sha256` when present (failing closed on mismatch and warning if an external config omits it), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded configs and external configs that `portler.sha256` verifies, and pins service images to `images.<service>.ref`.
 - Emits no `Namespace` or `Secret` objects, no `app.kubernetes.io/managed-by: portler` or directory-hash ownership labels, and omits `metadata.namespace` unless `--namespace` is passed. (Emitted `PersistentVolumeClaim` objects are still deleted if you run `kubectl delete -f`, which can delete backing storage under a `Delete` reclaim policy.)
 - Expects a dedicated namespace per app, uses bare service names (`api`, `postgres`) with selectors scoped by `app` and `app.kubernetes.io/instance`, sets `enableServiceLinks: false` and `automountServiceAccountToken: false`, and escapes `$(VAR)` / `$$` for kubelet expansion in env values, `args`, and `exec` readiness probes.
 

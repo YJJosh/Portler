@@ -9,7 +9,6 @@ import {
 } from '../compose/index.ts';
 import { findConfigFile, loadConfig, loadConfigFromText, withReleaseVolumeRoot } from '../config/index.ts';
 import { defaultDockerContainer } from '../config/naming.ts';
-import { pathExists } from '../util/fs.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 import { noCommandForImage } from './services.ts';
@@ -30,11 +29,12 @@ async function resolveExternalReleaseConfig(
 ): Promise<string> {
   if (explicitFile !== undefined) return findConfigFile(cwd, explicitFile);
   if (manifestPath !== undefined) {
-    const resolved = path.resolve(cwd, manifestPath);
-    const relative = path.relative(cwd, resolved);
-    if (!relative.startsWith('..') && !path.isAbsolute(relative) && (await pathExists(resolved))) {
-      return resolved;
-    }
+    // By real path, so a link inside the folder cannot lead out of it. A path that is not a file in this folder
+    // (often one relative to the repository root) falls back to ./portler.yml, which portler.sha256 still verifies.
+    const resolved = await fs.realpath(path.resolve(cwd, manifestPath)).catch(() => undefined);
+    const relative = resolved === undefined ? undefined : path.relative(await fs.realpath(cwd), resolved);
+    const inside = relative !== undefined && relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+    if (inside && (await fs.stat(resolved!)).isFile()) return resolved!;
   }
   return findConfigFile(cwd);
 }
@@ -84,6 +84,8 @@ export async function loadRenderInput(
     const config = await loadConfigFromText(rawText, filePath, cwd, {
       volumeSet: options.volumeSet,
       volumeSetEnv: false,
+      // portler.sha256 covers portler.yml only, not the preset files it points to.
+      allowFilePresets: release.portler.sha256 === undefined,
     });
     return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: false, warnings };
   }

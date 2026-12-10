@@ -101,10 +101,12 @@ export function envEntrySource(entry: unknown): 'value' | 'default' | undefined 
   return undefined;
 }
 
-/** Whether printing hides the entry's value; undefined leaves it to the key's name. A generated value is always hidden. */
+/** Whether printing hides the entry's value; undefined leaves it to the key's name. A `generate: true` key is hidden,
+ * unless a value set over it says `secret: false`. */
 export function envEntrySecret(entry: unknown): boolean | undefined {
   if (!isEnvSpec(entry)) return undefined;
-  return entry.generate === true ? true : entry.secret;
+  if (entry.generate !== true) return entry.secret;
+  return isGeneratedInDevOnly(entry) ? true : (entry.secret ?? true);
 }
 
 /** A plain value or `value` (isDefault false), or `default`, or a generated value (isDefault true). Undefined for a spec with none.
@@ -146,7 +148,8 @@ export function mergeEnvEntry(lower: unknown, upper: unknown): unknown {
 
 /** Whether the deployment must supply `entry` under --prod because it is generated in development only. */
 export function isGeneratedInDevOnly(entry: unknown): boolean {
-  return isEnvSpec(entry) && entry.generate === true && entry.value === undefined;
+  // A blank value over `generate: true` gives the key no value, so the deployment still has to.
+  return isEnvSpec(entry) && entry.generate === true && (entry.value === undefined || entry.value === null || entry.value === '');
 }
 
 function mapGenerated(env: UnknownMap, change: (entry: EnvSpec, key: string) => EnvSpec): UnknownMap {

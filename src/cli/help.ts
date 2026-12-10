@@ -165,7 +165,7 @@ most once a day, say on stderr after a command that succeeded when there is one.
 CI, as root, when output is not a terminal, or with PORTLER_NO_UPDATE_CHECK=1 or
 NO_UPDATE_NOTIFIER set.
 
-Run "${PACKAGE_NAME} init" to write a starter portler.yml.
+Run "${PACKAGE_NAME} init" to write a starter portler.yml (it refuses when portler.yml or portler.yaml exists).
 
 Documentation: https://yjjosh.github.io/Portler
 `);

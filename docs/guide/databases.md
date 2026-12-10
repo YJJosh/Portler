@@ -41,6 +41,8 @@ tasks:
 
 Each one keeps its data in a [managed volume](/guide/volumes) named `@<service>-data` and waits for the server to accept connections before dependents start.
 
+The passwords are development defaults only. Under `--prod` and in `portler start` the deployment must supply them (the presets mark them `generate: true`), so `up --prod` stops with the key's name instead of starting a database with a known password. A value the service sets itself in `env`, or in `prod.env` under `--prod`, is used instead; its own `default:` stays a development default. A database stores its password when its volume is first created: a production volume made with the development password keeps it. For a database that already has data, supply the password it was created with (`postgres`; for MySQL `app` and `mysql`), or change it in the database first. [`up --share`](/guide/sharing#what-is-shared) leaves a preset database on this machine unless its service sets `share: true`.
+
 Anything the service sets itself wins. `env` and `exports` merge key by key, so you only write what differs:
 
 ```yaml

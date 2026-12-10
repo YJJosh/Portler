@@ -21,6 +21,7 @@ import { unpauseLeftovers } from '../volumes/index.ts';
 import { commandUp } from './commands/up.ts';
 import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
+import { assertNoLinksInPortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
@@ -159,6 +160,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
+  if (usesProjectState(command, args)) await assertNoLinksInPortlerDir(process.cwd());
 
   if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
@@ -168,6 +170,14 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
 
 // Commands that work with this project's containers; any of them unpauses one an interrupted volume copy left paused.
 const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 'start', 'logs']);
+
+// Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
+function usesProjectState(command: string, args: ParsedArgs): boolean {
+  if (['init', 'update', 'help', 'check', 'compose', 'start'].includes(command)) return false;
+  if (command === 'clean') return !args.global || args.ports;
+  if (command === 'k8s') return !args.prod && args.release === undefined;
+  return true;
+}
 
 async function runCommand(command: string, args: ParsedArgs): Promise<number> {
   switch (command) {
