@@ -41,7 +41,7 @@ Removes a project volume. This destroys its data for good, so Portler refuses wh
 
 - a running container mounts the volume, or
 - the volume is not labelled `portler.project=<project>`, meaning Portler cannot confirm it created it, or
-- this is a linked git worktree (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (or, when there is no `portler.yml` there, how to check and delete it with `docker`).
+- this is a linked git worktree with `worktrees.volumes: share` (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (or, when there is no `portler.yml` there, how to check and delete it with `docker`).
 
 `--force` overrides **only** the in-use protection; ownership and the worktree check are never bypassed. An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.
 
@@ -52,6 +52,6 @@ Lists the volumes Portler made for [linked checkouts](/guide/volumes#git-worktre
 - Only volumes labelled as made for that checkout from this repository (`portler.source`), with the name Portler gives that checkout's volumes. Never this checkout's own volumes, the main checkout's, or anything else.
 - A volume a running container uses is skipped; the output gives the `docker stop` command for that container.
 - Right before deleting, it checks the labels and that nothing uses the volume again.
-- A folder that is missing while git still lists the worktree, for example on a disk that is not mounted, does not count. Run `git worktree prune` first if the worktree is really gone.
+- A folder that is missing while git still lists the worktree does not count; run `git worktree prune` first if the worktree is really gone. Neither does one whose parent folder is missing too, for example on a disk that is not mounted.
 - Development only; it does not take `--prod`.
 

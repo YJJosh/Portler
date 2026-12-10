@@ -224,8 +224,16 @@ export async function ensureCopyImage(): Promise<void> {
 }
 
 /** Creates `target` with `labelArgs` (which must make it `owner`'s) and copies `source` into it with `cp -a` in a
- * throwaway container. Refuses a target that exists or that another attempt created; rolls back only its own. */
-export async function copyIntoNewVolume(source: string, target: string, owner: string, labelArgs: string[], attempt = randomUUID()): Promise<void> {
+ * throwaway container. Refuses a target that exists or that another attempt created; rolls back only its own.
+ * `signal` kills the copy container (then rolls back). */
+export async function copyIntoNewVolume(
+  source: string,
+  target: string,
+  owner: string,
+  labelArgs: string[],
+  attempt = randomUUID(),
+  signal?: AbortSignal,
+): Promise<void> {
   const created = await runDocker([
     'volume',
     'create',
@@ -265,10 +273,20 @@ export async function copyIntoNewVolume(source: string, target: string, owner: s
   }
   if (labels === null) throw new Error(`target volume ${target} disappeared right after it was created; refusing to continue`);
 
+  // The container started just below in this process, named by this attempt: `cp` runs as its PID 1 and ignores the
+  // SIGINT `docker run` passes on, so only `docker kill` stops it.
+  const container = `portler-copy-${attempt}`;
+  const kill = (): void => {
+    void runDocker(['kill', container]).catch(() => undefined);
+  };
+  signal?.addEventListener('abort', kill, { once: true });
   try {
+    signal?.throwIfAborted();
     await dockerOrThrow([
       'run',
       '--rm',
+      '--name',
+      container,
       '-v',
       `${source}:/from:ro`,
       '-v',
@@ -280,7 +298,10 @@ export async function copyIntoNewVolume(source: string, target: string, owner: s
     ]);
   } catch (error) {
     await rollback();
+    if (signal?.aborted) throw new Error(`copying volume data was interrupted (${String(signal.reason)}); the partial copy is removed`);
     throw new Error(`copying volume data failed: ${(error as Error).message}`);
+  } finally {
+    signal?.removeEventListener('abort', kill);
   }
 }
 
@@ -305,8 +326,8 @@ export async function volumeLabels(fullName: string): Promise<Record<string, str
   return parseInspectLabels(result.stdout);
 }
 
-/** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a linked git
- * worktree even with `force`: its volumes are the main checkout's (resolveVolumeRoot). */
+/** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a worktree
+ * with `worktrees.volumes: share` even with `force`: its volumes are the main checkout's. */
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {
   const fullName = resolveVolumeName(config, volumeArg);
   if (!config.production && config.volumeRoot !== config.projectDir) {
@@ -415,6 +436,8 @@ export async function missingManagedVolumes(config: PortlerConfig, serviceNames:
  * but the base or other sets exist. Never throws on Docker errors; they surface when the services start. */
 export async function warnMissingVolumeSetVariants(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (!config.volumeSet) return;
+  // A linked checkout copies a missing set from its source first (seedCheckoutVolumes), which says when there is none.
+  if (!config.production && config.checkoutSource !== undefined && (config.worktreeVolumes ?? 'fork') === 'fork') return;
 
   const managed = managedVolumesFor(config, serviceNames);
   if (managed.length === 0) return;

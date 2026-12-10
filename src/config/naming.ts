@@ -51,7 +51,7 @@ export function namedDockerNetwork(name: string): string {
 /** Before the volume set suffix. Volume and set names must not contain it, so names parse. */
 export const VOLUME_SET_SEPARATOR = '--';
 
-/** Hashes volumeRoot, not projectDir, so git worktrees of one repository share volumes; other objects stay per directory. */
+/** Hashes volumeRoot, not projectDir, so worktrees with `worktrees.volumes: share` share volumes; other objects stay per directory. */
 export function projectVolumePrefix(volumeRoot: string): string {
   return `portler-${slug(path.basename(volumeRoot))}-${fnv1aBase36(volumeRoot)}-`;
 }

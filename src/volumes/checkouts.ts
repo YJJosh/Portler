@@ -10,7 +10,8 @@ import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
-/** `here`: this checkout. `missing`: the folder is gone but git still lists the worktree (moved, or not pruned). */
+/** `here`: this checkout. `missing`: the folder is gone, but git still lists the worktree or its parent folder is gone
+ * too (a disk that is not mounted). `gone`: neither. */
 export type CheckoutStatus = 'here' | 'exists' | 'missing' | 'gone';
 
 export interface CheckoutVolume {
@@ -33,10 +34,11 @@ export function repositoryRoot(config: PortlerConfig): string {
 async function registeredWorktrees(repoRoot: string): Promise<string[] | undefined> {
   let dir = repoRoot;
   for (;;) {
-    for (const commonDir of [path.join(dir, '.git'), dir]) {
+    // A git dir has HEAD; a plain `worktrees` folder in the project is not git's.
+    for (const commonDir of [path.join(dir, '.git'), dir].filter((candidate) => existsSync(path.join(candidate, 'HEAD')))) {
       const worktrees = path.join(commonDir, 'worktrees');
-      const entries = await fs.readdir(worktrees).catch(() => undefined);
-      if (entries === undefined) continue;
+      const entries = await fs.readdir(worktrees).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : undefined));
+      if (entries === undefined) return undefined;
       const roots = await Promise.all(
         entries.map((entry) =>
           fs.readFile(path.join(worktrees, entry, 'gitdir'), 'utf8').then((text) => path.dirname(path.resolve(worktrees, entry, text.trim())), () => undefined),
@@ -53,6 +55,8 @@ async function registeredWorktrees(repoRoot: string): Promise<string[] | undefin
 async function checkoutStatus(config: PortlerConfig, checkout: string, registered: () => Promise<string[] | undefined>): Promise<CheckoutStatus> {
   if (checkout === config.projectDir) return 'here';
   if (existsSync(checkout)) return 'exists';
+  // An unmounted disk or a moved parent folder takes the parent with it.
+  if (!existsSync(path.dirname(checkout))) return 'missing';
   const roots = await registered();
   const known = roots === undefined || roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
   return known ? 'missing' : 'gone';

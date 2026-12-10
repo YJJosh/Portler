@@ -45,7 +45,7 @@ worktrees:
 
 With `fork`, many worktrees can run at the same time, each on its own copy, and a migration on a branch never touches the main checkout's data. Setup steps run again on the copy, so they must be safe to run twice (migrations usually are).
 
-**Copying a running database.** A file copy of a database that is writing is broken, so while it copies Portler pauses (`docker pause`) the source's containers that use the volumes, once for all of them so data spread over several volumes is copied at one point in time, and unpauses them right after; `up` prints which ones. It only pauses containers Portler started for a checkout of the same repository; for any other container it refuses and asks you to stop it. Copies out of one source take turns. If Portler is killed during a copy, the next `portler up`, `down`, `restart`, `ps`, `start`, `logs` or `volumes` in any checkout unpauses what it left paused, and the next `up` of the checkout copies again instead of using the partial copy.
+**Copying a running database.** A file copy of a database that is writing is broken, so while it copies Portler pauses (`docker pause`) the source's containers that use the volumes, once for all of them so data spread over several volumes is copied at one point in time, and unpauses them right after; `up` prints which ones. It only pauses containers Portler started for a checkout of the same repository; for any other container it refuses and asks you to stop it. Copies out of one source take turns. Ctrl-C stops the copy, removes the partial copy and unpauses them. If Portler is killed during a copy, the next `portler up`, `down`, `restart`, `ps`, `start`, `logs` or `volumes` in any checkout unpauses what it left paused, and the next `up` of the checkout copies again instead of using the partial copy.
 
 **Generated secrets** (`generate: true`) of a git worktree are the main checkout's, and a Workler clone reads the source's (never writing there) before it generates its own, so a copied database keeps working with its password.
 
@@ -109,7 +109,7 @@ A linked checkout does not need this: it gets its own copy anyway (see [Git work
 portler volumes remove <volume> [--force]
 ```
 
-Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume. In a linked git worktree it refuses, because the volumes are the main checkout's; run it there.
+Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume. In a linked git worktree with `worktrees.volumes: share` it refuses, because the volumes are the main checkout's; run it there.
 
 ## Pruning volumes of removed checkouts
 
@@ -117,7 +117,7 @@ Removes a project volume. Portler requires its project ownership label and refus
 portler volumes prune [--yes]
 ```
 
-Lists the volumes Portler made for linked checkouts of this repository whose folder no longer exists (and, for a git worktree, that git no longer lists either). With `--yes` it deletes them. It only touches a volume labelled as made for that checkout from this one, named for it, and unused; it checks the labels again right before deleting. A volume a container still uses is skipped, with the `docker stop` command for that container. A folder that is only missing (git still lists the worktree, or the disk is not mounted) does not count as gone.
+Lists the volumes Portler made for linked checkouts of this repository whose folder no longer exists (and, for a git worktree, that git no longer lists either). With `--yes` it deletes them. It only touches a volume labelled as made for that checkout from this one, named for it, and unused; it checks the labels again right before deleting. A volume a container still uses is skipped, with the `docker stop` command for that container. A folder that is only missing (git still lists the worktree, or its parent folder is missing too, as on a disk that is not mounted) does not count as gone.
 
 Older Portler versions could leave a managed-name volume unlabelled. Inspect such a legacy volume yourself with `docker volume inspect <name>`; after confirming its data is disposable, remove it manually with `docker volume rm <name>`. Portler deliberately provides no ownership bypass.
 

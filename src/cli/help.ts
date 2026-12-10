@@ -52,12 +52,14 @@ Options:
       --no-setup          For "up" and "restart": skip setup on this machine (local/Docker);
                           steps built into an image from "runtime:" stay
       --ports             For "clean": only release this project's ports
+      --yes               For "volumes prune": delete what it lists
       --global            For "clean": prune stale entries from the global registry
                           (with --force, reset it if it is corrupt/unreadable)
       --force             For "clean": stop running services first (also recovers
                           from a corrupt .portler/); for "volumes remove": bypass
                           only the in-use check (ownership is always required,
-                          and it never runs in a linked git worktree);
+                          and it never runs in a worktree that shares the main
+                          checkout's volumes);
                           for "volumes fork": copy a volume a running container
                           mounts (the copy may be inconsistent);
                           for "down": DANGEROUS last resort — signal pids

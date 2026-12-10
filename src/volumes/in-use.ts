@@ -1,4 +1,5 @@
-// Linked git worktrees share `@` volumes (volumeScope), and two database servers on one data directory corrupt it.
+// Checkouts can share `@` volumes (`worktrees.volumes: share`, a volume a tool mounts), and two database servers on one
+// data directory corrupt it.
 // `up` checks this before setup and again under a lock right before each container starts; the `docker run` script
 // checks it once more (ensureVolumeCommands in src/process/docker.ts) for starts that bypass this lock.
 import { existsSync } from 'node:fs';
@@ -90,6 +91,7 @@ export function busyVolumeMessage(config: PortlerConfig, busy: readonly BusyVolu
     ...(stopCommands.size > 0 ? ['Stop the other one:', ...[...stopCommands].map((command) => `  ${command}`)] : []),
     'Or give this checkout its own copy of the data (the other one must be stopped while it copies):',
     `  portler volumes fork${fileArg} ${shellQuote(example)} <name> && portler up${fileArg} --volume-set <name>`,
+    ...(config.volumeRoot === config.projectDir ? [] : ['  or remove "worktrees: { volumes: share }" from portler.yml: each worktree then gets its own copy on its first up']),
   );
   return lines.join('\n');
 }

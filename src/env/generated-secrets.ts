@@ -51,20 +51,19 @@ function readValue(file: string, own = true): string | undefined {
   return value;
 }
 
-/** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. Before
- * generating, takes the value `readOnlySource` stores (a linked checkout's source), so copied data keeps its password. */
+/** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. On first use
+ * it stores the value `readOnlySource` has (a linked checkout's source) instead, so copied data keeps its password. */
 export function generatedSecret(volumeRoot: string, key: string, readOnlySource?: string): string {
   const file = generatedSecretFile(volumeRoot, key);
   const dir = path.dirname(file);
   const existing = readValue(file);
   if (existing !== undefined) return existing;
   const fromSource = readOnlySource === undefined ? undefined : readValue(generatedSecretFile(readOnlySource, key), false);
-  if (fromSource !== undefined) return fromSource;
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // mkdirSync leaves an existing directory's mode as it is.
   if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
-  const value = newGeneratedSecret();
+  const value = fromSource ?? newGeneratedSecret();
   const temp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   try {
     const fd = fs.openSync(temp, 'wx', 0o600);

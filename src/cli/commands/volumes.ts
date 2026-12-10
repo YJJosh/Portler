@@ -9,7 +9,7 @@ import { printTable } from '../table.ts';
 
 function checkoutLabel(volume: CheckoutVolume): string {
   if (volume.status === 'gone') return `${volume.checkout} (gone)`;
-  if (volume.status === 'missing') return `${volume.checkout} (folder missing; git still lists it)`;
+  if (volume.status === 'missing') return `${volume.checkout} (folder missing; not counted as gone)`;
   return volume.checkout;
 }
 
@@ -43,7 +43,7 @@ async function listVolumes(config: PortlerConfig, json: boolean): Promise<number
         volume.services.join(',') || '-',
         volume.exists ? (volume.size ?? '-') : 'not created',
         volume.usedBy.join(',') || '-',
-        owner === config.projectDir ? 'this one' : `${owner} (shared)`,
+        config.production ? '-' : owner === config.projectDir ? 'this one' : `${owner} (shared)`,
       ]),
       ...linked.map((volume) => [
         volume.name,
@@ -112,6 +112,7 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
 
     case 'prune':
       if (rest.length > 0) throw new Error('usage: portler volumes prune [--yes]');
+      if (args.volumeSet !== undefined) throw new Error('"portler volumes prune" covers every volume set; it does not take --volume-set');
       return pruneCheckoutVolumes(config, args.yes);
 
     default:

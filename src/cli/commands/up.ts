@@ -515,7 +515,7 @@ export async function startPhase(
       await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv);
     }
     // Before setup, which then runs against this checkout's copy.
-    await seedCheckoutVolumes(config, selectedNames);
+    await seedCheckoutVolumes(config, selectedNames, options.signal);
 
     const setupMode = setupModeKey(config, mode, options.prod);
     // Receipts are reconciled even with --no-setup: a step removed while setup was skipped

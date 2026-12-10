@@ -152,7 +152,10 @@ path in the PR description.
   use the source volume while it copies it, only Portler's containers of a
   checkout of the same repository, and always unpauses them. A record in
   `~/.portler/paused/` (by container ID) lets a later command unpause one
-  whose copier died (`src/volumes/pause.ts`). The source's data is only read.
+  whose copier died (`src/volumes/pause.ts`). While it copies, SIGINT,
+  SIGTERM and SIGHUP `docker kill` the copy container it started, named by its
+  attempt (`copyIntoNewVolume`), before it unpauses. The source's data is
+  only read.
 - Change `.portler/` state and the registry only under the existing locks
   (`src/state/lock.ts`, `src/ports/lock.ts`).
 

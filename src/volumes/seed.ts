@@ -56,7 +56,14 @@ async function containersUsing(fullName: string): Promise<Array<{ name: string; 
 async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: string): Promise<void> {
   const labels = await volumeLabels(copy.to);
   const ours = labels !== null && ownershipVerdict(labels, volumeScope(config).owner) === 'owned' && attempt !== '' && labels[FORK_ATTEMPT_LABEL] === attempt;
-  if (!ours || (await containersUsing(copy.to)).length > 0) {
+  const users = ours ? await containersUsing(copy.to) : [];
+  if (users.length > 0) {
+    throw new Error(
+      `the copy of @${copy.name} into ${copy.to} was interrupted, and ${users.map((user) => user.name).join(', ')} still uses it ` +
+        '(a copy container keeps running when Portler is killed). Run the same command again once it has ended.',
+    );
+  }
+  if (!ours) {
     throw new Error(
       `the copy of @${copy.name} into ${copy.to} was interrupted, so it may hold only part of the data. ` +
         `Remove it with "portler volumes remove ${copy.to}" and run the same command again.`,
@@ -67,13 +74,29 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
   process.stdout.write(`[portler] @${copy.name}: the last copy was interrupted; copying again\n`);
 }
 
+// Node ends the process on these signals when nothing listens, which would skip the unpause (`up -d` listens to
+// none). While `fn` runs they abort its signal instead, which stops the copy container.
+async function interruptible<T>(outer: AbortSignal | undefined, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const handlers = (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((name) => {
+    const handler = (): void => controller.abort(name);
+    process.on(name, handler);
+    return [name, handler] as const;
+  });
+  try {
+    return await fn(outer === undefined ? controller.signal : AbortSignal.any([outer, controller.signal]));
+  } finally {
+    for (const [name, handler] of handlers) process.off(name, handler);
+  }
+}
+
 /**
  * Copies the services' missing `@` volumes (in the active set) from the source checkout, under the source's volume
  * lock, with the source's Portler containers that use them paused once for all of them, so data spread over several
- * volumes is copied at one point in time. A volume the source does not have starts empty. Development only; returns
- * the names it copied.
+ * volumes is copied at one point in time. A volume the source does not have starts empty. `signal`, SIGINT, SIGTERM
+ * or SIGHUP stop the copy (throwing, the containers unpaused). Development only; returns the names it copied.
  */
-export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: readonly string[]): Promise<string[]> {
+export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<string[]> {
   const source = config.checkoutSource;
   if (config.production || source === undefined || (config.worktreeVolumes ?? 'fork') !== 'fork') return [];
   const sourcePrefix = projectVolumePrefix(source);
@@ -113,6 +136,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       copies.push(copy);
     }
     if (copies.length === 0) return [];
+    signal?.throwIfAborted();
 
     const users = (await Promise.all(copies.map((copy) => containersUsing(copy.from)))).flat();
     // Only pause what Portler started for a checkout of this repository: the source, or a worktree sharing its volumes.
@@ -130,15 +154,16 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
     process.stdout.write(`[portler] ${names}: copying the data of ${source}${paused.length > 0 ? ` (pausing ${paused.join(', ')} meanwhile)` : ''}...\n`);
     const startedAt = Date.now();
     await fs.mkdir(path.dirname(pendingPath(copies[0]!.to)), { recursive: true, mode: 0o700 });
-    await whilePaused(paused, async () => {
+    await interruptible(signal, (stop) => whilePaused(paused, async () => {
       for (const copy of copies) {
+        if (stop.aborted) throw new Error(`copying the data of ${source} was interrupted (${String(stop.reason)})`);
         const attempt = randomUUID();
         await fs.writeFile(pendingPath(copy.to), JSON.stringify({ attempt }));
-        await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempt);
+        await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempt, stop);
         await fs.rm(pendingPath(copy.to), { force: true });
       }
-    });
+    }));
     process.stdout.write(`[portler] ${names}: copied in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`);
     return copies.map((copy) => copy.name);
-  });
+  }, signal);
 }
