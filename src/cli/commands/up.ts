@@ -2,10 +2,10 @@ import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, l
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
-import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
+import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
-import { shellQuote } from '../../process/docker.ts';
+import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
 import {
   isPidAlive,
   liveServiceNames,
@@ -491,6 +491,7 @@ export async function startPhase(
     for (const serviceName of selectedNames) {
       const service = config.services[serviceName]!;
       const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
+      if (service.docker) assertContainerEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
       serviceEnvs.set(serviceName, built);
       hostEnvs.set(serviceName, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env : built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(config, service, baseEnv, generatedEnv, assignments));

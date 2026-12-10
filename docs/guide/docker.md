@@ -48,6 +48,35 @@ For Docker services, `port:` is the **internal container port**. Portler maps a 
 
 You can use either `env:` or the Docker-Compose-style `environment:` for environment variables — mapping or `KEY=value` list form. Portler forwards exactly the variables it composed (env files, config env, generated values, `port_env`) into the container; your shell's unrelated variables don't leak in. An inherited `PORTLER_*` prefix does not make a host variable explicit, so host paths, Kubernetes safety overrides, arbitrary Portler secrets, and Portler's internal package-manager defaults stay outside the container. Generated `PORTLER_*` values and keys you deliberately declare are still forwarded.
 
+### Names the docker command reads itself
+
+A container may need its own `PATH`, `HOME` or `DOCKER_HOST`. The `docker` command that starts the container reads variables of those names too: with the container's `HOME` it would lose your registry login, with the container's `DOCKER_HOST` it would talk to another daemon. So for these names the container gets the value from `portler.yml`, and everything on your machine keeps the value your shell or a [`use_env`](/reference/configuration) file gives it (or none):
+
+- `PATH`, `HOME`, `TMPDIR`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REGISTRY_AUTH_FILE`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`
+- the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, also in lower case
+- Docker's own: `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_AUTH_CONFIG`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CUSTOM_HEADERS`, `DOCKER_HIDE_LEGACY_COMMANDS`, and every name that starts with `DOCKER_TLS`, `DOCKER_CONTENT_TRUST`, `DOCKER_CLI_`, `BUILDKIT_` or `BUILDX_`
+- Podman's own: `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `CONTAINER_SSHKEY`, `CONTAINER_PASSPHRASE`, and every name that starts with `CONTAINER_TLS_`, `CONTAINERS_`, `PODMAN_` or `BUILDAH_`
+- every name that starts with `XDG_` or `DYLD_`
+
+Other names that only look alike, such as `DOCKER_USERNAME` or `CONTAINER_NAME`, are ordinary keys.
+
+| Who reads the variable | Gets |
+| --- | --- |
+| The container | The value Portler composed for it, as before |
+| The `docker` command Portler runs | Your machine's value |
+| The service's setup steps, command healthcheck (`docker exec ...`) and [`portler run <service>`](/reference/cli/run), which run on your machine | Your machine's value |
+
+All other keys reach those commands as before. A service that runs on your machine, without a container, is not affected: its `PATH` from `env:` is its `PATH`.
+
+To steer the `docker` command itself, for example with `DOCKER_DEFAULT_PLATFORM`, `DOCKER_BUILDKIT` or a proxy, set the variable in your shell or a `use_env` file: a value in `env:` is for the container only.
+
+Two limits, for one of these names when `portler.yml` gives the container another value than your machine has, and for the names a shell sets itself (`PWD`, `IFS`, `PS1` and the like), because Portler hands those values to Docker in an env file:
+
+- The value must be one line, and `KEY=value` together at most 65 535 bytes. `up` and `restart` stop with an error that names the key otherwise, before anything is started or stopped.
+- Podman 4.7.0 reads an env file its own way: a `#` ends the value, for example, and quotes around a value are not always kept. Use Podman 4.7.1 or later; Docker and every other Podman version pass the value unchanged.
+
+Variables that other helper programs of Docker read are not in the list, for example `AWS_PROFILE` and `AWS_ACCESS_KEY_ID` for the Amazon ECR credential helper. A value you set for a container under such a name also reaches the `docker` command and its helpers.
+
 ## Volumes
 
 Docker volumes support normal Docker syntax:

@@ -3,7 +3,8 @@ import type { ChildProcess, StdioOptions } from 'node:child_process';
 import { closeSync } from 'node:fs';
 import { resolveServiceCwd } from '../config/index.ts';
 import { shareForwardSpec, shareWrapperSpawn } from '../share/command.ts';
-import { dockerShellCommand, dockerShellEnv } from './docker.ts';
+import { hostOwnEnv } from '../env/index.ts';
+import { dockerHostEnv, dockerShellCommand, dockerShellEnv, type OwnEnv } from './docker.ts';
 import { openServiceLog, prefixStream } from './logs.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
@@ -13,8 +14,9 @@ function serviceCommandFor(
   env: EnvMap,
   explicitEnvKeys: ReadonlySet<string>,
   assignment: ServiceAssignment | undefined,
+  own: OwnEnv,
 ): string {
-  if (service.docker) return dockerShellCommand(config, service, env, explicitEnvKeys, assignment);
+  if (service.docker) return dockerShellCommand(config, service, env, explicitEnvKeys, assignment, own);
   if (!service.command) throw new Error(`service "${service.name}" has no command`);
   return service.command;
 }
@@ -33,11 +35,12 @@ export function spawnService(
   baseEnv: EnvMap = {},
 ): ChildProcess {
   const forward = shareForwardSpec(config, service, assignment);
-  const command = serviceCommandFor(config, service, env, explicitEnvKeys, assignment);
+  const own = hostOwnEnv(baseEnv, process.env, config.production === true);
+  const command = serviceCommandFor(config, service, env, explicitEnvKeys, assignment, own);
   const buildEnv = service.docker ? dockerShellEnv(config, service, assignments, baseEnv) : {};
   const clash = Object.keys(buildEnv).find((key) => explicitEnvKeys.has(key));
   if (clash) throw new Error(`service "${service.name}": env key ${clash} is the name Portler hands a build arg to docker under; rename it`);
-  const shellEnv = { ...env, ...buildEnv };
+  const shellEnv = { ...(service.docker ? dockerHostEnv(service, env, explicitEnvKeys, own) : env), ...buildEnv };
   const cwd = resolveServiceCwd(config, service);
 
   // The child inherits the fd, so capture keeps working after Portler exits.

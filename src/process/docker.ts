@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { managedVolumeMount, managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
-import { buildGeneratedEnv, exportEnvReader, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
+import { buildGeneratedEnv, exportEnvReader, isHostEnvKey, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { IMAGE_UID } from '../constants.ts';
 import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL, SERVICE_LABEL } from './ownership.ts';
@@ -29,6 +29,54 @@ function dockerEnvEntries(env: EnvMap, explicitEnvKeys: ReadonlySet<string>): [s
   }
 
   return entries.sort(([left], [right]) => left.localeCompare(right));
+}
+
+function containerEnvCarrier(key: string): string {
+  return `PORTLER_CONTAINER_ENV_${key}`;
+}
+
+// Docker and Podman read an env file with a line scanner that stops at 64 KiB.
+const ENV_FILE_LINE_BYTES = 64 * 1024 - 1;
+const ENV_FILE_FD = '/dev/fd/3';
+const ENV_FILE_END = 'PORTLER_CONTAINER_ENV';
+
+/** What this machine has for each env name without portler.yml (`hostOwnEnv`). */
+export type OwnEnv = Readonly<Record<string, string | undefined>>;
+
+/** Throws when the service's env holds a value Portler cannot hand to its container: before anything is stopped or started. */
+export function assertContainerEnv(service: ServiceConfig, env: EnvMap, explicitEnvKeys: ReadonlySet<string>, own: OwnEnv): void {
+  carriedEnvEntries(service, env, explicitEnvKeys, own);
+}
+
+// The entries whose value cannot sit in the wrapper's env under its own name: the shell replaces it (SHELL_SET_NAMES), or the
+// shell and the docker command read it themselves and this machine has another value for it. They go through an env file.
+function carriedEnvEntries(service: ServiceConfig, env: EnvMap, explicitEnvKeys: ReadonlySet<string>, own: OwnEnv): [string, string][] {
+  const carried = dockerEnvEntries(env, explicitEnvKeys).filter(([key, value]) => SHELL_SET_NAMES.has(key) || (isHostEnvKey(key) && own[key] !== value));
+  for (const [key, value] of carried) {
+    const reader = isHostEnvKey(key) ? 'the docker command on this machine reads' : 'the shell that starts docker sets';
+    const reason = `Portler hands ${key} to the container in an env file, because ${reader} a variable of that name itself`;
+    if (/[\r\n]/.test(value)) throw new Error(`service "${service.name}": env key ${key} has a line break in its value, and an env file holds one line per value (${reason})`);
+    if (Buffer.byteLength(`${key}=${value}`) > ENV_FILE_LINE_BYTES) {
+      throw new Error(`service "${service.name}": env key ${key} is longer than the ${ENV_FILE_LINE_BYTES} bytes a line of an env file can hold (${reason})`);
+    }
+    if (explicitEnvKeys.has(containerEnvCarrier(key)) && Object.hasOwn(env, containerEnvCarrier(key))) {
+      throw new Error(`service "${service.name}": env key ${containerEnvCarrier(key)} is the name Portler hands ${key} to docker under; rename it`);
+    }
+  }
+  return carried;
+}
+
+/** The wrapper shell's env: the service's, but for each carried key what this machine has (`own`, the same one
+ * `dockerShellCommand` got), or nothing, and the container's value under the carrier name that command reads. */
+export function dockerHostEnv(service: ServiceConfig, env: EnvMap, explicitEnvKeys: ReadonlySet<string>, own: OwnEnv): EnvMap {
+  const output = { ...env };
+  for (const [key, value] of carriedEnvEntries(service, env, explicitEnvKeys, own)) {
+    output[containerEnvCarrier(key)] = value;
+    const ownValue = own[key];
+    if (ownValue === undefined) delete output[key];
+    else output[key] = ownValue;
+  }
+  return output;
 }
 
 function normalizeVolume(config: PortlerConfig, volume: string): string {
@@ -181,6 +229,7 @@ function dockerRunCommand(
   env: EnvMap,
   explicitEnvKeys: ReadonlySet<string>,
   assignment: ServiceAssignment | undefined,
+  own: OwnEnv,
 ): string {
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" is not a Docker service`);
@@ -209,10 +258,14 @@ function dockerRunCommand(
 
   // Names only: Docker copies each value from the environment Portler spawns this command with. A value on the
   // command line would show in `ps` and /proc/<pid>/cmdline to every local user while the container runs.
-  // The few names the wrapper shell sets itself go with their value.
-  for (const [key, value] of dockerEnvEntries(env, explicitEnvKeys)) {
-    args.push('-e', SHELL_SET_NAMES.has(key) ? `${key}=${value}` : key);
+  const carried = new Map(carriedEnvEntries(service, env, explicitEnvKeys, own));
+  // An empty value is written out: Podman 4.7.0 reads an empty env-file line as "take the value from my own env".
+  const inFile = [...carried].filter(([, value]) => value !== '').map(([key]) => key);
+  for (const [key] of dockerEnvEntries(env, explicitEnvKeys)) {
+    if (!carried.has(key)) args.push('-e', key);
+    else if (carried.get(key) === '') args.push('-e', `${key}=`);
   }
+  if (inFile.length > 0) args.push('--env-file', ENV_FILE_FD);
 
   for (const volume of docker.volumes) {
     args.push('-v', normalizeVolume(config, volume));
@@ -229,7 +282,12 @@ function dockerRunCommand(
     args.push('sh', '-lc', docker.command);
   }
 
-  return args.map(shellQuote).join(' ');
+  const command = args.map(shellQuote).join(' ');
+  if (inFile.length === 0) return command;
+  // A here-document, so the shell writes the values itself: no file stays behind, and the command line holds only names.
+  // Docker and Podman take the rest of a `KEY=value` line as the value, unchanged (Podman 4.7.0 alone reads quotes and `#` as syntax).
+  const lines = inFile.map((key) => `${key}=\${${containerEnvCarrier(key)}}`);
+  return `${command} 3<<${ENV_FILE_END}\n${lines.join('\n')}\n${ENV_FILE_END}`;
 }
 
 // An image Docker pulls, through the registry mirror a rule names: pulled under the mirror's name and tagged with its
@@ -373,12 +431,14 @@ export function dockerShellCommand(
   env: EnvMap,
   explicitEnvKeys: ReadonlySet<string>,
   assignment: ServiceAssignment | undefined,
+  // The same one `dockerHostEnv` gets: the two must agree on which names go through the env file.
+  own: OwnEnv,
 ): string {
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" is not a Docker service`);
 
   const build = dockerBuildCommand(config, service);
-  const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment);
+  const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment, own);
   // Each check in a subshell: `docker run` takes env values by name from this shell, so a variable a check
   // sets (`info`, `net_owner`) must not replace a service's env value of that name.
   const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), ...runtimeVolumeOwnerCommands(config, docker), preflightRemoveContainer(config, service.name, docker.containerName)];

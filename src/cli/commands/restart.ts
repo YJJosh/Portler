@@ -3,9 +3,10 @@ import { makeAssignment, servicesToAllocate } from '../../ports/index.ts';
 import { buildProjectEnv } from '../../setup/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
-import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
+import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostOwnEnv, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
 import { assertVolumesFree } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
+import { assertContainerEnv } from '../../process/docker.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { readState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
@@ -455,7 +456,9 @@ async function prepareRestart(
     const envs = new Map<string, EnvMap>();
     for (const name of names) {
       const service = runConfig.services[name]!;
-      envs.set(name, buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments).env);
+      const built = buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments);
+      if (service.docker && plan.mode !== 'k8s') assertContainerEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, runConfig.production === true));
+      envs.set(name, built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(runConfig, service, baseEnv, generatedEnv, assignments));
       // As the image build resolves them (src/process/docker.ts).
       const buildArgs = service.docker?.build?.args ?? {};

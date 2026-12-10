@@ -61,7 +61,7 @@ Each entry under `services:` accepts the options below. Service names must be 1â
 | `port` | integer | â€” | Declared port (local; tried first only with `prefer_declared_port`, see [Ports](/guide/ports)) / internal container port (Docker). Services without a port get no assignment and cannot be referenced |
 | `port_env` | string \| list | `[]` | Env variable name(s) that receive the port |
 | `transport` | `tcp` \| `udp` \| `tcp+udp` | `tcp` | Which protocols the port uses; needs `port`. See [UDP ports](/guide/ports#udp-ports) |
-| `env` | mapping \| list | `{}` | Service env; wins over root env and `.env` files in development, except `default:` entries. Entries as in [env entries](#env-entries). Alias: `environment` |
+| `env` | mapping \| list | `{}` | Service env; wins over root env and `.env` files in development, except `default:` entries. Entries as in [env entries](#env-entries). Alias: `environment`. For a Docker service, `PATH`, `HOME`, `DOCKER_HOST` and [similar names](/guide/docker#names-the-docker-command-reads-itself) reach only the container; commands on your machine keep their own |
 | `host` | string | top-level `host` | Bind/probe host override |
 | `url_host` | string | top-level `url_host` | URL host override |
 | `share` | boolean | `true` (`false` for the built-in database presets) | `false` keeps this service's port on this machine under [`up --share`](/guide/sharing#what-is-shared) |

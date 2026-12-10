@@ -1,5 +1,6 @@
 import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
 import { maskUrlCredentials, urlCredentials } from '../util/url-credentials.ts';
+import { hostOwnEnv, withHostEnvKeys } from './host-keys.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -23,7 +24,8 @@ export interface ServiceEnv {
 }
 
 export interface BuildEnvOptions {
-  /** Where the env is read; default where the service runs. Setup steps and command healthchecks read it on this machine. */
+  /** Where the env is read; default where the service runs. Setup steps and command healthchecks read it on this machine,
+   * and for a Docker service they keep this machine's value of a key isHostEnvKey names. */
   viewer?: EnvViewer;
   /** start gives the deployment precedence even without applying production overrides. */
   deploymentPrecedence?: boolean;
@@ -194,7 +196,11 @@ export function buildServiceEnv(
     for (const key of service.portEnv) explicitKeys.add(key);
   }
 
-  return { env, explicitKeys, secrets: layers.secrets };
+  // A Docker service's env is the container's: a setup step or `docker exec` healthcheck on this machine keeps the PATH,
+  // HOME and DOCKER_HOST of the shell and the use_env files.
+  const forHost = options.viewer === 'host' && service.docker !== undefined;
+  const hostEnv = forHost ? withHostEnvKeys(env, explicitKeys, hostOwnEnv(baseEnv, processEnv, deploymentPrecedence)) : env;
+  return { env: hostEnv, explicitKeys, secrets: layers.secrets };
 }
 
 /** The env top-level setup steps get: buildServiceEnv's layering without a service, keeping the whole process env. */

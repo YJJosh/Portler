@@ -6,7 +6,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyDockerMode, applyImageOverrides, normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from '../src/config/docker.ts';
 import { defaultDockerContainer, defaultDockerImage } from '../src/config/naming.ts';
-import { dockerShellCommand } from '../src/process/docker.ts';
+import { dockerHostEnv, dockerShellCommand } from '../src/process/docker.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import type { Assignments, DockerConfig, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
@@ -142,7 +142,7 @@ describe('dockerShellCommand', () => {
   const assignment = assignments.api;
   const postgres = () => makeService({ port: 5432, docker: dockerConfig({ image: 'postgres:16', containerName: 'db-container' }) });
   const shell = (service: ServiceConfig, env: Record<string, string> = {}, explicitKeys = new Set(Object.keys(env)), withAssignment = true) =>
-    dockerShellCommand(makeConfig({ api: service }), service, env, explicitKeys, withAssignment ? assignment : undefined);
+    dockerShellCommand(makeConfig({ api: service }), service, env, explicitKeys, withAssignment ? assignment : undefined, {});
 
   it('builds first, then sets up the network, removal preflight and cleanup trap, and runs with labels and port mapping', () => {
     const service = makeService({
@@ -216,7 +216,7 @@ describe('dockerShellCommand', () => {
     const projectDir = '/repo/my app';
     const service = postgres();
     const config = { ...makeConfig({ api: service }), projectDir };
-    const [, preflight, trap] = dockerShellCommand(config, service, {}, new Set(), assignment).split(' && ') as [string, string, string];
+    const [, preflight, trap] = dockerShellCommand(config, service, {}, new Set(), assignment, {}).split(' && ') as [string, string, string];
     // The trap as the shell sets it: it runs on the exit.
     const trapOnExit = `${trap}; exit 0`;
     // `inspect` answers as Docker does for a container labelled with this project and `serviceLabel`: the owner only when
@@ -343,7 +343,8 @@ describe('dockerShellCommand', () => {
 
   it("passes a service's env values unchanged, even with names the script's checks or the shell use", () => {
     const env = { info: 'i', net_owner: 'n', cid: 'c', owner: 'o', volume_owner: 'v', volume_users: 'u', n: '7', PWD: '/svc', BASH_VERSION: 'app', OPTERR: '0', BASH_API_TOKEN: 'secret' };
-    const command = shell(makeService({ docker: dockerConfig({ volumes: ['@pgdata:/data'] }) }), env, new Set(Object.keys(env)), false);
+    const service = makeService({ docker: dockerConfig({ volumes: ['@pgdata:/data'] }) });
+    const command = shell(service, env, new Set(Object.keys(env)), false);
     const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
     // Owned network, volume and a leftover container (gone after its removal); `run` prints what it would get.
     writeFileSync(
@@ -355,20 +356,22 @@ describe('dockerShellCommand', () => {
         '  "ps --filter") ;;',
         `  "inspect --type") [ -e "${bin}/removed" ] && exit 1; echo "sha256:old ${PROJECT_DIR}" ;;`,
         `  "rm -f") touch "${bin}/removed" ;;`,
-        '  run*) printf \'%s|\' "$info" "$net_owner" "$cid" "$owner" "$volume_owner" "$volume_users" "$n"; printf \'%s\\n\' "$*" ;;',
+        '  run*) printf \'%s|\' "$info" "$net_owner" "$cid" "$owner" "$volume_owner" "$volume_users" "$n"; printf \'%s\\n\' "$*"; cat /dev/fd/3 ;;',
         'esac',
         '',
       ].join('\n'),
       { mode: 0o755 },
     );
     try {
-      const result = spawnSync('sh', ['-c', command], { env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+      const own = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+      const result = spawnSync('sh', ['-c', command], { env: dockerHostEnv(service, { ...own, ...env }, new Set(Object.keys(env)), own), encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
-      assert.match(result.stdout, /^i\|n\|c\|o\|v\|u\|7\|/);
-      assert.match(result.stdout, / -e PWD=\/svc /, 'a name the shell sets itself goes with its value');
-      assert.match(result.stdout, / -e BASH_VERSION=app .* -e OPTERR=0 /, 'also the ones bash as sh sets');
-      assert.match(result.stdout, / -e BASH_API_TOKEN /, 'a name that only starts like one stays off the command line');
-      assert.match(result.stdout, / -e info /, 'any other goes by name');
+      const [run, ...envFile] = result.stdout.trimEnd().split('\n');
+      assert.match(run!, /^i\|n\|c\|o\|v\|u\|7\|/);
+      assert.deepEqual(envFile, ['BASH_VERSION=app', 'OPTERR=0', 'PWD=/svc'], 'a name the shell sets itself, also as bash, goes through the env file');
+      assert.doesNotMatch(run!, /PWD|BASH_VERSION|OPTERR/);
+      assert.match(run!, / -e BASH_API_TOKEN /, 'a name that only starts like one goes by name');
+      assert.match(run!, / -e info /, 'any other goes by name');
     } finally {
       rmSync(bin, { recursive: true, force: true });
     }
@@ -378,7 +381,7 @@ describe('dockerShellCommand', () => {
     const injection = 'bad$(touch /tmp/portler-should-not-run)';
     const service = makeService({ docker: dockerConfig({ containerName: injection }) });
     const config = { ...makeConfig({ api: service }), dockerNetwork: injection };
-    const command = dockerShellCommand(config, service, {}, new Set(), undefined);
+    const command = dockerShellCommand(config, service, {}, new Set(), undefined, {});
 
     assert.doesNotMatch(command, /echo "[^"\n]*\$\(/, 'command substitution must never appear inside a double-quoted diagnostic');
     assert.match(command, /printf '%s\\n' '[^']*\$\(touch/);
@@ -408,20 +411,20 @@ describe('registry mirrors', () => {
     process.env.PORTLER_IMAGE_REPLACEMENTS = '{"docker.io/": "mirror.example.com/hub/"}';
     try {
       const pulled = makeService({ docker: dockerConfig({ image: 'postgres:16' }) });
-      const command = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined);
+      const command = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined, {});
       assert.ok(
         command.startsWith('{ docker image inspect postgres:16 >/dev/null 2>&1 || { docker pull mirror.example.com/hub/library/postgres:16 && docker tag mirror.example.com/hub/library/postgres:16 postgres:16; }; } && '),
         command,
       );
       assert.match(command, / postgres:16$/, 'run by the name as written');
       const other = makeService({ docker: dockerConfig({ image: 'ghcr.io/acme/api:1' }) });
-      const plain = dockerShellCommand(makeConfig({ api: other }), other, {}, new Set(), undefined);
+      const plain = dockerShellCommand(makeConfig({ api: other }), other, {}, new Set(), undefined, {});
       assert.ok(!plain.includes('docker pull'), 'no rule for ghcr.io');
       const built = makeService({ docker: dockerConfig({ image: 'portler-x-api', build: { context: '.', dockerfile: 'Dockerfile', args: {} } }) });
-      assert.ok(!dockerShellCommand(makeConfig({ api: built }), built, {}, new Set(), undefined).includes('docker pull'));
+      assert.ok(!dockerShellCommand(makeConfig({ api: built }), built, {}, new Set(), undefined, {}).includes('docker pull'));
       // Docker cannot tag a digest as written: the pinned image runs under the mirror's name.
       const pinned = makeService({ docker: dockerConfig({ image: 'postgres@sha256:abc' }) });
-      const run = dockerShellCommand(makeConfig({ api: pinned }), pinned, {}, new Set(), undefined);
+      const run = dockerShellCommand(makeConfig({ api: pinned }), pinned, {}, new Set(), undefined, {});
       assert.ok(!run.includes('docker tag'), run);
       assert.match(run, / mirror\.example\.com\/hub\/library\/postgres@sha256:abc$/);
     } finally {
@@ -454,7 +457,7 @@ describe('applyImageOverrides', () => {
     assert.equal(docker.containerName, 'c');
     assert.equal(built.docker!.image, 'portler-x-api', 'the input config is not changed');
     assert.ok(built.docker!.build);
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined);
+    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
     assert.ok(!command.includes('docker build'), command);
     assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
 
