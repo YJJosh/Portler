@@ -136,6 +136,8 @@ describe('development manifests and kubelet expansion', () => {
       { name: 'TOKEN', valueFrom: { secretKeyRef: { name: 'api-env', key: 'TOKEN' } } },
     ]);
     assert.ok(!devManifests({}, { PLAIN: 'x' }).manifests.some((manifest) => manifest.kind === 'Secret'));
+    const clash = devManifests({}, { 'odd key': 'a', 'x-6f6464206b6579': 'b' }, () => true).manifests.find((manifest) => manifest.kind === 'Secret') as any;
+    assert.deepEqual(clash.stringData, { 'x-6f6464206b6579': 'a', 'x-782d3666363436343230366236353739': 'b' });
 
     const checksum = (value: string) => (devManifests({}, { TOKEN: value }, () => true).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
       .spec.template.metadata.annotations['portler.dev/env-checksum'];

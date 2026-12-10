@@ -54,11 +54,12 @@ export interface ContainerEnvEntry {
   secret?: true;
 }
 
-// The keys a Secret's data may have; another env name is stored under its hex form.
+// The keys a Secret's data may have. Another env name, and one that starts with `x-`, is stored as `x-` and its hex
+// form, so two names never share a key.
 const SECRET_KEY = /^[-._a-zA-Z0-9]+$/;
 
 function secretKey(name: string): string {
-  return SECRET_KEY.test(name) ? name : `x-${Buffer.from(name, 'utf8').toString('hex')}`;
+  return SECRET_KEY.test(name) && !name.startsWith('x-') ? name : `x-${Buffer.from(name, 'utf8').toString('hex')}`;
 }
 
 /**
