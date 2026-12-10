@@ -18,7 +18,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
   const pids = await readPids(projectDir);
   const recorded = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
-  const recordedLiveness = await Promise.all(recorded.map(([, info]) => serviceLiveness(projectDir, info)));
+  const recordedLiveness = await Promise.all(recorded.map(([serviceName, info]) => serviceLiveness(projectDir, serviceName, info)));
   const live = new Set(recorded.filter((_, index) => recordedLiveness[index]!.status !== 'dead').map(([serviceName]) => serviceName));
   const cluster = config ? await clusterRows(config, live) : { rows: [] };
   const clusterOnly = cluster.rows.filter(({ name }) => !selected || selected.has(name));

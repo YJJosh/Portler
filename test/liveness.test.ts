@@ -61,7 +61,7 @@ it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000
     assert.equal(await fs.readFile(pidsPath, 'utf8'), retained);
     assert.ok(isPidAlive(member), 'no unverified member was signalled');
 
-    const liveness = await serviceLiveness(dir, { ...info, dockerContainer: 'old-container' }, async () => {
+    const liveness = await serviceLiveness(dir, 'api', { ...info, dockerContainer: 'old-container' }, async () => {
       throw new Error('a live group already establishes conservative liveness');
     });
     assert.equal(liveness.status, 'running');
@@ -81,7 +81,7 @@ it('a proven reused leader does not retain an unrelated live group', async () =>
   try {
     await once(child, 'spawn');
     assert.ok(processGroupAlive(child.pid!));
-    assert.deepEqual(await serviceLiveness('/unused', {
+    assert.deepEqual(await serviceLiveness('/unused', 'api', {
       pid: child.pid!, command: 'x', cwd: '/unused', startedAt: new Date().toISOString(), startToken: 'definitely-not-the-current-token',
     }), { status: 'dead' });
   } finally {
@@ -94,7 +94,7 @@ it('a Linux zombie-only group does not block a replacement', { skip: process.pla
   const group = await startZombieGroup(process.execPath, ['-e', 'setTimeout(() => {}, 200)']);
   try {
     assert.equal(await waitFor(() => isPidAlive(group.pgid), false), false);
-    const check = () => serviceLiveness('/unused', { pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString() });
+    const check = () => serviceLiveness('/unused', 'api', { pid: group.pgid, command: 'x', cwd: '/unused', startedAt: new Date().toISOString() });
     // A /proc scan that races an exit elsewhere on the host is unsettled and counts as alive; retry.
     let liveness = await check();
     for (const deadline = Date.now() + 10_000; liveness.status !== 'dead' && Date.now() < deadline;) {

@@ -192,9 +192,10 @@ it('logs --follow ends when the reader closes a pipe that only gets container st
   const dir = await project("services:\n  api: {image: 'alpine:3'}\n");
   const bin = path.join(dir, 'fake-bin');
   await fs.mkdir(bin);
-  // A fake `docker`: `inspect` shows a container this project owns, and `logs` writes only to stderr, one line every 100 ms.
-  const inspected = JSON.stringify({ id: 'fake-container-id', labels: { 'portler.project': dir }, running: true });
-  await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\nif [ "$1" = inspect ]; then printf '%s\\n' '${inspected}'; exit 0; fi\n[ "$1" = logs ] || exit 0\ni=0; while [ $i -lt 200 ]; do echo "err $i" >&2; i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
+  // A fake `docker`: `inspect` shows this service's container, and `logs` writes only to stderr, one line every 100 ms.
+  const inspected = JSON.stringify({ id: 'fake-container-id', labels: { 'portler.project': dir, 'portler.service': 'api' }, running: true });
+  const streamed = path.join(dir, 'docker-logs-ran');
+  await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\nif [ "$1" = inspect ]; then printf '%s\\n' '${inspected}'; exit 0; fi\n[ "$1" = logs ] || exit 0\n: > '${streamed}'\ni=0; while [ $i -lt 200 ]; do echo "err $i" >&2; i=$((i+1)); sleep 0.1; done\n`, { mode: 0o755 });
   const startedAt = new Date().toISOString();
   await writePids(dir, { version: 1, project: dir, startedAt, services: { api: { pid: 4_194_303, command: 'api', cwd: dir, startedAt, dockerContainer: 'portler-test-api', runMode: 'docker' } } });
 
@@ -203,6 +204,7 @@ it('logs --follow ends when the reader closes a pipe that only gets container st
 
   assert.equal(result.status, 0);
   assert.ok(Date.now() - startedMs < 10_000, 'logs stopped long before the fake container did');
+  await fs.access(streamed);
 });
 
 it('setup keeps stdout and stderr apart when they go into different pipes', { timeout: 30_000 }, async () => {

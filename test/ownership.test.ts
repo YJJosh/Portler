@@ -164,8 +164,8 @@ describe('ownedContainerLiveness', () => {
   it("reads the id, labels and running state in ONE inspect and reports this project's running container as running", async () => {
     // Between two calls the container can be replaced under its name: an unchecked id, or a
     // running state that belongs to another container.
-    const docker = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, true)]);
-    assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, docker.run), { status: 'running', id: 'sha256:deadbeef' });
+    const docker = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'api' }, true)]);
+    assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, 'api', docker.run), { status: 'running', id: 'sha256:deadbeef' });
     assert.equal(docker.calls.length, 1, 'one inspect, nothing removed');
     const [call] = docker.calls;
     assert.deepEqual(call!.slice(0, 5), ['docker', 'inspect', '--type', 'container', '--format']);
@@ -173,19 +173,22 @@ describe('ownedContainerLiveness', () => {
     assert.equal(call![6], 'portler-api');
   });
 
-  it("reports an exited container, a missing one, and a stranger's as gone", async () => {
+  it("reports an exited container, a missing one, a stranger's and another service's as gone", async () => {
     for (const outcome of [
-      inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, false),
+      inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'api' }, false),
+      // A container_name moved to another service while the first one runs.
+      inspected('sha256:db', { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'db' }, true),
+      inspected('sha256:unlabelled', { [PROJECT_LABEL]: PROJECT }, true),
       NOT_FOUND,
       inspected('sha256:strangers', null, true),
       inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' }, true),
     ]) {
-      assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, fakeDocker([outcome]).run), { status: 'gone' }, outcome.stdout || outcome.stderr);
+      assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, 'api', fakeDocker([outcome]).run), { status: 'gone' }, outcome.stdout || outcome.stderr);
     }
   });
 
   it('does not guess when the daemon cannot be asked', async () => {
-    const result = await ownedContainerLiveness('portler-api', PROJECT, fakeDocker([DAEMON_DOWN]).run);
+    const result = await ownedContainerLiveness('portler-api', PROJECT, 'api', fakeDocker([DAEMON_DOWN]).run);
     assert.equal(result.status, 'error');
   });
 });
@@ -198,7 +201,7 @@ describe('mountedVolumeSet', () => {
   function volumes(...labels: Array<Record<string, string> | null>): CommandResult {
     return { code: 0, stdout: labels.map((entry) => JSON.stringify(entry)).join('\n') + '\n', stderr: '' };
   }
-  const OURS = { [PROJECT_LABEL]: PROJECT };
+  const OURS = { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'db' };
   const DATA = { [PROJECT_LABEL]: PROJECT, 'portler.volume': 'data' };
   const LOGS = { [PROJECT_LABEL]: PROJECT, 'portler.volume': 'logs' };
   const EXPECTED = [{ name: 'data', destination: '/data' }];
@@ -217,7 +220,7 @@ describe('mountedVolumeSet', () => {
       ]),
       volumes({ [PROJECT_LABEL]: PROJECT, 'portler.volume': 'data-store', 'portler.volume-set': 'branch' }),
     ]);
-    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, expected, [PROJECT], docker.run), { status: 'set', set: 'branch' });
+    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, 'db', expected, [PROJECT], docker.run), { status: 'set', set: 'branch' });
     assert.deepEqual(docker.calls.slice(1), [['docker', 'volume', 'inspect', '--format', '{{json .Labels}}', 'portler-myapp-x-data-store--branch']], 'only the volume at the @ path is inspected');
   });
 
@@ -225,24 +228,27 @@ describe('mountedVolumeSet', () => {
     const at: Mount = { Type: 'volume', Name: 'portler-other-data--branch', Destination: '/data' };
     // Another project's same-named volume at the @ path: neither its set nor "base" is a safe answer.
     const foreign = fakeDocker([container(OURS, [at]), volumes({ [PROJECT_LABEL]: '/elsewhere', 'portler.volume': 'data', 'portler.volume-set': 'branch' })]);
-    const foreignResult = await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], foreign.run);
+    const foreignResult = await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], foreign.run);
     assert.equal(foreignResult.status, 'unknown');
     assert.match(foreignResult.status === 'unknown' ? foreignResult.reason : '', /the volume at \/data \(portler-other-data--branch\) is not this project's @data volume/);
     const unowned = fakeDocker([container(OURS, [at]), volumes({ 'portler.volume': 'data', 'portler.volume-set': 'branch' })]);
-    assert.equal((await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], unowned.run)).status, 'unknown');
+    assert.equal((await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], unowned.run)).status, 'unknown');
     // A named production stack labels its volumes with the name, which the caller passes.
     const named = fakeDocker([container(OURS, [at]), volumes({ [PROJECT_LABEL]: 'shop', 'portler.volume': 'data', 'portler.volume-set': 'branch' })]);
-    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT, 'shop'], named.run), { status: 'set', set: 'branch' });
+    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT, 'shop'], named.run), { status: 'set', set: 'branch' });
+    // Another service's container under the name: its set is not this service's.
+    const otherService = await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], fakeDocker([container({ ...OURS, [SERVICE_LABEL]: 'worker' }, [at])]).run);
+    assert.equal(otherService.status === 'unknown' ? otherService.reason : otherService.status, "the container under its name is another service's");
   });
 
   it("reports the base volumes as '', abstains when nothing is mounted at an @ path, and refuses a different volume there", async () => {
     const at = (name: string): Mount => ({ Type: 'volume', Name: name, Destination: '/data' });
     assert.deepEqual(
-      await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('base')]), volumes(DATA)]).run),
+      await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('base')]), volumes(DATA)]).run),
       { status: 'set', set: '' },
     );
     assert.deepEqual(
-      await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], fakeDocker([container(OURS, [{ Type: 'bind', Destination: '/data' }])]).run),
+      await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], fakeDocker([container(OURS, [{ Type: 'bind', Destination: '/data' }])]).run),
       { status: 'none' },
     );
     // A volume only at some other path that is not this project's @data says nothing about the set.
@@ -250,6 +256,7 @@ describe('mountedVolumeSet', () => {
       await mountedVolumeSet(
         'portler-db',
         PROJECT,
+        'db',
         EXPECTED,
         [PROJECT],
         fakeDocker([container(OURS, [{ Type: 'volume', Name: 'v', Destination: '/other' }]), volumes(null)]).run,
@@ -258,15 +265,15 @@ describe('mountedVolumeSet', () => {
     );
     // A different volume at the @ path holds data Portler cannot name, so restart asks for --volume-set.
     assert.equal(
-      (await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('v')]), volumes({ ...LOGS, 'portler.volume-set': 'x' })]).run)).status,
+      (await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('v')]), volumes({ ...LOGS, 'portler.volume-set': 'x' })]).run)).status,
       'unknown',
     );
     assert.equal(
-      (await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('scratch')]), volumes({ other: 'x' })]).run)).status,
+      (await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('scratch')]), volumes({ other: 'x' })]).run)).status,
       'unknown',
     );
     assert.equal(
-      (await mountedVolumeSet('portler-db', PROJECT, EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('scratch')]), volumes(null)]).run)).status,
+      (await mountedVolumeSet('portler-db', PROJECT, 'db', EXPECTED, [PROJECT], fakeDocker([container(OURS, [at('scratch')]), volumes(null)]).run)).status,
       'unknown',
     );
   });
@@ -278,7 +285,7 @@ describe('mountedVolumeSet', () => {
       container(OURS, [{ Type: 'volume', Name: 'portler-myapp-x-data--branch', Destination: '/old' }]),
       volumes({ ...DATA, 'portler.volume-set': 'branch' }),
     ]);
-    const result = await mountedVolumeSet('portler-db', PROJECT, moved, [PROJECT], branchAtOld.run);
+    const result = await mountedVolumeSet('portler-db', PROJECT, 'db', moved, [PROJECT], branchAtOld.run);
     assert.equal(result.status, 'unknown');
     assert.match(
       result.status === 'unknown' ? result.reason : '',
@@ -286,7 +293,7 @@ describe('mountedVolumeSet', () => {
     );
     // Moved on the base set: still not something to fall back to quietly.
     const baseAtOld = fakeDocker([container(OURS, [{ Type: 'volume', Name: 'portler-myapp-x-data', Destination: '/old' }]), volumes(DATA)]);
-    assert.equal((await mountedVolumeSet('portler-db', PROJECT, moved, [PROJECT], baseAtOld.run)).status, 'unknown');
+    assert.equal((await mountedVolumeSet('portler-db', PROJECT, 'db', moved, [PROJECT], baseAtOld.run)).status, 'unknown');
     // A bind mount now at the @ path does not hide the managed volume found elsewhere.
     const bindAtNew = fakeDocker([
       container(OURS, [
@@ -295,7 +302,7 @@ describe('mountedVolumeSet', () => {
       ]),
       volumes({ ...DATA, 'portler.volume-set': 'branch' }),
     ]);
-    assert.equal((await mountedVolumeSet('portler-db', PROJECT, moved, [PROJECT], bindAtNew.run)).status, 'unknown');
+    assert.equal((await mountedVolumeSet('portler-db', PROJECT, 'db', moved, [PROJECT], bindAtNew.run)).status, 'unknown');
     // One entry still matches at its path, the other moved: unknown, not the first entry's set.
     const two = [{ name: 'data', destination: '/data' }, { name: 'logs', destination: '/logs' }];
     const oneMoved = fakeDocker([
@@ -306,16 +313,16 @@ describe('mountedVolumeSet', () => {
       volumes({ ...DATA, 'portler.volume-set': 'branch' }),
       volumes({ ...LOGS, 'portler.volume-set': 'branch' }),
     ]);
-    assert.equal((await mountedVolumeSet('portler-db', PROJECT, two, [PROJECT], oneMoved.run)).status, 'unknown');
+    assert.equal((await mountedVolumeSet('portler-db', PROJECT, 'db', two, [PROJECT], oneMoved.run)).status, 'unknown');
     // Another project's volume of that name elsewhere is not this service's moved volume.
     const foreignElsewhere = fakeDocker([
       container(OURS, [{ Type: 'volume', Name: 'portler-other-data', Destination: '/old' }]),
       volumes({ [PROJECT_LABEL]: '/elsewhere', 'portler.volume': 'data' }),
     ]);
-    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, moved, [PROJECT], foreignElsewhere.run), { status: 'none' });
+    assert.deepEqual(await mountedVolumeSet('portler-db', PROJECT, 'db', moved, [PROJECT], foreignElsewhere.run), { status: 'none' });
     // A failed inspect of the other mounts is not read as "nothing moved".
     const unreadable = fakeDocker([container(OURS, [{ Type: 'volume', Name: 'v', Destination: '/old' }]), DAEMON_DOWN]);
-    assert.equal((await mountedVolumeSet('portler-db', PROJECT, moved, [PROJECT], unreadable.run)).status, 'unknown');
+    assert.equal((await mountedVolumeSet('portler-db', PROJECT, 'db', moved, [PROJECT], unreadable.run)).status, 'unknown');
   });
 
   it('does not guess when the container is gone, a stranger, unreadable, or its @ volumes are on two sets', async () => {
@@ -333,7 +340,7 @@ describe('mountedVolumeSet', () => {
       [[container(OURS, both), volumes(DATA)], two],
     ];
     for (const [outcomes, expected] of cases) {
-      const result = await mountedVolumeSet('portler-db', PROJECT, expected, [PROJECT], fakeDocker(outcomes).run);
+      const result = await mountedVolumeSet('portler-db', PROJECT, 'db', expected, [PROJECT], fakeDocker(outcomes).run);
       assert.equal(result.status, 'unknown', JSON.stringify(outcomes));
     }
   });

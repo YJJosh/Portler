@@ -212,8 +212,8 @@ type EntryLiveness = { status: 'alive' | 'unknown'; reason: string } | { status:
 
 // An uninspectable container is 'unknown' and treated as alive: stopServices would remove a
 // container another run may be serving through.
-async function entryLiveness(projectDir: string, info: PidServiceInfo): Promise<EntryLiveness> {
-  const liveness = await serviceLiveness(projectDir, info);
+async function entryLiveness(projectDir: string, serviceName: string, info: PidServiceInfo): Promise<EntryLiveness> {
+  const liveness = await serviceLiveness(projectDir, serviceName, info);
   if (liveness.status === 'running' && liveness.via === 'pid') return { status: 'alive', reason: 'its PID entry belongs to another run' };
   if (liveness.status === 'running' && liveness.via === 'group') return { status: 'alive', reason: liveness.message };
   if (liveness.status === 'running') {
@@ -398,7 +398,7 @@ export async function startPhase(
     const livenessOf = (serviceName: string, info: PidServiceInfo): Promise<EntryLiveness> => {
       let pending = liveness.get(serviceName);
       if (!pending) {
-        pending = entryLiveness(config.projectDir, info);
+        pending = entryLiveness(config.projectDir, serviceName, info);
         liveness.set(serviceName, pending);
       }
       return pending;
@@ -468,7 +468,7 @@ export async function startPhase(
     for (const { name, info } of foreignRoots) {
       const entry = now?.services[name];
       if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken || entry.startTime !== info.startTime) return false;
-      if ((await entryLiveness(config.projectDir, info)).status === 'dead') return false;
+      if ((await entryLiveness(config.projectDir, name, info)).status === 'dead') return false;
     }
     return true;
   };
@@ -558,7 +558,7 @@ export async function startPhase(
       const retainedInfo = retained.map((name) => pidsBefore?.services[name]);
       const probe = (index: number): Promise<ServiceLiveness | undefined> => {
         const info = retainedInfo[index];
-        return info === undefined ? Promise.resolve(undefined) : serviceLiveness(config.projectDir, info);
+        return info === undefined ? Promise.resolve(undefined) : serviceLiveness(config.projectDir, retained[index]!, info);
       };
       const retainedLiveness = await Promise.all(retained.map((_, index) => probe(index)));
       // A pid-only verdict goes stale if that process exits during another inspect: recheck those pids

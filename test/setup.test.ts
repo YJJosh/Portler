@@ -95,7 +95,7 @@ async function withKeptContainer(
   await writePids(loaded.projectDir, { version: 1, project: loaded.projectDir, startedAt: new Date().toISOString(), services: { ...options.others, db: dbEntry } });
   const bin = path.join(dir, 'fake-bin');
   await fs.mkdir(bin, { recursive: true });
-  const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir }, running: true });
+  const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': loaded.projectDir, 'portler.service': 'db' }, running: true });
   await fs.writeFile(
     path.join(bin, 'docker'),
     ['#!/bin/sh', 'eval last=\\${$#}', 'if [ "$last" = c-db ]; then', `  ${options.beforeAnswer ?? ':'}`, `  printf '%s\\n' '${inspected}'; exit 0`, 'fi', 'echo "Error: No such object: $last" >&2; exit 1', ''].join('\n'),

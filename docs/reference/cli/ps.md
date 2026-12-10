@@ -27,7 +27,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 | Status | Meaning |
 |---|---|
 | `running` | The recorded process is alive and is the one Portler started (its start time matches). |
-| `running (container)` | A Docker service whose supervising `docker run` process is gone, but whose container runs on under this project's label. |
+| `running (container)` | A Docker service whose supervising `docker run` process is gone, but whose container runs on, labelled with this project and this service. |
 | `running (group)` | The leader has exited but its group still has live members (or cannot be confirmed gone). Ownership is unverified; `ps` warns, and `up` keeps the entry instead of starting another copy. This is not permission to signal the group. |
 | `dead (stale)` | The process and its group have exited (including zombie-only groups on Linux), or its pid now belongs to an unrelated process, with no live owned container remaining. |
 | `running (cluster)` | A Kubernetes service with no pid entry (one without a port has no port-forward), whose Deployment exists in the cluster `up k8s` deployed to. `ps` asks that cluster only while `up k8s` has a launch record. |

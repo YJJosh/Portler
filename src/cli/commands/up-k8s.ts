@@ -279,7 +279,7 @@ async function startK8sPhase(
       const info = current?.services[serviceName];
       if (!info) continue;
       const started = startedEntries.get(serviceName);
-      if ((started && info.pid === started.pid && info.startToken === started.startToken) || (await serviceLiveness(config.projectDir, info)).status === 'dead') {
+      if ((started && info.pid === started.pid && info.startToken === started.startToken) || (await serviceLiveness(config.projectDir, serviceName, info)).status === 'dead') {
         ownStops.push(serviceName);
       } else {
         replaced.add(serviceName);

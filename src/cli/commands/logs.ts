@@ -5,7 +5,7 @@ import fs, { type FileHandle } from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { type ClusterInfo, deployedK8sServices, launchCluster, launchedServices, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
-import { createLinePrinter, inspectResource, type LinePrinter, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath } from '../../process/index.ts';
+import { createLinePrinter, inspectResource, type LinePrinter, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath, SERVICE_LABEL } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
 import { sleep } from '../../util/sleep.ts';
 import type { PortlerConfig } from '../../types/index.ts';
@@ -20,10 +20,10 @@ type LogSource =
   | { serviceName: string; kind: 'file'; filePath: string }
   | { serviceName: string; kind: 'k8s'; args: string[] };
 
-async function ownedContainerId(containerName: string, projectDir: string): Promise<string | undefined> {
+async function ownedContainerId(containerName: string, projectDir: string, serviceName: string): Promise<string | undefined> {
   const inspected = await inspectResource('container', containerName);
   if (inspected.status !== 'found') return undefined;
-  return ownershipVerdict(inspected.labels, projectDir) === 'owned' ? inspected.id : undefined;
+  return ownershipVerdict(inspected.labels, projectDir) === 'owned' && inspected.labels[SERVICE_LABEL] === serviceName ? inspected.id : undefined;
 }
 
 // Resolves to 1 when the command fails, so `portler logs` fails with it.
@@ -252,8 +252,8 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const containerName = entry?.dockerContainer;
     const filePath = serviceLogPath(projectDir, serviceName);
 
-    const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
-    const localGone = !(serviceName === PROXY_SERVICE_NAME && config.proxy) && (!entry || (hasLaunchRecord && (await serviceLiveness(projectDir, entry)).status === 'dead'));
+    const containerId = containerName ? await ownedContainerId(containerName, projectDir, serviceName) : undefined;
+    const localGone = !(serviceName === PROXY_SERVICE_NAME && config.proxy) && (!entry || (hasLaunchRecord && (await serviceLiveness(projectDir, serviceName, entry)).status === 'dead'));
     const inCluster = entry?.runMode === 'k8s' || (localGone && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
     if (inCluster) {
       const target = await cluster();

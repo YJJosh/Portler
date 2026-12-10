@@ -192,14 +192,15 @@ describe('volume set names', () => {
 });
 
 describe('a volume another checkout uses', () => {
-  // A fake `docker` whose `ps` prints the lines in `users` and whose `inspect` says running once `running` exists.
+  // A fake `docker` whose `ps` prints the lines in `users` and whose `inspect` says running, for the project in `running`, once
+  // that file exists.
   async function fakeDocker(): Promise<{ users: string; running: string; calls: string; psFails: string }> {
     const bin = path.join(dir, 'bin');
     const files = { users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls'), psFails: path.join(dir, 'ps-fails') };
     await write(files.users, '');
     await write(
       path.join(bin, 'docker'),
-      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && echo true || exit 1 ;;\nesac\n`,
+      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && printf '{"id":"c","labels":{"portler.project":"%s","portler.service":"db"},"running":true}\\n' "$(cat ${files.running})" || exit 1 ;;\nesac\n`,
     );
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
@@ -262,7 +263,7 @@ describe('a volume another checkout uses', () => {
     const start = (config: typeof first) => startWithVolumesLocked(config, 'db', async () => {
       await sleep(100);
       await write(docker.users, `${config.services.db!.docker!.containerName}\t${config.projectDir}\tdb\n`);
-      await write(docker.running, '');
+      await write(docker.running, config.projectDir);
     }, () => false);
 
     const results = await Promise.allSettled([start(first), start(second)]);

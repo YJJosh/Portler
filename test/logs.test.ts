@@ -125,22 +125,7 @@ it('follows equal-length and larger replacements made entirely between polls, an
   }
 });
 
-it('skips a Docker container labelled for another project instead of streaming its logs', async (t) => {
-  await fs.writeFile(
-    'docker',
-    `#!/bin/sh
-if [ "$1" = "inspect" ]; then
-  printf '{"id":"foreign-id","labels":{"portler.project":"/other/project"},"running":true}\\n'
-  exit 0
-fi
-if [ "$1" = "logs" ]; then
-  printf 'FOREIGN-SECRET\\n'
-  exit 0
-fi
-exit 1
-`,
-    { mode: 0o755 },
-  );
+it("streams only a Docker container labelled for this project and this service, never another one's", async (t) => {
   const pidsDir = path.join(projectDir, '.portler');
   await fs.mkdir(pidsDir, { recursive: true });
   await fs.writeFile(
@@ -161,9 +146,31 @@ exit 1
   });
   const oldListeners = process.stdout.rawListeners('error');
   try {
-    const code = await commandLogs(parseArgs(['db'], 'logs'));
-    assert.equal(code, 1);
-    assert.equal(output.includes('FOREIGN-SECRET'), false);
+    for (const [label, labels, streamed] of [
+      ['another project', { 'portler.project': '/other/project', 'portler.service': 'db' }, false],
+      ['another service of this project', { 'portler.project': projectDir, 'portler.service': 'api' }, false],
+      ['this project, no service label', { 'portler.project': projectDir }, false],
+      ['this service', { 'portler.project': projectDir, 'portler.service': 'db' }, true],
+    ] as const) {
+      await fs.writeFile(
+        'docker',
+        `#!/bin/sh
+if [ "$1" = "inspect" ]; then
+  printf '%s\\n' '${JSON.stringify({ id: 'container-id', labels, running: true })}'
+  exit 0
+fi
+if [ "$1" = "logs" ]; then
+  printf 'CONTAINER-OUTPUT\\n'
+  exit 0
+fi
+exit 1
+`,
+        { mode: 0o755 },
+      );
+      output = '';
+      assert.equal(await commandLogs(parseArgs(['db'], 'logs')), streamed ? 0 : 1, label);
+      assert.equal(output.includes('CONTAINER-OUTPUT'), streamed, label);
+    }
   } finally {
     process.env.PATH = oldPath;
     for (const listener of process.stdout.rawListeners('error')) {

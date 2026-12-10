@@ -193,26 +193,28 @@ export function removeOwnedContainer(
 }
 
 export type ContainerLiveness =
-  /** Carries this project's label and is running. */
+  /** Labelled with this project and this service, and running. */
   | { status: 'running'; id: string }
-  /** Absent, a stranger's under that name, or ours but exited. */
+  /** Absent, a stranger's or another service's under that name, or ours but exited. */
   | { status: 'gone' }
   /** The daemon could not be asked (down, permission error, missing CLI). */
   | { status: 'error'; message: string };
 
 /**
- * A `docker run` container outlives its shell pid. Only a running container with this project's
- * label counts; a failed inspect is reported, never guessed.
+ * A `docker run` container outlives its shell pid. Only a running container labelled with this project and
+ * `serviceName` counts: another service's container of the same name is not this one's. A failed inspect is
+ * reported, never guessed.
  */
 export async function ownedContainerLiveness(
   name: string,
   projectDir: string,
+  serviceName: string,
   run: CommandRunner = runCommand,
 ): Promise<ContainerLiveness> {
   const inspection = await inspectResource('container', name, run);
   if (inspection.status === 'absent') return { status: 'gone' };
   if (inspection.status === 'error') return { status: 'error', message: inspection.message };
-  if (ownershipVerdict(inspection.labels, projectDir) !== 'owned') return { status: 'gone' };
+  if (ownershipVerdict(inspection.labels, projectDir) !== 'owned' || inspection.labels[SERVICE_LABEL] !== serviceName) return { status: 'gone' };
   return inspection.running === true ? { status: 'running', id: inspection.id } : { status: 'gone' };
 }
 
@@ -231,6 +233,7 @@ export type MountedVolumeSet =
 export async function mountedVolumeSet(
   name: string,
   projectDir: string,
+  serviceName: string,
   expected: ReadonlyArray<{ name: string; destination: string }>,
   volumeOwners: readonly string[],
   run: CommandRunner = runCommand,
@@ -255,6 +258,7 @@ export async function mountedVolumeSet(
     const parsed = JSON.parse(container.stdout.trim()) as { labels?: unknown; mounts?: unknown };
     const labels = parsed.labels === null || parsed.labels === undefined ? {} : parseInspectLabels(JSON.stringify(parsed.labels));
     if (ownershipVerdict(labels, projectDir) !== 'owned') return { status: 'unknown', reason: 'the container under its name is not this project\'s' };
+    if (labels[SERVICE_LABEL] !== serviceName) return { status: 'unknown', reason: 'the container under its name is another service\'s' };
     const mounts = Array.isArray(parsed.mounts) ? (parsed.mounts as Array<{ Type?: unknown; Name?: unknown; Destination?: unknown }>) : [];
     const named = mounts.flatMap((mount) =>
       mount.Type === 'volume' && typeof mount.Name === 'string' && mount.Name !== '' && typeof mount.Destination === 'string'

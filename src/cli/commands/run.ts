@@ -59,7 +59,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     let recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
     let recordedProd = recorded?.prod === true;
     // As in `env`: a Kubernetes service without a port is never recorded, so unless an entry still runs, ask the cluster.
-    const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, recorded)).status !== 'dead';
+    const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, serviceName!, recorded)).status !== 'dead';
     if (serviceName && !recordRuns && !modeExplicit) {
       const inCluster = await deployedInCluster(loadedConfig, serviceName);
       if (inCluster) {

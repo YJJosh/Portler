@@ -59,12 +59,12 @@ async function zombie(): Promise<number> {
 }
 
 // A `docker` on PATH answering `inspect` by name: c-running and c-exited carry the
-// project's label, c-unreachable stands for a daemon that cannot be asked.
-async function fakeDocker(dir: string, projectDir: string): Promise<{ bin: string; calls: () => Promise<string[]> }> {
+// project's label, c-running `service`'s and c-exited docker-exited's; c-unreachable stands for a daemon that cannot be asked.
+async function fakeDocker(dir: string, projectDir: string, service: string): Promise<{ bin: string; calls: () => Promise<string[]> }> {
   const bin = path.join(dir, 'fake-bin');
   const log = path.join(dir, 'docker-calls.log');
   await fs.mkdir(bin, { recursive: true });
-  const inspected = (running: boolean) => JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir }, running });
+  const inspected = (running: boolean, label = service) => JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir, 'portler.service': label }, running });
   await fs.writeFile(
     path.join(bin, 'docker'),
     [
@@ -73,7 +73,7 @@ async function fakeDocker(dir: string, projectDir: string): Promise<{ bin: strin
       'eval last=\\${$#}',
       'case "$last" in',
       `  c-running) printf '%s\\n' '${inspected(true)}' ;;`,
-      `  c-exited) printf '%s\\n' '${inspected(false)}' ;;`,
+      `  c-exited) printf '%s\\n' '${inspected(false, 'docker-exited')}' ;;`,
       '  c-unreachable) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;',
       '  *) echo "Error: No such object: $last" >&2; exit 1 ;;',
       'esac',
@@ -159,7 +159,7 @@ describe('portler ps', () => {
       },
     });
 
-    const docker = await fakeDocker(dir, projectDir);
+    const docker = await fakeDocker(dir, projectDir, 'docker-running');
     const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'ps'], {
       cwd: projectDir,
       env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
@@ -203,7 +203,7 @@ async function containerProject(prefix: string, yaml: string, container: string,
     version: 1, project: dir, startedAt: new Date().toISOString(),
     services: { worker: { pid: await exitedPid(), command: 'docker run', cwd: dir, startedAt: new Date().toISOString(), dockerContainer: container, ...extra } },
   });
-  const docker = await fakeDocker(dir, dir);
+  const docker = await fakeDocker(dir, dir, 'worker');
   const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
     cwd: dir, encoding: 'utf8',
     env: { ...process.env, PATH: `${docker.bin}${path.delimiter}${process.env.PATH ?? ''}`, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
