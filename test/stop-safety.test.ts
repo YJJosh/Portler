@@ -76,7 +76,7 @@ describe('up -d', () => {
     process.kill(-shell.pid, 'SIGTERM');
     await exited;
 
-    const service = (await readPids(projectDir)).services.api;
+    const service = (await readPids(projectDir))?.services.api;
     assert.ok(service && isPidAlive(service.pid), 'the service outlives the group kill');
     const ps = portler('ps', '--json');
     assert.equal(ps.status, 0, ps.stderr);
