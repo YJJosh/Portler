@@ -185,6 +185,19 @@ describe('a folder whose .portler is the global folder', () => {
     assert.deepEqual((await fs.readdir(path.join(home, '.portler'))).sort(), ['.gitignore', 'ports.json', 'secrets']);
     assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
 
+    // A cloned repository can plant a global name to get past the link check of `down`, `ps` and `logs`.
+    const planted = path.join(root, 'planted');
+    await fs.mkdir(path.join(planted, '.portler', 'logs'), { recursive: true });
+    await fs.writeFile(path.join(planted, 'portler.yml'), CONFIG);
+    await fs.writeFile(path.join(planted, '.portler', 'config.yml'), '');
+    await fs.symlink(secret, path.join(planted, '.portler', 'logs', 'web.log'));
+    for (const args of [['logs', 'web'], ['down'], ['ps']]) {
+      const linked = portlerCli(planted, env, ...args);
+      assert.notEqual(linked.status, 0, args.join(' '));
+      assert.match(linked.stderr, /web\.log" is a symbolic link/, args.join(' '));
+      assert.doesNotMatch(linked.stdout, /keep/);
+    }
+
     const typo = portlerCli(home, env, 'stauts');
     assert.equal(typo.status, 2, 'a typo is a usage error there too');
     assert.match(typo.stderr, /unknown command "stauts"/);
@@ -229,12 +242,13 @@ describe('portler clean', () => {
   it("removes only Portler's own entries from .portler, and keeps the folder for anything else in it", async () => {
     const dir = portlerDir(projectDir);
     for (const folder of ['logs', 'k8s', 'build', 'project.lock', 'lifecycle.lock.takeover', 'notes']) await fs.mkdir(path.join(dir, folder), { recursive: true });
-    for (const file of ['state.json', 'runtime.env', 'setup.json', '.state.json.123.abc.tmp', 'notes/todo.txt', 'mine.txt']) await fs.writeFile(path.join(dir, file), 'x');
+    for (const file of ['state.json', 'runtime.env', 'setup.json', '.state.json.123.abc.tmp', 'notes/todo.txt', 'mine.txt', 'state.json.bak']) await fs.writeFile(path.join(dir, file), 'x');
     await silenced(() => main(['clean']));
-    assert.deepEqual((await fs.readdir(dir)).sort(), ['mine.txt', 'notes']);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['mine.txt', 'notes', 'state.json.bak']);
     assert.equal(await fs.readFile(path.join(dir, 'notes', 'todo.txt'), 'utf8'), 'x');
 
     await fs.rm(path.join(dir, 'mine.txt'));
+    await fs.rm(path.join(dir, 'state.json.bak'));
     await fs.rm(path.join(dir, 'notes'), { recursive: true });
     await fs.writeFile(path.join(dir, 'pids.json'), '{"version":1,"project":"x","services":{}}');
     await silenced(() => main(['clean', '--force']));

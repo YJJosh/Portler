@@ -63,7 +63,12 @@ export function runtimeEnvPath(projectDir: string): string {
 
 // Also a lock's `.takeover` and `.stale.*` folders, and a write's temporary `.<name>.<pid>.<random>.tmp`.
 function isProjectEntry(name: string): boolean {
-  return PROJECT_ENTRIES.some((entry) => name === entry || name.startsWith(`${entry}.`) || (name.startsWith(`.${entry}.`) && name.endsWith('.tmp')));
+  return PROJECT_ENTRIES.some(
+    (entry) =>
+      name === entry ||
+      ((entry === 'project.lock' || entry === 'lifecycle.lock') && name.startsWith(`${entry}.`)) ||
+      (name.startsWith(`.${entry}.`) && name.endsWith('.tmp')),
+  );
 }
 
 /**
@@ -185,8 +190,7 @@ export async function assertUsablePortlerDir(projectDir: string, options: { stop
     throw linkError(root, ' To keep the state it points to, replace the link with that folder; otherwise remove the link.');
   }
   // `down`, `ps` and `logs` stay usable there, so services started before the refusal can be stopped.
-  if (options.stopOnly && (await isGlobalFolder(projectDir))) return;
-  await assertNotGlobalFolder(projectDir);
+  if (!options.stopOnly) await assertNotGlobalFolder(projectDir);
   if (stat === undefined) return;
   if (!stat.isDirectory()) throw new Error(`${root} is not a directory. Portler keeps its runtime state there; remove it and run the command again.`);
 
@@ -199,6 +203,8 @@ export async function assertUsablePortlerDir(projectDir: string, options: { stop
       throw error;
     });
     for (const entry of entries) {
+      // Only in a global folder (refused above but for stopping), where installed runtimes hold links.
+      if (dir === root && (GLOBAL_ENTRIES as readonly string[]).includes(entry.name)) continue;
       const entryPath = path.join(dir, entry.name);
       // Some file systems (XFS without ftype, some NFS and FUSE mounts) report no type in the listing.
       const typed = entry.isFile() || entry.isDirectory() || entry.isSymbolicLink() ? entry : await fs.lstat(entryPath).catch(ignoreGone);
