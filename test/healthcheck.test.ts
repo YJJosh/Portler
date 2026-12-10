@@ -407,7 +407,11 @@ describe('http readiness on a port that fetch refuses', () => {
 
 describe('http readiness against a backend that switches protocols', () => {
   it('fails within its timeout instead of waiting forever', async () => {
-    const server = net.createServer((socket) => socket.once('data', () => socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n')));
+    // The probe drops the connection after the 101, so a late write may see a reset: ignore it on this side.
+    const server = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', () => socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n'));
+    });
     await withServer(server, async (port) => {
       const startedAt = Date.now();
       const service = makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs: 300, intervalMs: 25 } });
