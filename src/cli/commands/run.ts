@@ -9,7 +9,7 @@ import { buildProjectEnv } from '../../setup/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
 import { deployedInCluster, ensureAssignments, upCommand } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
@@ -37,10 +37,10 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const modeExplicit = requested.length < named.length;
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
   if (requested.length === 0) {
-    if (args.passthrough !== undefined) throw new Error('usage: portler run <task|service> [-- <command>...]');
+    if (args.passthrough !== undefined) throw new UsageError('usage: portler run <task|service> [-- <command>...]');
     return listTasks(loadedConfig);
   }
-  if (requested.length > 1) throw new Error(`run takes one task or service name; put the command after "--": portler run ${requested[0]} -- ${requested.slice(1).join(' ')}`);
+  if (requested.length > 1) throw new UsageError(`run takes one task or service name; put the command after "--": portler run ${requested[0]} -- ${requested.slice(1).join(' ')}`);
   const name = requested[0]!;
   const task = loadedConfig.tasks?.[name];
   const serviceName = task ? task.service : name;
@@ -74,7 +74,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
     const prod = args.prod === true || (!modeExplicit && recordedProd);
     if (mode === 'k8s' && prod) {
-      throw new Error(`--prod does not apply to k8s mode${modeExplicit ? '' : `, and ${serviceName} was started with "portler up k8s"`}`);
+      throw new UsageError(`--prod does not apply to k8s mode${modeExplicit ? '' : `, and ${serviceName} was started with "portler up k8s"`}`);
     }
     const runConfig = applyProduction(configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode), prod);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);

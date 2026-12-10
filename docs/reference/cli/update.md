@@ -3,7 +3,7 @@
 Update Portler to the newest release.
 
 ```bash
-portler update [--check | --force]
+portler update [--check [--json] | --force]
 ```
 
 | Flag | Meaning |
@@ -46,7 +46,7 @@ It stages the download in a `.portler-update-*` folder next to the binary. Befor
 
 `update` installs only a newer version (with `--force`, also the same one), never an older one. To install a specific version, use the install script with `PORTLER_VERSION`.
 
-`update --check` exits `0` both when Portler is up to date and when a newer release exists, and `1` when it could not find out (`could not look up the latest version: …`).
+`update --check` exits `0` both when Portler is up to date and when a newer release exists, and `1` when it could not find out (`could not look up the latest version: …`). With `--json` it prints `{"current": "0.6.0", "latest": "0.7.0", "updateAvailable": true, "install": "binary"}`; `install` is `binary`, `npm`, `project`, `npx` or `source`.
 
 ## New release notice
 

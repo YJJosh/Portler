@@ -13,7 +13,8 @@ import { liveServiceNames, readPids, serviceLiveness } from '../../process/index
 import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
+import { printJson } from '../table.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, validateDockerMode } from '../services.ts';
 import { k8sForwardConfig, validateK8sForwards, validateK8sMode } from './up-k8s.ts';
 
@@ -133,7 +134,7 @@ function maskConfigSecrets(env: EnvMap, secrets: ReadonlyMap<string, boolean>): 
 export async function commandEnv(args: ParsedArgs): Promise<number> {
   const { mode: requestedMode, requested } = parseRunMode(args.positionals);
   const modeExplicit = requested.length < args.positionals.length;
-  if (requested.length > 1) throw new Error('env accepts at most one service name');
+  if (requested.length > 1) throw new UsageError('env accepts at most one service name');
   const loadedConfig = await loadConfig(process.cwd(), args.file);
 
   const serviceName = requested[0];
@@ -165,7 +166,8 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
     const prod = args.prod === true || recordedProd;
     if (mode === 'k8s' && prod) {
-      throw new Error(`--prod does not apply to k8s mode${modeExplicit ? '' : `, and ${serviceName} was started with "portler up k8s"`}`);
+      if (modeExplicit) throw new UsageError('--prod does not apply to k8s mode');
+      throw new Error(`--prod does not apply to k8s mode, and ${serviceName} was started with "portler up k8s"`);
     }
     if (recordedMode) {
       const started = upCommand(recordedMode, recordedProd);
@@ -214,13 +216,18 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
       // (also through an export) and secret-looking values from the shell or a use_env file.
       const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets, notShown);
       const marked = new Map([...secrets].filter(([, secret]) => secret));
-      process.stdout.write(formatDotEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), { shell: true }));
+      printEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), args.json);
       return 0;
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
     // (process env, then the use_env file, then config) and only the keys it forwards.
     const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets, notShown);
-    process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets), { shell: true }));
+    printEnv(maskSecrets(effective, args.reveal, secrets), args.json);
     return 0;
   });
+}
+
+function printEnv(env: EnvMap, json: boolean): void {
+  if (json) printJson(env);
+  else process.stdout.write(formatDotEnv(env, { shell: true }));
 }

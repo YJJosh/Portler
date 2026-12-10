@@ -8,7 +8,7 @@ import { liveServiceNames, readPids, stopServices } from '../../process/index.ts
 import type { StopResult } from '../../process/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import { expandAndOrderServices, parseRunMode, selectServiceTargets, servicesWithPorts } from '../services.ts';
 import { legacyMountCandidates, restartAccepts, type RestartRequest } from './restart.ts';
@@ -300,7 +300,7 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
 
   if (mode !== 'k8s' && args.volumes) {
-    throw new Error('--volumes only applies to "portler down k8s" (it deletes the cluster\'s PersistentVolumeClaims).');
+    throw new UsageError('--volumes only applies to "portler down k8s" (it deletes the cluster\'s PersistentVolumeClaims).');
   }
 
   const selectedNames = requested.length > 0 ? selectServiceTargets(config, requested) : undefined;

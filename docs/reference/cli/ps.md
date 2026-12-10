@@ -3,7 +3,7 @@
 Show services started by Portler.
 
 ```bash
-portler ps [service...]
+portler ps [service...] [--json]
 ```
 
 ## Behavior
@@ -32,6 +32,10 @@ The status comes from the recorded process, its surviving process group, and, fo
 | `dead (stale)` | The process and its group have exited (including zombie-only groups on Linux), or its pid now belongs to an unrelated process, with no live owned container remaining. |
 | `running (cluster)` | A Kubernetes service with no pid entry (one without a port has no port-forward), whose Deployment exists in the cluster `up k8s` deployed to. `ps` asks that cluster only while `up k8s` has a launch record. |
 | `unknown` | The process is gone and its container could not be inspected (Docker daemon down, permission error); `ps` prints the reason as a warning. |
+
+## JSON
+
+`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr.
 
 ## Example
 

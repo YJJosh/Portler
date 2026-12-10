@@ -1,6 +1,7 @@
 import { loadConfig } from '../../config/index.ts';
 import { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { printJson } from '../table.ts';
 
 const MAX_ADVISORIES_SHOWN = 10;
 
@@ -9,68 +10,112 @@ function advisoryLine(advisory: RuntimeAdvisory): string {
   return `      ${advisory.id}  ${advisory.severity ? `${advisory.severity}  ` : ''}${fixed}  ${advisory.url}`;
 }
 
-/** The lines for one entry, and whether it needs attention (found something, or could not be checked). */
-function report(audit: RuntimeAudit, today: string): { lines: string[]; problem: boolean } {
-  if (audit.version === undefined) return { lines: [`  ${audit.entry}  not checked: ${audit.error}`], problem: true };
+/** The lines for one entry, whether it found something, and whether a lookup could not be made. */
+function report(audit: RuntimeAudit, today: string): { lines: string[]; found: boolean; unchecked: boolean } {
+  if (audit.version === undefined) return { lines: [`  ${audit.entry}  not checked: ${audit.error}`], found: false, unchecked: true };
   const lines = [`  ${audit.entry}  ${audit.version}`];
-  let problem = false;
+  let found = false;
+  let unchecked = false;
 
   if (audit.advisories === undefined) {
-    problem = true;
+    unchecked = true;
     lines.push(`    advisories: not checked: ${audit.advisoryError}`);
   } else if (audit.advisories.length === 0) {
     lines.push('    advisories: none known to OSV.dev');
   } else {
-    problem = true;
+    found = true;
     lines.push(`    advisories: ${audit.advisories.length} known to OSV.dev`);
     lines.push(...audit.advisories.slice(0, MAX_ADVISORIES_SHOWN).map(advisoryLine));
     if (audit.advisories.length > MAX_ADVISORIES_SHOWN) lines.push(`      and ${audit.advisories.length - MAX_ADVISORIES_SHOWN} more on https://osv.dev`);
   }
   if (audit.securityError) {
-    problem = true;
+    unchecked = true;
     lines.push(`    security release: not checked: ${audit.securityError}`);
   } else if (audit.securityRelease) {
-    problem = true;
+    found = true;
     lines.push(`    security release: ${audit.securityRelease} has security fixes this version lacks`);
   }
 
   const eol = audit.endOfLife;
   if (eol === undefined || 'error' in eol) {
-    problem = true;
+    unchecked = true;
     lines.push(`    end of life: not checked: ${eol?.error ?? 'no lookup'}`);
-  } else if (eol.isEol || (eol.eolFrom !== undefined && eol.eolFrom < today)) {
-    problem = true;
+  } else if (ended(eol, today)) {
+    found = true;
     lines.push(`    end of life: ${eol.cycle} gets no more fixes${eol.eolFrom ? ` since ${eol.eolFrom}` : ''}`);
   } else {
     lines.push(`    end of life: ${eol.cycle} gets fixes ${eol.eolFrom ? `until ${eol.eolFrom}` : 'with no end date announced'}`);
   }
-  return { lines, problem };
+  return { lines, found, unchecked };
+}
+
+function ended(eol: { isEol: boolean; eolFrom?: string }, today: string): boolean {
+  return eol.isEol || (eol.eolFrom !== undefined && eol.eolFrom < today);
+}
+
+function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown> {
+  const eol = audit.endOfLife;
+  return {
+    entry: audit.entry,
+    version: audit.version ?? null,
+    error: audit.error ?? null,
+    advisories: audit.advisories?.map((advisory) => ({ ...advisory, severity: advisory.severity ?? null })) ?? null,
+    advisoryError: audit.advisoryError ?? null,
+    securityRelease: audit.securityRelease ?? null,
+    securityError: audit.securityError ?? null,
+    endOfLife:
+      eol === undefined
+        ? null
+        : 'error' in eol
+          ? { cycle: eol.cycle, eolFrom: null, ended: null, error: eol.error }
+          : { cycle: eol.cycle, eolFrom: eol.eolFrom ?? null, ended: ended(eol, today), error: null },
+  };
 }
 
 /** Looks up what portler.yml pins: `runtime` entries on OSV.dev, in their release index and on endoflife.date, and
- * the `end_of_life` dates of services. Returns 1 when something is found or could not be checked, so a clean exit
- * always means a finished check. */
+ * the `end_of_life` dates of services. Returns 1 when it found something, else 3 when a lookup could not be made, so a
+ * clean exit always means a finished check. */
 export async function commandCheck(args: ParsedArgs): Promise<number> {
   const config = await loadConfig(process.cwd(), args.file);
   const services = Object.values(config.services);
   const entries = [...new Set([...(config.runtime ?? []), ...services.flatMap((service) => service.runtime ?? [])])];
   const today = new Date().toISOString().slice(0, 10);
-  let problems = 0;
-
-  process.stdout.write('Runtimes (advisories from OSV.dev, end of life from endoflife.date)\n');
-  if (entries.length === 0) process.stdout.write('  none: portler.yml has no runtime entries\n');
+  if (!args.json) {
+    process.stdout.write('Runtimes (advisories from OSV.dev, end of life from endoflife.date)\n');
+    if (entries.length === 0) process.stdout.write('  none: portler.yml has no runtime entries\n');
+  }
+  const audits: RuntimeAudit[] = [];
+  const reports: Array<ReturnType<typeof report>> = [];
   for (const entry of entries) {
-    const { lines, problem } = report(await auditRuntime(entry), today);
-    if (problem) problems += 1;
-    process.stdout.write(`${lines.join('\n')}\n`);
+    const audit = await auditRuntime(entry);
+    audits.push(audit);
+    reports.push(report(audit, today));
+    if (!args.json) process.stdout.write(`${reports.at(-1)!.lines.join('\n')}\n`);
+  }
+  const dated = services.filter((service) => service.endOfLife);
+  const found = reports.filter((entry) => entry.found).length + dated.filter((service) => service.endOfLife!.date < today).length;
+  const unchecked = reports.filter((entry) => entry.unchecked).length;
+  const exitCode = found > 0 ? 1 : unchecked > 0 ? 3 : 0;
+
+  if (args.json) {
+    printJson({
+      runtimes: audits.map((audit) => runtimeJson(audit, today)),
+      services: dated.map((service) => ({
+        name: service.name,
+        use: service.endOfLife!.use ?? null,
+        endOfLife: service.endOfLife!.date,
+        ended: service.endOfLife!.date < today,
+      })),
+      found,
+      unchecked,
+    });
+    return exitCode;
   }
 
   process.stdout.write('\nServices (end_of_life dates from presets and portler.yml)\n');
-  const dated = services.filter((service) => service.endOfLife);
   if (dated.length === 0) process.stdout.write('  none: no service has an end_of_life date\n');
   for (const service of dated) {
     const { use, date } = service.endOfLife!;
-    if (date < today) problems += 1;
     process.stdout.write(`  ${service.name}  ${use ?? 'end_of_life'}  ${date < today ? `no more fixes since ${date}` : `gets fixes until ${date}`}\n`);
   }
 
@@ -78,5 +123,5 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
     '\nNot checked: Docker images (docker scout, trivy), your app\'s dependencies (npm audit and the like), ' +
       'and presets without a date. OSV.dev lists most, not all, advisories for Node.js.\n',
   );
-  return problems > 0 ? 1 : 0;
+  return exitCode;
 }

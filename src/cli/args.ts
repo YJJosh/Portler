@@ -34,7 +34,7 @@ export interface ParsedArgs {
   force: boolean;
   /** `down k8s --volumes`: also delete PersistentVolumeClaims (destroys data). */
   volumes: boolean;
-  /** `volumes list --json`: machine-readable output for other tools. */
+  /** `ps`, `ports`, `env`, `check`, `update --check` and `volumes list`: one JSON value on stdout, for other tools. */
   json: boolean;
   /** `update --check`: only report whether a newer release exists. */
   check: boolean;
@@ -47,6 +47,9 @@ export interface ParsedArgs {
   /** The words after `--`, when there is one; they are in `positionals` too. `run` passes them on as a command. */
   passthrough?: string[];
 }
+
+/** A command line Portler cannot run as typed: an unknown command, subcommand or flag, or a flag in the wrong place. Exits 2. */
+export class UsageError extends Error {}
 
 const KNOWN_FLAGS = [
   '--prod',

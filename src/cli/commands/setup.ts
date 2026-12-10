@@ -5,13 +5,13 @@ import { buildProjectEnv, pruneSetupReceipts, runSetupStep, setupModeKey } from 
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { EnvMap } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { expandAndOrderServices, parseRunMode, validateDockerMode } from '../services.ts';
 import { ensureAssignments } from './env.ts';
 
 export async function commandSetup(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
-  if (mode === 'k8s') throw new Error('setup does not support k8s mode; run setup on the host before building images');
+  if (mode === 'k8s') throw new UsageError('setup does not support k8s mode; run setup on the host before building images');
   const rawConfig = productionServices(await loadConfig(process.cwd(), args.file), args.prod, requested);
   const config = applyProduction(configForRunMode(rawConfig, mode), args.prod);
   const names = expandAndOrderServices(config, requested);
