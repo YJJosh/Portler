@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,11 +97,22 @@ describe('--json', () => {
     });
   });
 
-  it('update --check --json reports a source checkout, and --json needs --check', () => {
-    const result = portler('update', '--check', '--json');
-    assert.equal(result.status, 0, result.stderr);
+  it('update --check --json reports the newest release for a source checkout, and --json needs --check', async () => {
+    const server = http.createServer((request, response) => {
+      if (request.url !== '/releases/latest') return response.writeHead(404).end();
+      response.writeHead(302, { location: `http://127.0.0.1:${(server.address() as { port: number }).port}/releases/tag/v99.0.0` }).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const releases = `http://127.0.0.1:${(server.address() as { port: number }).port}/releases`;
+    // Not spawnSync: the server in this process must answer while the command runs.
+    const stdout = await new Promise<string>((resolve, reject) => {
+      execFile(process.execPath, ['--experimental-strip-types', cli, 'update', '--check', '--json'], {
+        cwd: projectDir,
+        env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), PORTLER_RELEASES_URL: releases },
+      }, (error, out, err) => (error ? reject(new Error(err)) : resolve(out)));
+    }).finally(() => server.close());
     const current = portler('--version').stdout.trim();
-    assert.deepEqual(JSON.parse(result.stdout), { current, latest: null, updateAvailable: false, install: 'source' });
+    assert.deepEqual(JSON.parse(stdout), { current, latest: '99.0.0', updateAvailable: true, install: 'source' });
     const without = portler('update', '--json');
     assert.equal(without.status, 2);
     assert.match(without.stderr, /--json only applies to "portler update --check"/);
