@@ -341,7 +341,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
           deadline = Math.max(deadline, Math.min(now + options.waitMs, startedAt + (options.followMaxMs ?? Infinity)));
           if (now - startedAt >= 1_000 && (announced === null || !sameOwner(announced, lastOwner))) {
             announced = lastOwner;
-            process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`}\n`);
+            process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`} (Ctrl-C stops waiting)\n`);
           }
         }
 
