@@ -657,7 +657,8 @@ describe('proxy daemon start', () => {
       // As `up -d` records it.
       await fs.mkdir(path.join(project, '.portler'));
       await fs.writeFile(path.join(project, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid: started.pid } } }));
-      await new Promise((resolve) => setTimeout(resolve, 6_000));
+      // Until it is listed it checks every 250 ms.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
       const exited = new Promise<number | null | 'still running'>((resolve) => {
         started.once('exit', (code) => resolve(code));
         // Two checks 5 s apart, with room for a slow runner; on a regression the finally still kills it.
@@ -729,6 +730,46 @@ describe('watchProjectRecord', () => {
     } finally {
       for (const stop of stops) stop();
       await fs.rm(kept, { recursive: true, force: true });
+    }
+  });
+
+  it('counts a folder that never listed the pid once its starter is settled', async () => {
+    const never = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-settled-'));
+    let calls = 0;
+    const stop = watchProjectRecord(never, 4242, () => calls++, { intervalMs: 20, settled: () => true });
+    try {
+      await tick();
+      assert.equal(calls, 1);
+    } finally {
+      stop();
+      await fs.rm(never, { recursive: true, force: true });
+    }
+  });
+
+  it('starts over after a single miss, or on a record it cannot read', async () => {
+    const pids = async (project: string, text: string) => fs.writeFile(path.join(project, '.portler', 'pids.json'), text);
+    const flaky = await recorded(4242);
+    const garbled = await recorded(4242);
+    let calls = 0;
+    const stops = [
+      watchProjectRecord(flaky, 4242, () => calls++, { intervalMs: 100 }),
+      watchProjectRecord(garbled, 4242, () => calls++, { intervalMs: 100 }),
+    ];
+    try {
+      await tick();
+      // At most one check sees each miss, and at least one listed or unreadable check follows it.
+      for (let round = 0; round < 4; round++) {
+        await pids(flaky, JSON.stringify({ services: {} }));
+        await pids(garbled, JSON.stringify({ services: {} }));
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        await pids(flaky, JSON.stringify({ services: { proxy: { pid: 4242 } } }));
+        await pids(garbled, round % 2 ? '{"services":' : JSON.stringify({ services: 'bad' }));
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      assert.equal(calls, 0);
+    } finally {
+      for (const stop of stops) stop();
+      for (const dir of [flaky, garbled]) await fs.rm(dir, { recursive: true, force: true });
     }
   });
 });
