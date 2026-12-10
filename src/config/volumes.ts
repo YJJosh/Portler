@@ -204,12 +204,16 @@ async function sourceListsClone(root: string, checkoutRoot: string, workler: str
   const parent = path.dirname(checkoutRoot);
   if ((await samePath(parent, path.join(root, '.workspaces'))) || (await samePath(parent, path.join(root, '.worktrees')))) return true;
 
+  // The group and project come from the clone's own config, so only real folders count: the source must really sit at
+  // `<group>/<project>` and the clone at `<group>/.workspaces/<workspace>/<project>`, with no symlink standing in.
   const group = configValue(workler, 'group');
   const project = configValue(workler, 'groupProject');
-  if (group !== undefined && project !== undefined && path.isAbsolute(group) && (await samePath(path.join(group, project), root))) {
-    const inWorkspace = path.relative(group, checkoutRoot).split(path.sep);
-    const projectParts = path.normalize(project).split(path.sep);
-    if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === projectParts.join(path.sep)) return true;
+  if (group !== undefined && project !== undefined && path.isAbsolute(group)) {
+    const [realGroup, realRoot, realCheckout] = await Promise.all([group, root, checkoutRoot].map((dir) => fs.realpath(dir).catch(() => undefined)));
+    if (realGroup !== undefined && realRoot !== undefined && realCheckout !== undefined && path.relative(realGroup, realRoot) === path.normalize(project)) {
+      const inWorkspace = path.relative(realGroup, realCheckout).split(path.sep);
+      if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === path.normalize(project)) return true;
+    }
   }
 
   const repository = await gitRepository(root).catch(() => undefined);
@@ -260,9 +264,9 @@ export async function resolveVolumeRoot(projectDir: string): Promise<string> {
 }
 
 /** The volume root of releases (--prod, renders): only a worktree whose `.git` file sits in projectDir and points into
- * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same: where a
- * repository exists at that main path, its entry must point back (a folder cannot claim it); a copy on a machine
- * without it (a server) keeps the name. */
+ * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same: where
+ * anything is at that main path, its entry must point back (a folder cannot claim a project there); a copy on a
+ * machine where that path is missing or empty (a server) keeps the name. */
 export async function releaseVolumeRoot(projectDir: string): Promise<string> {
   try {
     const gitPath = path.join(projectDir, '.git');
@@ -274,8 +278,9 @@ export async function releaseVolumeRoot(projectDir: string): Promise<string> {
     const gitDir = path.resolve(projectDir, match[1]!);
     const worktreeMatch = /^(.*)[/\\]\.git[/\\]worktrees[/\\][^/\\]+$/.exec(gitDir);
     if (!worktreeMatch) return projectDir;
-    const repositoryThere = await fs.stat(path.join(worktreeMatch[1]!, '.git')).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
-    return !repositoryThere || (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
+    // A folder with anything in it may be a project (also one with no `.git` of its own, in a subfolder or outside git).
+    const entries = await fs.readdir(worktreeMatch[1]!).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? [] : undefined));
+    return entries?.length === 0 || (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
   } catch {
     return projectDir;
   }

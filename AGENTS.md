@@ -157,7 +157,7 @@ path in the PR description.
   or `.worktrees/`, the source's config lists it as a `workler-workspace`, or
   it is a project group's member (`resolveLinkedCheckout`,
   `src/config/volumes.ts`). The release volume root asks for the back-pointer
-  wherever the main checkout exists on this machine.
+  wherever anything is at the main checkout's path on this machine.
 - A linked checkout's first `up` pauses (`docker pause`) the containers that
   use the source volume while it copies it, only Portler's containers of a
   checkout of the same repository, and always unpauses them. A record in

@@ -20,7 +20,8 @@ const file = process.env.FAKE_DOCKER_STATE;
 const state = JSON.parse(fs.readFileSync(file, 'utf8'));
 const args = process.argv.slice(2);
 state.calls.push(args.join(' '));
-const save = () => fs.writeFileSync(file, JSON.stringify(state));
+// Atomic: copies of this script can run at the same time (docker ps for several volumes).
+const save = () => { fs.writeFileSync(file + '.' + process.pid, JSON.stringify(state)); fs.renameSync(file + '.' + process.pid, file); };
 const out = (text) => { if (text) process.stdout.write(text + '\\n'); };
 const users = (volume) => state.containers.filter((c) => c.volumes.includes(volume));
 const finish = (code = 0, err = '') => { save(); if (err) process.stderr.write(err + '\\n'); process.exit(code); };

@@ -133,7 +133,10 @@ describe('worktree detection', () => {
     await write(path.join(server, '.git'), `gitdir: ${path.join(dir, 'elsewhere', '.git', 'worktrees', 'wt')}\n`);
     assert.equal(await releaseVolumeRoot(server), path.join(dir, 'elsewhere'));
     await fs.mkdir(path.join(dir, 'elsewhere'));
-    assert.equal(await releaseVolumeRoot(server), path.join(dir, 'elsewhere'), 'an unrelated folder at that path changes nothing');
+    assert.equal(await releaseVolumeRoot(server), path.join(dir, 'elsewhere'), 'an empty folder at that path changes nothing');
+    // A project there without a `.git` of its own (a subfolder of a repository, or outside git) cannot be claimed.
+    await write(path.join(dir, 'elsewhere', 'portler.yml'), 'services: {web: {command: x}}\n');
+    assert.equal(await releaseVolumeRoot(server), server);
 
     // A plain copy (`cp -r`) of a worktree folder is its own project too.
     await fs.cp(path.join(dir, 'real-wt'), path.join(dir, 'copied-wt'), { recursive: true });
@@ -164,6 +167,14 @@ describe('worktree detection', () => {
     await write(path.join(member, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tgroup = ${dir}\n\tgroupProject = victim\n`);
     await write(path.join(member, 'portler.yml'), 'services: {web: {command: x}}\n');
     assert.equal((await loadConfig(member)).checkoutSource, victim);
+    // A group of the folder's own, with a symlink standing in for the source, is not one.
+    const fakeGroup = path.join(dir, 'fake-group');
+    await fs.mkdir(fakeGroup);
+    await fs.symlink(victim, path.join(fakeGroup, 'victim'));
+    const fakeMember = path.join(fakeGroup, '.workspaces', 'ws', 'victim');
+    await write(path.join(fakeMember, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tgroup = ${fakeGroup}\n\tgroupProject = victim\n`);
+    await write(path.join(fakeMember, 'portler.yml'), 'services: {web: {command: x}}\n');
+    assert.equal((await loadConfig(fakeMember)).checkoutSource, undefined);
     await write(path.join(victim, '.git', 'config'), `[workler-workspace "a"]\n\tpath = ${attacker}\n`);
     assert.equal((await loadConfig(attacker)).checkoutSource, victim);
   });
