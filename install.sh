@@ -13,7 +13,8 @@ fail() {
 # curl only: BusyBox wget does not check TLS certificates, and no wget refuses a redirect from https to http.
 download() {
   # A stalled mirror fails instead of hanging: under 1 byte/s for 60 s ends the download.
-  curl -fsSL --proto "$protocols" --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
+  # This machine is never reached through a proxy, as in Portler's own downloads.
+  curl -fsSL --proto "$protocols" --proto-redir '=https' --noproxy 'localhost,127.0.0.1,::1' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
 }
 
 detect_target() {
@@ -63,7 +64,7 @@ is_version() {
 # Plain http only to this machine, as for Portler's own downloads: nobody on the network can change what it serves.
 is_loopback_http() {
   authority="${1#http://}"
-  authority="${authority%%/*}"
+  authority="$(printf '%s' "${authority%%/*}" | tr 'A-Z' 'a-z')"
   case "$authority" in
     localhost | 127.0.0.1 | '[::1]') return 0 ;;
     localhost:* | 127.0.0.1:*) port="${authority#*:}" ;;
@@ -75,9 +76,11 @@ is_loopback_http() {
 
 # The highest v<version> folder in $1, for a folder mirror without GitHub's latest/download/.
 newest_version() {
-  [ -d "$1" ] || return 1
-  found="$(ls -- "$1" | sed -n 's/^v//p' | while IFS= read -r candidate; do if is_version "$candidate"; then printf '%s\n' "$candidate"; fi; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
-  [ -n "$found" ] && printf '%s\n' "$found"
+  for entry in "$1"/v*; do
+    candidate="${entry##*/}"
+    candidate="${candidate#v}"
+    if [ -d "$entry" ] && is_version "$candidate"; then printf '%s\n' "$candidate"; fi
+  done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | grep .
 }
 
 main() {
@@ -89,7 +92,7 @@ main() {
     https://* | file://*) protocols='=https,file' ;;
     http://*)
       is_loopback_http "$releases" || fail "PORTLER_RELEASES_URL must start with https:// (plain http:// only to localhost)"
-      protocols='=http'
+      protocols='=http,https'
       ;;
     *) fail "PORTLER_RELEASES_URL must start with https:// (or file:// for a folder, http:// only to localhost)" ;;
   esac
@@ -117,9 +120,11 @@ main() {
     base="$releases/latest/download"
     case "$releases" in
       file://*)
+        # A URL whose path curl decodes (%20) has no folder under that name here, and keeps GitHub's layout.
         folder="${releases#file://}"
-        if ! [ -d "$folder/latest/download" ]; then
-          newest="$(newest_version "$folder/download")" || fail "$releases has neither latest/download/ nor a download/v<version>/ folder; set PORTLER_VERSION"
+        folder="${folder#localhost}"
+        if [ -d "$folder/download" ] && ! [ -d "$folder/latest/download" ]; then
+          newest="$(newest_version "$folder/download")" || fail "$releases has no latest/download/ and no download/v<version>/ folder; set PORTLER_VERSION"
           tag="v$newest"
           base="$releases/download/$tag"
         fi

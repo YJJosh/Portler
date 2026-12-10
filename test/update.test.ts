@@ -165,8 +165,12 @@ describe('portler update', () => {
     ]);
     const old = net.createServer((socket) => {
       socket.on('error', () => undefined);
-      socket.once('data', (head) => {
-        const url = /^GET (\S+) /.exec(head.toString('latin1'))?.[1] ?? '';
+      let head = '';
+      socket.on('data', (chunk) => {
+        if (head.includes('\r\n')) return;
+        head += chunk.toString('latin1');
+        if (!head.includes('\r\n')) return;
+        const url = /^GET (\S+) /.exec(head)?.[1] ?? '';
         const body = files.get(url);
         if (url === '/releases/latest') socket.end('HTTP/1.0 302 Found\r\nLocation: /releases/tag/v0.7.1\r\n\r\n');
         else if (body === undefined) socket.end('HTTP/1.0 404 Not Found\r\n\r\n');

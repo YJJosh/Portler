@@ -192,7 +192,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.equal(result.status, 0, result.stderr);
     const calls = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
     assert.equal(calls.length, 2);
-    for (const call of calls) assert.match(call, /^-fsSL --proto =https,file --proto-redir =https --tlsv1\.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o /);
+    for (const call of calls) assert.match(call, /^-fsSL --proto =https,file --proto-redir =https --noproxy localhost,127\.0\.0\.1,::1 --tlsv1\.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o /);
 
     // BusyBox wget does not check certificates, so a machine with only wget gets an error, not a download.
     const wgetRan = path.join(box.root, 'wget-ran');
@@ -227,10 +227,11 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     }
   });
 
-  it('installs from a plain http mirror on this machine', async () => {
+  it('installs from a plain http mirror on this machine, never through a proxy, and follows its redirect to https only', async () => {
     const box = sandbox();
     publish(box.releases, '1.2.3', { latest: true });
     const server = http.createServer((request, response) => {
+      if (request.url === '/moved/releases/latest/download/SHA256SUMS') return response.writeHead(302, { location: 'http://127.0.0.1:9/x' }).end();
       const file = path.join(box.releases, decodeURIComponent(new URL(request.url!, 'http://x').pathname).replace(/^\/releases\//, ''));
       if (!file.startsWith(`${box.releases}${path.sep}`) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return response.writeHead(404).end();
       response.writeHead(200).end(fs.readFileSync(file));
@@ -239,12 +240,19 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/releases`;
-      const child = spawn('/bin/sh', [installScript], { cwd: box.root, env: { PATH: process.env.PATH ?? '', HOME: box.home, PORTLER_RELEASES_URL: url } });
-      let stderr = '';
-      child.stderr.on('data', (chunk) => (stderr += chunk));
-      const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
-      assert.equal(status, 0, stderr);
+      const run = async (releases: string) => {
+        // A proxy that answers nothing: a request through it fails.
+        const proxy = { http_proxy: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9' };
+        const child = spawn('/bin/sh', [installScript], { cwd: box.root, env: { PATH: process.env.PATH ?? '', HOME: box.home, PORTLER_RELEASES_URL: releases, ...proxy } });
+        let stderr = '';
+        child.stderr.on('data', (chunk) => (stderr += chunk));
+        return { status: await new Promise<number | null>((resolve) => child.on('close', resolve)), stderr };
+      };
+      const direct = await run(url);
+      assert.equal(direct.status, 0, direct.stderr);
       assert.equal(installedVersion(box), '1.2.3');
+      const moved = await run(url.replace('/releases', '/moved/releases'));
+      assert.equal(moved.status, 1, 'a redirect to plain http is refused');
     } finally {
       server.close();
     }
@@ -254,14 +262,17 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     const box = sandbox();
     for (const version of ['1.9.0', '1.10.0', '1.2.3']) publish(box.releases, version);
     fs.mkdirSync(path.join(box.releases, 'download', 'vnext'));
+    fs.writeFileSync(path.join(box.releases, 'download', 'v9.0.0'), 'a file, not a release');
     const result = install(box);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Downloading portler v1\.10\.0 /);
     assert.equal(installedVersion(box), '1.10.0');
+    assert.equal(install(box, { PORTLER_RELEASES_URL: `file://localhost${box.releases}` }).status, 0, 'file://localhost/ is this machine');
     const empty = sandbox();
+    fs.mkdirSync(path.join(empty.releases, 'download'));
     const none = install(empty);
     assert.equal(none.status, 1);
-    assert.match(none.stderr, /has neither latest\/download\/ nor a download\/v<version>\/ folder; set PORTLER_VERSION/);
+    assert.match(none.stderr, /has no latest\/download\/ and no download\/v<version>\/ folder; set PORTLER_VERSION/);
   });
 
   it('takes a mirror URL with a trailing slash, and SHA256SUMS with Windows line ends and uppercase hex', () => {
