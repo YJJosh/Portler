@@ -21,7 +21,7 @@ import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATO
 import { normalizeProduction, normalizeSetup } from './production.ts';
 import { normalizeProxyConfig } from './proxy.ts';
 import { mergeRuntime, normalizeRuntime } from './runtime.ts';
-import { collectDeclaredVolumes, normalizeVolumeSet, resolveVolumeRoot } from './volumes.ts';
+import { collectDeclaredVolumes, normalizeVolumeSet, releaseVolumeRoot, resolveLinkedCheckout } from './volumes.ts';
 import {
   isObject,
   normalizeEnvFiles,
@@ -31,7 +31,7 @@ import {
   optionalPort,
   optionalString,
 } from './scalars.ts';
-import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap } from '../types/index.ts';
+import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap, WorktreeVolumes } from '../types/index.ts';
 
 const PORT_RANGE_KEYS = ['start', 'end'];
 
@@ -187,6 +187,46 @@ function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>)
   return output;
 }
 
+const WORKTREE_VOLUMES: readonly WorktreeVolumes[] = ['fork', 'empty', 'share'];
+
+function normalizeWorktrees(value: unknown): WorktreeVolumes | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isObject(value)) throw new Error('worktrees must be a mapping, e.g. "worktrees: { volumes: fork }"');
+  assertKnownKeys(value, ['volumes'], 'worktrees.');
+  if (value.volumes === undefined || value.volumes === null) return undefined;
+  if (!WORKTREE_VOLUMES.includes(value.volumes as WorktreeVolumes)) {
+    throw new Error(`worktrees.volumes must be one of ${WORKTREE_VOLUMES.join(', ')}`);
+  }
+  return value.volumes as WorktreeVolumes;
+}
+
+/** Which volumes and generated secrets a checkout uses; see docs/guide/volumes.md ("Git worktrees and clones"). */
+const warned = new Set<string>();
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  process.stderr.write(`[portler] warning: ${message}\n`);
+}
+
+async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolumes = 'fork'): Promise<Pick<PortlerConfig,
+  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource'>> {
+  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, warnOnce), releaseVolumeRoot(projectDir)]);
+  // A Workler clone never writes to its source, so it cannot share the source's volumes.
+  const shares = linked?.kind === 'worktree' && worktreeVolumes === 'share';
+  const volumeRoot = shares ? linked.source : projectDir;
+  // The source's own secrets folder: a git worktree source keeps them under its main checkout.
+  const sourceSecrets = linked && !shares ? await releaseVolumeRoot(linked.source) : undefined;
+  return {
+    volumeRoot,
+    ...(release === volumeRoot ? {} : { releaseVolumeRoot: release }),
+    ...(linked && !shares ? { checkoutSource: linked.source } : {}),
+    // Generated secrets live under the release volume root (a worktree at its repository root: the main checkout's),
+    // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
+    ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
+    ...(sourceSecrets !== undefined && release !== sourceSecrets ? { secretsSource: sourceSecrets } : {}),
+  };
+}
+
 export async function findConfigFile(projectDir: string, explicitFile?: string): Promise<string> {
   if (explicitFile) {
     const filePath = path.resolve(projectDir, explicitFile);
@@ -252,6 +292,7 @@ export async function loadConfigFromText(
   const name = normalizeProjectName(root.name);
   const dockerNetwork = optionalString(root.docker_network, 'docker_network');
   const runtime = normalizeRuntime(root.runtime, 'runtime');
+  const worktreeVolumes = normalizeWorktrees(root.worktrees);
 
   const config: PortlerConfig = {
     filePath,
@@ -269,7 +310,8 @@ export async function loadConfigFromText(
     ...(name === undefined ? {} : { name }),
     dockerNetwork: dockerNetwork ?? defaultDockerNetwork(projectDir),
     ...(dockerNetwork === undefined ? {} : { dockerNetworkExplicit: true as const }),
-    volumeRoot: await resolveVolumeRoot(projectDir),
+    ...(worktreeVolumes === undefined ? {} : { worktreeVolumes }),
+    ...(await checkoutScope(projectDir, worktreeVolumes)),
     volumeSet: normalizeVolumeSet(options.volumeSet ?? (options.volumeSetEnv === false ? undefined : process.env.PORTLER_VOLUME_SET)),
     volumes: [],
     k8sNamespace: normalizeK8sNamespace(root, projectDir),
@@ -399,7 +441,8 @@ export async function loadConfigFromText(
 
 // applyProduction removes these again: under --prod the deployment supplies generated keys.
 function attachGeneratedValues(config: PortlerConfig): void {
-  const attach = (env: UnknownMap) => withGeneratedValues(env, (key) => generatedSecret(config.volumeRoot, key));
+  const attach = (env: UnknownMap) =>
+    withGeneratedValues(env, (key) => generatedSecret(config.secretsRoot ?? config.volumeRoot, key, config.secretsSource));
   config.env = attach(config.env);
   for (const service of Object.values(config.services)) {
     service.env = attach(service.env);

@@ -5,7 +5,7 @@ import type { UnknownMap } from '../types/index.ts';
 export const TOP_LEVEL_KEYS = [
   'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'min_portler_version', 'name', 'port_end', 'port_range',
   'port_start', 'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host',
-  'use_env',
+  'use_env', 'worktrees',
 ] as const;
 export const SERVICE_KEYS = [
   'build', 'command', 'containerName', 'container_name', 'cwd', 'dependsOn', 'depends_on', 'docker', 'dockerfile',

@@ -29,7 +29,8 @@ export function generatedSecretFile(volumeRoot: string, key: string): string {
   return path.join(generatedSecretsDir(volumeRoot), name);
 }
 
-function readValue(file: string): string | undefined {
+// `own`: the file is this checkout's, so its permissions may be fixed; another checkout's is only read.
+function readValue(file: string, own = true): string | undefined {
   let text: string;
   try {
     text = fs.readFileSync(file, 'utf8');
@@ -38,8 +39,8 @@ function readValue(file: string): string | undefined {
     throw error;
   }
   // A file someone wrote by hand may be readable by others.
-  if ((fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
-  if ((fs.statSync(path.dirname(file)).mode & 0o077) !== 0) fs.chmodSync(path.dirname(file), 0o700);
+  if (own && (fs.statSync(file).mode & 0o077) !== 0) fs.chmodSync(file, 0o600);
+  if (own && (fs.statSync(path.dirname(file)).mode & 0o077) !== 0) fs.chmodSync(path.dirname(file), 0o700);
   const value = text.replace(/\r?\n$/, '');
   if (value === '' || /[\r\n]/.test(value)) {
     throw new Error(`generated value file ${file} must hold one line; delete it to generate a new value`);
@@ -50,17 +51,19 @@ function readValue(file: string): string | undefined {
   return value;
 }
 
-/** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. */
-export function generatedSecret(volumeRoot: string, key: string): string {
+/** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. On first use
+ * it stores the value `readOnlySource` has (a linked checkout's source) instead, so copied data keeps its password. */
+export function generatedSecret(volumeRoot: string, key: string, readOnlySource?: string): string {
   const file = generatedSecretFile(volumeRoot, key);
   const dir = path.dirname(file);
   const existing = readValue(file);
   if (existing !== undefined) return existing;
+  const fromSource = readOnlySource === undefined ? undefined : readValue(generatedSecretFile(readOnlySource, key), false);
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // mkdirSync leaves an existing directory's mode as it is.
   if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
-  const value = newGeneratedSecret();
+  const value = fromSource ?? newGeneratedSecret();
   const temp = path.join(dir, `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`);
   try {
     const fd = fs.openSync(temp, 'wx', 0o600);

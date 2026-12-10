@@ -269,6 +269,7 @@ describe('unknown keys', () => {
       [api('    dependsOn: {db: {conditon: started}}\n'), 'services.api.depends_on.db.conditon', 'condition'],
       [`port_range: {start: 40000, ennd: 41000}\n${api('')}`, 'port_range.ennd', 'end'],
       [`proxy:\n  routes: {/: api}\n  allowed_host: [a.test]\n${api('')}`, 'proxy.allowed_host', 'allowed_hosts'],
+      [`worktrees: {volume: fork}\n${api('')}`, 'worktrees.volume', 'volumes'],
     ];
     for (const [text, field, suggestion] of cases) {
       await assert.rejects(load(text), (error: Error) => {
