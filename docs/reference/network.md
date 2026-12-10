@@ -14,8 +14,8 @@ All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, f
 | `go.dev` (downloads redirect to `dl.google.com`) | The same, for `runtime: go@…` | Nothing beyond the request for the release list, which holds the checksums, and the archive | `PORTLER_GO_MIRROR` |
 | `api.osv.dev` | [`portler check`](/reference/cli/check) only | The tool name and version of each runtime | `PORTLER_OSV_API`; don't run `check` |
 | `endoflife.date` | `portler check` only | The product and release line (`nodejs` and `24`, `go` and `1.27`) | `PORTLER_ENDOFLIFE_API`; don't run `check` |
-| `github.com` (downloads redirect to GitHub's asset host, `release-assets.githubusercontent.com`) | The standalone binary: [`portler update`](/reference/cli/update), and the [new release notice](/reference/cli/update#new-release-notice) at most once a day; `install.sh` | Nothing beyond the request for the latest release and its files | `PORTLER_RELEASES_URL`; `PORTLER_NO_UPDATE_CHECK=1` turns the notice off |
-| `registry.npmjs.org` | The npm package: `portler update` and the new release notice, at most once a day | Nothing beyond the request for the latest version of `portler` | `PORTLER_NPM_REGISTRY`; `PORTLER_NO_UPDATE_CHECK=1` turns the notice off |
+| `github.com` (downloads redirect to GitHub's asset host, `release-assets.githubusercontent.com`) | The standalone binary: [`portler update`](/reference/cli/update), and the [new release notice](/reference/cli/update#new-release-notice) at most once a day; `install.sh` | Nothing beyond the request for the latest release and its files | `PORTLER_RELEASES_URL`; `PORTLER_NO_UPDATE_CHECK=1` or the [admin policy](/guide/admin-policy) turns the notice off |
+| `registry.npmjs.org` | The npm package: `portler update` and the new release notice, at most once a day | Nothing beyond the request for the latest version of `portler` | `PORTLER_NPM_REGISTRY`; `PORTLER_NO_UPDATE_CHECK=1` or the [admin policy](/guide/admin-policy) turns the notice off |
 
 The new release notice never runs in CI (`CI` is set), without a terminal, under `sudo`, or from a source checkout.
 

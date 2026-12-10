@@ -20,8 +20,9 @@ user documentation lives in [`docs/`](docs/).
   ```
 
 - One test file: `node --experimental-strip-types --test test/stop.test.ts`. The
-  tests expect `PORTLER_CONTAINER_ENGINE` and `PORTLER_SELINUX_RELABEL` unset;
-  `npm test` unsets them.
+  tests expect `PORTLER_CONTAINER_ENGINE`, `PORTLER_SELINUX_RELABEL` and
+  `PORTLER_POLICY_FILE` unset (`npm test` unsets them), and no admin policy
+  file on the machine (`portler policy` shows it).
 - The standalone binary (Node 24 single executable, pinned in
   `scripts/binary-node.json`): `npm run build:binary` writes
   `dist-bin/portler-<os>-<cpu>.tar.gz` and its SBOM `.cdx.json` for this

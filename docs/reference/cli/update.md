@@ -46,6 +46,8 @@ Behind a proxy or a mirror, `update` reads `HTTPS_PROXY`, the company CA and the
 - as root, when the binary or its folder belongs to another user, so `sudo` cannot leave a root-owned file in your folder. Run `portler update` as that user, without `sudo`.
 - in a folder you cannot write to. Fix the folder's permissions, or use the install script with `PORTLER_INSTALL_DIR` to install into another folder.
 
+When the [admin policy](/guide/admin-policy) sets `updates.self_update: false`, `update` prints the policy's `message` (or that the policy turns it off) and exits 1, and the notice names that message instead of the command. `update --check` still works.
+
 `update` installs only a newer version (with `--force`, also the same one), never an older one. To install a specific version, use the install script with `PORTLER_VERSION`.
 
 `update --check` exits `0` both when Portler is up to date and when a newer release exists, and `1` when it could not find out (`could not look up the latest version: …`). With `--json` it prints `{"current": "0.6.0", "latest": "0.7.0", "updateAvailable": true, "install": "binary"}`; `install` is `binary`, `npm`, `project`, `npx` or `source`.
@@ -67,4 +69,5 @@ There is no notice, and no lookup:
 - in commands whose output scripts read: `env`, `ports`, `run`, `start`, `compose render`, `k8s render` and `volumes --json`;
 - in CI (the `CI` variable is set), with `PORTLER_NO_UPDATE_CHECK=1`, or when `NO_UPDATE_NOTIFIER` is set to any value;
 - as root, with or without `sudo`;
+- when the [admin policy](/guide/admin-policy) sets `updates.check: false`;
 - for `npx`, for Portler installed as a dependency in a project's `node_modules` (the project pins its version), and for a source checkout.

@@ -56,6 +56,7 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_OSV_API` | The OSV.dev API [`portler check`](/reference/cli/check) asks. Defaults to `https://api.osv.dev` |
 | `PORTLER_ENDOFLIFE_API` | The endoflife.date API `portler check` asks. Defaults to `https://endoflife.date/api/v1` |
 | `PORTLER_NPM_REGISTRY` | The npm registry the npm package asks for its newest version, in [`portler update`](/reference/cli/update) and the new release notice. Defaults to `https://registry.npmjs.org`. Use `https://` (plain `http://` only to `localhost`). It must answer without a login: Portler does not read `.npmrc`, and refuses a URL with a login in it |
+| `PORTLER_POLICY_FILE` | An [admin policy](/guide/admin-policy) to read when the system's policy file does not exist, for trying one without root. It must belong to root or you |
 | `PORTLER_NO_UPDATE_CHECK` | Set to `1` to turn off the [new release notice](/reference/cli/update#new-release-notice). The notice is also off in CI and as root |
 | `NO_UPDATE_NOTIFIER` | Set to any value to turn off the new release notice, as for other CLIs |
 | `PORTLER_RELEASES_URL` | Where [`portler update`](/reference/cli/update) and `install.sh` get the standalone binary. Defaults to `https://github.com/YJJosh/Portler/releases`. Use `https://` (plain `http://` only to `localhost`); `install.sh` also takes a `file://` folder. For `update`, `<url>/latest` must redirect to `<url>/tag/v<version>` |

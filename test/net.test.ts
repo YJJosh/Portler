@@ -236,7 +236,7 @@ describe('the user config', () => {
       assert.equal(proxyFor(new URL('https://internal.example/')), undefined);
       setEnv({ PORTLER_CONFIG: config, HTTPS_PROXY: 'http://env-proxy:1' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'env-proxy:1');
-      assert.equal(proxyEnv().https_proxy, undefined, 'the environment\'s variable wins in either case');
+      assert.equal(proxyEnv().https_proxy, 'http://env-proxy:1', 'the environment\'s variable wins in either case, in lowercase');
       setEnv({ PORTLER_CONFIG: config, ALL_PROXY: 'http://env-all:1' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'env-all:1', 'any proxy from the environment replaces the config\'s');
       assert.equal(proxyFor(new URL('https://internal.example/')), undefined, 'the config\'s no_proxy still counts');

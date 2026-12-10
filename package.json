@@ -28,7 +28,7 @@
     "dev": "node ./bin/portler.ts",
     "dev:link": "npm run build --silent && chmod +x ./dist/bin/portler.js && ln -sfn \"$PWD/dist/bin/portler.js\" \"$(npm prefix --global)/bin/devportler\"",
     "dev:watch": "tsc --watch",
-    "test": "env -u PORTLER_CONTAINER_ENGINE -u PORTLER_SELINUX_RELABEL NODE_COMPILE_CACHE=\"$PWD/node_modules/.cache/node-compile\" node --experimental-strip-types --test \"test/*.test.ts\"",
+    "test": "env -u PORTLER_CONTAINER_ENGINE -u PORTLER_SELINUX_RELABEL -u PORTLER_POLICY_FILE NODE_COMPILE_CACHE=\"$PWD/node_modules/.cache/node-compile\" node --experimental-strip-types --test \"test/*.test.ts\"",
     "smoke": "node ./dist/bin/portler.js --help && node ./scripts/smoke-dist.mjs",
     "build:binary": "node --experimental-strip-types scripts/build-binary.ts",
     "docs:dev": "vitepress dev docs",

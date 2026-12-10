@@ -1,11 +1,11 @@
 /**
- * Image names through a registry mirror: `PORTLER_IMAGE_REPLACEMENTS` (JSON), then `mirrors: images:` in the user
- * config. Never in portler.yml: a registry mirror belongs to the machine's network, not to the app.
+ * Image names through a registry mirror: `PORTLER_IMAGE_REPLACEMENTS` (JSON), `mirrors: images:` in the user config
+ * and in the admin policy. Never in portler.yml: a registry mirror belongs to the machine's network, not to the app.
  * `postgres:18` is `docker.io/library/postgres:18` to Docker, so a rule for `docker.io/` turns it into
  * `artifactory.example.com/docker-remote/library/postgres:18`. Logins for the mirror are Docker's own (`docker login`).
  */
 import path from 'node:path';
-import { normalizeImageRules, userNetwork, type MirrorRule } from './settings.ts';
+import { networkLayers, normalizeImageRules, type MirrorRule, type NetworkLayer } from './settings.ts';
 import type { CommandRunner } from '../util/exec.ts';
 import { containerEngineCommand, engineImage } from '../process/engine.ts';
 
@@ -37,9 +37,14 @@ function envImageRules(env: NodeJS.ProcessEnv): MirrorRule[] {
   return normalizeImageRules(parsed, IMAGE_RULES_VARIABLE);
 }
 
-/** Every image rule, first one wins: the environment's, then the user config's. */
+/** The image rules of each place that sets them, in the order of `networkLayers`. */
+export function imageRuleLayers(env: NodeJS.ProcessEnv = process.env): NetworkLayer<MirrorRule[]>[] {
+  return networkLayers('mirrors', envImageRules(env), (network) => network.images, env);
+}
+
+/** Every image rule, first one wins. */
 export function imageRules(env: NodeJS.ProcessEnv = process.env): MirrorRule[] {
-  return [...envImageRules(env), ...userNetwork(env).images];
+  return imageRuleLayers(env).flatMap((layer) => layer.value);
 }
 
 /** `image` from the mirror the first matching rule names; `image` as written when no rule matches. Callers pull this

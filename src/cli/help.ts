@@ -28,6 +28,7 @@ Usage:
   ${PACKAGE_NAME} check [--json]
   ${PACKAGE_NAME} init
   ${PACKAGE_NAME} update [--check [--json] | --force]
+  ${PACKAGE_NAME} policy [--json]
 
 Options:
   -f, --file <path>       Use a specific portler.yml file (not for "init"; for "logs",
@@ -42,8 +43,8 @@ Options:
                           volumes, compose render and k8s render
       --release <path>    For "compose render"/"k8s render": render from a deploy.json release
                           manifest (verifies embedded portler.yml sha256 and pins image digests)
-      --json              For "ps", "ports", "env", "check", "update --check" and
-                          "volumes [list]": print one JSON value instead of text
+      --json              For "ps", "ports", "env", "check", "update --check", "policy"
+                          and "volumes [list]": print one JSON value instead of text
       --check             For "update": only say whether a newer release exists
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***
@@ -181,7 +182,11 @@ release's SHA256SUMS; for npm, npx or a checkout it prints the command to run. O
 day, commands like "up" and "ps" look up the newest release in the background and, at
 most once a day, say on stderr after a command that succeeded when there is one. Not in
 CI, as root, when output is not a terminal, or with PORTLER_NO_UPDATE_CHECK=1 or
-NO_UPDATE_NOTIFIER set.
+NO_UPDATE_NOTIFIER set. An admin policy can turn both off.
+
+"policy" shows this machine's admin policy (/etc/portler/policy.yml, on macOS
+/Library/Application Support/Portler/policy.yml), and each mirror, CA, proxy and
+update setting with where it comes from.
 
 Run "${PACKAGE_NAME} init" to write a starter portler.yml (it refuses when portler.yml or portler.yaml exists).
 

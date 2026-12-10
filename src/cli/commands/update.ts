@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { VERSION } from '../../constants.ts';
-import { available, installKind, isNewer, latestVersion, replaceBinary, replaceProblem, saveCheck, sourceOf, sourceUrl, updateCommandFor } from '../../update/index.ts';
+import { available, installKind, isNewer, latestVersion, replaceBinary, replaceProblem, saveCheck, selfUpdateRefusal, sourceOf, sourceUrl, updateCommandFor } from '../../update/index.ts';
 import type { InstallKind } from '../../update/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
@@ -17,6 +17,11 @@ const HOW: Record<Exclude<InstallKind, 'binary'>, string> = {
 /** `portler update [--check | --force]`. */
 export async function commandUpdate(args: ParsedArgs): Promise<number> {
   if (args.check && args.force) throw new UsageError('usage: portler update [--check | --force]');
+  const refusal = args.check ? undefined : selfUpdateRefusal();
+  if (refusal) {
+    process.stderr.write(`[portler] ${refusal}\n`);
+    return 1;
+  }
   const kind = installKind();
   const source = sourceOf(kind);
   let latest: string;

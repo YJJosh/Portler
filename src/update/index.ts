@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
+import { currentPolicy } from '../net/settings.ts';
 import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
 import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
@@ -272,7 +273,14 @@ export async function saveCheck(source: Source, change: Partial<Check>): Promise
 }
 
 export function available(latest: string, kind: InstallKind): string {
-  return `portler ${latest} is available (you have ${VERSION}). Run: ${updateCommandFor(kind)}`;
+  return `portler ${latest} is available (you have ${VERSION}). ${selfUpdateRefusal() ?? `Run: ${updateCommandFor(kind)}`}`;
+}
+
+/** What the admin policy says instead of updating, when it turns `portler update` off. */
+export function selfUpdateRefusal(): string | undefined {
+  const updates = currentPolicy()?.updates;
+  if (updates?.selfUpdate !== false) return undefined;
+  return updates.message ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
 }
 
 /** Commands people read the output of. Others print for scripts (env, ports, run, render) or run as an entrypoint (start). */
@@ -280,6 +288,11 @@ const NOTICE_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'logs', 'setup',
 
 function enabled(value: string | undefined): boolean {
   return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
+}
+
+/** PORTLER_NO_UPDATE_CHECK or NO_UPDATE_NOTIFIER turns the notice off. */
+export function noticeOffByEnv(env: NodeJS.ProcessEnv): boolean {
+  return enabled(env.PORTLER_NO_UPDATE_CHECK) || env.NO_UPDATE_NOTIFIER !== undefined;
 }
 
 export interface NoticeContext {
@@ -303,8 +316,7 @@ export function noticeAllowed({ command, json, exitCode, env, terminal, root, ki
     !root &&
     (kind === 'binary' || kind === 'npm') &&
     !enabled(env.CI) &&
-    !enabled(env.PORTLER_NO_UPDATE_CHECK) &&
-    env.NO_UPDATE_NOTIFIER === undefined
+    !noticeOffByEnv(env)
   );
 }
 
@@ -332,6 +344,8 @@ export async function updateNotice(command: string, json: boolean, exitCode: num
   const kind = installKind();
   const terminal = Boolean(process.stdout.isTTY && process.stderr.isTTY);
   if (!noticeAllowed({ command, json, exitCode, env: process.env, terminal, root: process.getuid?.() === 0, kind })) return;
+  // The admin policy turns the notice off, and so its daily lookup.
+  if (currentPolicy()?.updates.check === false) return;
   await noticeFromCache(kind);
 }
 
