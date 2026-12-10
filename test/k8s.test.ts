@@ -31,6 +31,7 @@ import {
 } from '../src/k8s/kubectl.ts';
 import { containerEnvEntries, k8sServiceNames, MANAGED_BY_LABEL, PROJECT_LABEL, projectLabels, serviceManifests } from '../src/k8s/manifests.ts';
 import { applyPodSettings, parseResourceAmounts, parseRunAsUser, type PodSettings } from '../src/k8s/security.ts';
+import { normalizeK8sConfig } from '../src/config/k8s.ts';
 import { validateK8sMode } from '../src/cli/commands/up-k8s.ts';
 import type { CommandResult, CommandRunner } from '../src/util/exec.ts';
 import type { PortlerConfig, ServiceConfig, UnknownMap } from '../src/types/index.ts';
@@ -168,6 +169,12 @@ describe('development manifests and kubelet expansion', () => {
     const off = settings({}, {}, fromRuntime, { restricted: false });
     assert.deepEqual(off.pod.securityContext, { fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' }, 'the image runs as its own user, volumes stay writable for it');
     assert.equal(off.container.securityContext, undefined);
+  });
+
+  it('refuses resources, restricted and run_as_user in portler.yml and names the k8s render flag', () => {
+    for (const [key, flag] of [['resources', '--requests/--limits'], ['restricted', '--restricted/--no-restricted'], ['run_as_user', '--run-as-user']] as const) {
+      assert.throws(() => normalizeK8sConfig({ k8s: { [key]: 1 } }, 'api'), new RegExp(`services\\.api\\.k8s\\.${key} is not a portler\\.yml key: .*pass ${flag.replace('/', '\\/')}`));
+    }
   });
 
   it('refuses bad resource amounts and user ids', () => {
