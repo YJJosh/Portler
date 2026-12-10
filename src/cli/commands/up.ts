@@ -645,7 +645,8 @@ export async function startPhase(
     if (proxy && startProxy) {
       let proxyExited = false;
       const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
-      const child = spawnProxy(proxy, assignments, !options.detach, config.share, follow);
+      const proxyLog = options.detach ? serviceLogPath(config.projectDir, PROXY_SERVICE_NAME) : undefined;
+      const child = spawnProxy(proxy, assignments, !options.detach, config.share, follow, proxyLog);
       child.once('exit', () => {
         proxyExited = true;
       });
@@ -665,12 +666,12 @@ export async function startPhase(
         assignments[PROXY_SERVICE_NAME],
         () => proxyExited,
         0,
-        undefined,
+        proxyLog,
         options.signal,
       );
       if (config.share) {
         await waitForSharedPort(config.share, assignments[PROXY_SERVICE_NAME]!, () => proxyExited, options.signal);
-        if (proxyExited) throw new Error('the proxy exited while it was opening its shared listeners; run it in the foreground (portler up --share ...) to see why');
+        if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
       await assertMembersAlive();
       options.signal?.throwIfAborted();

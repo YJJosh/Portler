@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { parseArgs } from '../src/cli/args.ts';
 import { commandUp } from '../src/cli/commands/up.ts';
 import { releasePorts } from '../src/ports/index.ts';
-import { readPids, stopServices } from '../src/process/index.ts';
+import { readPids, serviceLogPath, stopServices } from '../src/process/index.ts';
 import { readState } from '../src/state/index.ts';
 import { projectHash } from '../src/util/hash.ts';
 
@@ -116,6 +116,7 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
     assert.ok(state?.services.proxy);
     assert.equal(await canConnect(state!.services.api!.port), true, 'fake Kubernetes port-forward should be live');
     assert.equal(await canConnect(state!.services.proxy!.port), true, 'host reverse proxy should be live');
+    assert.match(await fs.readFile(serviceLogPath(projectDir, 'proxy'), 'utf8'), /^listening on /, 'the detached proxy writes its log');
 
     const stopped = await stopServices(projectDir);
     assert.deepEqual(stopped.unverified, []);

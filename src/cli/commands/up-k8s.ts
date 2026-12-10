@@ -27,9 +27,9 @@ import {
 import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
-import { readPids, liveServiceNames, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
+import { readPids, liveServiceNames, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
 import { proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
-import { isTcpReady, waitForServiceReady } from '../../readiness/index.ts';
+import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import type { Assignments, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
@@ -350,7 +350,8 @@ async function startK8sPhase(
     if (config.proxy && startProxy) {
       let proxyExited = false;
       const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
-      const child = spawnProxy(config.proxy, assignments, !args.detach, config.share, follow);
+      const proxyLog = args.detach ? serviceLogPath(config.projectDir, PROXY_SERVICE_NAME) : undefined;
+      const child = spawnProxy(config.proxy, assignments, !args.detach, config.share, follow, proxyLog);
       child.once('exit', () => {
         proxyExited = true;
       });
@@ -369,12 +370,12 @@ async function startK8sPhase(
         assignments[PROXY_SERVICE_NAME],
         () => proxyExited,
         0,
-        undefined,
+        proxyLog,
         signal,
       );
       if (config.share) {
         await waitForSharedPort(config.share, assignments[PROXY_SERVICE_NAME]!, () => proxyExited, signal);
-        if (proxyExited) throw new Error('the proxy exited while it was opening its shared listeners; run it in the foreground (portler up k8s --share ...) to see why');
+        if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
       signal?.throwIfAborted();
     }

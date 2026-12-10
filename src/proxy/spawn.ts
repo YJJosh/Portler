@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
+import type { ChildProcess, StdioOptions } from 'node:child_process';
+import { closeSync } from 'node:fs';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { readProcessStartToken } from '../process/identity.ts';
-import { prefixStream } from '../process/logs.ts';
+import { openServiceLog, prefixStream } from '../process/logs.ts';
 import { selfCommand } from '../process/self.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
 import { isWildcardHost } from '../share/tailnet.ts';
@@ -45,20 +46,22 @@ export function buildProxyServerOptions(
   };
 }
 
+/** Streams prefixed logs (`attachLogs`) or writes `logFilePath`, as spawnService does. */
 export function spawnProxy(
   proxy: ProxyConfig,
   assignments: Assignments,
   attachLogs: boolean,
   share?: ShareSettings,
   follow?: FollowedState,
+  logFilePath?: string,
 ): ChildProcess {
   const options = buildProxyServerOptions(proxy, assignments, share, follow);
   const self = selfCommand('__proxy', [JSON.stringify(options)]);
-  const child = spawn(self.file, self.args, {
-    // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).
-    detached: true,
-    stdio: attachLogs ? ['ignore', 'pipe', 'pipe'] : ['ignore', 'ignore', 'ignore'],
-  });
+  const logFd = !attachLogs && logFilePath ? openServiceLog(logFilePath) : undefined;
+  const stdio: StdioOptions = attachLogs ? ['ignore', 'pipe', 'pipe'] : ['ignore', logFd ?? 'ignore', logFd ?? 'ignore'];
+  // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).
+  const child = spawn(self.file, self.args, { detached: true, stdio });
+  if (logFd !== undefined) closeSync(logFd);
 
   if (attachLogs) {
     if (child.stdout) prefixStream(PROXY_SERVICE_NAME, child.stdout, process.stdout);
