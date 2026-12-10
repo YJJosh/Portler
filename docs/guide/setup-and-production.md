@@ -30,6 +30,8 @@ services:
 
 Each `setup` entry is a shell command, or a step object with `run` plus one modifier. A plain command runs once per checkout and keeps a receipt; `if_missing: <path>` runs only while nothing exists at that path; `always: true` runs every time; `watch: [paths]` makes a plain step run again when one of the listed files changes, a lockfile for an install, or a file in a listed folder, a migrations folder for a migrate step (see [Migrations](/guide/databases#migrations)). See [the configuration reference](/reference/configuration#setup-and-prod).
 
+A command can use [service references](/reference/configuration#service-references) such as `${db.address}` or, in a service's own setup, `${self.port}`; they resolve as seen from this machine.
+
 ## Fresh checkouts and workspaces
 
 ```bash

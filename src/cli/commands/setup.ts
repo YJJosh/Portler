@@ -1,7 +1,7 @@
 import { assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
-import { assertEnvRequirements, buildServiceEnv } from '../../env/index.ts';
-import { buildProjectEnv, pruneSetupReceipts, runSetupStep, setupModeKey } from '../../setup/index.ts';
+import { assertEnvRequirements, buildServiceEnv, hostResolveOptions } from '../../env/index.ts';
+import { buildProjectEnv, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { EnvMap } from '../../types/index.ts';
@@ -42,6 +42,13 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
       if (service.setup?.length) process.stdout.write(`[portler] setup service:${name}: runs in the image build of "portler up ${mode}"\n`);
       return false;
     });
+    const references = (name: string | null): SetupReferences => ({
+      assignments,
+      options: hostResolveOptions(config, name === null ? null : config.services[name]!, baseEnv, generatedEnv, assignments),
+    });
+    // A reference typo in any step fails before the first step runs.
+    setupCommands(config, null, references(null));
+    for (const name of hostNames) setupCommands(config, config.services[name]!, references(name));
     const projectSetupEnv = config.setup?.length ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup') : projectEnv;
     for (const name of hostNames) {
       const service = config.services[name]!;
@@ -49,9 +56,9 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     }
     const setupMode = setupModeKey(config, mode, args.prod);
     await pruneSetupReceipts(config, setupMode);
-    await runSetupStep(config, null, projectSetupEnv, setupMode, true);
+    await runSetupStep(config, null, projectSetupEnv, setupMode, true, undefined, references(null));
     for (const name of hostNames) {
-      await runSetupStep(config, config.services[name]!, serviceEnvs.get(name)!, setupMode, true);
+      await runSetupStep(config, config.services[name]!, serviceEnvs.get(name)!, setupMode, true, undefined, references(name));
     }
     return 0;
   });
