@@ -8,7 +8,7 @@ import { selfCommand } from '../process/self.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
 import { isWildcardHost } from '../share/tailnet.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
-import type { FollowedState, ProxyServerOptions } from './server.ts';
+import { PROXY_LISTENING, type FollowedState, type ProxyServerOptions } from './server.ts';
 
 // A proxy host that is a shared address, or every address, already listens there: a second bind would fail.
 function shareListeners(share: ShareSettings, host: string): Pick<ProxyServerOptions, 'shareAddresses' | 'sharedAddresses' | 'tailnetOnly'> {
@@ -58,7 +58,8 @@ export function spawnProxy(
   const options = buildProxyServerOptions(proxy, assignments, share, follow);
   const self = selfCommand('__proxy', [JSON.stringify(options)]);
   const logFd = !attachLogs && logFilePath ? openServiceLog(logFilePath) : undefined;
-  const stdio: StdioOptions = attachLogs ? ['ignore', 'pipe', 'pipe'] : ['ignore', logFd ?? 'ignore', logFd ?? 'ignore'];
+  // The IPC channel carries one message, PROXY_LISTENING; see proxyListening.
+  const stdio: StdioOptions = attachLogs ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', logFd ?? 'ignore', logFd ?? 'ignore', 'ipc'];
   // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).
   const child = spawn(self.file, self.args, { detached: true, stdio });
   if (logFd !== undefined) closeSync(logFd);
@@ -75,6 +76,44 @@ export function spawnProxy(
   process.stdout.write(`[portler] ${PROXY_SERVICE_NAME}: ${assignments[PROXY_SERVICE_NAME]!.url} (pid ${child.pid ?? 'unknown'})\n`);
 
   return child;
+}
+
+const PROXY_LISTEN_TIMEOUT_MS = 30_000;
+
+/**
+ * Resolves once the proxy has bound every listener, then closes the IPC channel. A TCP probe alone would pass on
+ * another process that took the port first. Call it right after the spawn. Rejects when the proxy exits first, after
+ * 30 s without the message, or with `signal`'s reason.
+ */
+export function proxyListening(child: ChildProcess, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const finish = (error?: unknown): void => {
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('exit', onExit);
+      child.off('error', onExit);
+      child.off('disconnect', onExit);
+      signal?.removeEventListener('abort', onAbort);
+      if (child.connected) child.disconnect();
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    const onMessage = (message: unknown): void => {
+      if (message === PROXY_LISTENING) finish();
+    };
+    const onExit = (): void =>
+      finish(new Error('the proxy exited before it could listen; another process may have taken its port meanwhile, so run the command again'));
+    const onAbort = (): void => finish(signal!.reason);
+    // Referenced: under --detach the child is unref'd, and this keeps `up` alive until the answer or the exit.
+    const timer = setTimeout(() => finish(new Error(`the proxy did not start listening within ${PROXY_LISTEN_TIMEOUT_MS / 1000} s`)), PROXY_LISTEN_TIMEOUT_MS);
+    child.on('message', onMessage);
+    child.once('exit', onExit);
+    // A failed spawn, or a channel closed without the message.
+    child.once('error', onExit);
+    child.once('disconnect', onExit);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+  });
 }
 
 export async function proxyPidInfoFor(

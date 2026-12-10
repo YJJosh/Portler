@@ -11,7 +11,9 @@ Usage:
   ${PACKAGE_NAME} up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
   ${PACKAGE_NAME} down [docker|k8s] [service...] [--volumes] [--force]
   ${PACKAGE_NAME} compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
-  ${PACKAGE_NAME} k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
+  ${PACKAGE_NAME} k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy]
+      [--requests <service>=cpu=<n>,memory=<n>] [--limits <service>=cpu=<n>,memory=<n>]
+      [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
   ${PACKAGE_NAME} restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
   ${PACKAGE_NAME} ps [service...] [--json]
   ${PACKAGE_NAME} logs [service...] [-f|--follow]
@@ -91,6 +93,16 @@ Options:
       --tls-secret <name> For "k8s render --prod/--release": TLS Secret name (with --ingress-host)
       --image-pull-secret <name>
                           For "k8s render --prod/--release": imagePullSecret name (repeatable)
+      --network-policy    For "k8s render --prod/--release": a NetworkPolicy per service
+      --requests <service>=cpu=<n>,memory=<n>
+      --limits <service>=cpu=<n>,memory=<n>
+                          For "k8s render --prod/--release": the container's resource requests
+                          and limits (e.g. web=cpu=250m,memory=256Mi)
+      --run-as-user <service>=<uid>
+                          For "k8s render --prod/--release": the pod's user, group and fsGroup
+      --restricted <service>, --no-restricted <service>
+                          For "k8s render --prod/--release": turn the Pod Security "restricted"
+                          settings on or off (default: on for an image built from runtime:)
   -h, --help              Show help
   -v, --version           Print the version
 

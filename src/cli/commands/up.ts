@@ -19,7 +19,7 @@ import {
   waitForForegroundServices,
 } from '../../process/index.ts';
 import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../../process/index.ts';
-import { proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
+import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
@@ -653,6 +653,9 @@ export async function startPhase(
       const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
       const proxyLog = options.detach ? serviceLogPath(config.projectDir, PROXY_SERVICE_NAME) : undefined;
       const child = spawnProxy(proxy, assignments, !options.detach, config.share, follow, proxyLog);
+      // From the spawn on: the message can come while the pid is recorded.
+      const listening = proxyListening(child, options.signal);
+      listening.catch(() => {});
       child.once('exit', () => {
         proxyExited = true;
       });
@@ -662,6 +665,7 @@ export async function startPhase(
       const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
       startedEntries.set(PROXY_SERVICE_NAME, info);
       await recordPidEntry(config, PROXY_SERVICE_NAME, info);
+      await listening;
       // The synthetic config gives the default TCP wait, so the project URL prints only once
       // the proxy accepts connections.
       await waitForServiceReady(

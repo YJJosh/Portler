@@ -371,7 +371,7 @@ export function deleteSelector(config: PortlerConfig, serviceNames?: string[]): 
 
 /** Resource kinds a delete targets, with PVCs included only on explicit request. */
 export function deleteResourceKinds(deleteVolumes: boolean): string {
-  return deleteVolumes ? 'deployment,service,persistentvolumeclaim' : 'deployment,service';
+  return deleteVolumes ? 'deployment,service,secret,persistentvolumeclaim' : 'deployment,service,secret';
 }
 
 /** What deleteK8sResources found to delete. */
@@ -383,7 +383,7 @@ export interface K8sDeleteResult {
 }
 
 /**
- * Delete the project's Deployments and Services by label after an ownership check; a foreign namespace is never touched.
+ * Delete the project's Deployments, Services and Secrets by label after an ownership check; a foreign namespace is never touched.
  * Namespace and PVCs stay unless `deleteVolumes`, which for a full teardown deletes the whole owned namespace.
  */
 export async function deleteK8sResources(

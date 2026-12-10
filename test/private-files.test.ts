@@ -47,7 +47,7 @@ describe('files under .portler/ that hold secrets are owner-only', () => {
   });
 
   it('rendered Kubernetes manifests', async () => {
-    const dir = await writeManifestFiles(projectDir, { files: [{ fileName: 'api.yml', text: 'kind: Deployment\n' }], names: new Map(), baseEnv: {} });
+    const dir = await writeManifestFiles(projectDir, { files: [{ fileName: 'api.yml', text: 'kind: Deployment\n' }] });
     assert.equal(await mode(dir), 0o700);
     assert.equal(await mode(path.join(dir, 'api.yml')), 0o600);
   });

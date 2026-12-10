@@ -22,7 +22,8 @@ user documentation lives in [`docs/`](docs/).
 - One test file: `node --experimental-strip-types --test test/stop.test.ts`.
 - The standalone binary (Node 24 single executable, pinned in
   `scripts/binary-node.json`): `npm run build:binary` writes
-  `dist-bin/portler-<os>-<cpu>.tar.gz` for this machine, and
+  `dist-bin/portler-<os>-<cpu>.tar.gz` and its SBOM `.cdx.json` for this
+  machine (the same commit gives the same bytes), and
   `scripts/smoke-binary.sh <binary> <version>` runs a lifecycle with it. It
   refuses to run where `node` is on `PATH`; on macOS run it under
   `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin`, for Linux in a
@@ -211,8 +212,8 @@ out any breaking change in the PR description so it reaches the release notes.
   opens the version bump, then after it is merged **prepare release** tags
   `main` and drafts the notes, and publishing that draft runs **npm publish**
   and **deploy docs**. **prepare release** builds and smoke-tests the four
-  binaries before it tags, and creates the draft with them, `install.sh` and
-  `SHA256SUMS`; **npm publish** checks those files against their build
+  binaries before it tags, and creates the draft with them, their SBOMs,
+  `install.sh` and `SHA256SUMS`; **npm publish** checks those files against their build
   provenance (`scripts/verify-release-assets.sh`) before it publishes.
   Feature PRs don't change the version in `package.json`.
 - `test/workflows.test.ts` holds the rules for these workflows: actions pinned

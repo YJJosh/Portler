@@ -1,6 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS } from '../constants.ts';
@@ -51,19 +53,34 @@ export function isTcpReady(host: string, port: number, timeoutMs = 1_000, holdMs
   });
 }
 
-async function isHttpReady(url: string, timeoutMs: number, accept?: number[], signal?: AbortSignal): Promise<boolean> {
+function isHttpReady(url: string, timeoutMs: number, accept?: number[], signal?: AbortSignal): Promise<boolean> {
+  let target: URL;
   try {
-    // redirect: 'manual' passes a 3xx instead of following it to another host.
-    // The timeout keeps a server that never responds from outlasting the healthcheck.
-    const response = await fetch(url, {
-      method: 'GET',
-      redirect: 'manual',
-      signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, timeoutMs)), ...(signal ? [signal] : [])]),
-    });
-    return accept ? accept.includes(response.status) : response.status >= 200 && response.status < 400;
+    target = new URL(url);
   } catch {
-    return false;
+    return Promise.resolve(false);
   }
+  // node:http, not fetch: fetch refuses ports that browsers block (6000, 10080 and others), which a service may use.
+  const get = target.protocol === 'https:' ? https.get : target.protocol === 'http:' ? http.get : undefined;
+  if (!get) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    // A 3xx is an answer: never followed to another host. The timeout keeps a server that never responds from
+    // outlasting the healthcheck.
+    // agent: false: one connection per probe, closed after it, not a kept-alive one. The headers fetch sent: a dev
+    // server's history fallback, for one, answers `/` only to a request that accepts something.
+    const request = get(target, { agent: false, headers: { accept: '*/*', 'user-agent': 'portler' }, signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, timeoutMs)), ...(signal ? [signal] : [])]) }, (response) => {
+      const status = response.statusCode ?? 0;
+      request.destroy();
+      resolve(accept ? accept.includes(status) : status >= 200 && status < 400);
+    });
+    // A 101 hands the socket over and a close before any answer calls neither callback above.
+    request.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve(accept?.includes(response.statusCode ?? 0) ?? false);
+    });
+    request.on('error', () => resolve(false));
+    request.on('close', () => resolve(false));
+  });
 }
 
 function isCommandReady(command: string, cwd: string, env: EnvMap, timeoutMs: number, signal?: AbortSignal): Promise<boolean> {

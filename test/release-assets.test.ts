@@ -10,7 +10,10 @@ import { afterEach, describe, it } from 'node:test';
 
 const script = path.resolve(import.meta.dirname, '..', 'scripts', 'verify-release-assets.sh');
 const commit = '0123456789abcdef0123456789abcdef01234567';
-const files = ['install.sh', 'portler-darwin-arm64.tar.gz', 'portler-darwin-x64.tar.gz', 'portler-linux-arm64.tar.gz', 'portler-linux-x64.tar.gz'];
+const files = [
+  'install.sh',
+  ...['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'].flatMap((target) => [`portler-${target}.cdx.json`, `portler-${target}.tar.gz`]),
+];
 
 const cleanup: string[] = [];
 afterEach(() => {
@@ -82,7 +85,7 @@ describe('verify-release-assets.sh', () => {
       'a file that SHA256SUMS does not list': (assets) => sums(assets, files.slice(1)),
       'a name that differs where a regex dot would match': (assets) => {
         fs.renameSync(path.join(assets, 'portler-linux-x64.tar.gz'), path.join(assets, 'portler-linux-x64_tar.gz'));
-        sums(assets, [...files.slice(0, 4), 'portler-linux-x64_tar.gz']);
+        sums(assets, [...files.slice(0, -1), 'portler-linux-x64_tar.gz']);
       },
       'a file listed twice': (assets) => fs.appendFileSync(path.join(assets, 'SHA256SUMS'), fs.readFileSync(path.join(assets, 'SHA256SUMS'), 'utf8').split('\n')[0] + '\n'),
       'no SHA256SUMS': (assets) => fs.rmSync(path.join(assets, 'SHA256SUMS')),
