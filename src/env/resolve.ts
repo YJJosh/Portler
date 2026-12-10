@@ -291,7 +291,7 @@ export function resolveShellCommand(value: string, assignments: Assignments, opt
  */
 export function shellCommandOf(resolved: string, written: string): ShellCommand {
   if (resolved === written) return { command: written, env: {} };
-  return { command: '__portler_command=$PORTLER_COMMAND; unset PORTLER_COMMAND; eval "$__portler_command"', env: { PORTLER_COMMAND: resolved } };
+  return { command: '__portler_command=$PORTLER_COMMAND; unset PORTLER_COMMAND; eval "unset __portler_command; $__portler_command"', env: { PORTLER_COMMAND: resolved } };
 }
 
 /**
