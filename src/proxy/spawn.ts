@@ -55,7 +55,7 @@ export function spawnProxy(
   follow?: FollowedState,
   logFilePath?: string,
 ): ChildProcess {
-  const options = buildProxyServerOptions(proxy, assignments, share, follow);
+  const options = { ...buildProxyServerOptions(proxy, assignments, share, follow), ...(attachLogs ? {} : { detached: true }) };
   const self = selfCommand('__proxy', [JSON.stringify(options)]);
   const logFd = !attachLogs && logFilePath ? openServiceLog(logFilePath) : undefined;
   // The IPC channel carries one message, PROXY_LISTENING; see proxyListening.

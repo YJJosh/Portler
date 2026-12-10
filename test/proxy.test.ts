@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
+import { watchProjectRecord } from '../src/proxy/daemon.ts';
 import { proxyListening } from '../src/proxy/spawn.ts';
 import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
@@ -613,8 +614,9 @@ describe('a shared proxy and a declined upgrade', () => {
 
 describe('proxy daemon start', () => {
   const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
-  function daemon(port: number) {
-    const options = { host: '127.0.0.1', port, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 9 }], allowedHosts: [], trustedProxies: [] };
+  function daemon(port: number, project?: string, detached = true) {
+    const follow = project === undefined ? {} : { follow: { stateFile: path.join(project, '.portler', 'state.json'), project, shared: false }, detached };
+    const options = { host: '127.0.0.1', port, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 9 }], allowedHosts: [], trustedProxies: [], ...follow };
     return spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, '__proxy', JSON.stringify(options)], {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
@@ -638,6 +640,136 @@ describe('proxy daemon start', () => {
       assert.equal(started.connected, false, 'the IPC channel is closed once it listens');
     } finally {
       started.kill();
+    }
+  });
+
+  it('stops by itself once its project folder is gone, since no `down` can find it any more', { timeout: 25_000 }, async () => {
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-proxy-gone-'));
+    const free = await new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = probe.address() as net.AddressInfo;
+        probe.close(() => resolve(port));
+      });
+    });
+    const started = daemon(free, project);
+    try {
+      await proxyListening(started);
+      // As `up -d` records it.
+      await fs.mkdir(path.join(project, '.portler'));
+      await fs.writeFile(path.join(project, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid: started.pid } } }));
+      // Until it is listed it checks every 250 ms.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      const exited = new Promise<number | null | 'still running'>((resolve) => {
+        started.once('exit', (code) => resolve(code));
+        // Two checks 5 s apart, with room for a slow runner; on a regression the finally still kills it.
+        setTimeout(() => resolve('still running'), 15_000).unref();
+      });
+      await fs.rm(project, { recursive: true, force: true });
+      assert.equal(await exited, 0);
+    } finally {
+      started.kill();
+      await fs.rm(project, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('watchProjectRecord', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 150));
+  async function recorded(pid: number): Promise<string> {
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-'));
+    await fs.mkdir(path.join(project, '.portler'));
+    await fs.writeFile(path.join(project, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid } } }));
+    return project;
+  }
+
+  it('reports once when the folder that listed the pid is removed or replaced, or its record drops the pid', async () => {
+    const removed = await recorded(4242);
+    const replaced = await recorded(4242);
+    const dropped = await recorded(4242);
+    const calls = { removed: 0, replaced: 0, dropped: 0 };
+    const stops = [
+      watchProjectRecord(removed, 4242, () => calls.removed++, { intervalMs: 20 }),
+      watchProjectRecord(replaced, 4242, () => calls.replaced++, { intervalMs: 20 }),
+      watchProjectRecord(dropped, 4242, () => calls.dropped++, { intervalMs: 20 }),
+    ];
+    try {
+      await tick();
+      await fs.rm(removed, { recursive: true });
+      // A worktree removed and added again at the same path: its record does not list the old proxy.
+      await fs.rm(replaced, { recursive: true });
+      await fs.mkdir(replaced);
+      await fs.writeFile(path.join(dropped, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid: 5353 } } }));
+      await tick();
+      assert.deepEqual(calls, { removed: 1, replaced: 1, dropped: 1 });
+    } finally {
+      for (const stop of stops) stop();
+      for (const dir of [removed, replaced, dropped]) await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never reports a folder that still lists the pid, one that never listed it, while inactive, or once stopped', async () => {
+    const kept = await recorded(4242);
+    const never = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-never-'));
+    const inactive = await recorded(4242);
+    const stopped = await recorded(4242);
+    let calls = 0;
+    const stops = [
+      watchProjectRecord(kept, 4242, () => calls++, { intervalMs: 20 }),
+      watchProjectRecord(never, 4242, () => calls++, { intervalMs: 20 }),
+      watchProjectRecord(inactive, 4242, () => calls++, { intervalMs: 20, active: () => false }),
+    ];
+    const stopStopped = watchProjectRecord(stopped, 4242, () => calls++, { intervalMs: 20 });
+    try {
+      await tick();
+      await fs.rm(never, { recursive: true });
+      await fs.rm(inactive, { recursive: true });
+      await fs.rm(stopped, { recursive: true });
+      stopStopped();
+      await tick();
+      assert.equal(calls, 0);
+    } finally {
+      for (const stop of stops) stop();
+      await fs.rm(kept, { recursive: true, force: true });
+    }
+  });
+
+  it('counts a folder that never listed the pid once its starter is settled', async () => {
+    const never = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-settled-'));
+    let calls = 0;
+    const stop = watchProjectRecord(never, 4242, () => calls++, { intervalMs: 20, settled: () => true });
+    try {
+      await tick();
+      assert.equal(calls, 1);
+    } finally {
+      stop();
+      await fs.rm(never, { recursive: true, force: true });
+    }
+  });
+
+  it('starts over after a single miss, or on a record it cannot read', async () => {
+    const pids = async (project: string, text: string) => fs.writeFile(path.join(project, '.portler', 'pids.json'), text);
+    const flaky = await recorded(4242);
+    const garbled = await recorded(4242);
+    let calls = 0;
+    const stops = [
+      watchProjectRecord(flaky, 4242, () => calls++, { intervalMs: 100 }),
+      watchProjectRecord(garbled, 4242, () => calls++, { intervalMs: 100 }),
+    ];
+    try {
+      await tick();
+      // At most one check sees each miss, and at least one listed or unreadable check follows it.
+      for (let round = 0; round < 4; round++) {
+        await pids(flaky, JSON.stringify({ services: {} }));
+        await pids(garbled, JSON.stringify({ services: {} }));
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        await pids(flaky, JSON.stringify({ services: { proxy: { pid: 4242 } } }));
+        await pids(garbled, round % 2 ? '{"services":' : JSON.stringify({ services: 'bad' }));
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      assert.equal(calls, 0);
+    } finally {
+      for (const stop of stops) stop();
+      for (const dir of [flaky, garbled]) await fs.rm(dir, { recursive: true, force: true });
     }
   });
 });
