@@ -31,7 +31,7 @@ import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
 import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
-import { proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
+import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
@@ -423,6 +423,9 @@ async function startK8sPhase(
       const follow = { stateFile: statePath(config.projectDir), project: config.projectDir, shared: config.share !== undefined };
       const proxyLog = args.detach ? serviceLogPath(config.projectDir, PROXY_SERVICE_NAME) : undefined;
       const child = spawnProxy(config.proxy, assignments, !args.detach, config.share, follow, proxyLog);
+      // From the spawn on: the message can come while the pid is recorded.
+      const listening = proxyListening(child, signal);
+      listening.catch(() => {});
       child.once('exit', () => {
         proxyExited = true;
       });
@@ -434,6 +437,7 @@ async function startK8sPhase(
       await updatePids(config.projectDir, (pids) => {
         pids.services[PROXY_SERVICE_NAME] = info;
       });
+      await listening;
       await waitForServiceReady(
         config,
         proxyServiceConfig(config, config.proxy),

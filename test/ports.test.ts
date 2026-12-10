@@ -170,6 +170,45 @@ describe('allocateAssignments', () => {
     }
   });
 
+  it('skips a port another process holds on ::1 when the URL says localhost', async (t) => {
+    const port = await findFreePort();
+    const squatter = net.createServer();
+    const bound = await new Promise<boolean>((resolve) => {
+      squatter.once('error', () => resolve(false));
+      squatter.listen(port, '::1', () => resolve(true));
+    });
+    if (!bound) return t.skip('no IPv6 loopback on this machine');
+    try {
+      const config = makeConfig('/project-a', [makeService('web', { port, preferDeclaredPort: true })]);
+      const assignments = await allocateAssignments(config, null, ['web'], NO_RUNNING);
+      assert.notEqual(assignments.web!.port, port, 'curl and browsers would reach the ::1 listener at localhost');
+
+      const wildcard = makeConfig('/project-c', [makeService('web', { port, preferDeclaredPort: true, host: '0.0.0.0' })]);
+      assert.notEqual((await allocateAssignments(wildcard, null, ['web'], NO_RUNNING)).web!.port, port, 'also for host: 0.0.0.0');
+
+      const ipv4Url = makeConfig('/project-b', [makeService('web', { port, preferDeclaredPort: true, urlHost: '127.0.0.1' })]);
+      assert.equal((await allocateAssignments(ipv4Url, null, ['web'], NO_RUNNING)).web!.port, port);
+    } finally {
+      await new Promise((resolve) => squatter.close(resolve));
+    }
+  });
+
+  it('skips a port another process holds on the IPv6 wildcard when the URL says localhost', async (t) => {
+    const port = await findFreePort();
+    const squatter = net.createServer();
+    const bound = await new Promise<boolean>((resolve) => {
+      squatter.once('error', () => resolve(false));
+      squatter.listen({ port, host: '::', ipv6Only: true }, () => resolve(true));
+    });
+    if (!bound) return t.skip('no IPv6 on this machine');
+    try {
+      const config = makeConfig('/project-d', [makeService('web', { port, preferDeclaredPort: true })]);
+      assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port);
+    } finally {
+      await new Promise((resolve) => squatter.close(resolve));
+    }
+  });
+
   it('avoids ports reserved by other projects even when they are free', async () => {
     const reservedPort = await findFreePort();
     await writeRegistry(registryOf(reservation('/other-project', 'their-api', reservedPort)));
