@@ -27,18 +27,22 @@ export function repositoryRoot(config: PortlerConfig): string {
   return config.checkoutSource ?? volumeScope(config).owner;
 }
 
-// git: `<common dir>/worktrees/<id>/gitdir` holds the path of each linked worktree's `.git` file until
-// `git worktree remove` or `git worktree prune` deletes the entry.
-async function registeredWorktrees(repoRoot: string): Promise<string[]> {
+// git: `<common dir>/worktrees/<id>/gitdir` holds the path of each linked worktree's `.git` file (relative to that
+// directory with `--relative-paths`) until `git worktree remove` or `git worktree prune` deletes the entry.
+// Undefined when an entry cannot be read: then no worktree counts as gone.
+async function registeredWorktrees(repoRoot: string): Promise<string[] | undefined> {
   let dir = repoRoot;
   for (;;) {
     for (const commonDir of [path.join(dir, '.git'), dir]) {
-      const entries = await fs.readdir(path.join(commonDir, 'worktrees')).catch(() => undefined);
+      const worktrees = path.join(commonDir, 'worktrees');
+      const entries = await fs.readdir(worktrees).catch(() => undefined);
       if (entries === undefined) continue;
       const roots = await Promise.all(
-        entries.map((entry) => fs.readFile(path.join(commonDir, 'worktrees', entry, 'gitdir'), 'utf8').then((text) => path.dirname(text.trim()), () => '')),
+        entries.map((entry) =>
+          fs.readFile(path.join(worktrees, entry, 'gitdir'), 'utf8').then((text) => path.dirname(path.resolve(worktrees, entry, text.trim())), () => undefined),
+        ),
       );
-      return roots.filter(Boolean);
+      return roots.every((root) => root !== undefined) ? roots : undefined;
     }
     const parent = path.dirname(dir);
     if (parent === dir) return [];
@@ -46,10 +50,11 @@ async function registeredWorktrees(repoRoot: string): Promise<string[]> {
   }
 }
 
-async function checkoutStatus(config: PortlerConfig, checkout: string, registered: () => Promise<string[]>): Promise<CheckoutStatus> {
+async function checkoutStatus(config: PortlerConfig, checkout: string, registered: () => Promise<string[] | undefined>): Promise<CheckoutStatus> {
   if (checkout === config.projectDir) return 'here';
   if (existsSync(checkout)) return 'exists';
-  const known = (await registered()).some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
+  const roots = await registered();
+  const known = roots === undefined || roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
   return known ? 'missing' : 'gone';
 }
 
@@ -78,7 +83,7 @@ export async function linkedCheckoutVolumes(config: PortlerConfig): Promise<Chec
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean);
-  let registered: Promise<string[]> | undefined;
+  let registered: Promise<string[] | undefined> | undefined;
   const volumes: CheckoutVolume[] = [];
   for (const fullName of names) {
     const labels = await volumeLabels(fullName);

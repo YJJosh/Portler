@@ -58,7 +58,8 @@ describe('worktree detection', () => {
     const webDir = path.join(worktree, 'apps', 'web');
     await write(path.join(webDir, 'portler.yml'), 'services: {web: {command: x}}\n');
     const web = await loadConfig(webDir);
-    assert.deepEqual([web.volumeRoot, web.checkoutSource, web.secretsRoot], [webDir, path.join(main, 'apps', 'web'), path.join(main, 'apps', 'web')]);
+    // Its generated secrets stay its own as before, reading a value only the main checkout has.
+    assert.deepEqual([web.volumeRoot, web.checkoutSource, web.secretsRoot, web.secretsSource], [webDir, path.join(main, 'apps', 'web'), undefined, path.join(main, 'apps', 'web')]);
     const prod = applyProduction(web, true);
     assert.deepEqual([prod.volumeRoot, prod.checkoutSource], [webDir, undefined]);
     await write(path.join(webDir, 'portler.yml'), 'worktrees: {volumes: share}\nservices: {web: {command: x}}\n');

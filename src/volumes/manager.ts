@@ -20,7 +20,7 @@ const COPY_IMAGE = 'alpine:3';
 
 // Random per fork attempt: the project label cannot tell concurrent forks apart, and `docker volume create`
 // succeeds for an existing name, so only this proves the attempt created the target and may roll it back.
-const FORK_ATTEMPT_LABEL = 'portler.fork-attempt';
+export const FORK_ATTEMPT_LABEL = 'portler.fork-attempt';
 
 export interface ProjectVolume {
   fullName: string;
@@ -213,7 +213,7 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
     process.stderr.write(`[portler] warning: volume ${source} is mounted by ${users.join(', ')}; the copy may be inconsistent.\n`);
   }
 
-  await copyIntoNewVolume(source, target, volumeScope(config).owner, volumeLabelArgs(volumeScope(config).owner, parsed.name, newSet));
+  await copyIntoNewVolume(source, target, volumeScope(config).owner, volumeLabelArgs(volumeScope(config).owner, parsed.name, newSet, config.checkoutSource));
   return { source, target, volumeSet: newSet };
 }
 
@@ -225,8 +225,7 @@ export async function ensureCopyImage(): Promise<void> {
 
 /** Creates `target` with `labelArgs` (which must make it `owner`'s) and copies `source` into it with `cp -a` in a
  * throwaway container. Refuses a target that exists or that another attempt created; rolls back only its own. */
-export async function copyIntoNewVolume(source: string, target: string, owner: string, labelArgs: string[]): Promise<void> {
-  const attempt = randomUUID();
+export async function copyIntoNewVolume(source: string, target: string, owner: string, labelArgs: string[], attempt = randomUUID()): Promise<void> {
   const created = await runDocker([
     'volume',
     'create',
@@ -292,7 +291,7 @@ export async function volumeOwnership(fullName: string, volumeRoot: string): Pro
 }
 
 // Empty when unlabelled, null when the volume does not exist.
-async function volumeLabels(fullName: string): Promise<Record<string, string> | null> {
+export async function volumeLabels(fullName: string): Promise<Record<string, string> | null> {
   const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName]);
   if (result.code !== 0) {
     // Not a bare "not found": docker says "context … not found" when it cannot reach a daemon at all.

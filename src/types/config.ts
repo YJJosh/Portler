@@ -212,9 +212,10 @@ export interface PortlerConfig {
   checkoutSource?: string;
   /** `worktrees.volumes`: what a linked checkout's `@` volumes start from. Default `fork`. */
   worktreeVolumes?: WorktreeVolumes;
-  /** Keys generated secrets when it differs from volumeRoot: a git worktree shares the main checkout's. */
+  /** Keys generated secrets when it differs from volumeRoot: a worktree at its repository root shares the main checkout's. */
   secretsRoot?: string;
-  /** A Workler clone's source: generated secrets stored there are read, never written, so copied data keeps its password. */
+  /** A linked checkout's source, when its secrets are its own: a value only the source stores is read, never written,
+   * so copied data keeps its password. */
   secretsSource?: string;
   /** The volume root under --prod and in renders when it differs (releaseVolumeRoot in src/config/volumes.ts). */
   releaseVolumeRoot?: string;

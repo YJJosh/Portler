@@ -52,16 +52,18 @@ if (a === 'ps') {
   for (const c of users(volume)) out(c.name + '\\t' + (c.project ?? '') + '\\t' + (c.service ?? ''));
   finish();
 }
+const byRef = (ref) => state.containers.find((x) => x.name === ref || x.id === ref);
 if (a === 'pause' || a === 'unpause') {
-  const c = state.containers.find((x) => x.name === b);
+  const c = byRef(b);
   if (!c || c.paused === (a === 'pause')) finish(1, 'cannot ' + a);
   c.paused = a === 'pause';
   finish();
 }
 if (a === 'inspect') {
-  const c = state.containers.find((x) => x.name === args.at(-1));
-  if (!c) finish(1, 'Error: No such container');
-  out(String(!!c.paused) + ' ' + (c.project ?? ''));
+  if (state.daemonDown) finish(1, 'Cannot connect to the Docker daemon');
+  const c = byRef(args.at(-1));
+  if (!c) finish(1, 'Error: No such container: ' + args.at(-1));
+  out(args.includes('{{.Id}}') ? c.id : String(!!c.paused));
   finish();
 }
 if (a === 'run') {
@@ -78,7 +80,8 @@ let saved: Record<string, string | undefined>;
 
 interface FakeState {
   volumes: Record<string, Record<string, string>>;
-  containers: Array<{ name: string; project?: string; service?: string; volumes: string[]; paused?: boolean }>;
+  containers: Array<{ name: string; id?: string; project?: string; service?: string; volumes: string[]; paused?: boolean }>;
+  daemonDown?: boolean;
   calls: string[];
   copies: Array<{ from: string; allPaused: boolean }>;
 }
@@ -136,7 +139,7 @@ describe('the first up of a linked checkout', () => {
     const source = `${projectVolumePrefix(main.projectDir)}data`;
     await setState({
       volumes: { [source]: { 'portler.project': main.projectDir } },
-      containers: [{ name: 'main-db', project: main.projectDir, service: 'db', volumes: [source] }],
+      containers: [{ name: 'main-db', id: 'aaaaaaaaaaaa1', project: main.projectDir, service: 'db', volumes: [source] }],
     });
 
     assert.deepEqual(await seedCheckoutVolumes(worktree, ['db']), ['data']);
@@ -150,6 +153,17 @@ describe('the first up of a linked checkout', () => {
 
     assert.deepEqual(await seedCheckoutVolumes(worktree, ['db']), [], 'a second up keeps its own copy');
     assert.equal((await state()).copies.length, 1);
+
+    // A copy interrupted after the target was created is made again, not taken as done.
+    const targetName = `${projectVolumePrefix(worktree.projectDir)}data`;
+    await setState({ volumes: { ...(await state()).volumes, [targetName]: { ...target!, 'portler.fork-attempt': 'cut-short' } } });
+    await write(path.join(dir, 'global', 'copies', `${targetName}.json`), JSON.stringify({ attempt: 'cut-short' }));
+    assert.deepEqual(await seedCheckoutVolumes(worktree, ['db']), ['data']);
+    assert.equal((await state()).copies.length, 2);
+    assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'copies')), []);
+    // One whose attempt cannot be proven is left for the user.
+    await write(path.join(dir, 'global', 'copies', `${targetName}.json`), JSON.stringify({ attempt: 'someone-else' }));
+    await assert.rejects(seedCheckoutVolumes(worktree, ['db']), /copy of @data .* was interrupted.*portler volumes remove/);
   });
 
   it('refuses to pause a container Portler did not start, and copies nothing it cannot prove is the source', async () => {
@@ -180,15 +194,29 @@ describe('the first up of a linked checkout', () => {
 
 describe('a container an interrupted copy left paused', () => {
   it('is unpaused by a later command once its copier is gone, and only then', async () => {
-    await setState({ containers: [{ name: 'main-db', project: '/main', volumes: [], paused: true }, { name: 'busy-db', project: '/main', volumes: [], paused: true }] });
+    await setState({
+      containers: [
+        { name: 'main-db', id: 'aaaaaaaaaaaa1', volumes: [], paused: true },
+        { name: 'busy-db', id: 'bbbbbbbbbbbb2', volumes: [], paused: true },
+        // Took over the name of a container that was paused and is gone.
+        { name: 'old-db', id: 'cccccccccccc4', volumes: [], paused: true },
+      ],
+    });
     const records = path.join(dir, 'global', 'paused');
-    await write(path.join(records, 'main-db.json'), JSON.stringify({ container: 'main-db', pid: 2 ** 22 + 1, host: os.hostname(), startToken: null }));
-    await write(path.join(records, 'busy-db.json'), JSON.stringify({ container: 'busy-db', pid: process.pid, host: os.hostname(), startToken: null }));
+    const record = (container: string, id: string, pid: number) => write(path.join(records, `${id}.json`), JSON.stringify({ container, id, pid, host: os.hostname(), startToken: null }));
+    await record('main-db', 'aaaaaaaaaaaa1', 2 ** 22 + 1);
+    await record('busy-db', 'bbbbbbbbbbbb2', process.pid);
+    await record('old-db', 'cccccccccccc3', 2 ** 22 + 1);
+
+    await setState({ daemonDown: true });
+    assert.deepEqual(await unpauseLeftovers(), []);
+    assert.equal((await fs.readdir(records)).length, 3, 'records stay while Docker cannot answer');
+    await setState({ daemonDown: false });
 
     assert.deepEqual(await unpauseLeftovers(), ['main-db']);
     const after = await state();
-    assert.deepEqual(after.containers.map((c) => c.paused), [false, true], 'a live copier keeps its pause');
-    assert.deepEqual(await fs.readdir(records), ['busy-db.json']);
+    assert.deepEqual(after.containers.map((c) => c.paused), [false, true, true], 'a live copier keeps its pause; a new container with the old name is not touched');
+    assert.deepEqual(await fs.readdir(records), ['bbbbbbbbbbbb2.json']);
   });
 });
 
@@ -233,7 +261,8 @@ describe('volumes of removed checkouts', () => {
     const listed = await linkedCheckoutVolumes(main);
     assert.deepEqual(listed.map((v) => [v.fullName, v.status]), [[busyVolume, 'gone'], [goneVolume, 'gone'], [wtVolume, 'exists']]);
 
-    // The worktree folder is gone but git still lists it: not gone yet.
+    // The worktree folder is gone but git still lists it (with a path relative to its entry): not gone yet.
+    await write(path.join(dir, 'main', '.git', 'worktrees', 'wt', 'gitdir'), '../../../../wt/.git\n');
     await fs.rm(path.join(dir, 'wt'), { recursive: true });
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === wtVolume)?.status, 'missing');
 

@@ -6,12 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { readProcessStartToken } from '../process/identity.ts';
 import { isPidAlive } from '../process/pids.ts';
-import { PROJECT_LABEL } from '../process/ownership.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { runDocker } from './docker.ts';
 
 interface PauseRecord {
   container: string;
+  /** Docker's container ID: a name can belong to another container by the time a record is recovered. */
+  id: string;
   pid: number;
   host: string;
   startToken: string | null;
@@ -21,40 +22,48 @@ function pausedDir(): string {
   return path.join(globalPortlerDir(), 'paused');
 }
 
-function recordPath(container: string): string {
-  return path.join(pausedDir(), `${encodeURIComponent(container)}.json`);
+function recordPath(id: string): string {
+  return path.join(pausedDir(), `${id}.json`);
 }
 
-async function unpause(container: string): Promise<boolean> {
-  const result = await runDocker(['unpause', container]).catch(() => undefined);
+/** True once the container runs unpaused or is gone; false when Docker cannot say. */
+async function unpause(id: string): Promise<boolean> {
+  const result = await runDocker(['unpause', id]).catch(() => undefined);
   if (result?.code === 0) return true;
-  // Already running, or gone: nothing is left paused.
-  const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', container]).catch(() => undefined);
-  return state !== undefined && (state.code !== 0 || state.stdout.trim() === 'false');
+  const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', id]).catch(() => undefined);
+  if (state === undefined) return false;
+  if (state.code === 0) return state.stdout.trim() === 'false';
+  return /no such container/i.test(state.stderr);
 }
 
 /** Pauses `containers` while `fn` runs and always unpauses them; a record outlives a crash (unpauseLeftovers). */
 export async function whilePaused<T>(containers: readonly string[], fn: () => Promise<T>): Promise<T> {
   if (containers.length === 0) return fn();
   await fs.mkdir(pausedDir(), { recursive: true, mode: 0o700 });
-  const record = { pid: process.pid, host: os.hostname(), startToken: await readProcessStartToken(process.pid) };
-  const paused: string[] = [];
+  const owner = { pid: process.pid, host: os.hostname(), startToken: await readProcessStartToken(process.pid) };
+  const paused: PauseRecord[] = [];
   try {
     for (const container of containers) {
-      await fs.writeFile(recordPath(container), JSON.stringify({ container, ...record } satisfies PauseRecord));
-      const result = await runDocker(['pause', container]);
+      const inspected = await runDocker(['inspect', '--type', 'container', '--format', '{{.Id}}', container]);
+      const id = inspected.stdout.trim();
+      if (inspected.code !== 0 || !/^[0-9a-f]{12,}$/.test(id)) {
+        throw new Error(`could not inspect container ${container}: ${inspected.stderr.trim() || `docker inspect exited ${inspected.code}`}`);
+      }
+      const record: PauseRecord = { container, id, ...owner };
+      await fs.writeFile(recordPath(id), JSON.stringify(record));
+      const result = await runDocker(['pause', id]);
       if (result.code !== 0) {
-        await fs.rm(recordPath(container), { force: true });
+        await fs.rm(recordPath(id), { force: true });
         throw new Error(`could not pause container ${container}: ${result.stderr.trim() || `docker pause exited ${result.code}`}`);
       }
-      paused.push(container);
+      paused.push(record);
     }
     return await fn();
   } finally {
     const stuck: string[] = [];
-    for (const container of paused) {
-      if (await unpause(container)) await fs.rm(recordPath(container), { force: true });
-      else stuck.push(container);
+    for (const record of paused) {
+      if (await unpause(record.id)) await fs.rm(recordPath(record.id), { force: true });
+      else stuck.push(record.container);
     }
     if (stuck.length > 0) {
       process.stderr.write(`[portler] warning: could not unpause ${stuck.join(', ')}; the next Portler command tries again, or run: docker unpause ${stuck.join(' ')}\n`);
@@ -62,7 +71,8 @@ export async function whilePaused<T>(containers: readonly string[], fn: () => Pr
   }
 }
 
-/** Unpauses containers a Portler process paused and did not unpause because it died. Never throws; returns their names. */
+/** Unpauses containers a Portler process paused and did not unpause because it died. Never throws; returns their names.
+ * A record stays until Docker confirms the container runs unpaused or is gone. */
 export async function unpauseLeftovers(): Promise<string[]> {
   let names: string[];
   try {
@@ -78,13 +88,11 @@ export async function unpauseLeftovers(): Promise<string[]> {
       // Another host's record (a shared home folder) cannot be checked from here.
       if (record.host !== os.hostname()) continue;
       if (isPidAlive(record.pid) && (record.startToken === null || (await readProcessStartToken(record.pid)) === record.startToken)) continue;
-      const state = await runDocker(['inspect', '--type', 'container', '--format', `{{.State.Paused}} {{index .Config.Labels "${PROJECT_LABEL}"}}`, record.container]);
-      // Only a Portler container: the record names it, but the name may belong to another container by now.
-      const [pausedNow, project] = state.stdout.trim().split(' ');
-      if (state.code === 0 && pausedNow === 'true' && project) {
-        if (!(await unpause(record.container))) continue;
-        unpaused.push(record.container);
-      }
+      const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', record.id]);
+      const pausedNow = state.code === 0 && state.stdout.trim() === 'true';
+      if (pausedNow && !(await unpause(record.id))) continue;
+      if (state.code !== 0 && !/no such container/i.test(state.stderr)) continue;
+      if (pausedNow) unpaused.push(record.container);
       await fs.rm(file, { force: true });
     } catch {
       // Best effort: the next command tries again.
