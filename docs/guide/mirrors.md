@@ -1,12 +1,14 @@
 # Proxies and mirrors
 
-Portler downloads a few things itself: the tools of [`runtime:`](/guide/runtimes), the answers [`portler check`](/reference/cli/check) reads, and new releases for [`portler update`](/reference/cli/update). In a company network these often may not go straight to the internet. Portler can go through an HTTP proxy, trust a company CA, and fetch everything from a mirror such as JFrog Artifactory or Nexus.
+Portler downloads a few things itself: the tools of [`runtime:`](/guide/runtimes), the answers [`portler check`](/reference/cli/check) reads, and new releases for [`portler update`](/reference/cli/update). It also names the images Docker pulls and writes the Dockerfiles of [generated images](/guide/runtimes#in-docker-and-kubernetes-mode). In a company network these often may not go straight to the internet. Portler can go through an HTTP proxy, trust a company CA, and fetch everything from a mirror such as JFrog Artifactory or Nexus.
 
 | You have | Set |
 | --- | --- |
 | An HTTP proxy | `HTTPS_PROXY` and `NO_PROXY`, or `proxy:` in your user config |
 | A proxy or mirror with a company CA | Nothing if the CA is in the system's store, but an image build only gets a CA you name; `ca_certs:` in your user config or `PORTLER_CA_CERTS` |
 | A mirror for an upstream site | `mirrors: urls:` in your user config, or `PORTLER_URL_REPLACEMENTS` |
+| A registry mirror for images (Docker Hub, ghcr.io) | `mirrors: images:` in your user config, or `PORTLER_IMAGE_REPLACEMENTS` |
+| A Debian mirror for generated images | A mirror rule for `http://deb.debian.org/debian/` |
 | A mirror that needs a login | `logins:` in your user config, or a `machine` entry in `~/.netrc` |
 
 ## Where the settings go
@@ -25,6 +27,8 @@ None of it goes in `portler.yml`, on purpose. A mirror, a proxy or a CA is a fac
 mirrors:
   urls:
     "https://nodejs.org/dist/": "https://artifactory.corp.example/artifactory/nodejs-dist/"
+  images:
+    "docker.io/": "artifactory.corp.example/docker-remote/"
 logins:
   artifactory.corp.example:
     username: ci-user
@@ -41,6 +45,7 @@ proxy:
 | Key | Meaning |
 | --- | --- |
 | `mirrors.urls` | [Mirror rules](#mirrors), tried after the environment's |
+| `mirrors.images` | [Image rules](#docker-images), tried after the environment's |
 | `logins.<host>` | The login for one host: `username` with `password` or `password_env` (HTTP basic auth), or `token` or `token_env` (a bearer token). A login whose variable is not set is left out. Prefer the `_env` forms, so the file holds no secret |
 | `ca_certs` | PEM files of CAs to trust, besides Node.js's own and the system's. A relative path is relative to the config file |
 | `proxy.https`, `proxy.http`, `proxy.no_proxy` | Used when the environment sets no proxy (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`) or no `NO_PROXY` |
@@ -116,6 +121,31 @@ For each upstream site, create a **generic remote repository** whose URL is that
 - go.dev's redirect to dl.google.com is not followed by a generic remote repository, which is why Go's downloads get a remote of their own. GitHub's redirect of release files to `release-assets.githubusercontent.com` is followed.
 - A release list changes over time: give the remote repository a short metadata cache period, or it serves an old list.
 
+## Docker images
+
+An image rule sends the images Docker pulls to a registry mirror. The key is the start of the image's full name, the value what replaces it; both end in `/`. They go in your user config, or as JSON in `PORTLER_IMAGE_REPLACEMENTS` (`{"docker.io/": "artifactory.corp.example/docker-remote/"}`):
+
+```yaml
+# ~/.portler/config.yml
+mirrors:
+  images:
+    "docker.io/": "artifactory.corp.example/docker-remote/"
+    "ghcr.io/": "artifactory.corp.example/ghcr-remote/"
+```
+
+- Rules match the name Docker pulls: `postgres:18` is `docker.io/library/postgres:18`, so the rule above makes it `artifactory.corp.example/docker-remote/library/postgres:18`. A name whose first part has a `.` or a `:`, or is `localhost`, names its registry; any other is on Docker Hub.
+- A key can name a path in a registry too (`ghcr.io/acme/`). The environment's rules are tried first, then the user config's; the first that matches wins.
+- A key and a value each start with a registry host that has a `.` or a port, or is `localhost`: Docker would read `registry/` as a path on Docker Hub. Docker Hub's key is `docker.io/`, however an image spells it.
+- For an `image:` service, a [preset](/guide/databases), or the `alpine:3` image Portler [copies volumes](/guide/volumes) with, that Docker does not have yet, Portler pulls it from the mirror and tags it with its own name. It then runs under the name as written, so `docker ps`, `portler ps` and an image only this machine has (`docker build -t`, `docker load`, `--image`) work as before.
+- A name pinned by digest (`postgres@sha256:…`) cannot be tagged, so `up` runs it under the mirror's name; the digest makes it the same image.
+- `up k8s` does the same on this machine and then loads the image into kind, k3d or minikube, as it does a built one. Docker Desktop, OrbStack and the like share this machine's Docker. The manifests keep the names as written, so a cluster pulls a name pinned by digest itself, as does a context allowed with `PORTLER_ALLOW_K8S_CONTEXT`, whose images Portler cannot load.
+- The base image of a [generated image](/guide/runtimes#in-docker-and-kubernetes-mode) comes from the mirror too (`FROM` names it). An image Portler builds keeps its own name.
+- Files written for another machine keep the names as written: [`portler compose render`](/reference/cli/compose-render) and [`portler k8s render`](/reference/cli/k8s-render).
+- This machine's Docker pulls the image, so the mirror's login is Docker's own (`docker login artifactory.corp.example`), and so is its CA. Portler's `logins:` are not used for it.
+- With Artifactory, a Docker **remote repository** for `https://registry-1.docker.io` serves Docker Hub. Its key is the path after the host, as in the rule above (with the repository path method; a subdomain per repository works too: `"docker.io/": "docker-remote.artifactory.corp.example/"`).
+
+Docker's own `registry-mirrors` in `daemon.json` still works on its own, for Docker Hub only. An image rule also covers other registries and leaves the daemon's settings alone.
+
 ## Logins
 
 A mirror that needs a login gets it from the user config's `logins:`, or from `~/.netrc` (or the file `NETRC` names), as curl reads it:
@@ -134,12 +164,23 @@ machine artifactory.corp.example login ci-user password <token or password>
 
 The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) service downloads its tools inside Docker, so the build gets the same setup:
 
-- **Mirrors:** the Dockerfile downloads from the URLs the rules give. curl follows a redirect without the rules, so a rule for a host a download only reaches by redirect works on this machine but not in the image. Write rules for the URLs Portler names: a GitHub release file redirects to `release-assets.githubusercontent.com`, but with a rule for `github.com` the mirror fetches it, and the build never sees that redirect.
+- **Mirrors:** the Dockerfile downloads from the URLs the rules give, and gives up on a mirror that does not connect within 30 seconds or sends nothing for 60. A mirror on `localhost` cannot be reached from inside a build: Portler warns. curl follows a redirect without the rules, so a rule for a host a download only reaches by redirect works on this machine but not in the image. Write rules for the URLs Portler names: a GitHub release file redirects to `release-assets.githubusercontent.com`, but with a rule for `github.com` the mirror fetches it, and the build never sees that redirect.
 - **Proxy:** `docker build` gets `--build-arg HTTPS_PROXY` (and the others that are set, in both upper and lower case, as apt reads only `http_proxy`) by name, so the value comes from your environment or user config and never shows in a process list; Docker keeps these out of the image's history. A proxy on `localhost` cannot be reached from inside a build: Portler warns, and you need an address the build container can reach. Proxies in Docker's own `~/.docker/config.json` apply as well.
 - **Company CA:** the CA files from `PORTLER_CA_CERTS`, `NODE_EXTRA_CA_CERTS` and `ca_certs` go into the image's CA store (a CA only in this machine's system store does not: name its file), and the image sets `NODE_EXTRA_CA_CERTS` to that store, so the downloads, the setup steps and the app all trust it.
 - **Logins:** each download step gets the login of its own host as a BuildKit secret, which Docker reads from a variable Portler sets for `docker build` only. It is never in the Dockerfile, in a layer, in a file, or in a process list.
 
-Docker pulls the base image (`debian:13-slim`) itself, with its own proxy, CA and registry mirror settings.
+- **Base image:** Docker pulls `debian:13-slim` itself, with its own proxy and CA settings. An [image rule](#docker-images) for `docker.io/` changes its name, so it comes from your registry mirror.
+- **Debian packages:** the image installs a few packages with apt (`curl`, `git`, a tool's libraries). A [mirror rule](#mirrors) for `http://deb.debian.org/debian/` (and one for `http://deb.debian.org/debian-security/`) points apt at your Debian mirror, such as an Artifactory Debian remote repository:
+
+  ```yaml
+  # ~/.portler/config.yml
+  mirrors:
+    urls:
+      "http://deb.debian.org/debian/": "https://artifactory.corp.example/artifactory/debian-remote/"
+      "http://deb.debian.org/debian-security/": "https://artifactory.corp.example/artifactory/debian-security-remote/"
+  ```
+
+  apt checks Debian's signatures itself, so a mirror may use plain `http`. One with a login must use `https`: the login (`username` and `password` in `logins:`, or netrc; not a token) reaches apt as a BuildKit secret in its `auth.conf.d`, never in a layer. An `https` mirror is checked against the CA files above. The rules only change where this step downloads: the image keeps Debian's own sources, so a setup step that runs apt itself goes to `deb.debian.org`.
 
 ## Which downloads go through it
 
@@ -151,4 +192,5 @@ Docker pulls the base image (`debian:13-slim`) itself, with its own proxy, CA an
 | `portler update` and its new release notice | Yes | Yes; `PORTLER_RELEASES_URL` also replaces the releases page |
 | `install.sh` | curl's own `HTTPS_PROXY` and CA store | `PORTLER_RELEASES_URL` |
 | Readiness checks (`ready: http://…`) | No: they ask your own services directly | No |
-| Images (`image:`, presets) | Docker's own settings | Docker's own settings |
+| Images (`image:`, presets, a generated image's base) | Docker's own settings | `mirrors: images:` or `PORTLER_IMAGE_REPLACEMENTS`; the login is Docker's own (`docker login`) |
+| apt in a generated image | The image build's proxy and CA | Mirror rules for `http://deb.debian.org/…`, with logins |

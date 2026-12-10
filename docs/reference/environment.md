@@ -48,6 +48,7 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_CA_CERTS` | PEM files of [CAs](/guide/mirrors#company-ca) Portler's downloads trust besides Node.js's own and the system's, separated by `:`. `NODE_EXTRA_CA_CERTS` works too. Both also go into images built from `runtime:` |
 | `PORTLER_CONFIG` | The [user config](/guide/mirrors#the-user-config) with mirrors, logins, CA files and the proxy. Defaults to `config.yml` in `PORTLER_GLOBAL_DIR`; a file named here must exist |
 | `PORTLER_URL_REPLACEMENTS` | [Mirror rules](/guide/mirrors#mirrors): a JSON object that sends upstream URLs to a mirror, in the format of mise's `url_replacements` |
+| `PORTLER_IMAGE_REPLACEMENTS` | [Image rules](/guide/mirrors#docker-images): a JSON object that sends the images Docker pulls to a registry mirror, such as `{"docker.io/": "artifactory.corp.example/docker-remote/"}` |
 | `NETRC` | The netrc file with [mirror logins](/guide/mirrors#logins). Defaults to `~/.netrc` |
 | `PORTLER_RELEASES_URL`, `PORTLER_OSV_API`, `PORTLER_ENDOFLIFE_API` | See below. Their hosts count as mirrors for netrc logins |
 | `PORTLER_NODE_MIRROR` | A mirror rule for `https://nodejs.org/dist`, the site [`runtime: node@…`](/guide/runtimes) downloads from |

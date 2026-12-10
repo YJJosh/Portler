@@ -280,7 +280,7 @@ export async function loadConfigFromText(
   assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
   // A mirror is a fact about the network a machine is in, not about the app: the same portler.yml works everywhere.
   if (Object.hasOwn(root, 'mirrors')) {
-    throw new Error('portler.yml cannot hold "mirrors:": mirror rules belong to the machine, not the project. Put them in ~/.portler/config.yml (mirrors: urls:) or PORTLER_URL_REPLACEMENTS.');
+    throw new Error('portler.yml cannot hold "mirrors:": mirror rules belong to the machine, not the project. Put them in ~/.portler/config.yml (mirrors: urls: and mirrors: images:), or in PORTLER_URL_REPLACEMENTS and PORTLER_IMAGE_REPLACEMENTS.');
   }
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 

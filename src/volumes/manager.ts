@@ -14,6 +14,7 @@ import {
 import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
+import { mirroredImage } from '../net/images.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { DockerCommandOptions } from './docker.ts';
@@ -254,11 +255,14 @@ export async function dropCopyRecord(target: string): Promise<void> {
   await fs.rm(copyBatchPath(batch), { force: true });
 }
 
-/** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
+/** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy.
+ * Through the registry mirror an image rule names, tagged as `alpine:3`, as `up` does for an `image:` service. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
   if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
+  const mirrored = mirroredImage(COPY_IMAGE);
   try {
-    await dockerOrThrow(['pull', COPY_IMAGE], { signal });
+    await dockerOrThrow(['pull', mirrored], { signal });
+    if (mirrored !== COPY_IMAGE) await dockerOrThrow(['tag', mirrored, COPY_IMAGE], { signal });
   } catch (error) {
     if (signal?.aborted) throw new Error(`interrupted (${String(signal.reason)}) while pulling ${COPY_IMAGE}`);
     throw error;

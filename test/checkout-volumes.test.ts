@@ -9,7 +9,8 @@ import { generatedSecret, generatedSecretFile } from '../src/env/generated-secre
 import { linkedCheckoutVolumes, pruneCheckoutVolumes } from '../src/volumes/checkouts.ts';
 import { unpauseLeftovers } from '../src/volumes/pause.ts';
 import { seedCheckoutVolumes } from '../src/volumes/seed.ts';
-import { copyBatchPath, copyRecordPath, dropCopyRecord } from '../src/volumes/manager.ts';
+import { copyBatchPath, copyRecordPath, dropCopyRecord, ensureCopyImage } from '../src/volumes/manager.ts';
+import { resetNetworkSettings } from '../src/net/settings.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
 // A fake `docker` keeping volumes and containers in state.json. `run` (the copy) records which containers using
@@ -54,6 +55,7 @@ if (a === 'ps') {
   for (const c of users(volume)) out(c.name + '\\t' + (c.project ?? '') + '\\t' + (c.service ?? ''));
   finish();
 }
+if (a === 'image' && b === 'inspect') finish(state.noImage ? 1 : 0);
 const byRef = (ref) => state.containers.find((x) => x.name === ref || x.id === ref);
 if (a === 'pause' || a === 'unpause') {
   const c = byRef(b);
@@ -102,6 +104,7 @@ interface FakeState {
   killed?: string;
   killFailures?: number;
   failCopyFrom?: string;
+  noImage?: boolean;
   pauseFails?: boolean;
   calls: string[];
   copies: Array<{ from: string; allPaused: boolean }>;
@@ -544,5 +547,23 @@ describe('volumes of removed checkouts', () => {
     assert.ok(goneVolume in (await state()).volumes, 'without --yes nothing is deleted');
     assert.equal(await pruneCheckoutVolumes(main, true), 0);
     assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, `${projectVolumePrefix(hidden)}data`, `${projectVolumePrefix(onMountPoint)}data`, 'portler-not-named-for-it-data'].sort());
+  });
+});
+
+describe('the copy container\'s image', () => {
+  it('comes through the registry mirror an image rule names, tagged as alpine:3', async () => {
+    const state = JSON.parse(await fs.readFile(statePath, 'utf8')) as FakeState;
+    await fs.writeFile(statePath, JSON.stringify({ ...state, noImage: true }));
+    const previous = process.env.PORTLER_IMAGE_REPLACEMENTS;
+    process.env.PORTLER_IMAGE_REPLACEMENTS = '{"docker.io/": "mirror.example.com/hub/"}';
+    try {
+      await ensureCopyImage();
+    } finally {
+      if (previous === undefined) delete process.env.PORTLER_IMAGE_REPLACEMENTS;
+      else process.env.PORTLER_IMAGE_REPLACEMENTS = previous;
+      resetNetworkSettings();
+    }
+    const { calls } = JSON.parse(await fs.readFile(statePath, 'utf8')) as { calls: string[] };
+    assert.deepEqual(calls, ['image inspect alpine:3', 'pull mirror.example.com/hub/library/alpine:3', 'tag mirror.example.com/hub/library/alpine:3 alpine:3']);
   });
 });
