@@ -467,6 +467,7 @@ describe('proxy against hostile or broken backends', () => {
   it('writes the upgrade request bytes unchanged, non-ASCII header values included', async () => {
     let raw = Buffer.alloc(0);
     const upstream = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.on('data', (chunk) => {
         raw = Buffer.concat([raw, chunk]);
         if (raw.includes('\r\n\r\n')) socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
@@ -485,6 +486,7 @@ describe('proxy against hostile or broken backends', () => {
 
   it('answers 502 and keeps running when a backend sends a status it cannot forward, or switches protocols unasked', async () => {
     const upstream = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.once('data', (chunk) => {
         if (chunk.toString().startsWith('GET /zero')) socket.end('HTTP/1.1 000 Nothing\r\nContent-Length: 0\r\n\r\n');
         else if (chunk.toString().startsWith('GET /switch')) socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n');
@@ -518,6 +520,7 @@ describe('proxy upgrade answers', () => {
 
   it('relays client bytes after an informational answer and then a 101', async () => {
     const upstream = net.createServer((socket) => {
+      socket.on('error', () => {});
       let switched = false;
       socket.on('data', (chunk) => {
         if (!switched) {
@@ -542,6 +545,7 @@ describe('proxy upgrade answers', () => {
   it('frees the backend connection when the client leaves before the backend answers, and answers 502 when it never does', async () => {
     let open = 0;
     const silent = net.createServer((socket) => {
+      socket.on('error', () => {});
       open += 1;
       socket.on('close', () => (open -= 1));
       socket.on('data', () => {});
@@ -551,7 +555,10 @@ describe('proxy upgrade answers', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(open, 0, 'the proxy closed its backend connection');
 
-    const hangsUp = net.createServer((socket) => socket.once('data', () => socket.end('garbage without a head')));
+    const hangsUp = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', () => socket.end('garbage without a head'));
+    });
     const hangsUpPort = await proxyTo(await listen(hangsUp));
     assert.match((await exchange(hangsUpPort, upgrade)).reply, /^HTTP\/1\.1 502/);
   });
