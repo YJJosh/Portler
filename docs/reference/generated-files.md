@@ -10,6 +10,7 @@ Portler writes runtime files to `.portler/` in the project directory:
 .portler/runtime.env         resolved env snapshot
 .portler/pids.json           pids of detached services and the proxy, and how each was launched
 .portler/logs/<service>.log  captured output of detached local services
+.portler/logs/proxy.log      captured output of a detached proxy
 .portler/k8s/                generated Kubernetes manifests
 .portler/build/              Dockerfiles (and their ignore files) for images built from "runtime:"
 .portler/k8s-context.json    the kubectl context and namespace "up k8s" deployed to, used by env and "down k8s"
