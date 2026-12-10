@@ -401,14 +401,15 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
   let since: string | undefined;
   const start = (): void => {
     const args = podLogsArgs(cluster, config, config.k8sNamespace, serviceName, true);
-    child = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'ignore'] });
-    if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
-    child.on('error', () => undefined);
-    // `close` also follows a failed spawn, so a missing kubectl is tried again too.
-    child.on('close', () => {
+    const started = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    child = started;
+    if (started.stdout) prefixStream(serviceName, started.stdout, process.stdout);
+    started.on('error', () => undefined);
+    // `close` also follows a failed spawn, so a missing kubectl is tried again too; only a run that read logs moves `since`.
+    started.on('close', () => {
       child = undefined;
       if (stopped) return;
-      since = new Date().toISOString();
+      if (started.pid !== undefined) since = new Date().toISOString();
       retry = setTimeout(start, POD_LOG_RETRY_MS);
     });
   };

@@ -160,10 +160,14 @@ export function checkDevVolumes(config: PortlerConfig, serviceNames: readonly st
     const replicas = service.k8s?.replicas ?? 1;
     for (const entry of service.docker?.volumes ?? []) {
       const target = entry.includes(':') ? normalMountPath(entry.split(':')[1]!) : entry;
-      if (legacyPath !== undefined && isAtOrUnder(target, legacyPath)) continue;
+      if (target === legacyPath) continue;
       const prefix = `service "${serviceName}": volume "${entry}"`;
       if (managedVolumeName(entry) === undefined) {
         warnings.push(`${prefix} is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist`);
+      } else if (legacyPath !== undefined && isAtOrUnder(target, legacyPath)) {
+        if (namedVolumes(config, service).some((volume) => volume.mountPath === target && volume.readOnly)) {
+          warnings.push(`${prefix} stays in the k8s.volume PVC at ${legacyPath}, where it is writable`);
+        }
       } else if (managed.some((volume) => volume.mountPath === target)) {
         warnings.push(`${prefix} mounts a PVC that starts empty: unlike Docker, files the image has at ${target} are not copied in`);
       } else if (replicas > 1) {

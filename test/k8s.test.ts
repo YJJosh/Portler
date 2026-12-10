@@ -524,7 +524,11 @@ describe('managed volumes in up k8s', () => {
     assert.deepEqual(checkDevVolumes(sharedWithLegacy.config, ['a']), []);
     assert.deepEqual(sharedWithLegacy.byService('a').find((manifest) => manifest.kind === 'Deployment')!.spec.template.spec.containers[0].volumeMounts, [{ name: 'data', mountPath: '/data', readOnly: true }]);
 
-    const nested = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data:/data", "@logs:/data/logs"]\n    k8s: {volume: 1Gi}\n');
+    const nested = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data:/data", "@logs:/data/logs", "@items:/data/items:ro", "./seed:/data/seed"]\n    k8s: {volume: 1Gi}\n');
+    assert.deepEqual(checkDevVolumes(nested.config, ['a']), [
+      'service "a": volume "@items:/data/items:ro" stays in the k8s.volume PVC at /data, where it is writable',
+      'service "a": volume "./seed:/data/seed" is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist',
+    ]);
     assert.deepEqual(nested.byService('a').filter((manifest) => manifest.kind === 'PersistentVolumeClaim').map((pvc) => pvc.metadata.name), ['a-data']);
 
     const sameClaim = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data.one:/one", "@data_one:/two"]\n');

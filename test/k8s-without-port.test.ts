@@ -231,7 +231,7 @@ describe('a foreground up k8s of a service without a port', () => {
       assert.match(unreachableRun.stderr, /could not ask the cluster whether worker runs there; using the local environment/);
 
       const unreachableLogs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
-      assert.match(unreachableLogs.stderr, /could not list the Deployments "portler up k8s" started; showing local logs only/);
+      assert.match(unreachableLogs.stderr, /could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only/);
       assert.match(unreachableLogs.stdout, /stale local line/);
 
       const down = portler(['down', 'worker']);

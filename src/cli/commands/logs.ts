@@ -126,7 +126,7 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
       const target = await cluster();
       deployed = target && (await deployedK8sServices(target.cluster, { ...config, k8sNamespace: target.namespace }));
       if (target && deployed === undefined) {
-        process.stderr.write('[portler] warning: could not list the Deployments "portler up k8s" started; showing local logs only\n');
+        process.stderr.write('[portler] warning: could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only\n');
       }
     }
     return deployed ?? undefined;
