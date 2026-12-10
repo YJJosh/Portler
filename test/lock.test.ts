@@ -497,7 +497,7 @@ describe('withDirLock', () => {
     const holding = new Promise<void>((resolve) => (entered = resolve));
     const holder = withDirLock(lockDir, OPTIONS, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
     await holding;
-    const waiter = assert.rejects(withDirLock(lockDir, OPTIONS, async () => undefined), /state was removed while this command waited for the test lock .*Run the command again\./);
+    const waiter = assert.rejects(withDirLock(lockDir, OPTIONS, async () => undefined), /state was removed while this command waited for the test lock\. Run the command again\./);
     await new Promise((resolve) => setTimeout(resolve, 150));
     await fs.rm(stateDir, { recursive: true, force: true });
     release();

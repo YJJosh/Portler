@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
 import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
 import { registryPath } from './locations.ts';
+import { identityVerdict, recordedIdentity } from '../process/identity.ts';
 import { isPidAlive, pidsPath, processGroupAlive, readPids } from '../process/pids.ts';
 import { isPortFree } from './probe.ts';
 import { isPortTransport } from './transport.ts';
@@ -75,8 +76,7 @@ function parseAssignedAt(value: string | undefined): number {
 /** Mutates `registry`: drops malformed entries, and ones whose port is free, too old for an `up` to still be binding it,
  * whose reserving process has exited, and whose service no longer runs. */
 // A service started with `up -d` outlives the `up` that reserved its port, and its listener can be down for a moment (a
-// dev server restarting, a port-forward backing off): its project's pids.json still lists it. A reused pid only keeps
-// the port reserved a while longer.
+// dev server restarting, a port-forward backing off): its project's pids.json still lists it.
 async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
   // Another project's state, never checked by this command: a link there is not its state.
   const file = pidsPath(entry.project);
@@ -90,8 +90,13 @@ async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
     return true; // Unreadable or damaged: not known to be stopped.
   }
   const info = pids?.services[entry.service];
+  if (info === undefined) return false;
+  if (isPidAlive(info.pid)) {
+    const identity = recordedIdentity(info);
+    return identityVerdict(identity.token, await identity.read(info.pid), true) !== 'reused';
+  }
   // A group outlives its leader while a dev server restarts its listener.
-  return info !== undefined && (isPidAlive(info.pid) || processGroupAlive(info.pid));
+  return processGroupAlive(info.pid);
 }
 
 export async function pruneRegistry(registry: RegistryFile): Promise<void> {

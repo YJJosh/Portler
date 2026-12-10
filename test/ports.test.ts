@@ -317,6 +317,13 @@ describe('pruneRegistry', () => {
       assert.equal(registry.ports[String(port)]?.service, 'web', 'a dev server restarting must not lose its port to another project');
       assert.equal(registry.ports[String(other)], undefined, 'a service that exited does not keep it');
 
+      // A pid now held by another program is not the service.
+      await writePids(project, { version: 1, project, startedAt, services: { web: { ...entry, startToken: 'another start', startTime: 'another start' } } });
+      const reused = registryOf(reservation(project, 'web', port, reserver));
+      await pruneRegistry(reused);
+      if (process.platform === 'darwin' || process.platform === 'linux') assert.equal(reused.ports[String(port)], undefined, 'a reused pid keeps no reservation');
+      await writePids(project, { version: 1, project, startedAt, services: { web: entry, gone: { ...entry, pid: exited } } });
+
       // A damaged pids.json does not show the service stopped.
       const pidsFile = path.join(project, '.portler', 'pids.json');
       const intact = await fs.readFile(pidsFile, 'utf8');

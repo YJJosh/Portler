@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { startIdentitySync } from '../process/identity.ts';
+import { startIdentitySync } from '../process/start-time.ts';
 import { sleep } from './sleep.ts';
 
 const OWNER_FILE = 'owner';
@@ -139,7 +139,7 @@ function ownerAlive(owner: LockOwner): boolean {
 
 let ownStart: string | null | undefined;
 function ownStarted(): { started?: string } {
-  ownStart ??= startIdentitySync(process.pid);
+  if (ownStart === undefined) ownStart = startIdentitySync(process.pid);
   return ownStart === null ? {} : { started: ownStart };
 }
 
@@ -323,9 +323,9 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
     try {
       await fs.mkdir(lockDir);
     } catch (error) {
-      // ENOENT: the lock's folder went away while we waited (`portler clean` removes `.portler/` under the lock).
+      // ENOENT: the lock's folder went away while we waited (`portler clean` removes `.portler/` under the lifecycle lock).
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new Error(`${path.dirname(lockDir)} was removed while this command waited for the ${options.description} lock (by \`portler clean\`?). Run the command again.`);
+        throw new Error(`${path.dirname(lockDir)} was removed while this command waited for the ${options.description} lock. Run the command again.`);
       }
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       // A link is never a lock: a dangling one fails mkdir and stat alike, which would retry at once forever.
