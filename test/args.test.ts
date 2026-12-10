@@ -14,6 +14,8 @@ describe('parseArgs', () => {
     assert.deepEqual([logs.follow, logs.file, logs.positionals], [true, undefined, ['api']]);
     assert.equal(parseArgs(['--follow'], 'logs').follow, true);
     assert.equal(parseArgs(['--file', 'x.yml'], 'logs').file, 'x.yml');
+    assert.equal(parseArgs(['--tail', '20'], 'logs').tail, 20);
+    assert.equal(parseArgs(['--tail=0'], 'logs').tail, 0);
 
     assert.deepEqual(parseArgs(['--', '--not-a-flag'], 'up').positionals, ['--not-a-flag']);
     const run = parseArgs(['api', '--', 'psql', '--prod'], 'run');
@@ -36,6 +38,9 @@ describe('parseArgs', () => {
       [['--volume-set', '-d'], 'up', /--volume-set requires a name/],
       [['--file', '--prod'], 'up', /--file requires a path/],
       [['--drain-ms', '-5'], 'start', /--drain-ms requires a number/],
+      [['--tail'], 'logs', /--tail requires a number/],
+      [['--tail=-1'], 'logs', /--tail requires a number/],
+      [['--tail', 'all'], 'logs', /--tail requires a number/],
     ];
     for (const [argv, command, error] of missing) assert.throws(() => parseArgs(argv, command), error, argv.join(' '));
     assert.equal(parseArgs(['--namespace=-odd'], 'up').namespace, '-odd');

@@ -3,7 +3,7 @@
 Show captured output of services started with `portler up -d`.
 
 ```bash
-portler logs [service...] [-f|--follow]
+portler logs [service...] [-f|--follow] [--tail <n>]
 ```
 
 ## Behavior
@@ -12,7 +12,10 @@ portler logs [service...] [-f|--follow]
 - Docker services delegate to `docker logs` on the container.
 - With a [proxy](/guide/proxy) configured, a detached proxy writes `.portler/logs/proxy.log`: `portler logs` includes it, and `proxy` is accepted as a name (`portler logs proxy`). Without a `proxy:` block, `proxy` names a service called `proxy`, if there is one.
 - Services started with `portler up k8s` delegate to `kubectl logs` on their pods (every line, all containers), in the context and namespace `up k8s` deployed to, never to a `.portler/logs/` file an earlier local run left. A service without a port has no pid entry; `logs` asks the cluster whether it runs there. When that cluster cannot be asked, `logs` names the services `up k8s` deployed there instead of showing an older local log, and exits 3. With several replicas each line names its pod.
-- `-f` / `--follow` keeps streaming new output until you press `Ctrl+C`, or until the reader of a pipe stops (`logs -f | grep -m1 ready`): then `logs` exits 0 at the next line it writes.
+- `--tail <n>` starts at the last `n` lines of each service (`0` prints none, so with `-f` only new output shows). Without it, `logs` prints all of each log. For a log file it counts lines as `logs` prints them, except that a line longer than 64 KiB counts once. It is passed on to `docker logs`, and to `kubectl logs`, where it applies to each container of each pod.
+- `-f` / `--follow` keeps streaming new output until you press `Ctrl+C`, or until the reader of a pipe stops (`logs -f | grep -m1 ready`): then `logs` exits 0 at the next line it writes. A followed log file is not tied to a running service: `logs -f` keeps waiting after `portler down`, and while the file is missing, and shows the next run's output when the service starts again.
+- A log file `logs` cannot read (other than a missing one) is named on stderr, and `logs` exits 1.
+- Output a service ends with a lone carriage return (`\r`, a progress bar redrawing its line) is printed as its own line, and a line longer than 64 KiB is printed in pieces.
 - Captured log files are replaced on each restart and kept after `portler down`. File followers start reading the new run from the beginning, even if it has already reached the previous log's size between polls.
 
 ::: tip `-f` means `--follow` here
@@ -26,7 +29,9 @@ To point `logs` at a specific config file, use the long form: `portler logs --fi
 ```bash
 portler logs                     # all services
 portler logs backend             # one service
-portler logs backend -f          # tail it
+portler logs backend -f          # follow it
+portler logs backend --tail 50   # its last 50 lines
+portler logs -f --tail 0         # only new output, all services
 portler logs proxy               # the reverse proxy's output
 portler logs --file other.yml    # use a different portler.yml
 ```

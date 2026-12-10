@@ -11,7 +11,7 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy] [--requests <service>=…] [--limits <service>=…] [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
 portler ps [service...] [--json]
-portler logs [service...] [-f|--follow]
+portler logs [service...] [-f|--follow] [--tail <n>]
 portler ports [--json]
 portler env [docker|k8s] [service] [--prod] [--reveal] [--json]
 portler run [docker|k8s] [task|service] [--prod] [-- <command>...]
@@ -46,6 +46,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update` | Only say whether a newer release exists |
 | `-f, --follow` | `logs` | Keep streaming new output |
+| `--tail <n>` | `logs` | Start at the last `<n>` lines of each service |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
 | `--drain-ms <ms>` | `start` | After the shell exits, wait up to `<ms>` for the rest of its process group (default 10000) |
 | `--image <service>=<image>` | `up`, `restart`, `compose render`, `k8s render` | Run or render that Docker service from this image instead of building it (repeatable) |

@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs/promises';
+import { once } from 'node:events';
+import type { Stats } from 'node:fs';
+import fs, { type FileHandle } from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { type ClusterInfo, deployedK8sServices, launchCluster, launchedServices, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
-import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath } from '../../process/index.ts';
+import { createLinePrinter, inspectResource, type LinePrinter, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
-import { pathExists } from '../../util/fs.ts';
 import { sleep } from '../../util/sleep.ts';
 import type { PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -43,51 +44,145 @@ function streamCommandLogs(serviceName: string, command: string, args: string[])
       process.stderr.write(`[portler] could not run ${command} for "${serviceName}": ${error.message}\n`);
       fail();
     });
-    child.on('exit', (code) => (code === 0 ? resolve(0) : fail()));
+    // 'close' waits for the output a slow reader held back, so the next service's lines come after it.
+    child.on('close', (code) => (code === 0 ? resolve(0) : fail()));
   });
 }
 
-async function printLogFile(serviceName: string, filePath: string): Promise<void> {
-  const content = await fs.readFile(filePath, 'utf8').catch(() => '');
-  const printer = createLinePrinter(serviceName, process.stdout);
+// Read and printed in pieces: a log can outgrow memory and the longest string Node can hold.
+const READ_CHUNK = 64 * 1024;
+const LF = 0x0a;
+const CR = 0x0d;
 
-  printer.write(content);
-  printer.flush();
+/**
+ * Where the last `lines` lines start, counted as `createLinePrinter` prints them: a run of `\r` alone also ends a
+ * line, and neither an empty redraw nor the empty end after a final line end counts.
+ */
+async function tailStart(handle: FileHandle, buffer: Buffer, size: number, lines: number): Promise<number> {
+  if (lines === 0) return size;
+  let found = 0;
+  // The line to the right of the scan: its length so far and the kind of line end after it.
+  let length = 0;
+  let endedBy: 'none' | 'cr' | 'lf' = 'none';
+  let next = -1;
+  for (let end = size; end > 0; ) {
+    const start = Math.max(0, end - READ_CHUNK);
+    const { bytesRead } = await handle.read(buffer, 0, end - start, start);
+    for (let index = bytesRead - 1; index >= 0; index -= 1) {
+      const byte = buffer[index]!;
+      // A `\r` before another `\r` or a `\n` belongs to the line end found already.
+      const sameLineEnd = byte === CR && (next === LF || next === CR);
+      next = byte;
+      if (sameLineEnd) continue;
+      if (byte !== LF && byte !== CR) {
+        length += 1;
+        continue;
+      }
+      if (length > 0 || endedBy === 'lf') {
+        found += 1;
+        if (found === lines) return start + index + 1;
+      }
+      length = 0;
+      endedBy = byte === LF ? 'lf' : 'cr';
+    }
+    end = start;
+  }
+  return 0;
 }
 
-// Polls forever. A restart replaces the file, so start over on a new generation or a shrink.
-async function followLogFile(serviceName: string, filePath: string): Promise<void> {
+let stdoutDrain: Promise<unknown> | undefined;
+
+// One wait shared by every follower, so many of them add one listener.
+function stdoutDrained(): Promise<unknown> {
+  stdoutDrain ??= once(process.stdout, 'drain').finally(() => {
+    stdoutDrain = undefined;
+  });
+  return stdoutDrain;
+}
+
+// Prints bytes from `position` up to `end` and returns where it stopped, waiting for a slow reader between pieces.
+async function printRange(handle: FileHandle, buffer: Buffer, printer: LinePrinter, position: number, end: number): Promise<number> {
+  while (position < end) {
+    const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, end - position), position);
+    if (bytesRead === 0) break;
+    position += bytesRead;
+    if (!printer.write(buffer.subarray(0, bytesRead))) await stdoutDrained();
+  }
+  return position;
+}
+
+// A read finds this too, but --tail 0 reads nothing.
+async function logStats(handle: FileHandle, filePath: string): Promise<Stats> {
+  const stats = await handle.stat();
+  if (stats.isDirectory()) throw Object.assign(new Error(`EISDIR: ${filePath} is a directory`), { code: 'EISDIR' });
+  return stats;
+}
+
+// Fails at once, so a reader that closes the pipe later still sees exit code 1.
+function readFailed(serviceName: string, error: unknown): 1 {
+  process.exitCode = 1;
+  process.stderr.write(`[portler] could not read the log of "${serviceName}": ${(error as Error).message}\n`);
+  return 1;
+}
+
+// Resolves to 1 when the file cannot be read. A file gone since the lookup has nothing to show.
+async function printLogFile(serviceName: string, filePath: string, tail: number | undefined): Promise<number> {
   const printer = createLinePrinter(serviceName, process.stdout);
+  const buffer = Buffer.alloc(READ_CHUNK);
+  try {
+    const handle = await fs.open(filePath, 'r');
+    try {
+      const { size } = await logStats(handle, filePath);
+      await printRange(handle, buffer, printer, tail === undefined ? 0 : await tailStart(handle, buffer, size, tail), size);
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    printer.flush();
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 0 : readFailed(serviceName, error);
+  }
+  printer.flush();
+  return 0;
+}
+
+// Polls until the file cannot be read (then resolves to 1); a missing file is waited for. A restart replaces the
+// file, so start over on a new generation or a shrink.
+async function followLogFile(serviceName: string, filePath: string, tail: number | undefined): Promise<number> {
+  const printer = createLinePrinter(serviceName, process.stdout);
+  const buffer = Buffer.alloc(READ_CHUNK);
+  // --tail applies to the file as it is when `logs` starts, not to a later run.
+  let firstTail = tail;
   let position = 0;
   let generation: string | undefined;
 
   for (;;) {
-    // Open before stat so identity, size and bytes refer to the same generation,
-    // even when a restart replaces the path during this poll.
-    const handle = await fs.open(filePath, 'r').catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (handle) {
-      try {
-        const stats = await handle.stat();
-        const currentGeneration = `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
-        if (currentGeneration !== generation || stats.size < position) {
-          // Do not merge an old run's trailing partial line into the new run.
-          printer.flush();
-          position = 0;
+    try {
+      // Open before stat so identity, size and bytes refer to the same generation,
+      // even when a restart replaces the path during this poll.
+      const handle = await fs.open(filePath, 'r').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (handle) {
+        try {
+          const stats = await logStats(handle, filePath);
+          const currentGeneration = `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
+          if (currentGeneration !== generation || stats.size < position) {
+            // Do not merge an old run's trailing partial line into the new run.
+            printer.flush();
+            position = firstTail === undefined ? 0 : await tailStart(handle, buffer, stats.size, firstTail);
+          }
+          generation = currentGeneration;
+          position = await printRange(handle, buffer, printer, position, stats.size);
+        } finally {
+          await handle.close();
         }
-        generation = currentGeneration;
-        if (stats.size > position) {
-          const length = stats.size - position;
-          const { bytesRead, buffer } = await handle.read(Buffer.alloc(length), 0, length, position);
-          printer.write(buffer.subarray(0, bytesRead));
-          position += bytesRead;
-        }
-      } finally {
-        await handle.close();
       }
+    } catch (error) {
+      printer.flush();
+      return readFailed(serviceName, error);
     }
+    firstTail = undefined;
 
     await sleep(FOLLOW_POLL_MS);
   }
@@ -107,6 +202,14 @@ async function k8sLogTarget(config: PortlerConfig): Promise<{ cluster: ClusterIn
     process.stderr.write(`[portler] warning: could not reach the cluster "portler up k8s" started this project in: ${(error as Error).message}\n`);
     return undefined;
   }
+}
+
+// Only a missing file means no log: one that cannot be read is shown as a failure.
+async function logFileMayExist(filePath: string): Promise<boolean> {
+  return fs.lstat(filePath).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+  );
 }
 
 interface ResolvedLogs {
@@ -159,7 +262,7 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
       unreachable.push(serviceName);
     } else if (containerId) {
       sources.push({ serviceName, kind: 'docker', containerName: containerId });
-    } else if (await pathExists(filePath)) {
+    } else if (await logFileMayExist(filePath)) {
       sources.push({ serviceName, kind: 'file', filePath });
     } else if (explicit) {
       process.stderr.write(`[portler] no logs for "${serviceName}". Logs are captured for services started with "portler up -d".\n`);
@@ -203,13 +306,19 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
   if (lookupFailed) process.exitCode = lookupFailed;
   exitOnClosedOutput();
 
+  const { tail } = args;
+  const dockerArgs = (source: { containerName: string }): string[] =>
+    ['logs', ...(args.follow ? ['--follow'] : []), ...(tail === undefined ? [] : ['--tail', String(tail)]), source.containerName];
+  // kubectl takes the last --tail it is given.
+  const kubectlArgs = (source: { args: string[] }): string[] => (tail === undefined ? source.args : [...source.args, `--tail=${tail}`]);
+
   if (args.follow) {
-    // File followers never resolve; Ctrl+C ends the stream.
+    // File followers end only when a file cannot be read; Ctrl+C ends the stream.
     const codes = await Promise.all(
-      sources.map((source): Promise<number | void> => {
-        if (source.kind === 'docker') return streamCommandLogs(source.serviceName, 'docker', ['logs', '--follow', source.containerName]);
-        if (source.kind === 'k8s') return streamCommandLogs(source.serviceName, 'kubectl', source.args);
-        return followLogFile(source.serviceName, source.filePath);
+      sources.map((source): Promise<number> => {
+        if (source.kind === 'docker') return streamCommandLogs(source.serviceName, 'docker', dockerArgs(source));
+        if (source.kind === 'k8s') return streamCommandLogs(source.serviceName, 'kubectl', kubectlArgs(source));
+        return followLogFile(source.serviceName, source.filePath, tail);
       }),
     );
     return codes.some((code) => code === 1) ? 1 : lookupFailed;
@@ -217,9 +326,9 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
 
   let failed = 0;
   for (const source of sources) {
-    if (source.kind === 'docker') failed |= await streamCommandLogs(source.serviceName, 'docker', ['logs', source.containerName]);
-    else if (source.kind === 'k8s') failed |= await streamCommandLogs(source.serviceName, 'kubectl', source.args);
-    else await printLogFile(source.serviceName, source.filePath);
+    if (source.kind === 'docker') failed |= await streamCommandLogs(source.serviceName, 'docker', dockerArgs(source));
+    else if (source.kind === 'k8s') failed |= await streamCommandLogs(source.serviceName, 'kubectl', kubectlArgs(source));
+    else failed |= await printLogFile(source.serviceName, source.filePath, tail);
   }
 
   return failed || lookupFailed;

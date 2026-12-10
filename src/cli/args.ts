@@ -33,6 +33,8 @@ export interface ParsedArgs {
   /** `start`: how long to wait for the rest of the process group after the shell exits. */
   drainMs?: number;
   follow: boolean;
+  /** `logs --tail <n>`: start at the last n lines. */
+  tail?: number;
   help: boolean;
   global: boolean;
   ports: boolean;
@@ -70,6 +72,7 @@ const KNOWN_FLAGS = [
   '--ports',
   '--force',
   '--follow',
+  '--tail',
   '--volumes',
   '--json',
   '--check',
@@ -251,6 +254,14 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       if (drainMs > MAX_DRAIN_MS) throw new Error(`--drain-ms must be at most ${MAX_DRAIN_MS} (about 24.8 days)`);
       parsed.drainMs = drainMs;
       if (arg === '--drain-ms') index += 1;
+      continue;
+    }
+
+    if (arg === '--tail' || arg.startsWith('--tail=')) {
+      const value = arg === '--tail' ? flagValue(args, index) : arg.slice('--tail='.length);
+      if (value === undefined || !/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error('--tail requires a number of lines');
+      parsed.tail = Number(value);
+      if (arg === '--tail') index += 1;
       continue;
     }
 

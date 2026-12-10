@@ -16,7 +16,7 @@ Usage:
       [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
   ${PACKAGE_NAME} restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
   ${PACKAGE_NAME} ps [service...] [--json]
-  ${PACKAGE_NAME} logs [service...] [-f|--follow]
+  ${PACKAGE_NAME} logs [service...] [-f|--follow] [--tail <n>]
   ${PACKAGE_NAME} ports [--json]
   ${PACKAGE_NAME} env [docker|k8s] [service] [--prod] [--reveal] [--json]
   ${PACKAGE_NAME} run [docker|k8s] [task|service] [--prod] [-- <command>...]
@@ -70,6 +70,7 @@ Options:
                           reinstall when this version is the latest
   -f, --follow            Keep streaming new output for "logs" (captured files
                           are followed across service restarts)
+      --tail <n>          For "logs": start at the last <n> lines of each service
       --volumes           For "down k8s": ALSO delete PersistentVolumeClaims.
                           Without it, stored data survives a down/up cycle.
       --volume-set <name> Use the <volume>--<name> variant of managed "@" volumes
