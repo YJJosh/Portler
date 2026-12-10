@@ -219,6 +219,12 @@ versions:
     assert.equal(odd.services.db!.docker?.image, 'acme/db:2$&');
   });
 
+  it('leaves $${self.name} in a preset for the resolver, which makes it the text ${self.name}', async () => {
+    const files = { 'p.yml': 'image: acme/db:1\nenv:\n  TEMPLATE: "$${self.name}-${self.name}"\n' };
+    const cfg = await loadConfig(await project({ ...files, 'portler.yml': 'services: {db: {use: ./p.yml}}' }));
+    assert.equal(cfg.services.db!.env.TEMPLATE, '$${self.name}-db');
+  });
+
   it('names what is wrong with a preset', async () => {
     await assert.rejects(loadConfig(await project({ 'portler.yml': 'services: {db: {use: ./missing.yml}}' })), /services\.db\.use: cannot read preset file .*missing\.yml/);
     await assert.rejects(

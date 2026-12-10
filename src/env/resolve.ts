@@ -28,6 +28,9 @@ export interface ResolveOptions {
 
 export class MissingExportValueError extends Error {}
 
+/** Text that reads as a reference but names nothing known: it may be meant as the text itself. */
+class UnknownReferenceError extends Error {}
+
 type ReferenceProperty =
   | 'url'
   | 'local_url'
@@ -136,7 +139,7 @@ function parseReference(reference: string): { serviceName: string; property: str
 }
 
 function missingAssignment(reference: string, serviceName: string, assignments: Assignments): Error {
-  return new Error(
+  return new UnknownReferenceError(
     `cannot resolve "${reference}": service "${serviceName}" has no assigned port` +
       `${didYouMean(serviceName, Object.keys(assignments))}. ` +
       'Check that the service exists in portler.yml and declares a "port".',
@@ -200,7 +203,7 @@ function configEnvValue(config: PortlerConfig, serviceName: string, key: string,
 
 function exportEnvValue(reference: string, key: string, assignments: Assignments, options: ResolveOptions): string {
   if (options.exportOf === undefined) {
-    throw new Error(`"${reference}" only works inside a service's exports, where it reads that service's own env`);
+    throw new UnknownReferenceError(`"${reference}" only works inside a service's exports, where it reads that service's own env`);
   }
   const exporter = options.exportOf.split('.', 1)[0]!;
   const found = options.exportEnv
@@ -241,7 +244,7 @@ function resolveReference(reference: string, assignments: Assignments, options: 
   }
 
   const exportNames = exports ? Object.keys(exports) : [];
-  throw new Error(
+  throw new UnknownReferenceError(
     `unknown property "${property}" in service reference "${reference}"${didYouMean(property, [...REFERENCE_PROPERTIES, ...exportNames])}. ` +
       `Valid properties: ${PROPERTY_LIST}${exportNames.length > 0 ? `; exports of ${serviceName}: ${exportNames.join(', ')}` : ''}.`,
   );
@@ -265,12 +268,27 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   const exactReference = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/.exec(value);
   if (exactReference) {
     const { serviceName, property } = parseReference(value);
-    if (isBareReference(serviceName, property, assignments, options)) return resolveReference(value, assignments, options);
+    if (isBareReference(serviceName, property, assignments, options)) {
+      return orSayHowToKeepText(() => resolveReference(value, assignments, options),
+        ` A value that is exactly "${value}" is read as a reference; portler.yml cannot hold it as text, so give an env value like it through a use_env file or your shell.`);
+    }
   }
 
-  return value.replaceAll(/\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (_full, reference: string) => {
-    return resolveReference(reference, assignments, options);
+  return value.replaceAll(/(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (full, escape: string, reference: string) => {
+    // `$${a.b}` is the text `${a.b}`.
+    if (escape) return full.slice(1);
+    return orSayHowToKeepText(() => resolveReference(reference, assignments, options), ` For the text "\${${reference}}" itself, write "$\${${reference}}".`);
   });
+}
+
+// Only where the error starts: an export's own text is resolved by a nested call, which gives its own hint.
+function orSayHowToKeepText(resolve: () => string, hint: string): string {
+  try {
+    return resolve();
+  } catch (error) {
+    if (error instanceof UnknownReferenceError) throw new Error(`${error.message}${hint}`);
+    throw error;
+  }
 }
 
 /** A shell command with its references resolved, and the env it needs on top of its own. */

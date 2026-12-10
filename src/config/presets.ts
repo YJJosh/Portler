@@ -51,8 +51,12 @@ function parseUse(value: string): { use: string; version?: string } {
 // Only `${self.name}` and `${version}`: they are known before the service exists (e.g. in an image or volume name).
 function substitutePresetValues(value: unknown, values: Record<string, string>): unknown {
   if (typeof value === 'string') {
-    // A replacer function, so a "$&" in a value is not a replacement pattern.
-    return Object.entries(values).reduce((text, [name, replacement]) => text.replaceAll(`\${${name}}`, () => replacement), value);
+    // A replacer function, so a "$&" in a value is not a replacement pattern. `$${self.name}` stays for resolveEnvValue, which makes it text.
+    return Object.entries(values).reduce(
+      (text, [name, replacement]) =>
+        text.replaceAll(`\${${name}}`, (match, offset: number) => (name === 'self.name' && text[offset - 1] === '$' ? match : replacement)),
+      value,
+    );
   }
   if (Array.isArray(value)) return value.map((item) => substitutePresetValues(item, values));
   if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, substitutePresetValues(item, values)]));

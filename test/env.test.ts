@@ -68,6 +68,46 @@ describe('resolveEnvValue', () => {
     assert.throws(() => resolveEnvValue('x-${missing.port}-y', assignments), /service "missing" has no assigned port/);
     assert.throws(() => resolveEnvValue('x-${api.bogus}-y', assignments), /unknown property "bogus" in service reference/);
   });
+
+  it('keeps $${a.b} as the text ${a.b}, whether or not it names a service', () => {
+    const cases: Array<[string, string]> = [
+      ['$${spring.profile}', '${spring.profile}'],
+      ['$${api.port}', '${api.port}'],
+      ['a $${api.port} b ${api.port} c', 'a ${api.port} b 52001 c'],
+      ['$${env.HOME}/x', '${env.HOME}/x'],
+      ['$$${api.port}', '$${api.port}'],
+      // Only before a reference: other text keeps its $$.
+      ['$${HOME}', '$${HOME}'],
+      ['echo $$ ${api.port}', 'echo $$ 52001'],
+      ['pa$$word', 'pa$$word'],
+    ];
+    for (const [value, expected] of cases) assert.equal(resolveEnvValue(value, assignments), expected, value);
+  });
+
+  it('says how to keep the text when a value only looks like a reference', () => {
+    const message = (value: string, options = {}) => {
+      try {
+        resolveEnvValue(value, assignments, options);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return assert.fail(`${value} resolved`);
+    };
+    assert.match(message('x-${spring.profile}-y'), /unknown property "profile".* For the text "\$\{spring\.profile\}" itself, write "\$\$\{spring\.profile\}"\.$/);
+    assert.match(message('${missing.port}'), /has no assigned port.* write "\$\$\{missing\.port\}"\.$/);
+    assert.match(message('${env.HOME}'), /only works inside a service's exports.* write "\$\$\{env\.HOME\}"\.$/);
+    assert.match(message('api.json'), /unknown property "json".* A value that is exactly "api\.json" is read as a reference; portler\.yml cannot hold it as text/);
+    assert.match(message('mail.host'), /service "mail" has no assigned port.* A value that is exactly "mail\.host" is read as a reference/);
+
+    // The hint names the text that failed, once: inside an export, not the reference that reads the export.
+    const config = { services: { api: { name: 'api', exports: { conn: 'x-${spring.profile}' } } } } as unknown as PortlerConfig;
+    const nested = message('${api.conn}', { config });
+    assert.match(nested, /^in export "api\.conn": unknown property "profile"/);
+    assert.equal(nested.match(/itself, write/g)?.length, 1);
+    assert.match(nested, /write "\$\$\{spring\.profile\}"\.$/);
+    // A reference that is one, but cannot resolve here, is not text.
+    assert.doesNotMatch(message('${self.port}'), /itself, write/);
+  });
 });
 
 describe('buildGeneratedEnv', () => {
