@@ -620,6 +620,13 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
     assert.match(shell, ownerFix);
+    process.env.PORTLER_CONTAINER_ENGINE = 'podman';
+    try {
+      const podman = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined);
+      assert.match(podman, /podman run --rm --init --network none --user 0 --entrypoint sh .* -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c /, 'Podman checks the volume, with the image it built');
+    } finally {
+      delete process.env.PORTLER_CONTAINER_ENGINE;
+    }
     assert.equal(shell.match(/-exec chown/g)?.length, 1, 'a volume Portler does not own keeps its owner');
     assert.doesNotMatch(dockerShellCommand(docker, docker.services.pinned!, {}, new Set(), undefined, {}), /chown/);
     const pinned = applyImageOverrides(docker, { web: 'example/web:1' });

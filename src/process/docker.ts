@@ -213,7 +213,7 @@ function runtimeVolumeOwnerCommands(config: PortlerConfig, docker: DockerConfig)
     const volume = shellQuote(`${fullNameValue}:${mount.destination}${options.includes('nocopy') ? ':nocopy' : ''}`);
     const message = shellQuote(`[portler] volume "${fullNameValue}" belongs to root; giving it to user ${IMAGE_UID}, which the image built from runtime: runs as`);
     return [
-      `${cli()} run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(engineImage(docker.image, true))} ` +
+      `${cli()} run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
         `-c ${shellQuote(script)} sh ${shellQuote(mount.destination)} ${message} ${IMAGE_UID}:${IMAGE_UID}`,
     ];
   });
