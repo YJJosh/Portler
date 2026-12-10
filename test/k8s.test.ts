@@ -160,7 +160,7 @@ describe('development manifests and kubelet expansion', () => {
     assert.deepEqual(tuned.pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
     assert.deepEqual(tuned.container.resources, { requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
     const off = devManifests({ k8s: { replicas: 1, env: {}, restricted: false }, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } });
-    assert.equal(off.pod.securityContext, undefined, 'the image runs as its own user');
+    assert.deepEqual(off.pod.securityContext, { fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' }, 'the image runs as its own user, volumes stay writable for it');
     assert.equal(off.container.securityContext, undefined);
   });
 

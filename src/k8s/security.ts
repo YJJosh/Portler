@@ -18,7 +18,11 @@ export function podSecurityContext(service: ServiceConfig): UnknownMap | undefin
   const user = runAsUser(service);
   // OnRootMismatch: without it kubelet changes the group of every file on the volume at each pod start.
   const ids = user === undefined ? {} : { runAsUser: user, runAsGroup: user, fsGroup: user, fsGroupChangePolicy: 'OnRootMismatch' };
-  if (!isRestricted(service)) return user === undefined ? undefined : ids;
+  if (!isRestricted(service)) {
+    if (user !== undefined) return ids;
+    // An image built from runtime: still runs as IMAGE_UID by its own USER, so a volume stays writable for it.
+    return service.docker?.fromRuntime ? { fsGroup: IMAGE_UID, fsGroupChangePolicy: 'OnRootMismatch' } : undefined;
+  }
   return { runAsNonRoot: true, ...ids, seccompProfile: { type: 'RuntimeDefault' } };
 }
 
