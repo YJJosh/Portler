@@ -378,20 +378,20 @@ describe('registry mirrors', () => {
     process.env.PORTLER_IMAGE_REPLACEMENTS = '{"docker.io/": "mirror.example.com/hub/"}';
     try {
       const pulled = makeService({ docker: dockerConfig({ image: 'postgres:16' }) });
-      const command = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined, {});
+      const command = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined);
       assert.ok(
         command.startsWith('{ docker image inspect postgres:16 >/dev/null 2>&1 || { docker pull mirror.example.com/hub/library/postgres:16 && docker tag mirror.example.com/hub/library/postgres:16 postgres:16; }; } && '),
         command,
       );
       assert.match(command, / postgres:16$/, 'run by the name as written');
       const other = makeService({ docker: dockerConfig({ image: 'ghcr.io/acme/api:1' }) });
-      const plain = dockerShellCommand(makeConfig({ api: other }), other, {}, new Set(), undefined, {});
+      const plain = dockerShellCommand(makeConfig({ api: other }), other, {}, new Set(), undefined);
       assert.ok(!plain.includes('docker pull'), 'no rule for ghcr.io');
       const built = makeService({ docker: dockerConfig({ image: 'portler-x-api', build: { context: '.', dockerfile: 'Dockerfile', args: {} } }) });
-      assert.ok(!dockerShellCommand(makeConfig({ api: built }), built, {}, new Set(), undefined, {}).includes('docker pull'));
+      assert.ok(!dockerShellCommand(makeConfig({ api: built }), built, {}, new Set(), undefined).includes('docker pull'));
       // Docker cannot tag a digest as written: the pinned image runs under the mirror's name.
       const pinned = makeService({ docker: dockerConfig({ image: 'postgres@sha256:abc' }) });
-      const run = dockerShellCommand(makeConfig({ api: pinned }), pinned, {}, new Set(), undefined, {});
+      const run = dockerShellCommand(makeConfig({ api: pinned }), pinned, {}, new Set(), undefined);
       assert.ok(!run.includes('docker tag'), run);
       assert.match(run, / mirror\.example\.com\/hub\/library\/postgres@sha256:abc$/);
     } finally {
