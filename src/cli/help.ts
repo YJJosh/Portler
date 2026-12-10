@@ -135,6 +135,10 @@ port-forward carries only TCP; "tcp+udp" forwards TCP only. "k8s render" renders
 
 "up k8s" also checks container liveness for overlaps; "env" preserves their ports.
 
+"env <service>" and "run <service>" use the mode, --prod and --image pin the service
+was last started with ("run docker <service>" keeps a recorded --prod too). A task
+without a service gets the development env unless --prod is given.
+
 "env" and "down k8s" use the kubectl context "up k8s" deployed to, even after a
 context switch; a full "down k8s" clears it. "up k8s" refuses another context
 while the project still has Deployments there, or that cluster cannot be asked.

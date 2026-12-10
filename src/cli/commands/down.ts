@@ -311,30 +311,36 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
     // The namespace `up k8s` deployed to, for the deletes and for the dependents check after them.
     let target = config;
     if (mode === 'k8s') {
-      const launch = await launchCluster(config.projectDir);
-      if (launch.source === 'gone') {
-        // No kubectl call can reach that cluster through this kubeconfig any more.
-        process.stderr.write(
-          `[portler] warning: kubectl context "${launch.context}", where "portler up k8s" started this project, no longer ` +
-            'exists, so nothing was deleted from a cluster; forgetting it\n',
-        );
-        await forgetLaunchContext(config.projectDir);
-      } else {
-        cluster = launch.cluster;
-        if (launch.source === 'recorded') {
-          process.stdout.write(`[portler] kubectl context: ${cluster.context} (${cluster.type}), where "portler up k8s" started this project\n`);
-          if (launch.namespace !== config.k8sNamespace) {
-            process.stdout.write(`[portler] namespace: ${launch.namespace}, where "portler up k8s" started this project\n`);
-            target = { ...config, k8sNamespace: launch.namespace };
+      try {
+        const launch = await launchCluster(config.projectDir);
+        if (launch.source === 'gone') {
+          // No kubectl call can reach that cluster through this kubeconfig any more.
+          process.stderr.write(
+            `[portler] warning: kubectl context "${launch.context}", where "portler up k8s" started this project, no longer ` +
+              'exists, so nothing was deleted from a cluster; forgetting it\n',
+          );
+          await forgetLaunchContext(config.projectDir);
+        } else {
+          cluster = launch.cluster;
+          if (launch.source === 'recorded') {
+            process.stdout.write(`[portler] kubectl context: ${cluster.context} (${cluster.type}), where "portler up k8s" started this project\n`);
+            if (launch.namespace !== config.k8sNamespace) {
+              process.stdout.write(`[portler] namespace: ${launch.namespace}, where "portler up k8s" started this project\n`);
+              target = { ...config, k8sNamespace: launch.namespace };
+            }
           }
+          deletedFromCluster = await deleteK8sResources(cluster, target, {
+            serviceNames: selectedNames,
+            deleteVolumes: args.volumes,
+            awaitNamespace: true,
+          });
+          // The whole project is gone from that cluster: the next `up k8s` may start anywhere.
+          if (!selectedNames) await forgetLaunchContext(config.projectDir);
         }
-        deletedFromCluster = await deleteK8sResources(cluster, target, {
-          serviceNames: selectedNames,
-          deleteVolumes: args.volumes,
-          awaitNamespace: true,
-        });
-        // The whole project is gone from that cluster: the next `up k8s` may start anywhere.
-        if (!selectedNames) await forgetLaunchContext(config.projectDir);
+      } catch (error) {
+        // What already happened on this machine stands; say so, or the cluster error reads as "nothing happened".
+        if (result.stopped.length > 0 || result.unverified.length > 0 || result.failures.length > 0) await reportStop(result, false);
+        throw error;
       }
     }
 
