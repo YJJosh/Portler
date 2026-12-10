@@ -17,7 +17,14 @@ On Windows, use WSL2: Portler stops services through POSIX process groups, which
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 ```
 
-The script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and puts `portler` in `~/.local/bin`. It never uses `sudo` and never edits your shell profile; it tells you when that folder is not on `PATH`. Settings:
+The script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and puts `portler` in `~/.local/bin`. It never uses `sudo` and never edits your shell profile. When that folder is not on `PATH`, it prints the line to add to your shell's profile (`~/.zshrc`, `~/.bashrc`, `~/.bash_profile` on macOS, `~/.profile`, or `fish_add_path` for fish), and it says when another `portler` comes first on `PATH`.
+
+It refuses to:
+
+- run as root under `sudo` or `doas` when your home folder belongs to another user and no `PORTLER_INSTALL_DIR` is set, which would leave root-owned files in your home. Run it without `sudo`, or set `PORTLER_INSTALL_DIR` to a folder such as `/usr/local/bin`.
+- replace a `portler` that is a symlink (an npm install?) or a folder. Remove it, or pick another folder with `PORTLER_INSTALL_DIR`.
+
+Settings:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

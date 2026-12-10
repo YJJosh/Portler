@@ -62,6 +62,12 @@ is_version() {
 main() {
   command -v curl >/dev/null 2>&1 || fail "needs curl"
   releases="${PORTLER_RELEASES_URL:-https://github.com/YJJosh/Portler/releases}"
+  # sudo on macOS keeps the caller's HOME: root would own ~/.local there and run a file from a folder the user controls.
+  # Only under sudo or doas: root in a CI container often has a HOME made by another user, on purpose.
+  # shellcheck disable=SC3067 # -O is not in POSIX; dash, bash, ksh and BusyBox ash have it
+  if [ -z "${PORTLER_INSTALL_DIR:-}" ] && [ -n "${SUDO_USER:-}${DOAS_USER:-}" ] && [ "$(id -u)" = 0 ] && [ -d "${HOME:-}" ] && ! [ -O "$HOME" ]; then
+    fail "running as root, but $HOME belongs to another user; run this without sudo, or set PORTLER_INSTALL_DIR to a folder such as /usr/local/bin"
+  fi
   install_dir="${PORTLER_INSTALL_DIR:-${HOME:?must be set, or set PORTLER_INSTALL_DIR}/.local/bin}"
   # Absolute, so that a name starting with "-" is never read as an option, and the PATH hint works from any folder.
   case "$install_dir" in
@@ -81,6 +87,7 @@ main() {
   fi
   archive="portler-$target.tar.gz"
 
+  [ -L "$install_dir/portler" ] && fail "$install_dir/portler is a link (an npm install?); remove it or choose another folder with PORTLER_INSTALL_DIR"
   [ -d "$install_dir/portler" ] && fail "$install_dir/portler is a directory"
   # A new folder only this user can enter: in a shared install folder, nobody else can put a symlink in the way.
   # It sits next to the final place, as /tmp may be mounted noexec and the rename must stay on one filesystem.
@@ -109,15 +116,39 @@ main() {
   mv -f "$staged" "$install_dir/portler"
   echo "Installed portler $version to $install_dir/portler"
 
-  case ":$PATH:" in
-    *":$install_dir:"*)
-      found="$(command -v portler 2>/dev/null || true)"
-      if [ -n "$found" ] && [ "$found" != "$install_dir/portler" ]; then
-        echo "Note: $found comes first on PATH (an npm install?), so 'portler' runs that one."
-      fi
-      ;;
-    *) echo "Add $install_dir to PATH to run 'portler', for example: export PATH=\"$install_dir:\$PATH\"" ;;
-  esac
+  # By file identity, so /tmp and /private/tmp, a trailing / or a relative entry still match.
+  on_path=
+  set -f
+  old_ifs=$IFS
+  IFS=:
+  for entry in ${PATH:-}; do
+    if [ -n "$entry" ] && [ "$entry" -ef "$install_dir" ]; then
+      on_path=1
+    fi
+  done
+  IFS=$old_ifs
+  set +f
+  if [ -z "$on_path" ]; then
+    # shellcheck disable=SC2088 # shown to the user, not expanded
+    case "${SHELL:-}" in
+      */zsh) profile='~/.zshrc' ;;
+      # Terminal on macOS starts login shells, which read ~/.bash_profile, not ~/.bashrc.
+      */bash) case "$target" in darwin-*) profile='~/.bash_profile' ;; *) profile='~/.bashrc' ;; esac ;;
+      */fish) profile= ;;
+      *) profile='~/.profile' ;;
+    esac
+    # Single-quoted for the shell the line is pasted into, so a folder name holding $( ) or ` stays text.
+    quoted="$(printf '%s' "$install_dir" | sed "s/'/'\\\\''/g")"
+    if [ -n "$profile" ]; then
+      printf '%s\n' "Add $install_dir to PATH to run 'portler': add this line to $profile and open a new terminal:" "  export PATH='$quoted':\"\$PATH\""
+    else
+      printf '%s\n' "Add $install_dir to PATH to run 'portler': fish_add_path '$quoted'"
+    fi
+  fi
+  found="$(command -v portler 2>/dev/null || true)"
+  if [ -n "$found" ] && ! [ "$found" -ef "$install_dir/portler" ]; then
+    printf '%s\n' "Note: $found comes first on PATH (an npm install?), so 'portler' runs that one."
+  fi
 }
 
 main "$@"

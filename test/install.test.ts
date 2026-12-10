@@ -208,7 +208,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     const result = install(box, { PORTLER_INSTALL_DIR: '-bin' });
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(`Installed portler 1.2.3 to ${box.root}/-bin/portler`), result.stdout);
-    assert.ok(result.stdout.includes(`export PATH="${box.root}/-bin:$PATH"`), result.stdout);
+    assert.ok(result.stdout.includes(`export PATH='${box.root}/-bin':"$PATH"`), result.stdout);
     assert.equal(installedVersion(box, path.join(box.root, '-bin')), '1.2.3');
     const backslash = path.join(box.root, 'back\\slash');
     const second = install(box, { PORTLER_INSTALL_DIR: backslash });
@@ -233,16 +233,76 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.doesNotMatch(result.stdout, /Downloading/);
   });
 
-  it('replaces a symlink named portler instead of writing to its target', () => {
+  it('refuses to replace a symlink named portler, before it downloads', () => {
     const box = sandbox();
     publish(box.releases, '1.2.3', { latest: true });
     fs.mkdirSync(box.binDir, { recursive: true });
     const target = path.join(box.root, 'npm-portler.js');
     fs.writeFileSync(target, 'npm install\n');
     fs.symlinkSync(target, path.join(box.binDir, 'portler'));
-    assert.equal(install(box).status, 0);
+    const result = install(box);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /portler is a link \(an npm install\?\)/);
+    assert.doesNotMatch(result.stdout, /Downloading/);
     assert.equal(fs.readFileSync(target, 'utf8'), 'npm install\n');
-    assert.equal(fs.lstatSync(path.join(box.binDir, 'portler')).isFile(), true);
+    assert.equal(fs.lstatSync(path.join(box.binDir, 'portler')).isSymbolicLink(), true);
+  });
+
+  it('refuses to install into a HOME another user owns as root under sudo or doas, unless PORTLER_INSTALL_DIR is set', { skip: process.getuid?.() === 0 ? 'runs as root, so it owns every HOME' : false }, () => {
+    const box = sandbox();
+    publish(box.releases, '1.2.3', { latest: true });
+    const stubs = path.join(box.root, 'stubs');
+    fs.mkdirSync(stubs);
+    fs.writeFileSync(path.join(stubs, 'id'), '#!/bin/sh\necho 0\n', { mode: 0o755 });
+    // `/` belongs to root, so to someone other than this user.
+    const asRoot = { PATH: `${stubs}:${process.env.PATH}`, HOME: '/' };
+    for (const env of [{ SUDO_USER: 'me' }, { DOAS_USER: 'me' }] as Array<Record<string, string>>) {
+      const result = install(box, { ...asRoot, ...env });
+      assert.equal(result.status, 1, JSON.stringify(env));
+      assert.match(result.stderr, /running as root, but \/ belongs to another user; run this without sudo, or set PORTLER_INSTALL_DIR/);
+    }
+    const chosen = install(box, { ...asRoot, SUDO_USER: 'me', PORTLER_INSTALL_DIR: box.binDir });
+    assert.equal(chosen.status, 0, chosen.stderr);
+    assert.equal(install(box, { ...asRoot, HOME: box.home, SUDO_USER: 'me' }).status, 0);
+  });
+
+  it('suggests the PATH line for the user\'s shell, quoted for it, and only when the folder is not on PATH', () => {
+    const box = sandbox();
+    publish(box.releases, '1.2.3', { latest: true });
+    const dir = path.join(box.root, "it's");
+    const quoted = `'${box.root}/it'\\''s'`;
+    const bashrc = process.platform === 'darwin' ? '~/.bash_profile' : '~/.bashrc';
+    const shells: Array<[string, string]> = [
+      ['/bin/zsh', `add this line to ~/.zshrc and open a new terminal:\n  export PATH=${quoted}:"$PATH"\n`],
+      ['/usr/local/bin/bash', `add this line to ${bashrc} and open a new terminal:\n  export PATH=${quoted}:"$PATH"\n`],
+      ['/usr/bin/fish', `fish_add_path ${quoted}\n`],
+      ['', `add this line to ~/.profile and open a new terminal:\n  export PATH=${quoted}:"$PATH"\n`],
+    ];
+    for (const [shell, hint] of shells) {
+      const result = install(box, { SHELL: shell, PORTLER_INSTALL_DIR: dir });
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes(`Add ${dir} to PATH to run 'portler': ${hint}`), `${shell}: ${result.stdout}`);
+    }
+    // The same folder by another name: a trailing slash, or a link to it.
+    fs.symlinkSync(dir, path.join(box.root, 'link'));
+    for (const entry of [`${dir}/`, path.join(box.root, 'link')]) {
+      const result = install(box, { PORTLER_INSTALL_DIR: dir, PATH: `${entry}:${process.env.PATH}` });
+      assert.equal(result.status, 0, result.stderr);
+      assert.doesNotMatch(result.stdout, /Add .* to PATH|comes first/, entry);
+    }
+  });
+
+  it('says when another portler comes first on PATH, also when the folder is not on PATH', () => {
+    const box = sandbox();
+    publish(box.releases, '1.2.3', { latest: true });
+    const other = path.join(box.root, 'other');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'portler'), '#!/bin/sh\n', { mode: 0o755 });
+    for (const env of [{ PATH: `${other}:${process.env.PATH}` }, { PATH: `${other}:${box.binDir}:${process.env.PATH}` }]) {
+      const result = install(box, env);
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes(`Note: ${other}/portler comes first on PATH (an npm install?), so 'portler' runs that one.`), result.stdout);
+    }
   });
 
   it('refuses to install over a directory named portler', () => {
