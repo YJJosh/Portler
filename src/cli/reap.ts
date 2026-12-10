@@ -137,7 +137,6 @@ export function startWatcher(projectDir: string, spawnWatcher = spawnReaper): Ru
         if (end) target.destroy();
         resolve();
       }, WRITE_WAIT_MS);
-      timer.unref();
       const written = (): void => {
         clearTimeout(timer);
         resolve();
