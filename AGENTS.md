@@ -110,7 +110,8 @@ path in the PR description.
     (`src/process/shell.ts`), readiness-command timeouts
     (`src/readiness/index.ts`), cancellable startup command trees (kubectl, builds
     and image loads in `src/util/exec.ts`), the port-forward child in
-    `src/k8s/forward-supervisor.ts`.
+    `src/k8s/forward-supervisor.ts`, the `kubectl logs -f` children a
+    foreground `up k8s` holds (`followPodLogs` in `src/k8s/kubectl.ts`).
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader

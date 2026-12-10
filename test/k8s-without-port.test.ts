@@ -180,6 +180,13 @@ describe('Kubernetes services already in the cluster', () => {
     assert.match(result.stderr, /left api in the cluster: it was deployed before this run/);
     assert.deepEqual(await deployed(), ['api']);
     assert.deepEqual(await deletes(), []);
+    assert.ok(existsSync(path.join(projectDir, '.portler', 'k8s-context.json')), 'the launch record stays with the Deployment');
+  });
+
+  it('starts a port-less service over a same-named Deployment without our labels', async () => {
+    const result = portler(['up', 'k8s', 'worker', '-d'], { FAKE_KUBECTL_UNLABELLED: 'worker' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(await deployed(), ['worker']);
   });
 });
 
@@ -195,6 +202,8 @@ describe('a foreground up k8s of a service without a port', () => {
       const ps = portler(['ps']);
       assert.equal(ps.status, 0, ps.stderr);
       assert.match(ps.stdout, /worker\s+k8s\s+-\s+running \(cluster\)/);
+      const listCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast((call) => call.includes('deployment'))!;
+      assert.ok(listCall.includes('--request-timeout=10s'), JSON.stringify(listCall));
 
       const run = portler(['run', 'worker', '--', 'printenv', 'MODE']);
       assert.equal(run.status, 0, run.stderr);

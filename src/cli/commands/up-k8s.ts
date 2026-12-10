@@ -179,13 +179,14 @@ async function verifyForwards(
 async function deployedBeforeThisRun(cluster: ClusterInfo, config: PortlerConfig, selectedNames: string[], run: CommandRunner): Promise<Set<string>> {
   // Left Terminating by `down k8s --volumes`: what is in it goes with it before this run applies.
   if ((await getNamespacePhase(cluster, config.k8sNamespace, run)) === 'Terminating') return new Set();
-  const deployed = await deployedK8sServices(cluster, config, run, true);
-  if (deployed === undefined) {
+  // Same-named Deployments without our labels count too (apply takes them over), but only ours can be `down k8s`-ed.
+  const [deployed, labelled] = [await deployedK8sServices(cluster, config, run, true), await deployedK8sServices(cluster, config, run)];
+  if (deployed === undefined || labelled === undefined) {
     throw new Error(`could not list this project's Deployments in namespace ${config.k8sNamespace}, so Portler cannot tell what already runs there`);
   }
   const selected = new Set(selectedNames);
   const before = new Set(deployed.filter((serviceName) => selected.has(serviceName)));
-  const running = [...before].filter((serviceName) => config.services[serviceName]!.port === undefined);
+  const running = labelled.filter((serviceName) => selected.has(serviceName) && config.services[serviceName]!.port === undefined);
   if (running.length > 0) {
     throw new Error(`already running in Kubernetes: ${running.join(', ')}. Use "portler down k8s ${running.join(' ')}" first.`);
   }
