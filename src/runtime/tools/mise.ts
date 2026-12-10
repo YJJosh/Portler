@@ -69,15 +69,16 @@ export const miseRelease: Release = {
 const NAME = /^mise:((?:[a-z][a-z0-9-]*:)?[A-Za-z0-9@_][A-Za-z0-9._@/-]*)$/;
 // A version goes into a folder name: no `/`, nothing a shell or Dockerfile reads.
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/;
-// What mise 2026.12.6 counts as a prerelease when it resolves a prefix or `latest`.
+// What mise 2026.12.6 counts as a prerelease when it resolves a prefix or `latest` (two checks: `-rc1`, `3.16.0a2`).
 const PRERELEASE = /(^Available versions:|-src|[-.]dev|-latest|-stm|[-.]rc|-milestone|-alpha|-beta|[-.]pre|-next|-test|-nightly|-canary|-experimental|-insider|-edge|snapshot|master|\d(?:alpha|beta|rc)\d*\b)/i;
+const PRERELEASE_SUFFIX = /[0-9][-_.]?(?:alpha|beta|preview|pre|rc|a|b|c|dev)[-_.]?[0-9]*(?:$|[^a-z0-9])/i;
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 }
 
-/** Versions as mise resolves them: a prefix matches `<prefix>`, `<prefix>.…`, `<prefix>-…` and `<prefix>+…`, and the
- * last match in mise's own list order wins (`ls-remote` prints that order). `order` is filled from that list. */
+/** Versions as mise resolves them: a prefix matches `<prefix>`, `<prefix>.…` and `<prefix>-…` (and `<prefix>+…` after a
+ * number), and the last match in mise's own list order wins (`ls-remote` prints that order). `order` is filled from it. */
 function miseVersions(order: Map<string, number>): VersionScheme {
   return {
     compare: (a, b) => {
@@ -86,8 +87,9 @@ function miseVersions(order: Map<string, number>): VersionScheme {
       return left !== undefined && right !== undefined ? left - right : compareVersions(a, b);
     },
     isExact: (selector) => /^\d/.test(selector) && isExact(selector),
-    isStable: (version) => !PRERELEASE.test(version),
-    matches: (version, selector) => new RegExp(`^${escapeRegExp(selector)}([+\\-.].+)?$`).test(version),
+    isStable: (version) => !PRERELEASE.test(version) && !PRERELEASE_SUFFIX.test(version),
+    matches: (version, selector) =>
+      new RegExp(`^${escapeRegExp(selector)}([-.].+)?$`).test(version) || (/^\d/.test(selector) && version.startsWith(`${selector}+`)),
   };
 }
 
@@ -98,13 +100,18 @@ function miseHome(...rest: string[]): string {
 
 const PLAIN_HTTP = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)/i;
 
+/** The host a rule sends to over plain http, when that is not this machine. */
+function plainHttpHost(target: string): string | undefined {
+  const host = PLAIN_HTTP.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  return host !== undefined && !isLoopbackHost(host) ? host : undefined;
+}
+
 /** The mirror rules as mise's url_replacements. Portler downloads plain http only from this machine, so a rule to a
  * plain http mirror elsewhere (an apt mirror) is left out. mise (Rust's regex crate) cannot read a lookaround. */
 function miseRules(): Record<string, string> {
   const rules: Record<string, string> = {};
   for (const rule of mirrorRules()) {
-    const host = PLAIN_HTTP.exec(rule.to)?.[1];
-    if (host !== undefined && !isLoopbackHost(host.replace(/^\[(.*)\]$/, '$1'))) continue;
+    if (plainHttpHost(rule.to) !== undefined) continue;
     if (rule.from.startsWith('regex:') && /\(\?<?[=!]/.test(rule.from)) {
       throw new Error(`mise cannot use the mirror rule "${rule.from}": it has a lookahead or lookbehind, which mise's regular expressions lack`);
     }
@@ -116,6 +123,8 @@ function miseRules(): Record<string, string> {
 /** A netrc with the user and password logins Portler would send to each host. Hosts reached over plain http get none. */
 function netrcText(): string {
   const hosts = new Set([...mirrorHosts(), ...userNetwork().logins.keys()]);
+  // mise would send a login over plain http, which Portler never does: such a host gets none, should a redirect lead there.
+  for (const rule of mirrorRules()) hosts.delete(plainHttpHost(rule.to) ?? '');
   const lines: string[] = [];
   for (const host of hosts) {
     const login = loginFor(host);
@@ -172,6 +181,12 @@ async function miseEnv(dataDir: string, runDir: string): Promise<NodeJS.ProcessE
     MISE_GITHUB_GH_CLI_TOKENS: 'false',
     // Portler keeps the version list itself, per set of mirror rules.
     MISE_FETCH_REMOTE_VERSIONS_CACHE: '0',
+    // mise would otherwise report each install to mise-versions.jdx.dev.
+    MISE_USE_VERSIONS_HOST_TRACK: '0',
+    // Package lists in the home folder (~/.default-python-packages) that mise installs into a new Python, Ruby or Go.
+    MISE_PYTHON_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
+    MISE_RUBY_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
+    MISE_GO_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
     MISE_NETRC_FILE: netrc,
     MISE_URL_REPLACEMENTS: JSON.stringify(miseRules()),
   };
