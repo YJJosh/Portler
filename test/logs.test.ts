@@ -149,6 +149,7 @@ it("streams only a Docker container labelled for this project and this service, 
     for (const [label, labels, streamed] of [
       ['another project', { 'portler.project': '/other/project', 'portler.service': 'db' }, false],
       ['another service of this project', { 'portler.project': projectDir, 'portler.service': 'api' }, false],
+      ['this project, no service label', { 'portler.project': projectDir }, false],
       ['this service', { 'portler.project': projectDir, 'portler.service': 'db' }, true],
     ] as const) {
       await fs.writeFile(
@@ -167,7 +168,7 @@ exit 1
         { mode: 0o755 },
       );
       output = '';
-      await commandLogs(parseArgs(['db'], 'logs'));
+      assert.equal(await commandLogs(parseArgs(['db'], 'logs')), streamed ? 0 : 1, label);
       assert.equal(output.includes('CONTAINER-OUTPUT'), streamed, label);
     }
   } finally {

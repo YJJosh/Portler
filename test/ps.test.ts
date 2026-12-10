@@ -59,12 +59,12 @@ async function zombie(): Promise<number> {
 }
 
 // A `docker` on PATH answering `inspect` by name: c-running and c-exited carry the
-// project's label and `service`'s, c-unreachable stands for a daemon that cannot be asked.
+// project's label, c-running `service`'s and c-exited docker-exited's; c-unreachable stands for a daemon that cannot be asked.
 async function fakeDocker(dir: string, projectDir: string, service: string): Promise<{ bin: string; calls: () => Promise<string[]> }> {
   const bin = path.join(dir, 'fake-bin');
   const log = path.join(dir, 'docker-calls.log');
   await fs.mkdir(bin, { recursive: true });
-  const inspected = (running: boolean) => JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir, 'portler.service': service }, running });
+  const inspected = (running: boolean, label = service) => JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir, 'portler.service': label }, running });
   await fs.writeFile(
     path.join(bin, 'docker'),
     [
@@ -73,7 +73,7 @@ async function fakeDocker(dir: string, projectDir: string, service: string): Pro
       'eval last=\\${$#}',
       'case "$last" in',
       `  c-running) printf '%s\\n' '${inspected(true)}' ;;`,
-      `  c-exited) printf '%s\\n' '${inspected(false)}' ;;`,
+      `  c-exited) printf '%s\\n' '${inspected(false, 'docker-exited')}' ;;`,
       '  c-unreachable) echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1 ;;',
       '  *) echo "Error: No such object: $last" >&2; exit 1 ;;',
       'esac',
