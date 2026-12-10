@@ -506,13 +506,24 @@ describe('clean', () => {
     assert.deepEqual(await readRegistry(), { version: 1, ports: {} });
   });
 
-  it('drops the fresh reservations of a project whose folder is gone, and keeps those of one that is there', async () => {
+  it('drops the fresh reservations of a project whose folder is gone, and keeps those of one that is there or still starting', async () => {
     const gone = path.join(projectDir, 'deleted-worktree');
-    const entry = (project: string, port: number) => ({ project, service: 'api', port, host: '127.0.0.1', assignedAt: new Date().toISOString() });
-    await writeRegistry({ version: 1, ports: { '52346': entry(gone, 52346), '52347': entry(projectDir, 52347) } });
+    const entry = (project: string, port: number, reservedBy?: { pid: number; host: string }) =>
+      ({ project, service: 'api', port, host: '127.0.0.1', assignedAt: new Date().toISOString(), ...(reservedBy ? { reservedBy } : {}) });
+    await writeRegistry({
+      version: 1,
+      ports: {
+        '52346': entry(gone, 52346),
+        '52347': entry(projectDir, 52347),
+        // An `up` that still runs, and one on another host (a container sharing the folder sees other paths).
+        '52348': entry(gone, 52348, { pid: process.pid, host: os.hostname() }),
+        '52349': entry(gone, 52349, { pid: 4_194_303, host: 'another-host' }),
+        '52350': entry('relative/path', 52350),
+      },
+    });
 
     assert.equal(await commandClean(parseArgs(['--global'], 'clean')), 0);
-    assert.deepEqual(Object.keys((await readRegistry()).ports), ['52347']);
+    assert.deepEqual(Object.keys((await readRegistry()).ports).sort(), ['52347', '52348', '52349', '52350']);
   });
 });
 

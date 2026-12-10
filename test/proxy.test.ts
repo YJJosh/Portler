@@ -614,8 +614,8 @@ describe('a shared proxy and a declined upgrade', () => {
 
 describe('proxy daemon start', () => {
   const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
-  function daemon(port: number, project?: string) {
-    const follow = project === undefined ? {} : { follow: { stateFile: path.join(project, '.portler', 'state.json'), project, shared: false } };
+  function daemon(port: number, project?: string, detached = true) {
+    const follow = project === undefined ? {} : { follow: { stateFile: path.join(project, '.portler', 'state.json'), project, shared: false }, detached };
     const options = { host: '127.0.0.1', port, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 9 }], allowedHosts: [], trustedProxies: [], ...follow };
     return spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, '__proxy', JSON.stringify(options)], {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -643,7 +643,7 @@ describe('proxy daemon start', () => {
     }
   });
 
-  it('stops by itself once its project folder is gone, since no `down` can find it any more', { timeout: 20_000 }, async () => {
+  it('stops by itself once its project folder is gone, since no `down` can find it any more', { timeout: 25_000 }, async () => {
     const project = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-proxy-gone-'));
     const free = await new Promise<number>((resolve) => {
       const probe = net.createServer().listen(0, '127.0.0.1', () => {
@@ -654,7 +654,11 @@ describe('proxy daemon start', () => {
     const started = daemon(free, project);
     try {
       await proxyListening(started);
-      const exited = new Promise<number | null>((resolve) => started.once('exit', (code) => resolve(code)));
+      const exited = new Promise<number | null | 'still running'>((resolve) => {
+        started.once('exit', (code) => resolve(code));
+        // Two checks 5 s apart, with room for a slow runner; on a regression the finally still kills it.
+        setTimeout(() => resolve('still running'), 15_000).unref();
+      });
       await fs.rm(project, { recursive: true, force: true });
       assert.equal(await exited, 0);
     } finally {
@@ -665,6 +669,29 @@ describe('proxy daemon start', () => {
 });
 
 describe('watchProjectFolder', () => {
+  it('reports a folder replaced at the same path, and nothing once stopped', async () => {
+    const replaced = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-replaced-'));
+    const stoppedFolder = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-stopped-'));
+    let replacedCalls = 0;
+    let stoppedCalls = 0;
+    const stopReplaced = watchProjectFolder(replaced, () => replacedCalls++, 20);
+    const stopStopped = watchProjectFolder(stoppedFolder, () => stoppedCalls++, 20);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      // A new folder (a worktree removed and added again) has another inode: the old proxy is not its.
+      await fs.rm(replaced, { recursive: true });
+      await fs.mkdir(replaced);
+      await fs.rm(stoppedFolder, { recursive: true });
+      stopStopped();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(replacedCalls, 1);
+      assert.equal(stoppedCalls, 0);
+    } finally {
+      stopReplaced();
+      await fs.rm(replaced, { recursive: true, force: true });
+    }
+  });
+
   it('reports a removed folder once, and an existing one never', async () => {
     const kept = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-kept-'));
     const removed = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-gone-'));

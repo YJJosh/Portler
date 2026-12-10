@@ -10,21 +10,38 @@ function fail(message: string): never {
 }
 
 /**
- * Calls `onGone` once `project` no longer exists (deleted, or a worktree removed). Only ENOENT and ENOTDIR count: an
- * unreadable folder may still be there. Checks every `intervalMs`.
+ * Calls `onGone` once `project` is gone (deleted, or a worktree removed) or replaced by another folder at that path, on
+ * two checks in a row, so a brief rename or mount hiccup does not count. Only ENOENT and ENOTDIR count as gone: an
+ * unreadable folder may still be there. Checks every `intervalMs`, never two at once.
  */
 export function watchProjectFolder(project: string, onGone: () => void, intervalMs = 5_000): () => void {
-  const timer = setInterval(() => {
-    fs.promises.stat(project).then(
-      () => undefined,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return;
-        clearInterval(timer);
-        onGone();
-      },
+  let stopped = false;
+  let timer: NodeJS.Timeout | undefined;
+  let identity: string | undefined;
+  let misses = 0;
+  const check = async (): Promise<void> => {
+    const seen = await fs.promises.stat(project).then(
+      (stat) => `${stat.dev}:${stat.ino}`,
+      (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : undefined),
     );
-  }, intervalMs);
-  return () => clearInterval(timer);
+    if (stopped) return;
+    if (seen === null || (seen !== undefined && identity !== undefined && seen !== identity)) misses += 1;
+    else {
+      misses = 0;
+      identity ??= seen;
+    }
+    if (misses >= 2) {
+      stopped = true;
+      onGone();
+      return;
+    }
+    timer = setTimeout(() => void check(), intervalMs);
+  };
+  void check();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }
 
 function parseOptions(rawOptions: string | undefined): unknown {
@@ -53,9 +70,9 @@ export async function runProxyDaemon(rawOptions: string | undefined): Promise<vo
       process.stdout.write(`route ${route.prefix} -> ${route.service} (${route.host}:${route.port})\n`);
     };
     options.routes.forEach(printRoute);
-    if (options.follow) {
-      followAssignments(options.routes, options.follow, printRoute);
-      // Its pids.json went with the folder, so no `down` can stop it any more: it stops itself.
+    if (options.follow) followAssignments(options.routes, options.follow, printRoute);
+    // Its pids.json went with the folder, so no `down` can stop it any more: it stops itself. A foreground `up` stops it.
+    if (options.follow && options.detached === true) {
       const { project } = options.follow;
       watchProjectFolder(project, () => {
         process.stderr.write(`portler proxy: ${project} is gone; stopping\n`);
