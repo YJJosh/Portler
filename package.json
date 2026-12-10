@@ -41,7 +41,7 @@
     "@types/node": "^22.13.14",
     "esbuild": "0.28.2",
     "postject": "1.0.0-alpha.6",
-    "typescript": "^5.8.3",
+    "typescript": "^7.0.2",
     "vitepress": "^1.6.4"
   },
   "overrides": {
