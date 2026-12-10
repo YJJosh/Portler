@@ -5,7 +5,7 @@
  * in, not about the app, and the same project must work inside and outside that network. See docs/guide/mirrors.md
  * and docs/guide/admin-policy.md.
  */
-import { lstatSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
@@ -100,6 +100,15 @@ export function normalizeImageRules(value: unknown, field: string): MirrorRule[]
 /** A `regex:` rule's pattern. Rust's `(?P<name>…)`, which mise also takes, is JavaScript's `(?<name>…)`. */
 export function ruleRegExp(from: string, flags = ''): RegExp {
   return new RegExp(from.slice('regex:'.length).replace(/(?<!\\)\(\?P</g, '(?<'), flags);
+}
+
+/** A proxy variable's value as curl reads it: a bare `host:port` is an http proxy. Undefined when it is no URL. */
+export function parseProxyUrl(value: string): URL | undefined {
+  try {
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
+  } catch {
+    return undefined;
+  }
 }
 
 function stringField(value: Record<string, unknown>, key: string, field: string): string | undefined {
@@ -236,22 +245,41 @@ function policyError(file: string, problem: string): Error {
   return new Error(`the admin policy ${file} ${problem}; ${POLICY_STOP}`);
 }
 
-// The file and its folder belong to root (PORTLER_POLICY_FILE: root or this user) and only their owner may change them,
-// so no other user can write a policy that this one then follows. A symlink is not followed.
-function assertPolicyOwner(file: string, system: boolean): void {
+// The policy's text, once the file and its folder are found to belong to root (PORTLER_POLICY_FILE: root or this user)
+// and to be writable only by their owner, so no other user can write a policy that this one then follows. Neither may be
+// a symlink. The file is checked and read through one descriptor, so it cannot be swapped in between.
+function readPolicyText(file: string, system: boolean): string {
   const me = process.getuid?.();
   const owners = system || me === undefined ? [0] : [0, me];
   const who = system ? 'root' : 'root or you';
-  let info;
+  const unreadable = (error: unknown): Error => {
+    const code = (error as NodeJS.ErrnoException).code;
+    return policyError(file, code === 'ELOOP' ? 'is a symlink' : `cannot be read (${code ?? (error as Error).message})`);
+  };
+  let folder;
   try {
-    info = lstatSync(file);
+    folder = lstatSync(path.dirname(file));
   } catch (error) {
-    throw policyError(file, `cannot be read (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`);
+    throw unreadable(error);
   }
-  if (!info.isFile()) throw policyError(file, 'is not a plain file');
-  if (!owners.includes(info.uid) || (info.mode & 0o022) !== 0) throw policyError(file, `must belong to ${who} and be writable only by its owner`);
-  const folder = statSync(path.dirname(file));
+  if (!folder.isDirectory()) throw policyError(file, `is in ${path.dirname(file)}, which is a symlink`);
   if (!owners.includes(folder.uid) || (folder.mode & 0o022) !== 0) throw policyError(file, `is in ${path.dirname(file)}, which must belong to ${who} and be writable only by its owner`);
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    throw unreadable(error);
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw policyError(file, 'is not a plain file');
+    if (!owners.includes(info.uid) || (info.mode & 0o022) !== 0) throw policyError(file, `must belong to ${who} and be writable only by its owner`);
+    return readFileSync(fd, 'utf8');
+  } catch (error) {
+    throw (error as Error).message.startsWith('the admin policy') ? error : unreadable(error);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function booleanField(value: Record<string, unknown>, key: string, field: string): boolean | undefined {
@@ -277,7 +305,10 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
     unknownKeys(root.network, POLICY_NETWORK_KEYS, `${file}: network`);
     readNetwork(root.network, network, file, `${file}: network.`, env);
     for (const [key, value] of Object.entries(network.proxy)) {
-      if (hasLogin(value)) throw new Error(`${file}: network.proxy: the ${key} URL carries a login, which every user could read; put it in each user's HTTPS_PROXY or config`);
+      if (key === 'no_proxy' || value.trim() === '') continue;
+      const url = parseProxyUrl(value.trim());
+      if (!url) throw new Error(`${file}: network.proxy: the ${key} value is not a URL`);
+      if (url.username !== '' || url.password !== '') throw new Error(`${file}: network.proxy: the ${key} URL carries a login, which every user could read; put it in each user's HTTPS_PROXY or config`);
     }
     const lock = root.network.locked;
     if (lock !== undefined && lock !== null) {
@@ -322,13 +353,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
   }
   let policy: Policy | undefined;
   if (found) {
-    assertPolicyOwner(found.file, found.system);
-    let text: string;
-    try {
-      text = readFileSync(found.file, 'utf8');
-    } catch (error) {
-      throw policyError(found.file, `cannot be read (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`);
-    }
+    const text = readPolicyText(found.file, found.system);
     try {
       policy = parsePolicy(text, found.file, env);
     } catch (error) {

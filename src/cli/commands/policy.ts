@@ -2,7 +2,7 @@ import { caFileLayers } from '../../net/ca.ts';
 import { imageRuleLayers } from '../../net/images.ts';
 import { mirrorRuleLayers } from '../../net/mirrors.ts';
 import { proxySettings } from '../../net/proxy.ts';
-import { currentPolicy, systemPolicyPath, type NetworkLayer, type NetworkSource } from '../../net/settings.ts';
+import { currentPolicy, parseProxyUrl, systemPolicyPath, type NetworkLayer, type NetworkSource } from '../../net/settings.ts';
 import { noticeOffByEnv } from '../../update/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printJson, printTable } from '../table.ts';
@@ -16,9 +16,11 @@ interface Row {
   source: Source;
 }
 
-// A proxy URL may carry a login; it never shows.
-function withoutLogin(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i, '$1***@');
+// A proxy URL may carry a login; it never shows. Read as the downloads read it.
+function withoutLogin(value: string): string {
+  const url = parseProxyUrl(value);
+  if (!url) return '(not a URL)';
+  return url.username === '' && url.password === '' ? value : `${url.protocol}//***@${url.host}`;
 }
 
 function listRows<T>(setting: string, layers: NetworkLayer<T[]>[], show: (item: T) => string): Row[] {
@@ -39,16 +41,16 @@ export async function commandPolicy(args: ParsedArgs): Promise<number> {
   const proxy = proxySettings();
   for (const name of ['https_proxy', 'http_proxy', 'all_proxy', 'no_proxy']) {
     const setting = proxy[name];
-    rows.push(setting ? { setting: `proxy.${name}`, value: withoutLogin(setting.value), source: setting.source } : { setting: `proxy.${name}`, value: '(none)', source: 'built-in' });
+    const value = name === 'no_proxy' ? setting?.value : setting && withoutLogin(setting.value);
+    rows.push(setting ? { setting: `proxy.${name}`, value: value || '(none)', source: setting.source } : { setting: `proxy.${name}`, value: '(none)', source: 'built-in' });
   }
   const updates = policy?.updates ?? {};
-  const fromEnv = noticeOffByEnv(process.env);
-  rows.push(
-    updates.check !== undefined
-      ? { setting: 'updates.check', value: String(updates.check), source: 'policy' }
-      : { setting: 'updates.check', value: String(!fromEnv), source: fromEnv ? 'environment' : 'built-in' },
-    { setting: 'updates.self_update', value: String(updates.selfUpdate ?? true), source: updates.selfUpdate === undefined ? 'built-in' : 'policy' },
-  );
+  // As the notice decides: the policy's `false` holds; otherwise the environment can still turn it off.
+  let check: Row = { setting: 'updates.check', value: 'true', source: updates.check === undefined ? 'built-in' : 'policy' };
+  if (updates.check === false) check = { ...check, value: 'false', source: 'policy' };
+  else if (noticeOffByEnv(process.env)) check = { ...check, value: 'false', source: 'environment' };
+  rows.push(check, { setting: 'updates.self_update', value: String(updates.selfUpdate ?? true), source: updates.selfUpdate === undefined ? 'built-in' : 'policy' });
+  if (updates.message !== undefined) rows.push({ setting: 'updates.message', value: updates.message, source: 'policy' });
 
   const file = policy ? { path: policy.file, from: policy.file === system ? 'system' : 'PORTLER_POLICY_FILE' } : null;
   if (args.json) {

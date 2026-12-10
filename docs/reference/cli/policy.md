@@ -14,7 +14,7 @@ The first line names the policy file and the settings it locks, or says there is
 
 | Column | Meaning |
 | --- | --- |
-| `SETTING` | `mirrors.urls`, `mirrors.images`, `ca_certs`, `proxy.https_proxy`, `proxy.http_proxy`, `proxy.all_proxy`, `proxy.no_proxy`, `updates.check`, `updates.self_update`. A list has one row per rule or file, in the order they are tried |
+| `SETTING` | `mirrors.urls`, `mirrors.images`, `ca_certs`, `proxy.https_proxy`, `proxy.http_proxy`, `proxy.all_proxy`, `proxy.no_proxy`, `updates.check`, `updates.self_update`, and `updates.message` when the policy sets one. A list has one row per rule or file, in the order they are tried |
 | `VALUE` | The value. A login in a proxy URL shows as `***` |
 | `SOURCE` | `policy (locked)`, `environment`, `user config`, `policy` or `built-in`; see [Precedence](/guide/admin-policy#precedence) |
 

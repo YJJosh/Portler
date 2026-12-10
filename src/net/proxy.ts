@@ -1,6 +1,6 @@
 /** The proxy for a download, from HTTPS_PROXY / HTTP_PROXY / NO_PROXY as curl reads them (lowercase first). */
 import net from 'node:net';
-import { networkLayers, type NetworkSource } from './settings.ts';
+import { networkLayers, parseProxyUrl, type NetworkSource } from './settings.ts';
 
 /** The lowercase spelling, else the uppercase one; an empty one counts as not set, as in curl. */
 function variable(name: string, env: NodeJS.ProcessEnv): string | undefined {
@@ -64,13 +64,8 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
   const port = url.port || DEFAULT_PORTS[url.protocol] || '';
   const noProxy = variable('no_proxy', env);
   if (noProxy !== undefined && noProxy.split(/[,\s]+/).some((entry) => bypassedBy(entry, host, port))) return undefined;
-  let proxy: URL;
-  try {
-    // A bare `host:port` is an http proxy, as curl reads it.
-    proxy = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
-  } catch {
-    throw new Error('the proxy in HTTPS_PROXY / HTTP_PROXY is not a URL');
-  }
+  const proxy = parseProxyUrl(value);
+  if (!proxy) throw new Error('the proxy in HTTPS_PROXY / HTTP_PROXY is not a URL');
   if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
     throw new Error(`Portler connects through http and https proxies, not ${proxy.protocol.slice(0, -1)} ones (HTTPS_PROXY / HTTP_PROXY / ALL_PROXY)`);
   }
@@ -81,9 +76,10 @@ const PROXY_URLS = ['https_proxy', 'http_proxy', 'all_proxy'];
 const PROXY_NAMES = [...PROXY_URLS, 'no_proxy'];
 
 /**
- * Each proxy variable that is set, lowercase, and where it comes from. The proxy URLs come together from the first
- * layer of `networkLayers` that sets any of them, ALL_PROXY included, so a later layer never adds a proxy the earlier
- * one did not pick; NO_PROXY comes from the first layer that sets it.
+ * Each proxy variable that is set, lowercase, and where it comes from. A policy that locks the proxy sets all of it,
+ * NO_PROXY too. Otherwise the proxy URLs come together from the first layer of `networkLayers` that sets any of them,
+ * ALL_PROXY included, so a later layer never adds a proxy the earlier one did not pick; NO_PROXY comes from the first
+ * layer that sets it.
  */
 export function proxySettings(env: NodeJS.ProcessEnv = process.env): Record<string, { value: string; source: NetworkSource }> {
   const fromEnv: Record<string, string> = {};
@@ -91,7 +87,8 @@ export function proxySettings(env: NodeJS.ProcessEnv = process.env): Record<stri
     const value = variable(name, env);
     if (value !== undefined) fromEnv[name] = value;
   }
-  const layers = networkLayers('proxy', fromEnv, (network) => network.proxy, env);
+  const all = networkLayers('proxy', fromEnv, (network) => network.proxy, env);
+  const layers = all[0]!.source === 'policy (locked)' ? [all[0]!] : all;
   const set = (values: Record<string, string>, name: string): boolean => Boolean(values[name]?.trim());
   const result: Record<string, { value: string; source: NetworkSource }> = {};
   const urls = layers.find((layer) => PROXY_URLS.some((name) => set(layer.value, name)));

@@ -34,7 +34,7 @@ updates:
 | `network.mirrors.urls`, `network.mirrors.images` | [Mirror rules](/guide/mirrors#mirrors) and [image rules](/guide/mirrors#docker-images), as in the user config. A Debian mirror for generated images is a URL rule, as there |
 | `network.ca_certs` | PEM files of CAs to trust. A relative path is relative to the policy's folder |
 | `network.proxy.https`, `.http`, `.no_proxy` | The proxy, as in the user config. Without a login: every user can read the file |
-| `network.locked` | `mirrors` and `proxy`: the settings named here come [first](#precedence), before the environment and the user config |
+| `network.locked` | `mirrors` and `proxy`: the settings named here come [first](#precedence), before the environment and the user config. A locked proxy is the whole proxy setting |
 | `updates.check` | `false`: no [notice](/reference/cli/update#new-release-notice) of a new release, and no daily lookup for it |
 | `updates.self_update` | `false`: [`portler update`](/reference/cli/update) refuses to replace the binary. `portler update --check` still works |
 | `updates.message` | What `portler update` and the notice say instead of the update command when `self_update` is `false` |
@@ -73,9 +73,9 @@ How each setting uses the order:
 | Proxy URLs (`https`, `http`, `ALL_PROXY`) | Together from the first place that sets any of them |
 | `no_proxy` | From the first place that sets it |
 
-So a locked mirror rule wins for the URLs it matches, and other places can still add rules for other URLs. A locked proxy replaces `HTTPS_PROXY` and the user's `proxy:`.
+So a locked mirror rule wins for the URLs it matches, and other places can still add rules for other URLs. A locked proxy is the whole proxy setting, `no_proxy` included: the environment's and the user's proxy variables and `proxy:` then count for nothing.
 
-The `updates` settings are not in this order: what the policy sets there holds, whatever the environment says.
+The `updates` settings are not in this order: a `false` there holds, whatever the environment says. `PORTLER_NO_UPDATE_CHECK` and the other ways to turn the notice off still work when the policy leaves `check` alone or sets it to `true`.
 
 ## See what applies
 

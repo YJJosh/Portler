@@ -18,7 +18,7 @@ const dirs: string[] = [];
 // This machine's own settings stay out of the tests, and come back after them.
 const OWN_SETTINGS = [
   'PORTLER_CONFIG', 'PORTLER_POLICY_FILE', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_IMAGE_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR',
-  'PORTLER_CA_CERTS', 'NODE_EXTRA_CA_CERTS', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
+  'PORTLER_CA_CERTS', 'NODE_EXTRA_CA_CERTS', 'PORTLER_NO_UPDATE_CHECK', 'NO_UPDATE_NOTIFIER', 'HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy',
 ];
 const previous = Object.fromEntries(OWN_SETTINGS.map((name) => [name, process.env[name]]));
 
@@ -91,6 +91,8 @@ describe('the policy file', () => {
       ['version: 1\nupdates: { check: "no" }', /updates\.check must be true or false/],
       ['version: 1\nnetwork: { logins: { a.example: { token_env: T } } }', /a policy holds no logins/],
       ['version: 1\nnetwork: { proxy: { https: "http://user:secret@proxy.example:3128" } }', /carries a login, which every user could read/],
+      ['version: 1\nnetwork: { proxy: { https: "user:secret@proxy.example:3128" } }', /carries a login, which every user could read/],
+      ['version: 1\nnetwork: { proxy: { http: "http://[not a host" } }', /the http_proxy value is not a URL/],
       ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "https://u:p@m.example/" } } }', /carries a login/],
     ];
     for (const [text, message] of refused) assert.throws(() => parsePolicy(text, '/p.yml'), message, text);
@@ -114,7 +116,13 @@ describe('the policy file', () => {
     await fs.symlink(file, link);
     process.env.PORTLER_POLICY_FILE = link;
     resetNetworkSettings();
-    assert.throws(() => currentPolicy(), /is not a plain file/);
+    assert.throws(() => currentPolicy(), /link\.yml is a symlink/);
+
+    const folderLink = path.join(await tempDir(), 'folder');
+    await fs.symlink(path.dirname(file), folderLink);
+    process.env.PORTLER_POLICY_FILE = path.join(folderLink, 'policy.yml');
+    resetNetworkSettings();
+    assert.throws(() => currentPolicy(), /which is a symlink/);
 
     process.env.PORTLER_POLICY_FILE = path.join(path.dirname(file), 'missing.yml');
     resetNetworkSettings();
@@ -152,6 +160,14 @@ describe('the order of the network settings', () => {
     assert.equal(env.HTTPS_PROXY, undefined, 'the environment\'s own proxy is gone, in both spellings');
   });
 
+  it('takes all of a locked proxy from the policy, NO_PROXY too', async () => {
+    await policy(['version: 1', 'network:', '  proxy: { https: "http://policy-proxy.example:3128" }', '  locked: [proxy]']);
+    process.env.NO_PROXY = '*';
+    process.env.HTTP_PROXY = 'http://env-proxy.example:2';
+    assert.deepEqual(proxySettings(), { https_proxy: { value: 'http://policy-proxy.example:3128', source: 'policy (locked)' } });
+    assert.equal(proxyEnv().no_proxy, undefined, 'the environment\'s NO_PROXY cannot send downloads around a locked proxy');
+  });
+
   it('takes the proxy URLs together from the first place that sets one, and NO_PROXY on its own', async () => {
     await policy(FULL);
     await userConfig(['proxy: { http: "http://user-proxy.example:1" }']);
@@ -186,11 +202,14 @@ describe('updates', () => {
 
 describe('portler policy and the commands', () => {
   async function run(file: string | undefined, ...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
+    return runWith(file, {}, ...args);
+  }
+
+  async function runWith(file: string | undefined, extra: NodeJS.ProcessEnv, ...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
     const dir = await tempDir();
     const env: NodeJS.ProcessEnv = { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') };
     for (const name of OWN_SETTINGS) delete env[name];
-    // Without a policy: a proxy with a login in the environment, which `portler policy` must not show.
-    if (!file) env.HTTPS_PROXY = 'http://user:secret@proxy.example:3128';
+    Object.assign(env, extra);
     env.PORTLER_CONFIG = path.join(dir, 'config.yml');
     await fs.writeFile(env.PORTLER_CONFIG, '\n');
     if (file) env.PORTLER_POLICY_FILE = file;
@@ -216,10 +235,19 @@ describe('portler policy and the commands', () => {
   });
 
   it('never shows a proxy login', async () => {
-    const result = await run(undefined, 'policy');
+    const result = await runWith(undefined, { HTTPS_PROXY: 'http://user:p@ss@proxy.example:3128', HTTP_PROXY: 'bob:hunter2@other.example:8080' }, 'policy');
     assert.equal(result.status, 0, result.stderr);
-    assert.doesNotMatch(result.stdout, /secret|user:/);
+    assert.doesNotMatch(result.stdout, /user|p@ss|ss@|bob|hunter2/);
     assert.match(result.stdout, /proxy\.https_proxy +http:\/\/\*\*\*@proxy\.example:3128 +environment/);
+    assert.match(result.stdout, /proxy\.http_proxy +http:\/\/\*\*\*@other\.example:8080 +environment/);
+  });
+
+  it('shows the update settings as the notice reads them', async () => {
+    const file = await policy(['version: 1', 'updates: { check: true, message: Use the company package }']);
+    const result = await runWith(file, { PORTLER_NO_UPDATE_CHECK: '1' }, 'policy', '--json');
+    const rows = (JSON.parse(result.stdout) as { settings: Array<{ setting: string; value: string; source: string }> }).settings;
+    assert.deepEqual(rows.find((row) => row.setting === 'updates.check'), { setting: 'updates.check', value: 'false', source: 'environment' }, 'only a false in the policy holds');
+    assert.deepEqual(rows.find((row) => row.setting === 'updates.message'), { setting: 'updates.message', value: 'Use the company package', source: 'policy' });
   });
 
   it('refuses portler update when the policy turns it off', async () => {
