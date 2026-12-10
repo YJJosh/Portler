@@ -40,11 +40,11 @@ describe('normalizeTopLevelDockerConfig', () => {
   });
 
   it('takes only variable names as build args, which docker reads from its environment', () => {
-    assert.deepEqual(normalizeTopLevelDockerConfig({ build: { args: { _A1: 'x' } } }, 'api', PROJECT_DIR)!.build!.args, { _A1: 'x' });
+    assert.deepEqual(normalizeTopLevelDockerConfig({ build: { args: { _A1: 'x', DOCKER_GID: '999' } } }, 'api', PROJECT_DIR)!.build!.args, { _A1: 'x', DOCKER_GID: '999' });
     for (const args of [{ 'A-B': 'x' }, ['1A=x'], { 'A B': 'x' }]) {
       assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /services\.api\.build\.args: ".+" must be a variable name/);
     }
-    for (const args of [{ PATH: '/x' }, ['HOME=/x'], { DOCKER_HOST: 'tcp://x' }]) {
+    for (const args of [{ PATH: '/x' }, ['HOME=/x'], { DOCKER_HOST: 'tcp://x' }, ['BUILDX_BUILDER=x']]) {
       assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /cannot be a build arg: the docker command reads it itself/);
     }
   });

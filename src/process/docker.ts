@@ -286,7 +286,6 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   'COMP_WORDBREAKS',
   'EPOCHREALTIME',
   'EPOCHSECONDS',
-  'EUID',
   'HISTCMD',
   'IFS',
   'LINENO',
@@ -301,11 +300,10 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   'SHELLOPTS',
   'SHLVL',
   'SRANDOM',
-  'UID',
   '_',
 ]);
 
-/** Names bash keeps for itself on `export NAME=value`, though it passes an inherited value on. */
+/** Names bash refuses (UID, EUID: readonly) or keeps for itself on `export NAME=value`, though it passes an inherited value on. */
 const SHELL_IGNORED_EXPORTS: ReadonlySet<string> = new Set([
   'BASH_ALIASES',
   'BASH_ARGC',
@@ -314,9 +312,11 @@ const SHELL_IGNORED_EXPORTS: ReadonlySet<string> = new Set([
   'BASH_LINENO',
   'BASH_SOURCE',
   'DIRSTACK',
+  'EUID',
   'FUNCNAME',
   'GROUPS',
   'SECONDS',
+  'UID',
 ]);
 
 /** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */

@@ -10,7 +10,7 @@ export type RunMode = 'local' | 'docker' | 'k8s';
 
 const BUILD_ARG_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Read by the docker CLI itself, which gets each build arg in its own environment.
-const DOCKER_CLIENT_ENV = /^(PATH|HOME|DOCKER_\w*)$/;
+const DOCKER_CLIENT_ENV = /^(?:PATH|HOME|BUILDX_\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\w*|CLI_\w*|CUSTOM_HEADERS))$/;
 
 function normalizeDockerBuild(
   rawBuild: unknown,
