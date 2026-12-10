@@ -279,6 +279,7 @@ describe('unknown keys', () => {
     }
     await assert.rejects(load(api('    healthcheck: {retries: 3}\n')), /^Error: unknown key "services\.api\.healthcheck\.retries"; allowed keys: accept, command, /);
     await assert.rejects(load(api('    docker: {ports: ["80:80"]}\n')), /unknown key "services\.api\.docker\.ports"; allowed keys:/);
+    await assert.rejects(load(api('    build: {args: {MODE: {defalt: debug}}}\n')), /services\.api\.build\.args\.MODE.*defalt/);
   });
 
   it('still accepts every alias and short form in nested blocks, and x- notes in each of them', async () => {
