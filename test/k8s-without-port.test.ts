@@ -404,6 +404,14 @@ describe('a Kubernetes stack whose cluster cannot be reached', () => {
     assert.ok((await launchRecord()).services?.includes('worker'), 'the worker the later run started stays recorded');
   });
 
+  it('a start that fails before it applies anything adds no names to an earlier record', async () => {
+    const earlier = portler(['up', 'k8s', 'worker', '-d']);
+    assert.equal(earlier.status, 0, earlier.stdout + earlier.stderr);
+    const failed = portler(['up', 'k8s', 'api', '-d'], { FAKE_KUBECTL_FAIL_GET: '1' });
+    assert.notEqual(failed.status, 0, failed.stdout + failed.stderr);
+    assert.deepEqual((await launchRecord()).services, ['worker']);
+  });
+
   it('a foreground run stopped with Ctrl-C takes its own service out of the record an earlier run wrote', async () => {
     const earlier = portler(['up', 'k8s', 'api', '-d']);
     assert.equal(earlier.status, 0, earlier.stdout + earlier.stderr);

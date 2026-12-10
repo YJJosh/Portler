@@ -211,7 +211,14 @@ export async function recordLaunchContext(
   if (previous !== undefined) file.services = [...new Set([...previous, ...serviceNames])];
   await writeJsonFile(launchContextPath(config.projectDir), file);
 
-  if (sameTarget) return async () => {};
+  const added = serviceNames.filter((name) => !previous?.includes(name));
+  if (sameTarget) {
+    // Only names this run added: the earlier record stays, and a later run's rewrite is left alone.
+    return async () => {
+      const current = await readLaunchRecord(config.projectDir).catch(() => null);
+      if (current?.recordedAt === file.recordedAt) await forgetLaunchedServices(config.projectDir, added);
+    };
+  }
   return async () => {
     // Best effort: a record left behind only makes later commands more careful.
     const current = await readLaunchRecord(config.projectDir).catch(() => null);
