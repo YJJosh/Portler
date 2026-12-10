@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { formatDotEnv } from '../parse/dotenv.ts';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
@@ -88,28 +89,50 @@ export async function preparePortlerDir(projectDir: string): Promise<void> {
 }
 
 /**
- * Throws when this folder's `.portler` is Portler's global folder (a project in the home folder, or
- * PORTLER_GLOBAL_DIR pointing at it): project state would mix with every project's ports, secrets and runtimes, and
- * `clean` or `k8s render` would delete them. Also by another spelling or a link of the same folder.
+ * Whether this folder's `.portler` is, or holds, Portler's global folder: the active one (PORTLER_GLOBAL_DIR moves
+ * it) or the default `~/.portler`, which keeps what it has when PORTLER_GLOBAL_DIR points elsewhere. Also by another
+ * spelling, a link, or before either exists.
  */
-export async function assertNotGlobalFolder(projectDir: string): Promise<void> {
+export async function isGlobalFolder(projectDir: string): Promise<boolean> {
   const root = portlerDir(projectDir);
-  const global = globalPortlerDir();
-  if (path.resolve(root) !== path.resolve(global) && !(await sameFolder(root, global))) {
-    // Either may not exist yet: compare where they would be.
-    const [here, there] = await Promise.all([realLocation(root), realLocation(global)]);
-    if (here === undefined || here !== there) return;
+  const here = await comparablePath(root);
+  for (const global of [globalPortlerDir(), path.join(os.homedir(), '.portler')]) {
+    if (await sameFolder(root, global)) return true;
+    const there = await comparablePath(global);
+    // Inside counts too: `clean` removes all of `.portler`.
+    if (here !== undefined && there !== undefined && (there === here || there.startsWith(`${here}${path.sep}`))) return true;
   }
+  return false;
+}
+
+/** Throws when isGlobalFolder: project state would mix with every project's, and `clean` would delete theirs. */
+export async function assertNotGlobalFolder(projectDir: string): Promise<void> {
+  if (!(await isGlobalFolder(projectDir))) return;
   throw new Error(
-    `${root} is Portler's global folder, which holds every project's ports, generated secrets and runtimes, so ` +
-      `${projectDir} cannot be a Portler project: its state would mix with them, and "portler clean" would delete ` +
-      'them. Put portler.yml in a folder of its own.',
+    `${portlerDir(projectDir)} is, or holds, Portler's global folder, which keeps every project's ports, generated ` +
+      `secrets and runtimes, so ${projectDir} cannot be a Portler project: its state would mix with them, and ` +
+      '"portler clean" would delete them. Put portler.yml in a folder of its own; services still running from here ' +
+      'can be stopped here with "portler down" first.',
   );
 }
 
-async function realLocation(target: string): Promise<string | undefined> {
-  const parent = await fs.realpath(path.dirname(target)).catch(() => undefined);
-  return parent === undefined ? undefined : path.join(parent, path.basename(target));
+// Its real path where it exists, else where it would be: the real path of its nearest existing parent (or a dangling
+// link's target) plus the rest, lowercased on macOS, whose file systems usually ignore case.
+async function comparablePath(target: string): Promise<string | undefined> {
+  const link = await fs.readlink(target).catch(() => undefined);
+  let rest = '';
+  let current = link === undefined ? path.resolve(target) : path.resolve(path.dirname(target), link);
+  for (;;) {
+    const real = await fs.realpath(current).catch(() => undefined);
+    if (real !== undefined) {
+      const located = rest === '' ? real : path.join(real, rest);
+      return process.platform === 'darwin' ? located.toLowerCase() : located;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    rest = rest === '' ? path.basename(current) : path.join(path.basename(current), rest);
+    current = parent;
+  }
 }
 
 /**
@@ -117,7 +140,9 @@ async function realLocation(target: string): Promise<string | undefined> {
  * link, or when it is not a directory. Portler never creates links there; a cloned repository can, and Portler would
  * then write, chmod or delete the link's target.
  */
-export async function assertUsablePortlerDir(projectDir: string): Promise<void> {
+export async function assertUsablePortlerDir(projectDir: string, options: { stopOnly?: boolean } = {}): Promise<void> {
+  // `down`, `ps` and `logs` stay usable there, so services started before the refusal can be stopped.
+  if (options.stopOnly && (await isGlobalFolder(projectDir))) return;
   await assertNotGlobalFolder(projectDir);
   const root = portlerDir(projectDir);
   const stat = await fs.lstat(root).catch(ignoreGone);

@@ -161,7 +161,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
-  if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd());
+  if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
   if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);

@@ -25,7 +25,8 @@ beforeEach(async () => {
   projectDir = path.join(root, 'project');
   await fs.mkdir(projectDir);
   await fs.writeFile(path.join(projectDir, 'portler.yml'), CONFIG, 'utf8');
-  process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
+  // Not under root: a test links .portler to root itself.
+  process.env.PORTLER_GLOBAL_DIR = path.join(await fs.realpath(os.tmpdir()), `portler-test-links-global-${path.basename(root)}`);
   process.chdir(projectDir);
 });
 
@@ -34,6 +35,7 @@ afterEach(async () => {
   if (previousGlobalDir === undefined) delete process.env.PORTLER_GLOBAL_DIR;
   else process.env.PORTLER_GLOBAL_DIR = previousGlobalDir;
   await fs.rm(root, { recursive: true, force: true });
+  await fs.rm(path.join(await fs.realpath(os.tmpdir()), `portler-test-links-global-${path.basename(root)}`), { recursive: true, force: true });
 });
 
 async function silenced<T>(fn: () => Promise<T>): Promise<T> {
@@ -153,26 +155,45 @@ describe('a folder whose .portler is the global folder', () => {
 
     for (const withConfig of [false, true]) {
       if (withConfig) await fs.writeFile(path.join(home, 'portler.yml'), CONFIG);
-      for (const args of [['clean'], ['clean', '--force'], ['down'], ['ps'], ['env'], ['k8s', 'render'], ['init']]) {
+      for (const args of [['clean'], ['clean', '--force'], ['up', '-d'], ['env'], ['k8s', 'render'], ['init']]) {
         const result = portlerCli(home, env, ...args);
         if (args[0] === 'init' && withConfig) continue;
         assert.notEqual(result.status, 0, `${args.join(' ')}: ${result.stdout}`);
-        assert.match(result.stderr, /is Portler's global folder/, args.join(' '));
+        assert.match(result.stderr, /is, or holds, Portler's global folder/, args.join(' '));
       }
       assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
     }
     assert.equal(portlerCli(home, env, 'clean', '--global').status, 0, 'the global registry can still be pruned from there');
+    assert.equal(portlerCli(home, env, 'ps').status, 0, 'ps and down stay usable, to stop what an older Portler started there');
+    assert.equal(portlerCli(home, env, 'down').status, 0);
+    assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
+
+    // PORTLER_GLOBAL_DIR elsewhere does not make the default ~/.portler fair game.
+    const other: NodeJS.ProcessEnv = { ...env, PORTLER_GLOBAL_DIR: path.join(root, 'elsewhere') };
+    const result = portlerCli(home, other, 'clean', '--force');
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /is, or holds, Portler's global folder/);
     assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
   });
 
   it('is refused also when PORTLER_GLOBAL_DIR names it, by its own spelling or through a link', async () => {
     process.env.PORTLER_GLOBAL_DIR = portlerDir(projectDir);
-    await assert.rejects(assertUsablePortlerDir(projectDir), /is Portler's global folder/, 'before the folder exists');
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is, or holds, Portler's global folder/, 'before the folder exists');
     await fs.mkdir(portlerDir(projectDir));
-    await assert.rejects(assertUsablePortlerDir(projectDir), /is Portler's global folder/);
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is, or holds, Portler's global folder/);
     await fs.symlink(projectDir, path.join(root, 'linked'));
     process.env.PORTLER_GLOBAL_DIR = path.join(root, 'linked', '.portler');
-    await assert.rejects(assertUsablePortlerDir(projectDir), /is Portler's global folder/);
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is, or holds, Portler's global folder/);
+    process.env.PORTLER_GLOBAL_DIR = path.join(portlerDir(projectDir), 'nested', 'global');
+    await assert.rejects(assertUsablePortlerDir(projectDir), /holds, Portler's global folder/, 'inside it: clean removes all of .portler');
+    process.env.PORTLER_GLOBAL_DIR = path.join(root, 'dangling');
+    await fs.symlink(portlerDir(projectDir), process.env.PORTLER_GLOBAL_DIR);
+    await fs.rm(portlerDir(projectDir), { recursive: true });
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is, or holds, Portler's global folder/, 'a dangling link to where it will be');
+    if (process.platform === 'darwin') {
+      process.env.PORTLER_GLOBAL_DIR = path.join(projectDir, '.PORTLER');
+      await assert.rejects(assertUsablePortlerDir(projectDir), /is, or holds, Portler's global folder/, 'another case, before it exists');
+    }
     process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
     await assertUsablePortlerDir(projectDir);
   });
