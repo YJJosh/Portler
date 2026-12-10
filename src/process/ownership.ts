@@ -193,9 +193,9 @@ export function removeOwnedContainer(
 }
 
 export type ContainerLiveness =
-  /** Carries this project's label and is running. */
+  /** Labelled with this project and this service, and running. */
   | { status: 'running'; id: string }
-  /** Absent, a stranger's under that name, or ours but exited. */
+  /** Absent, a stranger's or another service's under that name, or ours but exited. */
   | { status: 'gone' }
   /** The daemon could not be asked (down, permission error, missing CLI). */
   | { status: 'error'; message: string };

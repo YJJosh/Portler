@@ -200,7 +200,7 @@ describe('a volume another checkout uses', () => {
     await write(files.users, '');
     await write(
       path.join(bin, 'docker'),
-      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && echo "true $(cat ${files.running})" || exit 1 ;;\nesac\n`,
+      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && printf '{"id":"c","labels":{"portler.project":"%s","portler.service":"db"},"running":true}\\n' "$(cat ${files.running})" || exit 1 ;;\nesac\n`,
     );
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;

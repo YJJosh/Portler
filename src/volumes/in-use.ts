@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { VOLUME_SET_SEPARATOR, volumeFullName, volumeScope } from '../config/index.ts';
 import { shellQuote } from '../process/docker.ts';
-import { PROJECT_LABEL, SERVICE_LABEL } from '../process/ownership.ts';
+import { ownedContainerLiveness, PROJECT_LABEL, SERVICE_LABEL } from '../process/ownership.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { withDirLock } from '../util/lock.ts';
 import { sleep } from '../util/sleep.ts';
@@ -166,11 +166,9 @@ export function startWithVolumesLocked<T>(
 
 // Only this service's container counts: another one running under the name must not end the wait.
 async function waitForContainerRunning(container: string, projectDir: string, serviceName: string, exited: () => boolean): Promise<void> {
-  const format = `{{.State.Running}} {{if .Config.Labels}}{{if eq (or (index .Config.Labels "${SERVICE_LABEL}") "") ${JSON.stringify(serviceName)}}}{{index .Config.Labels "${PROJECT_LABEL}"}}{{end}}{{end}}`;
   const startedAt = Date.now();
   for (let delay = CONTAINER_POLL_FIRST_MS; !exited(); delay = Date.now() - startedAt < CONTAINER_POLL_FAST_FOR_MS ? delay : Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
-    const result = await runDocker(['inspect', '--type', 'container', '--format', format, container]).catch(() => undefined);
-    if (result?.code === 0 && result.stdout.trim() === `true ${projectDir}`) return;
+    if ((await ownedContainerLiveness(container, projectDir, serviceName).catch(() => undefined))?.status === 'running') return;
     await sleep(delay);
   }
 }

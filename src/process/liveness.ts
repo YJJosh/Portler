@@ -8,7 +8,7 @@ import { isPidAlive, processGroupAlive } from './pids.ts';
 export type ServiceLiveness =
   /** The recorded pid is the process Portler started, or cannot be told apart from it. */
   | { status: 'running'; via: 'pid' }
-  /** The pid is gone, but the Docker container it supervised runs on under this project's label. */
+  /** The pid is gone, but the Docker container it supervised runs on, labelled with this project and this service. */
   | { status: 'running'; via: 'container' }
   /** The leader is gone, but its group still exists; identity is not proven. */
   | { status: 'running'; via: 'group'; message: string }
