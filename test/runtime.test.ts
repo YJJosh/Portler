@@ -489,7 +489,7 @@ const IMAGE_RUNTIMES = new Map([
 ]);
 
 const installLine = (tool: string, version: string): RegExp =>
-  new RegExp(`^RUN \\["sh","-c","set -eu\\\\narch=.*amd64\\) url='https://example\\.test/${tool}-${version}-amd64\\.tar\\.gz'; sum=a{64} ;;.*sha256sum -c -.*tar -xzf /tmp/runtime\\.tar\\.gz -C '/opt/portler/runtimes/${tool}/${version}' --strip-components=1 --no-same-owner`);
+  new RegExp(`^RUN \\["sh","-c","set -eu\\\\narch=.*amd64\\) url='https://example\\.test/${tool}-${version}-amd64\\.tar\\.gz'; sum=a{64} ;;.*sha256sum -c -.*tar -xzf /tmp/runtime\\.tar\\.gz -C '/opt/portler/runtimes/${tool}/${version}' --strip-components=1 --no-same-owner\\\\nchown -R 10001:10001 '/opt/portler/runtimes/${tool}/${version}'\\\\n`);
 const profile = (...lines: string[]): string => `RUN ${JSON.stringify(['sh', '-c', `cat > /etc/profile.d/portler-runtime.sh <<'EOF'\n${lines.join('\n')}\nEOF`])}`;
 
 describe('runtime: the image Docker and Kubernetes mode build', () => {
@@ -571,16 +571,24 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
     const lines = renderDockerfile(config, config.services.api!, IMAGE_RUNTIMES).split('\n');
-    assert.deepEqual(lines.slice(2, 4), ['FROM debian:13-slim', 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*']);
-    assert.match(lines[4]!, installLine('node', '24.2.0'));
-    assert.match(lines[5]!, installLine('go', '1.27.1'));
-    assert.match(lines[5]!, /arm64\) url='https:\/\/example\.test\/go-1\.27\.1-arm64\.tar\.gz'; sum=b{64} ;;\\n  \*\) echo \\"portler: go 1\.27\.1 has no Linux download for \$arch\\" >&2; exit 1 ;;/);
-    assert.deepEqual(lines.slice(6), [
+    assert.deepEqual(lines.slice(2, 5), [
+      'FROM debian:13-slim',
+      'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
+      'RUN install -d -o 10001 -g 10001 /app /home/app',
+    ]);
+    assert.match(lines[5]!, installLine('node', '24.2.0'));
+    assert.match(lines[6]!, installLine('go', '1.27.1'));
+    assert.match(lines[6]!, /arm64\) url='https:\/\/example\.test\/go-1\.27\.1-arm64\.tar\.gz'; sum=b{64} ;;\\n  \*\) echo \\"portler: go 1\.27\.1 has no Linux download for \$arch\\" >&2; exit 1 ;;/);
+    assert.deepEqual(lines.slice(7), [
       profile(`export PATH='/opt/portler/runtimes/node/24.2.0/bin':"$PATH"`),
+      'ENV HOME=/home/app',
       'WORKDIR /app',
-      'COPY . .',
+      'COPY --chown=10001:10001 . .',
+      'USER 10001:10001',
       'RUN ["sh","-lc","if [ ! -e \'node_modules\' ]; then\\npnpm install\\nfi"]',
+      'USER root',
       profile('export GOTOOLCHAIN="${GOTOOLCHAIN-local}"', "export GOROOT='/opt/portler/runtimes/go/1.27.1'", `export PATH='/opt/portler/runtimes/node/24.2.0/bin:/opt/portler/runtimes/go/1.27.1/bin':"$PATH"`),
+      'USER 10001:10001',
       'WORKDIR /app/apps/api',
       'RUN ["sh","-lc","pnpm generate"]',
       `RUN ["sh","-lc","if [ ! -e 'dist/out put' ]; then\\necho \\"it's $HOME\\"\\nfi"]`,
@@ -600,7 +608,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.deepEqual(installs(renderDockerfile(same, same.services.api!, IMAGE_RUNTIMES)), ['node/24.2.0']);
     assert.deepEqual(installs(renderDockerfile(both, both.services.api!, IMAGE_RUNTIMES)), ['node/24.2.0', 'node/22.5.0']);
     const lines = renderDockerfile(untooled, untooled.services.api!, IMAGE_RUNTIMES).split('\n');
-    const copy = lines.indexOf('COPY . .');
+    const copy = lines.indexOf('COPY --chown=10001:10001 . .');
     assert.ok(lines.findIndex((line) => line.includes('sha256sum')) < copy, 'every install comes before the project is copied');
     assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line, i) => i > copy && line.includes('node/22.5.0/bin')), 'a top-level step without top-level tools runs before the service\'s are put on PATH');
     assert.throws(() => renderDockerfile(same, same.services.api!, new Map()), /service "api": node@24 was not resolved for the image/);

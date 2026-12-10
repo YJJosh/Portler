@@ -24,3 +24,6 @@ export const DEFAULT_HEALTHCHECK_INTERVAL_MS = 500;
 
 /** The proxy's name in assignments and state files; reserved as a service name when `proxy:` exists. */
 export const PROXY_SERVICE_NAME = 'proxy';
+
+/** The user and group that images Portler builds from `runtime:` run as, by number: there is no passwd entry to name. */
+export const IMAGE_UID = 10001;
