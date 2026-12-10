@@ -7,7 +7,10 @@ import path from 'node:path';
 import { readProcessStartToken } from '../process/identity.ts';
 import { isPidAlive } from '../process/pids.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
-import { runDocker } from './docker.ts';
+import { runDocker as runDockerAttached } from './docker.ts';
+
+// A Ctrl-C between `docker pause` and the record update must not leave a container paused unrecorded.
+const runDocker = (args: string[]) => runDockerAttached(args, { detached: true });
 
 interface PauseRecord {
   container: string;
@@ -52,11 +55,11 @@ export async function whilePaused<T>(containers: readonly string[], fn: () => Pr
       const record: PauseRecord = { container, id, ...owner };
       await fs.writeFile(recordPath(id), JSON.stringify(record));
       const result = await runDocker(['pause', id]);
+      // Docker may have paused it anyway; the finally below unpauses it, or drops the record once it is not paused.
+      paused.push(record);
       if (result.code !== 0) {
-        await fs.rm(recordPath(id), { force: true });
         throw new Error(`could not pause container ${container}: ${result.stderr.trim() || `docker pause exited ${result.code}`}`);
       }
-      paused.push(record);
     }
     return await fn();
   } finally {

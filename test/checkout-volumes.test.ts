@@ -57,7 +57,7 @@ if (a === 'pause' || a === 'unpause') {
   const c = byRef(b);
   if (!c || c.paused === (a === 'pause')) finish(1, 'cannot ' + a);
   c.paused = a === 'pause';
-  finish();
+  finish(a === 'pause' && state.pauseFails ? 1 : 0, a === 'pause' && state.pauseFails ? 'context canceled' : '');
 }
 if (a === 'inspect') {
   if (state.daemonDown) finish(1, 'Cannot connect to the Docker daemon');
@@ -66,7 +66,11 @@ if (a === 'inspect') {
   out(args.includes('{{.Id}}') ? c.id : String(!!c.paused));
   finish();
 }
-if (a === 'kill') { state.killed = b; finish(); }
+if (a === 'kill') {
+  if (state.killFailures > 0) { state.killFailures -= 1; finish(1, 'Error: No such container: ' + b); }
+  state.killed = b;
+  finish();
+}
 if (a === 'run') {
   const from = args[args.indexOf('-v') + 1].split(':')[0];
   state.copies.push({ from, allPaused: users(from).filter((c) => !c.name.startsWith('copy')).every((c) => c.paused) });
@@ -92,6 +96,8 @@ interface FakeState {
   daemonDown?: boolean;
   hangCopy?: boolean;
   killed?: string;
+  killFailures?: number;
+  pauseFails?: boolean;
   calls: string[];
   copies: Array<{ from: string; allPaused: boolean }>;
 }
@@ -184,6 +190,8 @@ describe('the first up of a linked checkout', () => {
       volumes: { [source]: { 'portler.project': main.projectDir } },
       containers: [{ name: 'main-db', id: 'aaaaaaaaaaaa1', project: main.projectDir, volumes: [source] }],
       hangCopy: true,
+      // Ctrl-C can come before the copy container exists.
+      killFailures: 2,
     });
     const abort = new AbortController();
     const seeding = seedCheckoutVolumes(worktree, ['db'], abort.signal);
@@ -196,6 +204,21 @@ describe('the first up of a linked checkout', () => {
     assert.equal(after.volumes[`${projectVolumePrefix(worktree.projectDir)}data`], undefined, 'the partial copy is rolled back');
     await assert.rejects(seedCheckoutVolumes(worktree, ['db'], abort.signal), /SIGINT/, 'an aborted up does not start a copy');
     assert.equal((await state()).copies.length, 1);
+    assert.equal((await state()).calls.filter((call) => call.startsWith('kill ')).length, 3, 'docker kill is retried');
+    assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'copies')), [], 'a rolled-back copy leaves nothing to redo');
+  });
+
+  it('unpauses a container whose docker pause failed after Docker paused it', async () => {
+    const { main, worktree } = await mainAndWorktree();
+    const source = `${projectVolumePrefix(main.projectDir)}data`;
+    await setState({
+      volumes: { [source]: { 'portler.project': main.projectDir } },
+      containers: [{ name: 'main-db', id: 'aaaaaaaaaaaa1', project: main.projectDir, volumes: [source] }],
+      pauseFails: true,
+    });
+    await assert.rejects(seedCheckoutVolumes(worktree, ['db']), /could not pause container main-db/);
+    assert.equal((await state()).containers[0]!.paused, false);
+    assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'paused')), []);
   });
 
   it('refuses to pause a container Portler did not start, and copies nothing it cannot prove is the source', async () => {

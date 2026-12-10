@@ -15,8 +15,10 @@ import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
+import { sleep } from '../util/sleep.ts';
 
 const COPY_IMAGE = 'alpine:3';
+const KILL_RETRY_MS = 500;
 
 // Random per fork attempt: the project label cannot tell concurrent forks apart, and `docker volume create`
 // succeeds for an existing name, so only this proves the attempt created the target and may roll it back.
@@ -251,7 +253,7 @@ export async function copyIntoNewVolume(
   // Re-check right before removing: the name can be recreated between Docker calls,
   // and a concurrent fork's target carries the project label too.
   const rollback = async (): Promise<void> => {
-    if (await createdByThisAttempt()) await runDocker(['volume', 'rm', target]);
+    if (await createdByThisAttempt()) await runDocker(['volume', 'rm', target], { detached: true });
   };
 
   // `docker volume create` succeeds for an existing volume and keeps its labels, so a
@@ -273,13 +275,18 @@ export async function copyIntoNewVolume(
   }
   if (labels === null) throw new Error(`target volume ${target} disappeared right after it was created; refusing to continue`);
 
-  // The container started just below in this process, named by this attempt: `cp` runs as its PID 1 and ignores the
-  // SIGINT `docker run` passes on, so only `docker kill` stops it.
+  // The container started just below in this process, named by this attempt: `cp` runs as its PID 1 and ignores
+  // SIGINT, so only `docker kill` stops it. Retried until `docker run` returns, as the container may not exist yet.
   const container = `portler-copy-${attempt}`;
-  const kill = (): void => {
-    void runDocker(['kill', container]).catch(() => undefined);
+  let copying = true;
+  const kill = async (): Promise<void> => {
+    while (copying) {
+      await runDocker(['kill', container], { detached: true }).catch(() => undefined);
+      await sleep(KILL_RETRY_MS);
+    }
   };
-  signal?.addEventListener('abort', kill, { once: true });
+  const onAbort = (): void => void kill();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
     signal?.throwIfAborted();
     await dockerOrThrow([
@@ -295,13 +302,18 @@ export async function copyIntoNewVolume(
       'sh',
       '-c',
       'cd /from && cp -a . /to',
-    ]);
+    ], { detached: true });
+    copying = false;
+    // A signal that came too early for `docker kill` still stops the copy here.
+    signal?.throwIfAborted();
   } catch (error) {
+    copying = false;
     await rollback();
     if (signal?.aborted) throw new Error(`copying volume data was interrupted (${String(signal.reason)}); the partial copy is removed`);
     throw new Error(`copying volume data failed: ${(error as Error).message}`);
   } finally {
-    signal?.removeEventListener('abort', kill);
+    copying = false;
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 

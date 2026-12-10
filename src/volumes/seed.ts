@@ -27,8 +27,13 @@ function pendingPath(target: string): string {
 async function pendingAttempt(target: string): Promise<string | undefined> {
   const text = await fs.readFile(pendingPath(target), 'utf8').catch(() => undefined);
   if (text === undefined) return undefined;
-  const attempt = (JSON.parse(text) as { attempt?: unknown }).attempt;
-  return typeof attempt === 'string' ? attempt : '';
+  try {
+    const attempt = (JSON.parse(text) as { attempt?: unknown }).attempt;
+    return typeof attempt === 'string' ? attempt : '';
+  } catch {
+    // Cut off by a crash while it was written: an attempt that cannot be proven.
+    return '';
+  }
 }
 
 async function volumeExists(fullName: string): Promise<boolean> {
@@ -159,9 +164,18 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
         if (stop.aborted) throw new Error(`copying the data of ${source} was interrupted (${String(stop.reason)})`);
         const attempt = randomUUID();
         await fs.writeFile(pendingPath(copy.to), JSON.stringify({ attempt }));
-        await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempt, stop);
+        try {
+          await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempt, stop);
+        } catch (error) {
+          // Rolled back: nothing is left to redo.
+          if (!(await volumeExists(copy.to).catch(() => true))) await fs.rm(pendingPath(copy.to), { force: true });
+          throw error;
+        }
         await fs.rm(pendingPath(copy.to), { force: true });
       }
+    }).then((result) => {
+      if (stop.aborted) throw new Error(`interrupted (${String(stop.reason)}) right after copying the data of ${source}`);
+      return result;
     }));
     process.stdout.write(`[portler] ${names}: copied in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`);
     return copies.map((copy) => copy.name);
