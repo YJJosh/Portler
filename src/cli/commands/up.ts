@@ -395,7 +395,7 @@ export async function startPhase(
       const info = current?.services[serviceName];
       if (!info) continue;
       const started = startedEntries.get(serviceName);
-      if (started && info.pid === started.pid && info.startToken === started.startToken) {
+      if (started && info.pid === started.pid && info.startToken === started.startToken && info.startTime === started.startTime) {
         stopNames.push(serviceName);
         continue;
       }
@@ -455,7 +455,7 @@ export async function startPhase(
     const now = await readPids(config.projectDir);
     for (const { name, info } of foreignRoots) {
       const entry = now?.services[name];
-      if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken) return false;
+      if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken || entry.startTime !== info.startTime) return false;
       if ((await entryLiveness(config.projectDir, info)).status === 'dead') return false;
     }
     return true;
@@ -721,9 +721,9 @@ export async function startPhase(
 
 /** Foreground startup cancellation, as `up` and `up k8s` install it. */
 export interface StartupCancellation {
-  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM; none for detached startup. */
+  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none for detached startup. */
   signal: AbortSignal | undefined;
-  /** 130 or 143 once a signal arrived. */
+  /** 130, 143 or 129 once a signal arrived. */
   exitCode: () => number | undefined;
   /** Remove the handlers; call it right before the foreground supervisor installs its own. */
   unlisten: () => void;
@@ -734,25 +734,30 @@ export function listenForStartupCancellation(detach: boolean): StartupCancellati
   if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {} };
   const cancellation = new AbortController();
   let signalCode: number | undefined;
-  const cancel = (signal: 'SIGINT' | 'SIGTERM'): void => {
+  const cancel = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP'): void => {
     if (signalCode !== undefined) return;
-    signalCode = signal === 'SIGINT' ? 130 : 143;
+    signalCode = signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129;
     process.stderr.write(`[portler] received ${signal}, stopping services...\n`);
     // Like the running supervisor: a second Ctrl-C during the rollback gets the
-    // default handling, so a stuck rollback can still be interrupted.
-    unlisten();
-    // Carry the original signal through to an active setup shell, or to the
-    // docker/kubectl command a Kubernetes start is waiting on.
+    // default handling, so a stuck rollback can still be interrupted. A closed terminal
+    // (SIGHUP) stays handled, so it cannot cut the rollback short.
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+    // Carry the signal through to an active setup shell, or to the docker/kubectl command a Kubernetes start
+    // is waiting on (SIGINT as SIGINT, the others as SIGTERM).
     cancellation.abort(signal);
   };
   const interrupt = (): void => cancel('SIGINT');
   const terminate = (): void => cancel('SIGTERM');
+  const hangUp = (): void => cancel('SIGHUP');
   const unlisten = (): void => {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    process.off('SIGHUP', hangUp);
   };
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  process.on('SIGHUP', hangUp);
   return { signal: cancellation.signal, exitCode: () => signalCode, unlisten };
 }
 

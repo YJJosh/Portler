@@ -40,6 +40,8 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
   };
   const interrupt = (): void => forward('SIGINT');
   const terminate = (): void => forward('SIGTERM');
+  // A closed terminal or SSH session: the command runs in its own group, so it would outlive Portler otherwise.
+  const hangUp = (): void => forward('SIGHUP');
   let killTimer: NodeJS.Timeout | undefined;
   let groupWatch: NodeJS.Timeout | undefined;
   const abort = (): void => {
@@ -52,6 +54,7 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
   if (!options.signal) {
     process.on('SIGINT', interrupt);
     process.on('SIGTERM', terminate);
+    process.on('SIGHUP', hangUp);
   }
   try {
     const plan = relayPlan(command, options.relayOutput);
@@ -78,6 +81,7 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
     options.signal?.removeEventListener('abort', abort);
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    process.off('SIGHUP', hangUp);
   }
 }
 

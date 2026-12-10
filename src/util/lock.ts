@@ -240,7 +240,8 @@ function timeoutError(
     owner === null
       ? ''
       : owner.host === thisHost
-        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}).`
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}). If that is not a Portler ` +
+          `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`
         : ` It is held by pid ${owner.pid} on host "${owner.host}" (since ${owner.at || 'unknown'}), which this host ` +
           'cannot probe for liveness, so it is never taken over automatically. If that process is definitely gone, ' +
           `remove ${lockDir} by hand.`;
@@ -319,6 +320,11 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         // that instead of failing every command started soon after a crash.
         if (ownerProvablyDead(lastOwner, host)) {
           deadline = Math.max(deadline, mtime + options.staleMs + DEAD_OWNER_MARGIN_MS);
+          // Only while it is still too young to take over; after that a failing takeover has its own message.
+          if (mtime + options.staleMs > Date.now() && (deadOwner === null || !sameOwner(deadOwner, lastOwner!))) {
+            const seconds = Math.max(1, Math.ceil((mtime + options.staleMs + DEAD_OWNER_MARGIN_MS - Date.now()) / 1000));
+            process.stderr.write(`[portler] waiting for the ${options.description} lock: pid ${lastOwner!.pid} exited without releasing it; it is taken over in about ${seconds} s\n`);
+          }
           deadOwner = lastOwner;
         } else if (deadOwner !== null && !replacementWindowGiven && lastOwner !== null && !sameOwner(lastOwner, deadOwner)) {
           // Another waiter took the dead owner's lock: give it one waitMs from its acquisition.

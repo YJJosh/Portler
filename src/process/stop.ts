@@ -7,7 +7,7 @@
  * is confirmed gone; a refused SIGKILL, EPERM or a survivor keeps the entry and fails `down`.
  */
 import { sleep } from '../util/sleep.ts';
-import { identityVerdict, readProcessStartToken } from './identity.ts';
+import { identityVerdict, recordedIdentity } from './identity.ts';
 import type { IdentityVerdict } from './identity.ts';
 import { removeOwnedContainer, removeOwnedNetwork, warnForeignResource } from './ownership.ts';
 import type { RemovalOutcome } from './ownership.ts';
@@ -72,7 +72,7 @@ function realSendSignal(pid: number, signal: NodeJS.Signals): SignalOutcome {
 
 /** Test hooks for the system calls, to drive races: token change mid-stop, rejected kill, survivor. */
 export interface StopHooks {
-  readStartToken?: (pid: number) => Promise<string | null>;
+  readStartToken?: (pid: number, info?: PidServiceInfo) => Promise<string | null>;
   pidRunning?: (pid: number) => boolean;
   /** Like pidRunning, but a zombie counts as dead; defaults to pidRunning when that is injected. */
   pidAlive?: (pid: number) => boolean;
@@ -85,7 +85,7 @@ export interface StopHooks {
 }
 
 interface Probes {
-  readStartToken: (pid: number) => Promise<string | null>;
+  readStartToken: (pid: number, info?: PidServiceInfo) => Promise<string | null>;
   pidRunning: (pid: number) => boolean;
   pidAlive: (pid: number) => boolean;
   groupState: (pid: number) => GroupState;
@@ -97,7 +97,7 @@ interface Probes {
 
 function resolveHooks(hooks: StopHooks): Probes {
   return {
-    readStartToken: hooks.readStartToken ?? ((pid) => readProcessStartToken(pid)),
+    readStartToken: hooks.readStartToken ?? ((pid, info) => recordedIdentity(info ?? {}).read(pid)),
     pidRunning: hooks.pidRunning ?? isPidRunning,
     pidAlive: hooks.pidAlive ?? hooks.pidRunning ?? isPidAlive,
     groupState: hooks.groupState ?? realProcessGroupState,
@@ -133,9 +133,9 @@ export function signalDecision(verdict: IdentityVerdict, group: GroupState, prov
 
 async function verifyPid(probes: Probes, info: PidServiceInfo): Promise<IdentityVerdict> {
   const exists = probes.pidRunning(info.pid);
-  const current = exists ? await probes.readStartToken(info.pid) : null;
+  const current = exists ? await probes.readStartToken(info.pid, info) : null;
 
-  return identityVerdict(info.startToken, current, exists);
+  return identityVerdict(recordedIdentity(info).token, current, exists);
 }
 
 interface Target {

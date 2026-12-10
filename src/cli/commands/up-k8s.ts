@@ -410,8 +410,8 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
   validateK8sMode(config, selectedNames);
   validateK8sForwards(config, selectedNames);
 
-  // As in local mode (startServices in up.ts): a foreground run that gets Ctrl-C or
-  // SIGTERM during startup rolls back what it started and exits 130 or 143.
+  // As in local mode (startServices in up.ts): a foreground run that gets Ctrl-C, SIGTERM
+  // or SIGHUP during startup rolls back what it started and exits 130, 143 or 129.
   const cancellation = listenForStartupCancellation(args.detach);
   const { signal } = cancellation;
   try {
