@@ -108,7 +108,8 @@ Options:
 
 Foreground "up": Ctrl-C, SIGTERM or SIGHUP (a closed terminal) during startup cancels
 setup, image builds and readiness waits, stops only this run's services (in k8s mode
-also deleting what it applied) and releases their ports (exit 130/143/129).
+also deleting the Deployments this run created; ones that ran before stay until
+"down k8s") and releases their ports (exit 130/143/129).
 
 "down" only signals a process group whose leader's recorded start token still
 matches, so a recycled pid is never killed. "--force" also signals groups whose

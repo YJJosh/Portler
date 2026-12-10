@@ -10,7 +10,7 @@ import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvV
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
-import { escapeK8sExpansion, k8sServiceNames, type K8sManifest } from './manifests.ts';
+import { escapeK8sExpansion, k8sServiceNames, type K8sManifest, managedPvcName } from './manifests.ts';
 import { applyPodSettings, type PodSettings } from './security.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -310,21 +310,6 @@ function isBindMountSource(source: string): boolean {
     source.includes('/') ||
     source.includes('\\')
   );
-}
-
-function managedPvcName(logicalKey: string): string {
-  const sanitized = logicalKey
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  if (sanitized.length === 0) {
-    throw new Error(`cannot derive a Kubernetes PVC name from "${logicalKey}"`);
-  }
-  if (sanitized.length <= 63) return sanitized;
-  // Deterministic hash suffix preserves full logical identity past Kubernetes' 63-char label limit.
-  const digest = createHash('sha256').update(logicalKey).digest('hex').slice(0, 8);
-  const prefix = sanitized.slice(0, 54).replace(/-+$/, '');
-  return prefix.length > 0 ? `${prefix}-${digest}` : `pvc-${digest}`;
 }
 
 function legacyPvcName(serviceK8sName: string): string {

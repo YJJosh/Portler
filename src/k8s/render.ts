@@ -5,7 +5,7 @@ import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvK
 import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { assertNoLinksInPortlerDir, portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
-import { containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests, type K8sManifest } from './manifests.ts';
+import { checkDevVolumes, containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests, type K8sManifest } from './manifests.ts';
 import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
 export function k8sManifestDir(projectDir: string): string {
@@ -29,8 +29,12 @@ export async function renderManifests(
   config: PortlerConfig,
   selectedNames: string[],
   assignments: Assignments,
+  runId?: string,
 ): Promise<RenderedManifests> {
   const names = k8sServiceNames(selectedNames);
+  for (const warning of checkDevVolumes(config, selectedNames)) {
+    process.stderr.write(`[portler] warning: ${warning}\n`);
+  }
   const generatedEnv = buildGeneratedEnv(assignments);
   const baseEnv = await loadBaseEnv(config);
   // Top-level setup never runs in Kubernetes mode.
@@ -53,7 +57,7 @@ export async function renderManifests(
     const { env, explicitKeys, secrets } = environments.get(serviceName)!;
     // What `portler env` masks: secret keys and values, and passwords in URLs.
     const isSecret = (key: string) => (secrets.get(key) ?? isSecretEnvKey(key)) || urlCredentials(env[key]!).length > 0;
-    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, isSecret));
+    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, isSecret), runId);
     files.push({ fileName: `${name}.yml`, ...texts(manifests) });
   }
 

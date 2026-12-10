@@ -2,7 +2,7 @@ import { applyProduction, productionServices } from '../../config/production.ts'
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
 import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue } from '../../env/index.ts';
 import { shellQuote } from '../../process/docker.ts';
-import { readPids } from '../../process/index.ts';
+import { readPids, serviceLiveness } from '../../process/index.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { buildProjectEnv } from '../../setup/index.ts';
@@ -11,7 +11,7 @@ import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
-import { ensureAssignments, runningImagePins } from './env.ts';
+import { deployedInCluster, ensureAssignments, runningImagePins, upCommand } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
 
 function listTasks(config: PortlerConfig): number {
@@ -56,10 +56,28 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     // or --prod is typed. A project task gets the development env unless --prod is typed, as `portler env` shows it.
     const recordedServices = (await readPids(loadedConfig.projectDir))?.services ?? {};
     const recorded = serviceName ? recordedServices[serviceName] : undefined;
-    const recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
+    let recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
+    let recordedProd = recorded?.prod === true;
+    // As in `env`: a Kubernetes service without a port is never recorded, so unless an entry still runs, ask the cluster.
+    const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, recorded)).status !== 'dead';
+    if (serviceName && !recordRuns && !modeExplicit) {
+      const inCluster = await deployedInCluster(loadedConfig, serviceName);
+      if (inCluster) {
+        recordedMode = 'k8s';
+        recordedProd = false;
+      }
+      if (inCluster === undefined) {
+        const used = recordedMode ? `the environment of its last "${upCommand(recordedMode, recordedProd)}" launch` : 'the local environment';
+        process.stderr.write(
+          `[portler] could not ask the cluster whether ${serviceName} runs there; using ${used} ("portler run k8s ${serviceName} -- ..." uses its Kubernetes one)\n`,
+        );
+      }
+    }
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
-    const prod = args.prod === true || (mode !== 'k8s' && recorded?.prod === true);
-    if (mode === 'k8s' && prod) throw new UsageError('--prod does not apply to k8s mode');
+    const prod = args.prod === true || (mode !== 'k8s' && recordedProd);
+    if (mode === 'k8s' && prod) {
+      throw new UsageError(`--prod does not apply to k8s mode${modeExplicit ? '' : `, and ${serviceName} was started with "portler up k8s"`}`);
+    }
     const modeConfig = configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode);
     const pins = await runningImagePins(loadedConfig, modeConfig, mode, recordedServices, recorded ? serviceName : undefined);
     const runConfig = applyProduction(applyImageOverrides(modeConfig, pins), prod);

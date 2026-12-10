@@ -337,6 +337,8 @@ k8s:
     mount_path: /var/lib/postgresql/data   # default: first Docker volume's container path, or /data
 ```
 
+`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service, not at or under that path, becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A volume of a service with several replicas, a PVC two services or volume names would share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
+
 Resources, the pod's user and the Pod Security settings are not keys here: they differ between a laptop and each cluster, so whoever deploys passes them to [`k8s render`](/reference/cli/k8s-render#why-these-are-flags) as flags. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs restricted as user 10001 without any of them, in `up k8s` too; see [Security settings](/reference/cli/k8s-render#security-settings).
 
 See [Kubernetes mode](/guide/kubernetes).

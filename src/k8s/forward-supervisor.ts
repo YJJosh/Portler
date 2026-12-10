@@ -56,8 +56,9 @@ export function portForwardArgs(spec: ForwardSpec): string[] {
 }
 
 function runForwardOnce(spec: ForwardSpec): { child: ChildProcess; exited: Promise<number> } {
-  // The parent `up k8s` prefixes the supervisor's stdio in the foreground and ignores it when detached.
-  const child = spawn('kubectl', portForwardArgs(spec), { stdio: 'inherit' });
+  // The parent `up k8s` prefixes the supervisor's stderr in the foreground and ignores it when detached.
+  // kubectl port-forward's stdout only says "Forwarding from" and "Handling connection for" each connection.
+  const child = spawn('kubectl', portForwardArgs(spec), { stdio: ['inherit', 'ignore', 'inherit'] });
 
   const exited = new Promise<number>((resolve) => {
     child.on('error', (error) => {

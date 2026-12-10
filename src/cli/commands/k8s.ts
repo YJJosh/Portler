@@ -111,7 +111,8 @@ export async function commandK8s(args: ParsedArgs): Promise<number> {
     );
   }
 
-  const rawConfig = await loadConfig(process.cwd(), args.file);
+  // As `up k8s`: dev PVCs are named without a volume set.
+  const rawConfig = await loadConfig(process.cwd(), args.file, { volumeSetEnv: false });
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   const selectedNames = expandAndOrderServices(rawConfig, requestedRootNames);
   const config = configForRunMode(rawConfig, 'k8s');

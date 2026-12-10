@@ -10,7 +10,7 @@ import type { CommandRunner } from '../util/exec.ts';
 import type { ClusterInfo } from './cluster.ts';
 import { captureOutput, runStreaming } from './exec.ts';
 import type { ForwardSpec } from './forward-supervisor.ts';
-import { k8sServiceNames, MANAGED_BY_LABEL, namespaceManifest, PROJECT_LABEL, projectLabels } from './manifests.ts';
+import { k8sServiceNames, MANAGED_BY_LABEL, namespaceManifest, PROJECT_LABEL, projectLabels, RUN_LABEL } from './manifests.ts';
 import type { PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
 const ROLLOUT_TIMEOUT = '180s';
@@ -358,16 +358,71 @@ export interface DeleteK8sOptions {
   deleteVolumes?: boolean;
   /** Block (bounded) until a deleted namespace is fully gone. */
   awaitNamespace?: boolean;
+  /** Only what this `up k8s` run applied (its RUN_LABEL); never with deleteVolumes. */
+  runId?: string;
 }
 
-/** Limits a delete to this project's labels, by service name too: `app in (api)` alone would match another project's `api`. */
-export function deleteSelector(config: PortlerConfig, serviceNames?: string[]): string {
-  const ownership = `${MANAGED_BY_LABEL}=portler,${PROJECT_LABEL}=${projectLabels(config)[PROJECT_LABEL]}`;
+/**
+ * Limits a delete to this project's labels, by service name too: `app in (api)` alone would match another project's `api`.
+ * With `runId`, only what that `up k8s` applied.
+ */
+export function deleteSelector(config: PortlerConfig, serviceNames?: string[], runId?: string): string {
+  const ownership = `${MANAGED_BY_LABEL}=portler,${PROJECT_LABEL}=${projectLabels(config)[PROJECT_LABEL]}${runId !== undefined ? `,${RUN_LABEL}=${runId}` : ''}`;
   if (!serviceNames) return ownership;
 
   const names = [...k8sServiceNames(serviceNames).values()];
   return `${ownership},app in (${names.join(',')})`;
 }
+
+/**
+ * `kubectl logs` of one service's pods in `namespace`, found by this project's labels. With a selector kubectl prints
+ * only the last 10 lines and caps followed pods at 5 unless told otherwise; `--prefix` names the pod when there are several.
+ */
+export function podLogsArgs(cluster: ClusterInfo, config: PortlerConfig, namespace: string, serviceName: string, follow: boolean): string[] {
+  const replicas = config.services[serviceName]?.k8s?.replicas ?? 1;
+  return kubectlArgs(cluster, [
+    'logs',
+    '--namespace', namespace,
+    '--selector', deleteSelector(config, [serviceName]),
+    '--all-containers', '--tail=-1', `--max-log-requests=${Math.max(replicas, 5)}`,
+    ...(replicas > 1 ? ['--prefix'] : []),
+    ...(follow ? ['--follow'] : []),
+  ]);
+}
+
+/**
+ * Prints one service's pod logs while a foreground `up k8s` runs. A pod restart ends `kubectl logs -f`, so it starts
+ * again from the time the last stream ended. kubectl's own errors (a pod still starting) are dropped. Returns a stop.
+ */
+export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, serviceName: string): () => void {
+  let stopped = false;
+  let child: ChildProcess | undefined;
+  let retry: NodeJS.Timeout | undefined;
+  let since: string | undefined;
+  const start = (): void => {
+    const args = podLogsArgs(cluster, config, config.k8sNamespace, serviceName, true);
+    const started = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    child = started;
+    if (started.stdout) prefixStream(serviceName, started.stdout, process.stdout);
+    started.on('error', () => undefined);
+    // `close` also follows a failed spawn, so a missing kubectl is tried again too; only a run that read logs moves `since`.
+    started.on('close', () => {
+      child = undefined;
+      if (stopped) return;
+      if (started.pid !== undefined) since = new Date().toISOString();
+      retry = setTimeout(start, POD_LOG_RETRY_MS);
+    });
+  };
+  start();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+  };
+}
+
+const POD_LOG_RETRY_MS = 2_000;
+const READ_TIMEOUT = '10s';
 
 /** Resource kinds a delete targets, with PVCs included only on explicit request. */
 export function deleteResourceKinds(deleteVolumes: boolean): string {
@@ -392,7 +447,7 @@ export async function deleteK8sResources(
   options: DeleteK8sOptions = {},
   run: CommandRunner = runCommand,
 ): Promise<K8sDeleteResult> {
-  const { serviceNames, deleteVolumes = false, awaitNamespace = false } = options;
+  const { serviceNames, deleteVolumes = false, awaitNamespace = false, runId } = options;
   const namespace = config.k8sNamespace;
 
   // An unreadable namespace is not absent: "nothing to delete" would let the caller
@@ -436,7 +491,7 @@ export async function deleteK8sResources(
       '--namespace',
       namespace,
       '--selector',
-      deleteSelector(config, serviceNames),
+      deleteSelector(config, serviceNames, runId),
       '--ignore-not-found',
       '--wait=false',
       // One `kind/name` line per deleted resource: --ignore-not-found succeeds either way.
@@ -482,11 +537,15 @@ export async function deleteK8sResources(
   return { deleted: true, services: owners((kind) => kind.startsWith('deployment')) };
 }
 
-/** Services with a Deployment in the namespace, forwarded or not. Undefined if kubectl can't say or two share a k8s name. */
+/**
+ * Services with a Deployment in the namespace, forwarded or not. Undefined if kubectl can't say or two share a k8s name.
+ * `anyLabels` also counts a same-named Deployment without this project's labels, which `kubectl apply` would take over.
+ */
 export async function deployedK8sServices(
   cluster: ClusterInfo,
   config: PortlerConfig,
   run: CommandRunner = runCommand,
+  anyLabels = false,
 ): Promise<string[] | undefined> {
   let byK8sName: Map<string, string>;
   try {
@@ -494,7 +553,7 @@ export async function deployedK8sServices(
   } catch {
     return undefined;
   }
-  const names = await projectDeploymentNames(cluster, config, run);
+  const names = await projectDeploymentNames(cluster, config, run, config.k8sNamespace, anyLabels);
   return names?.flatMap((name) => {
     const service = byK8sName.get(name);
     return service !== undefined ? [service] : [];
@@ -507,10 +566,13 @@ export async function projectDeploymentNames(
   config: PortlerConfig,
   run: CommandRunner = runCommand,
   namespace: string = config.k8sNamespace,
+  anyLabels = false,
 ): Promise<string[] | undefined> {
+  const selector = anyLabels ? [] : ['--selector', deleteSelector(config)];
+  // A read: an unreachable cluster must not hold up `ps` or `logs` for kubectl's long dial timeout.
   const listed = await run(
     'kubectl',
-    kubectlArgs(cluster, ['get', 'deployment', '--namespace', namespace, '--selector', deleteSelector(config), '-o', 'name']),
+    kubectlArgs(cluster, ['get', 'deployment', '--namespace', namespace, ...selector, '-o', 'name', `--request-timeout=${READ_TIMEOUT}`]),
   );
   if (listed.code !== 0) return undefined;
   return listed.stdout

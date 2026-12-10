@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,9 +10,11 @@ import {
   buildServiceImages,
   type ClusterInfo,
   deleteK8sResources,
+  deployedK8sServices,
   detectCluster,
   ensureNamespace,
   ensureNamespaceClaimable,
+  followPodLogs,
   getNamespacePhase,
   loadImageIntoCluster,
   k8sServiceNames,
@@ -27,12 +30,12 @@ import {
 import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
-import { readPids, liveServiceNames, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
+import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import type { Assignments, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
+import type { Assignments, PidServiceInfo, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printPortTable } from '../table.ts';
 import { dependencyLevels, endOfLifeWarnings, ensureNoOverlap, expandAndOrderServices, noCommandForImage, reportImageOverrides, selectServiceNames, servicesWithPorts, validateGeneratedBuilds, validateImageOverrideTargets } from '../services.ts';
@@ -106,12 +109,13 @@ async function writePortForwardPid(
   child: ChildProcess,
   assignment: ServiceAssignment,
   image: string | undefined,
-): Promise<void> {
+): Promise<PidServiceInfo> {
   const info = await portForwardPidInfo(config, config.services[serviceName]!, child, assignment, image);
 
   await updatePids(config.projectDir, (pids) => {
     pids.services[serviceName] = info;
   });
+  return info;
 }
 
 // A `down k8s --volumes` can leave the namespace Terminating, and applying into it fails
@@ -168,6 +172,29 @@ async function verifyForwards(
   }
 }
 
+/**
+ * The selected services that already have a Deployment, and those of ours without a port, which count as running the
+ * way a live port-forward does. Throws when kubectl cannot list them.
+ */
+async function deployedBeforeThisRun(
+  cluster: ClusterInfo,
+  config: PortlerConfig,
+  selectedNames: string[],
+  run: CommandRunner,
+): Promise<{ before: Set<string>; running: string[] }> {
+  // Left Terminating by `down k8s --volumes`: what is in it goes with it before this run applies.
+  if ((await getNamespacePhase(cluster, config.k8sNamespace, run)) === 'Terminating') return { before: new Set(), running: [] };
+  // Same-named Deployments without our labels count too (apply takes them over), but only ours can be `down k8s`-ed.
+  const [deployed, labelled] = [await deployedK8sServices(cluster, config, run, true), await deployedK8sServices(cluster, config, run)];
+  if (deployed === undefined || labelled === undefined) {
+    throw new Error(`could not list this project's Deployments in namespace ${config.k8sNamespace}, so Portler cannot tell what already runs there`);
+  }
+  const selected = new Set(selectedNames);
+  const before = new Set(deployed.filter((serviceName) => selected.has(serviceName)));
+  const running = labelled.filter((serviceName) => selected.has(serviceName) && config.services[serviceName]!.port === undefined);
+  return { before, running };
+}
+
 interface K8sStack {
   children: Map<string, ChildProcess>;
   /** UNLOCKED, like the local one (see StartedStack in up.ts): the caller owns the locking. */
@@ -175,7 +202,7 @@ interface K8sStack {
 }
 
 // Runs under the lifecycle lock. An aborted `signal` ends startup like a failure: the rollback stops
-// this run's port-forwards, deletes what it applied and releases its ports before the error returns.
+// this run's port-forwards, deletes the Deployments it created and releases its ports before the error returns.
 async function startK8sPhase(
   args: ParsedArgs,
   launchedConfig: PortlerConfig,
@@ -198,6 +225,18 @@ async function startK8sPhase(
   // Only a complete teardown takes it back, since a rollback can fail to delete what it
   // applied. Its kubectl reads are cancellable; the rollback's are not, since it must finish.
   const forgetOwnRecord = await recordLaunchContext(config, cluster, run);
+  // A service without a port has no port-forward, so pids.json cannot say it runs: ask the cluster.
+  // Deployments from an earlier run are never this run's to delete, even after a failed start.
+  let deployedBefore: Set<string>;
+  let running: string[];
+  try {
+    ({ before: deployedBefore, running } = await deployedBeforeThisRun(cluster, config, selectedNames, run));
+  } catch (error) {
+    await forgetOwnRecord();
+    throw error;
+  }
+  // The record stays: it is how `down k8s` finds what runs there.
+  if (running.length > 0) throw new Error(`already running in Kubernetes: ${running.join(', ')}. Use "portler down k8s ${running.join(' ')}" first.`);
 
   const reserveNames = servicesWithPorts(config, selectedNames);
   const startProxy = config.proxy !== undefined && !runningNames.has(PROXY_SERVICE_NAME);
@@ -222,14 +261,43 @@ async function startK8sPhase(
   // Rollback never deletes volumes: a PVC with a database's data must survive a startup crash-loop. A
   // failed delete must not abort it: ports still need releasing, and a throw would hide the startup error.
   const stopNames = startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames;
+  // Kubectl children this process holds; stopping them stops only their own streams.
+  const logStreams: Array<() => void> = [];
+  // The pid entries this run wrote. A later run can replace one (`down k8s api`, then `up k8s api -d`).
+  const startedEntries = new Map<string, PidServiceInfo>();
+  // On what this run applies, so its teardown deletes nothing a later run applied over it.
+  const runId = randomBytes(6).toString('hex');
   const teardown = async (): Promise<void> => {
-    const result = await stopServices(config.projectDir, stopNames);
+    for (const stop of logStreams.splice(0)) stop();
+    // As in local mode: stop this run's entries and dead ones, never a live entry another run wrote.
+    const current = await readPids(config.projectDir);
+    const replaced = new Set<string>();
+    const ownStops: string[] = [];
+    for (const serviceName of stopNames) {
+      const info = current?.services[serviceName];
+      if (!info) continue;
+      const started = startedEntries.get(serviceName);
+      if ((started && info.pid === started.pid && info.startToken === started.startToken) || (await serviceLiveness(config.projectDir, info)).status === 'dead') {
+        ownStops.push(serviceName);
+      } else {
+        replaced.add(serviceName);
+        process.stderr.write(`[portler] leaving service "${serviceName}" alone: another run started it.\n`);
+      }
+    }
+    const result = await stopServices(config.projectDir, ownStops);
     const incomplete = reportIncompleteTeardown(result);
     let resourceCleanupError: Error | undefined;
 
-    if (appliedNames.length > 0) {
+    const kept = appliedNames.filter((serviceName) => deployedBefore.has(serviceName));
+    const ownNames = appliedNames.filter((serviceName) => !deployedBefore.has(serviceName));
+    if (kept.length > 0) {
+      process.stderr.write(
+        `[portler] left ${kept.join(', ')} in the cluster: ${kept.length === 1 ? 'it was' : 'they were'} deployed before this run; "portler down k8s ${kept.join(' ')}" deletes ${kept.length === 1 ? 'it' : 'them'}\n`,
+      );
+    }
+    if (ownNames.length > 0) {
       try {
-        await deleteK8sResources(cluster, config, { serviceNames: appliedNames });
+        await deleteK8sResources(cluster, config, { serviceNames: ownNames, runId });
       } catch (error) {
         resourceCleanupError = error as Error;
         process.stderr.write(`[portler] warning: could not clean up Kubernetes resources: ${resourceCleanupError.message}\n`);
@@ -239,7 +307,7 @@ async function startK8sPhase(
     // Keep reservations of forwards that survived, and all of them when the Kubernetes
     // delete failed: a later `down k8s` needs the bookkeeping intact.
     if (!resourceCleanupError) {
-      const remaining = new Set(result.remaining);
+      const remaining = new Set([...result.remaining, ...replaced]);
       await releasePorts(
         config.projectDir,
         reserveNames.filter((serviceName) => !remaining.has(serviceName)),
@@ -252,7 +320,8 @@ async function startK8sPhase(
     if (resourceCleanupError) {
       throw new Error(`did not finish deleting this run's Kubernetes resources: ${resourceCleanupError.message}`);
     }
-    await forgetOwnRecord();
+    // What stays in the cluster keeps the record that `down k8s` finds it through.
+    if (kept.length === 0) await forgetOwnRecord();
   };
 
   try {
@@ -264,7 +333,7 @@ async function startK8sPhase(
 
     signal?.throwIfAborted();
     // Rendering checks required env, so it comes before any build or cluster change.
-    const rendered = await renderManifests(config, selectedNames, assignments);
+    const rendered = await renderManifests(config, selectedNames, assignments, runId);
     for (const warning of endOfLifeWarnings(config, selectedNames)) process.stderr.write(`[portler] warning: ${warning}\n`);
     await writeGeneratedDockerfiles(config, selectedNames, signal);
     const builtImages = await buildServiceImages(config, selectedNames, assignments, signal);
@@ -302,6 +371,8 @@ async function startK8sPhase(
           await waitForStablePods(cluster, config, serviceName, name, signal);
         }),
       );
+      // In the foreground the pods' output shows here, as a local service's does.
+      if (!args.detach) for (const serviceName of level) logStreams.push(followPodLogs(cluster, config, serviceName));
       signal?.throwIfAborted();
 
       // Probes start only once every forward has a pid entry: an abort during a sibling's write would
@@ -323,7 +394,7 @@ async function startK8sPhase(
         children.set(serviceName, child);
         if (args.detach) child.unref();
 
-        await writePortForwardPid(config, serviceName, child, assignment, args.images?.[serviceName]);
+        startedEntries.set(serviceName, await writePortForwardPid(config, serviceName, child, assignment, args.images?.[serviceName]));
         // applyK8sMode strips command healthchecks, so the readiness env is unused. An HTTP
         // healthcheck URL can use `${env.KEY}`, so resolve it with the env the pod got.
         const resolveOptions = hostResolveOptions(config, service, rendered.baseEnv, generatedEnv, assignments);
@@ -362,6 +433,7 @@ async function startK8sPhase(
       if (args.detach) child.unref();
 
       const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
+      startedEntries.set(PROXY_SERVICE_NAME, info);
       await updatePids(config.projectDir, (pids) => {
         pids.services[PROXY_SERVICE_NAME] = info;
       });
@@ -399,7 +471,8 @@ async function startK8sPhase(
 }
 
 export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promise<number> {
-  const rawConfig = await loadConfig(process.cwd(), args.file);
+  // Dev PVCs are named without a volume set; --volume-set is refused for up k8s.
+  const rawConfig = await loadConfig(process.cwd(), args.file, { volumeSetEnv: false });
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   const selectedNames = expandAndOrderServices(rawConfig, requestedRootNames);
   const modeConfig = configForRunMode(rawConfig, 'k8s');
@@ -444,6 +517,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
       return cancellation.exitCode()!;
     }
 
+    process.stdout.write('[portler] services running in Kubernetes; press Ctrl+C to stop them\n');
     // No await between removing our handlers and the supervisor installing its own.
     cancellation.unlisten();
     return waitForForegroundServices(stack.children, () => withLifecycleLockForTeardown(config.projectDir, stack.teardown));
