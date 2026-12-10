@@ -156,7 +156,7 @@ export function startWithVolumesLocked<T>(
       const value = await start();
       started = true;
       resolve(value);
-      await waitForContainerRunning(docker.containerName, () => exited() || signal?.aborted === true);
+      await waitForContainerRunning(docker.containerName, config.projectDir, serviceName, () => exited() || signal?.aborted === true);
     }, signal).catch((error: unknown) => {
       // After `start`, only the wait for the container is left; its errors change nothing.
       if (!started) reject(error);
@@ -164,11 +164,13 @@ export function startWithVolumesLocked<T>(
   });
 }
 
-async function waitForContainerRunning(container: string, exited: () => boolean): Promise<void> {
+// Only this service's container counts: another one running under the name must not end the wait.
+async function waitForContainerRunning(container: string, projectDir: string, serviceName: string, exited: () => boolean): Promise<void> {
+  const format = `{{.State.Running}} {{if .Config.Labels}}{{if eq (or (index .Config.Labels "${SERVICE_LABEL}") "") ${JSON.stringify(serviceName)}}}{{index .Config.Labels "${PROJECT_LABEL}"}}{{end}}{{end}}`;
   const startedAt = Date.now();
   for (let delay = CONTAINER_POLL_FIRST_MS; !exited(); delay = Date.now() - startedAt < CONTAINER_POLL_FAST_FOR_MS ? delay : Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
-    const result = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Running}}', container]).catch(() => undefined);
-    if (result?.code === 0 && result.stdout.trim() === 'true') return;
+    const result = await runDocker(['inspect', '--type', 'container', '--format', format, container]).catch(() => undefined);
+    if (result?.code === 0 && result.stdout.trim() === `true ${projectDir}`) return;
     await sleep(delay);
   }
 }

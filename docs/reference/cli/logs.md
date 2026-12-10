@@ -9,7 +9,7 @@ portler logs [service...] [-f|--follow] [--tail <n>]
 ## Behavior
 
 - Local process output is captured to `.portler/logs/<service>.log` while the service runs detached; `logs` prints it, optionally filtered by service name.
-- Docker services delegate to `docker logs` on the container.
+- Docker services delegate to `docker logs` on the container, only when it is labelled with this project and this service.
 - With a [proxy](/guide/proxy) configured, a detached proxy writes `.portler/logs/proxy.log`: `portler logs` includes it, and `proxy` is accepted as a name (`portler logs proxy`). Without a `proxy:` block, `proxy` names a service called `proxy`, if there is one.
 - Services started with `portler up k8s` delegate to `kubectl logs` on their pods (every line, all containers), in the context and namespace `up k8s` deployed to, never to a `.portler/logs/` file an earlier local run left. A service without a port has no pid entry; `logs` asks the cluster whether it runs there. When that cluster cannot be asked, `logs` names the services `up k8s` deployed there instead of showing an older local log, and exits 3. With several replicas each line names its pod.
 - `--tail <n>` starts at the last `n` lines of each service (`0` prints none, so with `-f` only new output shows). Without it, `logs` prints all of each log. For a log file it counts lines as `logs` prints them, except that a line longer than 64 KiB counts once. It is passed on to `docker logs`, and to `kubectl logs`, where it applies to each container of each pod.

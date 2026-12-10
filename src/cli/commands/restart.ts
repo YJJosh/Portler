@@ -351,7 +351,7 @@ async function legacyVolumeSets(
         ...(info.prod === true && loadedConfig.name ? [loadedConfig.name] : []),
       ];
       const found = await Promise.all(
-        candidates.map((expected) => mountedVolumeSet(info.dockerContainer!, loadedConfig.projectDir, expected, owners)),
+        candidates.map((expected) => mountedVolumeSet(info.dockerContainer!, loadedConfig.projectDir, serviceName, expected, owners)),
       );
       const set = combineMountedSets(found);
       if (set !== undefined) mountedVolumeSets[serviceName] = set;

@@ -233,6 +233,7 @@ export type MountedVolumeSet =
 export async function mountedVolumeSet(
   name: string,
   projectDir: string,
+  serviceName: string,
   expected: ReadonlyArray<{ name: string; destination: string }>,
   volumeOwners: readonly string[],
   run: CommandRunner = runCommand,
@@ -257,6 +258,7 @@ export async function mountedVolumeSet(
     const parsed = JSON.parse(container.stdout.trim()) as { labels?: unknown; mounts?: unknown };
     const labels = parsed.labels === null || parsed.labels === undefined ? {} : parseInspectLabels(JSON.stringify(parsed.labels));
     if (ownershipVerdict(labels, projectDir) !== 'owned') return { status: 'unknown', reason: 'the container under its name is not this project\'s' };
+    if (labels[SERVICE_LABEL] !== serviceName) return { status: 'unknown', reason: 'the container under its name is another service\'s' };
     const mounts = Array.isArray(parsed.mounts) ? (parsed.mounts as Array<{ Type?: unknown; Name?: unknown; Destination?: unknown }>) : [];
     const named = mounts.flatMap((mount) =>
       mount.Type === 'volume' && typeof mount.Name === 'string' && mount.Name !== '' && typeof mount.Destination === 'string'
