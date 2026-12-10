@@ -14,6 +14,7 @@ import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/
 import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
+import type { DockerCommandOptions } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
 import { sleep } from '../util/sleep.ts';
 
@@ -220,9 +221,9 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
 }
 
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
-export async function ensureCopyImage(): Promise<void> {
+export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
   if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
-  await dockerOrThrow(['pull', COPY_IMAGE]);
+  await dockerOrThrow(['pull', COPY_IMAGE], { signal });
 }
 
 /** Creates `target` with `labelArgs` (which must make it `owner`'s) and copies `source` into it with `cp -a` in a
@@ -247,13 +248,14 @@ export async function copyIntoNewVolume(
 
   // A failed inspect counts as not ours.
   const createdByThisAttempt = async (): Promise<boolean> => {
-    const labels = await volumeLabels(target).catch(() => null);
+    const labels = await volumeLabels(target, { detached: true }).catch(() => null);
     return labels !== null && ownershipVerdict(labels, owner) === 'owned' && labels[FORK_ATTEMPT_LABEL] === attempt;
   };
   // Re-check right before removing: the name can be recreated between Docker calls,
   // and a concurrent fork's target carries the project label too.
-  const rollback = async (): Promise<void> => {
-    if (await createdByThisAttempt()) await runDocker(['volume', 'rm', target], { detached: true });
+  const rollback = async (): Promise<boolean> => {
+    if (!(await createdByThisAttempt())) return false;
+    return (await runDocker(['volume', 'rm', target], { detached: true })).code === 0;
   };
 
   // `docker volume create` succeeds for an existing volume and keeps its labels, so a
@@ -308,8 +310,10 @@ export async function copyIntoNewVolume(
     signal?.throwIfAborted();
   } catch (error) {
     copying = false;
-    await rollback();
-    if (signal?.aborted) throw new Error(`copying volume data was interrupted (${String(signal.reason)}); the partial copy is removed`);
+    const removed = await rollback();
+    if (signal?.aborted) {
+      throw new Error(`copying volume data was interrupted (${String(signal.reason)}); ${removed ? 'the partial copy is removed' : `the partial copy ${target} is left, and the next up copies again`}`);
+    }
     throw new Error(`copying volume data failed: ${(error as Error).message}`);
   } finally {
     copying = false;
@@ -324,8 +328,8 @@ export async function volumeOwnership(fullName: string, volumeRoot: string): Pro
 }
 
 // Empty when unlabelled, null when the volume does not exist.
-export async function volumeLabels(fullName: string): Promise<Record<string, string> | null> {
-  const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName]);
+export async function volumeLabels(fullName: string, options: DockerCommandOptions = {}): Promise<Record<string, string> | null> {
+  const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName], options);
   if (result.code !== 0) {
     // Not a bare "not found": docker says "context … not found" when it cannot reach a daemon at all.
     if (/no such volume/i.test(result.stderr)) return null;

@@ -39,19 +39,22 @@ async function unpause(id: string): Promise<boolean> {
   return /no such container/i.test(state.stderr);
 }
 
-/** Pauses `containers` while `fn` runs and always unpauses them; a record outlives a crash (unpauseLeftovers). */
-export async function whilePaused<T>(containers: readonly string[], fn: () => Promise<T>): Promise<T> {
+/** Pauses `containers` while `fn` runs and always unpauses them; a record outlives a crash (unpauseLeftovers). One
+ * paused already stays paused and is not touched. `signal` stops before the next pause (throwing). */
+export async function whilePaused<T>(containers: readonly string[], fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (containers.length === 0) return fn();
   await fs.mkdir(pausedDir(), { recursive: true, mode: 0o700 });
   const owner = { pid: process.pid, host: os.hostname(), startToken: await readProcessStartToken(process.pid) };
   const paused: PauseRecord[] = [];
   try {
     for (const container of containers) {
-      const inspected = await runDocker(['inspect', '--type', 'container', '--format', '{{.Id}}', container]);
-      const id = inspected.stdout.trim();
+      if (signal?.aborted) throw new Error(`interrupted (${String(signal.reason)}) before the copy`);
+      const inspected = await runDocker(['inspect', '--type', 'container', '--format', '{{.Id}} {{.State.Paused}}', container]);
+      const [id = '', pausedBefore] = inspected.stdout.trim().split(' ');
       if (inspected.code !== 0 || !/^[0-9a-f]{12,}$/.test(id)) {
         throw new Error(`could not inspect container ${container}: ${inspected.stderr.trim() || `docker inspect exited ${inspected.code}`}`);
       }
+      if (pausedBefore === 'true') continue;
       const record: PauseRecord = { container, id, ...owner };
       await fs.writeFile(recordPath(id), JSON.stringify(record));
       const result = await runDocker(['pause', id]);

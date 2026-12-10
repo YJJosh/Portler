@@ -9,12 +9,14 @@ export interface DockerCommandResult {
 export interface DockerCommandOptions {
   /** In its own process group, so a terminal's Ctrl-C (sent to Portler's group) cannot cut the command short. */
   detached?: boolean;
+  /** Stops the command (SIGTERM). */
+  signal?: AbortSignal;
 }
 
 /** Rejects only when the docker CLI cannot be run; a failed command is a result. */
 export function runDocker(args: string[], options: DockerCommandOptions = {}): Promise<DockerCommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], detached: options.detached === true });
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], detached: options.detached === true, signal: options.signal });
     let stdout = '';
     let stderr = '';
 

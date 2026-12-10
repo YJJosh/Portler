@@ -1,10 +1,9 @@
 // Volumes of the linked checkouts (git worktrees, Workler clones) of a repository: `portler volumes` lists them with
 // their checkout, and `portler volumes prune` deletes those whose checkout is gone. Development only.
-import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectVolumePrefix, VOLUME_SET_SEPARATOR, volumeScope } from '../config/index.ts';
-import { SOURCE_LABEL } from '../config/volumes.ts';
+import { gitCommonDir, SOURCE_LABEL } from '../config/volumes.ts';
 import { shellQuote } from '../process/docker.ts';
 import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
@@ -30,33 +29,38 @@ export function repositoryRoot(config: PortlerConfig): string {
 
 // git: `<common dir>/worktrees/<id>/gitdir` holds the path of each linked worktree's `.git` file (relative to that
 // directory with `--relative-paths`) until `git worktree remove` or `git worktree prune` deletes the entry.
-// Undefined when an entry cannot be read: then no worktree counts as gone.
+// Undefined when git's files cannot be read: then no worktree counts as gone.
 async function registeredWorktrees(repoRoot: string): Promise<string[] | undefined> {
-  let dir = repoRoot;
-  for (;;) {
-    // A git dir has HEAD; a plain `worktrees` folder in the project is not git's.
-    for (const commonDir of [path.join(dir, '.git'), dir].filter((candidate) => existsSync(path.join(candidate, 'HEAD')))) {
-      const worktrees = path.join(commonDir, 'worktrees');
-      const entries = await fs.readdir(worktrees).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : undefined));
-      if (entries === undefined) return undefined;
-      const roots = await Promise.all(
-        entries.map((entry) =>
-          fs.readFile(path.join(worktrees, entry, 'gitdir'), 'utf8').then((text) => path.dirname(path.resolve(worktrees, entry, text.trim())), () => undefined),
-        ),
-      );
-      return roots.every((root) => root !== undefined) ? roots : undefined;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return [];
-    dir = parent;
+  const commonDir = await gitCommonDir(repoRoot).catch(() => null);
+  if (commonDir === null) return undefined;
+  if (commonDir === undefined) return [];
+  const worktrees = path.join(commonDir, 'worktrees');
+  const entries = await fs.readdir(worktrees).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : undefined));
+  if (entries === undefined) return undefined;
+  const roots = await Promise.all(
+    entries.map((entry) =>
+      fs.readFile(path.join(worktrees, entry, 'gitdir'), 'utf8').then((text) => path.dirname(path.resolve(worktrees, entry, text.trim())), () => undefined),
+    ),
+  );
+  return roots.every((root) => root !== undefined) ? roots : undefined;
+}
+
+/** `unknown` when the path cannot be checked (no permission): not proof that it is gone. */
+async function pathState(target: string): Promise<'present' | 'absent' | 'unknown'> {
+  try {
+    await fs.stat(target);
+    return 'present';
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown';
   }
 }
 
 async function checkoutStatus(config: PortlerConfig, checkout: string, registered: () => Promise<string[] | undefined>): Promise<CheckoutStatus> {
   if (checkout === config.projectDir) return 'here';
-  if (existsSync(checkout)) return 'exists';
+  const state = await pathState(checkout);
+  if (state === 'present') return 'exists';
   // An unmounted disk or a moved parent folder takes the parent with it.
-  if (!existsSync(path.dirname(checkout))) return 'missing';
+  if (state === 'unknown' || (await pathState(path.dirname(checkout))) !== 'present') return 'missing';
   const roots = await registered();
   const known = roots === undefined || roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
   return known ? 'missing' : 'gone';
@@ -143,7 +147,7 @@ export async function pruneCheckoutVolumes(config: PortlerConfig, yes: boolean):
   for (const volume of removable) {
     // The name can be reused between the listing and now.
     const labels = await volumeLabels(volume.fullName);
-    if (labels?.[PROJECT_LABEL] !== volume.checkout || labels[SOURCE_LABEL] !== root || existsSync(volume.checkout)) {
+    if (labels?.[PROJECT_LABEL] !== volume.checkout || labels[SOURCE_LABEL] !== root || (await pathState(volume.checkout)) !== 'absent') {
       process.stderr.write(`[portler] ${volume.fullName} changed since it was listed; left alone\n`);
       failed = true;
       continue;

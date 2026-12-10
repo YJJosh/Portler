@@ -25,8 +25,13 @@ function pendingPath(target: string): string {
 }
 
 async function pendingAttempt(target: string): Promise<string | undefined> {
-  const text = await fs.readFile(pendingPath(target), 'utf8').catch(() => undefined);
-  if (text === undefined) return undefined;
+  let text: string;
+  try {
+    text = await fs.readFile(pendingPath(target), 'utf8');
+  } catch (error) {
+    // An unreadable record still says a copy was cut short: an attempt that cannot be proven.
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : '';
+  }
   try {
     const attempt = (JSON.parse(text) as { attempt?: unknown }).attempt;
     return typeof attempt === 'string' ? attempt : '';
@@ -73,6 +78,11 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
       `the copy of @${copy.name} into ${copy.to} was interrupted, so it may hold only part of the data. ` +
         `Remove it with "portler volumes remove ${copy.to}" and run the same command again.`,
     );
+  }
+  // The name can be reused while `docker ps` runs.
+  const again = await volumeLabels(copy.to);
+  if (again === null || ownershipVerdict(again, volumeScope(config).owner) !== 'owned' || again[FORK_ATTEMPT_LABEL] !== attempt) {
+    throw new Error(`${copy.to} changed while Portler checked it; run the same command again`);
   }
   const removed = await runDocker(['volume', 'rm', copy.to]);
   if (removed.code !== 0) throw new Error(`could not remove the interrupted copy ${copy.to}: ${removed.stderr.trim()}`);
@@ -141,7 +151,6 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       copies.push(copy);
     }
     if (copies.length === 0) return [];
-    signal?.throwIfAborted();
 
     const users = (await Promise.all(copies.map((copy) => containersUsing(copy.from)))).flat();
     // Only pause what Portler started for a checkout of this repository: the source, or a worktree sharing its volumes.
@@ -154,26 +163,30 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       );
     }
     const paused = [...new Set(users.map((user) => user.name))];
-    if (paused.length > 0) await ensureCopyImage();
+    if (paused.length > 0) await ensureCopyImage(signal);
+    signal?.throwIfAborted();
     const names = copies.map((copy) => `@${copy.name}`).join(', ');
     process.stdout.write(`[portler] ${names}: copying the data of ${source}${paused.length > 0 ? ` (pausing ${paused.join(', ')} meanwhile)` : ''}...\n`);
     const startedAt = Date.now();
     await fs.mkdir(path.dirname(pendingPath(copies[0]!.to)), { recursive: true, mode: 0o700 });
     await interruptible(signal, (stop) => whilePaused(paused, async () => {
-      for (const copy of copies) {
-        if (stop.aborted) throw new Error(`copying the data of ${source} was interrupted (${String(stop.reason)})`);
-        const attempt = randomUUID();
-        await fs.writeFile(pendingPath(copy.to), JSON.stringify({ attempt }));
-        try {
-          await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempt, stop);
-        } catch (error) {
-          // Rolled back: nothing is left to redo.
-          if (!(await volumeExists(copy.to).catch(() => true))) await fs.rm(pendingPath(copy.to), { force: true });
-          throw error;
+      // Every record stays until all copies are done, so a later `up` redoes the whole batch: one point in time.
+      const attempts = copies.map(() => randomUUID());
+      for (const [index, copy] of copies.entries()) await fs.writeFile(pendingPath(copy.to), JSON.stringify({ attempt: attempts[index] }));
+      try {
+        for (const [index, copy] of copies.entries()) {
+          if (stop.aborted) throw new Error(`copying the data of ${source} was interrupted (${String(stop.reason)})`);
+          await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempts[index], stop);
         }
-        await fs.rm(pendingPath(copy.to), { force: true });
+      } catch (error) {
+        // A target that was rolled back or never made has nothing to redo.
+        for (const copy of copies) {
+          if (!(await volumeExists(copy.to).catch(() => true))) await fs.rm(pendingPath(copy.to), { force: true });
+        }
+        throw error;
       }
-    }).then((result) => {
+      for (const copy of copies) await fs.rm(pendingPath(copy.to), { force: true });
+    }, stop).then((result) => {
       if (stop.aborted) throw new Error(`interrupted (${String(stop.reason)}) right after copying the data of ${source}`);
       return result;
     }));

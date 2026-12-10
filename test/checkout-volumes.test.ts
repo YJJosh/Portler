@@ -63,7 +63,8 @@ if (a === 'inspect') {
   if (state.daemonDown) finish(1, 'Cannot connect to the Docker daemon');
   const c = byRef(args.at(-1));
   if (!c) finish(1, 'Error: No such container: ' + args.at(-1));
-  out(args.includes('{{.Id}}') ? c.id : String(!!c.paused));
+  const format = args[args.indexOf('--format') + 1];
+  out(format.replace('{{.Id}}', c.id).replace('{{.State.Paused}}', String(!!c.paused)));
   finish();
 }
 if (a === 'kill') {
@@ -74,6 +75,7 @@ if (a === 'kill') {
 if (a === 'run') {
   const from = args[args.indexOf('-v') + 1].split(':')[0];
   state.copies.push({ from, allPaused: users(from).filter((c) => !c.name.startsWith('copy')).every((c) => c.paused) });
+  if (state.failCopyFrom === from) { state.failCopyFrom = undefined; finish(1, 'disk full'); }
   if (!state.hangCopy) finish();
   save();
   const name = args[args.indexOf('--name') + 1];
@@ -97,6 +99,7 @@ interface FakeState {
   hangCopy?: boolean;
   killed?: string;
   killFailures?: number;
+  failCopyFrom?: string;
   pauseFails?: boolean;
   calls: string[];
   copies: Array<{ from: string; allPaused: boolean }>;
@@ -221,6 +224,37 @@ describe('the first up of a linked checkout', () => {
     assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'paused')), []);
   });
 
+  it('leaves a container that was paused already paused', async () => {
+    const { main, worktree } = await mainAndWorktree();
+    const source = `${projectVolumePrefix(main.projectDir)}data`;
+    await setState({
+      volumes: { [source]: { 'portler.project': main.projectDir } },
+      containers: [{ name: 'main-db', id: 'aaaaaaaaaaaa1', project: main.projectDir, volumes: [source], paused: true }],
+    });
+    assert.deepEqual(await seedCheckoutVolumes(worktree, ['db']), ['data']);
+    assert.equal((await state()).containers[0]!.paused, true);
+    assert.equal((await state()).calls.some((call) => call.startsWith('pause') || call.startsWith('unpause')), false);
+  });
+
+  it('copies all volumes again when a batch was cut short, so they stay one point in time', async () => {
+    const twoVolumes = "services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data', '@wal:/var/lib/wal']\n";
+    const { main, worktree } = await mainAndWorktree();
+    await write(path.join(worktree.projectDir, 'portler.yml'), twoVolumes);
+    const config = await loadConfig(worktree.projectDir);
+    const data = `${projectVolumePrefix(main.projectDir)}data`;
+    const wal = `${projectVolumePrefix(main.projectDir)}wal`;
+    await setState({ volumes: { [data]: { 'portler.project': main.projectDir }, [wal]: { 'portler.project': main.projectDir } }, failCopyFrom: wal });
+    await assert.rejects(seedCheckoutVolumes(config, ['db']), /disk full/);
+    const ownData = `${projectVolumePrefix(worktree.projectDir)}data`;
+    assert.ok(ownData in (await state()).volumes, 'the first copy is done');
+    assert.deepEqual(await seedCheckoutVolumes(config, ['db']), ['data', 'wal'], 'both are copied again');
+    assert.deepEqual((await state()).copies.map((copy) => copy.from), [data, wal, data, wal]);
+
+    // A record Portler cannot read proves no attempt: the target is left for the user.
+    await write(path.join(dir, 'global', 'copies', `${ownData}.json`), '{"attempt"');
+    await assert.rejects(seedCheckoutVolumes(config, ['db']), /interrupted.*portler volumes remove/);
+  });
+
   it('refuses to pause a container Portler did not start, and copies nothing it cannot prove is the source', async () => {
     const { main, worktree } = await mainAndWorktree();
     const source = `${projectVolumePrefix(main.projectDir)}data`;
@@ -321,18 +355,30 @@ describe('volumes of removed checkouts', () => {
     await write(path.join(dir, 'main', '.git', 'worktrees', 'wt', 'gitdir'), '../../../../wt/.git\n');
     await fs.rm(path.join(dir, 'wt'), { recursive: true });
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === wtVolume)?.status, 'missing');
-    // A folder named `worktrees` in the project is not git's list.
+    // A folder named `worktrees`, or a file named HEAD, in the project is not git's.
     await write(path.join(dir, 'main', 'worktrees', 'note'), '');
+    await write(path.join(dir, 'main', 'HEAD'), '');
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === wtVolume)?.status, 'missing');
     // A checkout whose parent folder is missing too (a disk that is not mounted) is not gone either.
     const unmounted = path.join(dir, 'disk', 'clone');
     const unmountedVolume = `${projectVolumePrefix(unmounted)}data`;
     await setState({ volumes: { ...(await state()).volumes, [unmountedVolume]: label(unmounted) } });
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === unmountedVolume)?.status, 'missing');
+    // One Portler may not look into is not gone.
+    const locked = path.join(dir, 'locked');
+    const hidden = path.join(locked, 'clone');
+    await fs.mkdir(hidden, { recursive: true });
+    await setState({ volumes: { ...(await state()).volumes, [`${projectVolumePrefix(hidden)}data`]: label(hidden) } });
+    await fs.chmod(locked, 0o000);
+    try {
+      if (process.getuid?.() !== 0) assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.checkout === hidden)?.status, 'missing');
+    } finally {
+      await fs.chmod(locked, 0o700);
+    }
 
     assert.equal(await pruneCheckoutVolumes(main, false), 0);
     assert.ok(goneVolume in (await state()).volumes, 'without --yes nothing is deleted');
     assert.equal(await pruneCheckoutVolumes(main, true), 0);
-    assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, unmountedVolume, 'portler-not-named-for-it-data'].sort());
+    assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, unmountedVolume, `${projectVolumePrefix(hidden)}data`, 'portler-not-named-for-it-data'].sort());
   });
 });

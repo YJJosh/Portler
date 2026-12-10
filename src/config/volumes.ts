@@ -145,6 +145,26 @@ async function worklerClone(checkoutRoot: string, projectDir: string): Promise<L
   return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
 }
 
+/** git's common dir of the repository holding `dir` (its `.git`, a linked worktree's shared one, or a bare
+ * repository); undefined outside a repository. Throws when git's files cannot be read. */
+export async function gitCommonDir(dir: string): Promise<string | undefined> {
+  for (let current = dir; ; current = path.dirname(current)) {
+    const dotGit = path.join(current, '.git');
+    const stat = await fs.stat(dotGit).catch(() => undefined);
+    if (stat?.isDirectory()) return dotGit;
+    if (stat?.isFile()) {
+      const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(dotGit, 'utf8'));
+      if (!match) throw new Error(`${dotGit} names no gitdir`);
+      const gitDir = path.resolve(current, match[1]!);
+      const common = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => undefined);
+      return common === undefined ? gitDir : path.resolve(gitDir, common.trim());
+    }
+    const gitConfig = await fs.readFile(path.join(current, 'config'), 'utf8').catch(() => '');
+    if (/^\s*bare\s*=\s*true\s*$/im.test(gitConfig) && (await fs.stat(path.join(current, 'HEAD')).catch(() => undefined))) return current;
+    if (path.dirname(current) === current) return undefined;
+  }
+}
+
 /** Where a linked git worktree shares `@` volumes when `worktrees.volumes` is `share`: resolveLinkedCheckout's source. */
 export async function resolveVolumeRoot(projectDir: string): Promise<string> {
   const linked = await resolveLinkedCheckout(projectDir);
