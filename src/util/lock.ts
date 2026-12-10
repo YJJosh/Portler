@@ -309,10 +309,15 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
         if (lastOwner !== null && (seenOwner === null || !sameOwner(lastOwner, seenOwner))) {
           seenOwner = lastOwner;
           seenAt = now;
+          beat = null;
         }
-        // The lock's clock may run ahead of ours: cap the mtime at when we first saw this owner (fixed, so
-        // a future mtime cannot push the deadline out or slide it on every poll).
-        const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : seenAt);
+        if (beat === null || beat.mtimeMs !== snapshot.mtimeMs) {
+          const young: boolean = beat !== null || (snapshot.mtimeMs <= now && now - snapshot.mtimeMs < 3 * (options.heartbeatMs ?? 0));
+          beat = { mtimeMs: snapshot.mtimeMs, seenAt: young ? now : -Infinity };
+        }
+        // The lock's clock may run ahead of ours: cap the mtime at when we first saw this owner, or last saw it touch
+        // the lock (fixed between changes, so a future mtime cannot push the deadline out or slide it on every poll).
+        const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : Math.max(seenAt, beat.seenAt));
 
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
           const failed = await takeOverStaleLock(lockDir, async () => {
@@ -330,10 +335,6 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
         }
 
         // A live holder on this host that keeps touching the lock is still at work: wait for it, and say for what.
-        if (beat === null || beat.mtimeMs !== snapshot.mtimeMs) {
-          const young: boolean = beat !== null || (snapshot.mtimeMs <= now && now - snapshot.mtimeMs < 3 * (options.heartbeatMs ?? 0));
-          beat = { mtimeMs: snapshot.mtimeMs, seenAt: young ? now : -Infinity };
-        }
         if (
           options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && isProcessAlive(lastOwner.pid) &&
           now - beat.seenAt < 3 * options.heartbeatMs

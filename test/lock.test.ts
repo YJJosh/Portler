@@ -454,14 +454,44 @@ describe('withDirLock', () => {
     }
   });
 
+  it('takes over the lock of a holder that worked long and then died', async () => {
+    const lockDir = path.join(dir, 'crash.lock');
+    const script = path.join(dir, 'holder.ts');
+    const lockModule = new URL('../src/util/lock.ts', import.meta.url).href;
+    await fs.writeFile(script, `import { withDirLock } from ${JSON.stringify(lockModule)};\n` +
+      `await withDirLock(${JSON.stringify(lockDir)}, { staleMs: 500, waitMs: 200, heartbeatMs: 50, description: 'test' }, async () => {\n` +
+      `  process.stdout.write('held\\n');\n  await new Promise(() => setInterval(() => {}, 1000));\n});\n`);
+    const holder = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise<void>((resolve) => holder.stdout!.once('data', () => resolve()));
+      const write = process.stderr.write;
+      process.stderr.write = (() => true) as typeof process.stderr.write;
+      setTimeout(() => holder.kill('SIGKILL'), 1_500);
+      try {
+        const started = Date.now();
+        await withDirLock(lockDir, { staleMs: 500, waitMs: 200, heartbeatMs: 50, description: 'test' }, async () => undefined);
+        assert.ok(Date.now() - started < 4_000);
+      } finally {
+        process.stderr.write = write;
+      }
+    } finally {
+      holder.kill('SIGKILL');
+    }
+  });
+
   it('touches only the lock it took, not a replacement at the same path', async () => {
     const lockDir = path.join(dir, 'moved.lock');
     const write = process.stderr.write;
     process.stderr.write = (() => true) as typeof process.stderr.write;
     try {
       let release!: () => void;
-      const holder = withDirLock(lockDir, { staleMs: 30_000, waitMs: 200, heartbeatMs: 20, description: 'test' }, () => new Promise<void>((resolve) => (release = resolve)));
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      let entered!: () => void;
+      const inside = new Promise<void>((resolve) => (entered = resolve));
+      const holder = withDirLock(lockDir, { staleMs: 30_000, waitMs: 200, heartbeatMs: 20, description: 'test' }, () => new Promise<void>((resolve) => {
+        release = resolve;
+        entered();
+      }));
+      await inside;
       await fs.rename(lockDir, `${lockDir}.old`);
       await fs.mkdir(lockDir);
       await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 'other' }));

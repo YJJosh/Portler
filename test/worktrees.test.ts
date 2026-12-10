@@ -287,7 +287,8 @@ describe('the volume lock held through an image pull or build', () => {
     await sleep(3_200);
     done = true;
     const inspects = (await fs.readFile(calls, 'utf8')).split('\n').filter((line) => line === 'inspect').length;
-    assert.ok(inspects <= 7, `${inspects} docker inspect runs in 3 s`);
+    assert.ok(inspects >= 3 && inspects <= 7, `${inspects} docker inspect runs in 3 s`);
+    await sleep(2_100);
   });
 });
 
