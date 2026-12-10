@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { formatDotEnv } from '../parse/dotenv.ts';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
-import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
+import { readValidatedJsonFile, writeFileAtomic, writeJsonFile } from '../util/json-file.ts';
+import { globalPortlerDir } from '../ports/locations.ts';
 import { isPortTransport } from '../ports/transport.ts';
 import type { Assignments, EnvMap, ServiceAssignment, StateFile } from '../types/index.ts';
 
@@ -86,12 +87,60 @@ export async function preparePortlerDir(projectDir: string): Promise<void> {
   }
 }
 
+/**
+ * Throws when `.portler` or anything in it is a symbolic link, or `.portler` is not a directory. Portler never
+ * creates links there; a cloned repository can, and Portler would then write, chmod or delete the link's target.
+ * Skipped when `.portler` is the global folder (a project in the home folder), whose installed runtimes hold links.
+ */
+export async function assertNoLinksInPortlerDir(projectDir: string): Promise<void> {
+  const root = portlerDir(projectDir);
+  const stat = await fs.lstat(root).catch(ignoreGone);
+  if (stat === undefined) return;
+  if (stat.isSymbolicLink()) {
+    throw linkError(root, ' To keep the state it points to, replace the link with that folder; otherwise remove the link.');
+  }
+  if (!stat.isDirectory()) throw new Error(`${root} is not a directory. Portler keeps its runtime state there; remove it and run the command again.`);
+  if (await sameFolder(root, globalPortlerDir())) return;
+
+  const pending = [root];
+  for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
+    // A lock released or a folder replaced by another command meanwhile is gone, not a link. An unreadable folder
+    // (left by `sudo portler`) is skipped: commands that only read state still work.
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? '')) return [];
+      throw error;
+    });
+    for (const entry of entries) {
+      const entryPath = path.join(dir, entry.name);
+      // Some file systems (XFS without ftype, some NFS and FUSE mounts) report no type in the listing.
+      const typed = entry.isFile() || entry.isDirectory() || entry.isSymbolicLink() ? entry : await fs.lstat(entryPath).catch(ignoreGone);
+      if (typed?.isSymbolicLink()) throw linkError(entryPath);
+      if (typed?.isDirectory()) pending.push(entryPath);
+    }
+  }
+}
+
+function ignoreGone(error: NodeJS.ErrnoException): undefined {
+  if (error.code === 'ENOENT') return undefined;
+  throw error;
+}
+
+async function sameFolder(a: string, b: string): Promise<boolean> {
+  const [first, second] = await Promise.all([fs.stat(a).catch(() => undefined), fs.stat(b).catch(() => undefined)]);
+  return first !== undefined && second !== undefined && first.dev === second.dev && first.ino === second.ino;
+}
+
+// No shell command to copy: the name comes from the repository.
+function linkError(linkPath: string, advice = ' Remove the link and run the command again.'): Error {
+  return new Error(
+    `${JSON.stringify(linkPath)} is a symbolic link. Portler does not follow links in .portler/, because one from a ` +
+      `cloned repository could point at files outside the project.${advice}`,
+  );
+}
+
 export async function writeRuntimeEnv(projectDir: string, env: EnvMap): Promise<void> {
   await fs.mkdir(portlerDir(projectDir), { recursive: true, mode: PRIVATE_DIR_MODE });
   // Also one an older Portler made: the directory's mode alone keeps other users out of all it holds.
   await fs.chmod(portlerDir(projectDir), PRIVATE_DIR_MODE);
-  const file = runtimeEnvPath(projectDir);
-  await fs.writeFile(file, formatDotEnv(env), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
-  // The mode above applies only when the file is created.
-  await fs.chmod(file, PRIVATE_FILE_MODE);
+  await writeFileAtomic(runtimeEnvPath(projectDir), formatDotEnv(env), PRIVATE_FILE_MODE);
 }

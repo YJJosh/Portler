@@ -4,11 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { applyDockerMode } from '../src/config/docker.ts';
-import { EnvSpec } from '../src/config/env-spec.ts';
+import { EnvSpec, envEntrySecret, mergeEnvEntry } from '../src/config/env-spec.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { builtInPresetNames } from '../src/config/presets.ts';
 import { parseYaml } from '../src/parse/yaml.ts';
-import { buildServiceEnv } from '../src/env/service.ts';
+import { assertEnvRequirements, buildServiceEnv } from '../src/env/service.ts';
+import { applyProduction } from '../src/config/production.ts';
+import { sharesPort } from '../src/share/settings.ts';
 import { resolveEnvValue } from '../src/env/resolve.ts';
 import type { Assignments } from '../src/types/index.ts';
 
@@ -27,6 +29,64 @@ afterEach(async () => {
 });
 
 describe('use: presets', () => {
+  it('hides a value set over generate: true unless it says secret: false', () => {
+    const generated = new EnvSpec({ generate: true });
+    assert.equal(envEntrySecret(mergeEnvEntry(generated, 'set-by-a-service')), true);
+    assert.equal(envEntrySecret(mergeEnvEntry(generated, new EnvSpec({ value: 'open', secret: false }))), false);
+  });
+
+  it('keeps built-in databases off --share, and needs the deployment password under --prod', async (t) => {
+    for (const key of ['POSTGRES_PASSWORD', 'MYSQL_PASSWORD', 'MYSQL_ROOT_PASSWORD']) {
+      const previous = process.env[key];
+      delete process.env[key];
+      t.after(() => {
+        if (previous !== undefined) process.env[key] = previous;
+      });
+    }
+    const dir = await project({
+      'portler.yml': `services:
+  pg:
+    use: postgres@18
+  my:
+    use: mysql@8.4
+  cache:
+    use: redis@8
+  shared:
+    use: postgres@18
+    share: true
+  own:
+    use: postgres@18
+    env:
+      POSTGRES_PASSWORD: chosen-by-the-service
+  ownprod:
+    use: postgres@18
+    prod:
+      env:
+        POSTGRES_PASSWORD: chosen-for-prod
+  devdefault:
+    use: postgres@18
+    env:
+      POSTGRES_PASSWORD: { default: dev, secret: true }
+  blank:
+    use: postgres@18
+    env:
+      POSTGRES_PASSWORD: ''
+`,
+    });
+    const config = await loadConfig(dir);
+    for (const name of ['pg', 'my', 'cache']) assert.equal(sharesPort(config.services[name]!), false, name);
+    assert.equal(sharesPort(config.services.shared!), true);
+
+    assertEnvRequirements(config, ['pg', 'my'], {});
+    const prod = applyProduction(config, true);
+    assert.throws(() => assertEnvRequirements(prod, ['pg'], {}), /POSTGRES_PASSWORD in production/);
+    assert.throws(() => assertEnvRequirements(prod, ['my'], {}), /MYSQL_ROOT_PASSWORD[\s\S]*MYSQL_PASSWORD|MYSQL_PASSWORD[\s\S]*MYSQL_ROOT_PASSWORD/);
+    assertEnvRequirements(prod, ['pg'], { POSTGRES_PASSWORD: 'from-the-deployment' });
+    assertEnvRequirements(prod, ['own', 'ownprod'], {});
+    assert.throws(() => assertEnvRequirements(prod, ['devdefault'], {}), /POSTGRES_PASSWORD/, 'its own default: stays a development default');
+    assert.throws(() => assertEnvRequirements(prod, ['blank'], {}), /POSTGRES_PASSWORD/, 'a blank value is no password');
+  });
+
   it('starts a service from a built-in preset, with the own keys of the service on top', async () => {
     const dir = await project({
       'portler.yml': `services:

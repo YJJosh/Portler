@@ -1,0 +1,161 @@
+/** A cloned repository can ship `.portler`, or entries in it, as symbolic links. */
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { main } from '../src/cli/index.ts';
+import { assertNoLinksInPortlerDir, portlerDir, runtimeEnvPath, writeRuntimeEnv } from '../src/state/index.ts';
+import { withDirLock } from '../src/util/lock.ts';
+
+const CONFIG = ['services:', '  web:', '    image: nginx:alpine', '    port: 80'].join('\n');
+
+let root: string;
+let projectDir: string;
+let previousCwd: string;
+let previousGlobalDir: string | undefined;
+
+beforeEach(async () => {
+  previousCwd = process.cwd();
+  previousGlobalDir = process.env.PORTLER_GLOBAL_DIR;
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-links-')));
+  projectDir = path.join(root, 'project');
+  await fs.mkdir(projectDir);
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), CONFIG, 'utf8');
+  process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
+  process.chdir(projectDir);
+});
+
+afterEach(async () => {
+  process.chdir(previousCwd);
+  if (previousGlobalDir === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+  else process.env.PORTLER_GLOBAL_DIR = previousGlobalDir;
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+async function silenced<T>(fn: () => Promise<T>): Promise<T> {
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (() => true) as typeof process.stdout.write;
+  try {
+    return await fn();
+  } finally {
+    process.stdout.write = write;
+  }
+}
+
+describe('symbolic links in .portler/', () => {
+  it('k8s render refuses a linked .portler instead of replacing ../k8s', async () => {
+    const userFile = path.join(root, 'k8s', 'overlays', 'kustomization.yml');
+    await fs.mkdir(path.dirname(userFile), { recursive: true });
+    await fs.writeFile(userFile, 'kind: Kustomization\n');
+    await fs.symlink('..', portlerDir(projectDir));
+
+    await assert.rejects(silenced(() => main(['k8s', 'render'])), /\.portler" is a symbolic link[\s\S]*replace the link with that folder/);
+    assert.equal(await fs.readFile(userFile, 'utf8'), 'kind: Kustomization\n');
+    await assert.rejects(fs.access(path.join(root, 'state.json')));
+  });
+
+  it('env refuses a linked runtime.env and leaves its target as it was', async () => {
+    const target = path.join(root, 'zshrc');
+    await fs.writeFile(target, 'export PATH=$HOME/bin:$PATH\n', { mode: 0o644 });
+    await fs.mkdir(portlerDir(projectDir));
+    await fs.symlink(target, runtimeEnvPath(projectDir));
+
+    await assert.rejects(silenced(() => main(['env'])), /runtime\.env" is a symbolic link/);
+    assert.equal(await fs.readFile(target, 'utf8'), 'export PATH=$HOME/bin:$PATH\n');
+    assert.equal((await fs.stat(target)).mode & 0o777, 0o644);
+  });
+
+  it('finds links in nested folders, and accepts a plain or missing .portler', async () => {
+    await assertNoLinksInPortlerDir(projectDir);
+    await fs.mkdir(path.join(portlerDir(projectDir), 'logs'), { recursive: true });
+    await fs.writeFile(path.join(portlerDir(projectDir), 'logs', 'web.log'), '');
+    await assertNoLinksInPortlerDir(projectDir);
+
+    await fs.symlink(root, path.join(portlerDir(projectDir), 'logs', 'other'));
+    await assert.rejects(assertNoLinksInPortlerDir(projectDir), /logs\/other" is a symbolic link/);
+  });
+
+  it('writeRuntimeEnv replaces a link at runtime.env, never writing its target', async () => {
+    const target = path.join(root, 'decoy');
+    await fs.writeFile(target, 'keep\n');
+    await fs.mkdir(portlerDir(projectDir));
+    await fs.symlink(target, runtimeEnvPath(projectDir));
+
+    await writeRuntimeEnv(projectDir, { TOKEN: 'x' });
+    assert.equal(await fs.readFile(target, 'utf8'), 'keep\n');
+    assert.equal((await fs.lstat(runtimeEnvPath(projectDir))).isFile(), true);
+  });
+
+  it('a dangling link at a lock path fails fast instead of spinning', async () => {
+    const lockDir = path.join(root, 'held.lock');
+    await fs.symlink('does-not-exist', lockDir);
+    const started = Date.now();
+    await assert.rejects(
+      withDirLock(lockDir, { staleMs: 30_000, waitMs: 60_000, description: 'test', signal: AbortSignal.timeout(5_000) }, async () => {}),
+      /is a symbolic link, not a Portler lock/,
+    );
+    assert.ok(Date.now() - started < 5_000);
+
+    await fs.rm(lockDir);
+    await fs.symlink('held.lock', lockDir);
+    await assert.rejects(
+      withDirLock(lockDir, { staleMs: 30_000, waitMs: 60_000, description: 'test', signal: AbortSignal.timeout(5_000) }, async () => {}),
+      /is a symbolic link, not a Portler lock/,
+      'a link to itself, which stat cannot follow',
+    );
+  });
+
+  it('a lock taken and released meanwhile is not an error', async () => {
+    const lock = path.join(portlerDir(projectDir), 'project.lock');
+    let running = true;
+    const churn = (async () => {
+      while (running) {
+        await withDirLock(lock, { staleMs: 30_000, waitMs: 5_000, description: 'test' }, async () => {});
+      }
+    })();
+    try {
+      for (let i = 0; i < 300; i += 1) await assertNoLinksInPortlerDir(projectDir);
+    } finally {
+      running = false;
+      await churn;
+    }
+  });
+
+  it('leaves alone a .portler that is the global folder, and commands that do not use .portler', async () => {
+    await fs.mkdir(path.join(portlerDir(projectDir), 'runtimes', 'node', 'bin'), { recursive: true });
+    await fs.symlink('../lib/npm.js', path.join(portlerDir(projectDir), 'runtimes', 'node', 'bin', 'npm'));
+    await assert.rejects(silenced(() => main(['ports'])), /npm" is a symbolic link/);
+    await silenced(() => main(['clean', '--global']));
+    await silenced(() => main(['check']));
+    await silenced(() => main(['compose', 'render']));
+    await silenced(() => main(['k8s', 'render', '--prod']));
+
+    process.env.PORTLER_GLOBAL_DIR = portlerDir(projectDir);
+    await assertNoLinksInPortlerDir(projectDir);
+  });
+});
+
+describe('portler init', () => {
+  it('refuses when portler.yaml exists', async () => {
+    await fs.rm(path.join(projectDir, 'portler.yml'));
+    await fs.writeFile(path.join(projectDir, 'portler.yaml'), CONFIG);
+    await assert.rejects(main(['init']), /portler\.yaml already exists/);
+    await assert.rejects(fs.access(path.join(projectDir, 'portler.yml')));
+  });
+
+  it('refuses a dangling portler.yaml link', async () => {
+    await fs.rm(path.join(projectDir, 'portler.yml'));
+    await fs.symlink(path.join(root, 'later.yaml'), path.join(projectDir, 'portler.yaml'));
+    await assert.rejects(main(['init']), /portler\.yaml already exists \(as a link\)/);
+    await assert.rejects(fs.access(path.join(projectDir, 'portler.yml')));
+  });
+
+  it('does not create a file through a dangling portler.yml link', async () => {
+    await fs.rm(path.join(projectDir, 'portler.yml'));
+    const target = path.join(root, 'created-by-init');
+    await fs.symlink(target, path.join(projectDir, 'portler.yml'));
+    await assert.rejects(silenced(() => main(['init'])), /portler\.yml already exists/);
+    await assert.rejects(fs.access(target));
+  });
+});

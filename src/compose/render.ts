@@ -116,6 +116,7 @@ function resolveForCompose(
   assignments: Assignments,
   allowExports: boolean,
   warnings: string[],
+  withhold: boolean,
 ): string {
   const placeholders: Array<{ token: string; expression: string }> = [];
   const rawSeed = typeof rawValue === 'string' ? rawValue : '';
@@ -135,7 +136,7 @@ function resolveForCompose(
       ? (exporterName, exportKey) => {
           const exporter = config.services[exporterName];
           if (!exporter) return undefined;
-          const rendered = renderSingleEnvKey(config, exporter, exportKey, assignments, false, warnings);
+          const rendered = renderSingleEnvKey(config, exporter, exportKey, assignments, false, warnings, withhold);
           if (rendered === undefined) return undefined;
           if (rendered.hasInterpolation) {
             return { value: registerPlaceholder(rendered.value), secret: false };
@@ -167,6 +168,8 @@ function renderSingleEnvKey(
   assignments: Assignments,
   allowExports: boolean,
   warnings: string[],
+  // --prod and --release renders never print a secret-looking value.
+  withhold: boolean,
 ): RenderedEnvValue | undefined {
   if (!ENV_KEY.test(key)) {
     throw new Error(`invalid env key "${key}" (keys must start with a letter or "_" and contain only letters, digits, and "_")`);
@@ -191,9 +194,9 @@ function renderSingleEnvKey(
     return { value: `\${${key}:?required}`, hasInterpolation: true };
   }
 
-  // `secret: true` and `generate: true` never print their values, nor does --prod a secret-looking name (like
-  // k8s render --prod); fail loudly when a value was withheld.
-  if (explicitSecret === true || (config.production && isSecretEnvKey(key, entry))) {
+  // `secret: true` and `generate: true` never print their values, nor do --prod and --release renders a
+  // secret-looking name (like k8s render); fail loudly when a value was withheld.
+  if (explicitSecret === true || (withhold && isSecretEnvKey(key, entry))) {
     const hasHiddenValue =
       !isEnvSpec(entry) ||
       entry.generate === true ||
@@ -216,8 +219,8 @@ function renderSingleEnvKey(
 
   if (source === 'default') {
     const rawDefault = isEnvSpec(entry) ? entry.default : entry;
-    const resolvedDefault = resolveForCompose(rawDefault, config, service, assignments, allowExports, warnings);
-    if (config.production && explicitSecret !== false && containsLiteralUrlPassword(resolvedDefault)) {
+    const resolvedDefault = resolveForCompose(rawDefault, config, service, assignments, allowExports, warnings, withhold);
+    if (withhold && explicitSecret !== false && containsLiteralUrlPassword(resolvedDefault)) {
       return { value: `\${${key}:?required}`, hasInterpolation: true };
     }
     if (requiredFinal && resolvedDefault === '') {
@@ -238,8 +241,8 @@ function renderSingleEnvKey(
   if (rawVal === null || rawVal === undefined) {
     return { value: requiredFinal ? `\${${key}:?required}` : `\${${key}}`, hasInterpolation: true };
   }
-  const resolved = resolveForCompose(rawVal, config, service, assignments, allowExports, warnings);
-  if (config.production && explicitSecret !== false && containsLiteralUrlPassword(resolved)) {
+  const resolved = resolveForCompose(rawVal, config, service, assignments, allowExports, warnings, withhold);
+  if (withhold && explicitSecret !== false && containsLiteralUrlPassword(resolved)) {
     return { value: `\${${key}:?required}`, hasInterpolation: true };
   }
   if (requiredFinal && resolved === '') {
@@ -253,6 +256,7 @@ function renderServiceEnvironment(
   service: ServiceConfig,
   assignments: Assignments,
   warnings: string[],
+  withhold: boolean,
 ): Record<string, string> {
   const entries = mergeEnvMaps(config.env, service.env);
   const requiredProd = config.production ? requiredEnvKeys(config, service) : [];
@@ -265,7 +269,7 @@ function renderServiceEnvironment(
   const sorted = [...keys].sort(compareCodePoint);
   const output: Record<string, string> = {};
   for (const key of sorted) {
-    const rendered = renderSingleEnvKey(config, service, key, assignments, true, warnings);
+    const rendered = renderSingleEnvKey(config, service, key, assignments, true, warnings, withhold);
     if (rendered !== undefined) output[key] = rendered.value;
   }
   return output;
@@ -311,6 +315,7 @@ function renderHealthcheck(
   service: ServiceConfig,
   selectedNames: readonly string[],
   warnings: string[],
+  withhold: boolean,
 ): UnknownMap | undefined {
   const healthcheck = service.healthcheck;
   if (!healthcheck) return undefined;
@@ -354,6 +359,7 @@ function renderHealthcheck(
     selfAssignments,
     true,
     warnings,
+    withhold,
   );
   return {
     test: ['CMD-SHELL', resolvedCommand],
@@ -368,6 +374,7 @@ function renderBuild(
   service: ServiceConfig,
   assignments: Assignments,
   warnings: string[],
+  withhold: boolean,
 ): UnknownMap | undefined {
   const build = service.docker?.build;
   if (!build) return undefined;
@@ -386,7 +393,7 @@ function renderBuild(
   if (argKeys.length > 0) {
     const args: Record<string, string> = {};
     for (const key of argKeys) {
-      args[key] = resolveForCompose(build.args[key], config, service, assignments, true, warnings);
+      args[key] = resolveForCompose(build.args[key], config, service, assignments, true, warnings, withhold);
     }
     output.args = args;
   }
@@ -500,6 +507,7 @@ export function renderCompose(
   options: RenderComposeOptions = {},
 ): RenderedCompose {
   const warnings: string[] = [];
+  const withhold = config.production === true || options.releaseName !== undefined;
 
   if ((config.setup?.length ?? 0) > 0) {
     const count = config.setup!.length;
@@ -516,7 +524,7 @@ export function renderCompose(
   const healthyServices = new Set<string>();
   for (const name of selectedNames) {
     const service = config.services[name]!;
-    const hc = renderHealthcheck(config, service, selectedNames, warnings);
+    const hc = renderHealthcheck(config, service, selectedNames, warnings, withhold);
     healthchecks.set(name, hc);
     if (hc && hc.disable !== true) healthyServices.add(name);
   }
@@ -539,7 +547,7 @@ export function renderCompose(
     }
 
     const composeService: UnknownMap = {};
-    const build = renderBuild(config, service, assignments, warnings);
+    const build = renderBuild(config, service, assignments, warnings, withhold);
     if (!build || docker.imageExplicit) {
       composeService.image = escapeComposeInterpolation(docker.image);
     }
@@ -552,7 +560,7 @@ export function renderCompose(
     const expose = renderExpose(service);
     if (expose) composeService.expose = expose;
 
-    const environment = renderServiceEnvironment(config, service, assignments, warnings);
+    const environment = renderServiceEnvironment(config, service, assignments, warnings, withhold);
     if (Object.keys(environment).length > 0) composeService.environment = environment;
 
     const deps = service.dependsOn

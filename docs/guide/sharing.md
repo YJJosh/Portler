@@ -60,18 +60,19 @@ Who on the tailnet can connect is decided by your tailnet's ACLs (in Headscale, 
 
 ## What is shared
 
-Every service with a TCP `port`, and the proxy. To keep one on this machine, set `share: false`:
+Every service with a TCP `port`, and the proxy, except the built-in database [presets](/reference/configuration#use-presets) (`postgres`, `mysql`, `redis`): they have a well-known development password or none, so they stay on this machine unless their service sets `share: true`. To keep any other service on this machine, set `share: false`:
 
 ```yaml
 services:
-  postgres:
-    use: postgres@18
-    share: false     # only this machine reaches the database
+  admin:
+    command: npm run admin
+    port: 4100
+    share: false     # only this machine reaches the admin app
 ```
 
 Not shared:
 
-- `share: false` services. A proxy route to one answers `403` on the shared address and still works on this machine;
+- `share: false` services, and database presets unless they set `share: true`. A proxy route to one answers `403` on the shared address and still works on this machine;
 - UDP ports: `transport: udp` services get a warning, a `tcp+udp` service is shared over TCP only;
 - a service with `host: 0.0.0.0` (or `::`), or a proxy with `proxy.host: 0.0.0.0`: it already listens on every network, which Portler warns about, since that includes the LAN.
 

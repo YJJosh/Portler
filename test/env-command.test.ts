@@ -76,6 +76,26 @@ function value(stdout: string, key: string): string | undefined {
   return match?.[1];
 }
 
+describe('env without --reveal', () => {
+  it('hides a password in a URL that comes from the shell or a use_env file', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'use_env: .env\nenv:\n  DATABASE_URL: { required: true }\n  SENTRY_DSN: { required: true }\nservices:\n  web: { command: x }\n', 'utf8');
+    await fs.writeFile(path.join(projectDir, '.env'), 'DATABASE_URL=postgres://app:dotenv-pw@db:5432/app\nSENTRY_DSN=https://dsn-key@o1.sentry.invalid/2\n', 'utf8');
+    const result = run('web');
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.stdout.includes('dotenv-pw'), result.stdout);
+    assert.ok(!result.stdout.includes('dsn-key'), result.stdout);
+    assert.match(run('web', '--reveal').stdout, /dotenv-pw/);
+  });
+
+  it('also when another service reads that URL through an export', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'use_env: .env\nservices:\n  db:\n    command: x\n    env:\n      RAW_URL: { required: true }\n    exports:\n      conn: ${env.RAW_URL}\n  web:\n    command: x\n    env:\n      FROM_EXPORT: ${db.conn}\n', 'utf8');
+    await fs.writeFile(path.join(projectDir, '.env'), 'RAW_URL=postgres://app:exported-pw@db:5432/app\n', 'utf8');
+    const result = run('web');
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!result.stdout.includes('exported-pw'), result.stdout);
+  });
+});
+
 describe('env for a running service', () => {
   it('prints the Docker-mode environment, with its --image pin, for a service started with "up docker"', async () => {
     await record({ runMode: 'docker', dockerContainer: 'c-backend', image: 'example/backend@sha256:pinned' });

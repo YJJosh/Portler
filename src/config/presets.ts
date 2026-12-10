@@ -104,7 +104,7 @@ async function readPreset(
   let embedded: string | undefined;
   if (isPresetPath(use)) {
     if (!allowFilePresets) {
-      throw new Error(`${field}: file preset "${use}" is not allowed inside an embedded release manifest (only built-in presets are self-contained)`);
+      throw new Error(`${field}: file preset "${use}" is not allowed in a hash-verified release: portler.sha256 covers portler.yml, not the files it points to (only built-in presets are self-contained)`);
     }
     filePath = path.resolve(projectDir, use);
   } else {
@@ -174,3 +174,4 @@ export async function applyServicePreset(
   const preset = layerServiceKeys(keys, override, `preset ${target} `, `preset ${use} `);
   return layerServiceKeys(preset, own, `preset ${use} `, `services.${serviceName}.`);
 }
+

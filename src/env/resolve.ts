@@ -209,7 +209,7 @@ function exportEnvValue(reference: string, key: string, assignments: Assignments
       ? configEnvValue(options.config, exporter, key, assignments, options)
       : undefined;
   if (found === undefined) {
-    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}`);
+    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}; supply ${key} through your shell, the platform environment or a use_env file`);
   }
   if (found.secret) options.onSecret?.();
   return found.value;
