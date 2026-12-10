@@ -104,15 +104,9 @@ portler down        # stop everything
 
 See the [CLI reference](/reference/cli/) for every command and flag.
 
-## Ignore the runtime directory
+## The runtime directory
 
-Portler writes runtime state to `.portler/` in your project. Add it to `.gitignore`:
-
-```text
-.portler/
-```
-
-See [Generated files](/reference/generated-files) for what lives there.
+Portler writes runtime state to `.portler/` in your project, together with a `.gitignore` that keeps git away from all of it, so you don't need to add anything to your own `.gitignore`. If teammates use Portler 0.6 or older, which does not write that file, add `.portler/` to your `.gitignore` too. See [Generated files](/reference/generated-files) for what lives there.
 
 ## Where to go next
 
