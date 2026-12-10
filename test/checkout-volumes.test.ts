@@ -177,7 +177,8 @@ describe('the first up of a linked checkout', () => {
     // A copy interrupted after the target was created is made again, not taken as done.
     const targetName = `${projectVolumePrefix(worktree.projectDir)}data`;
     await setState({ volumes: { ...(await state()).volumes, [targetName]: { ...target!, 'portler.fork-attempt': 'cut-short' } } });
-    await write(path.join(dir, 'global', 'copies', `${targetName}.json`), JSON.stringify({ attempt: 'cut-short' }));
+    await write(path.join(dir, 'global', 'copies', 'batch-old'), '');
+    await write(path.join(dir, 'global', 'copies', `${targetName}.json`), JSON.stringify({ attempt: 'cut-short', batch: 'old' }));
     assert.deepEqual(await seedCheckoutVolumes(worktree, ['db']), ['data']);
     assert.equal((await state()).copies.length, 2);
     assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'copies')), []);
@@ -364,10 +365,35 @@ describe('volumes of removed checkouts', () => {
     assert.equal((await linkedCheckoutVolumes({ ...config, checkoutSource: undefined }))[0]?.status, 'missing', 'the clone is there; only apps/web moved');
   });
 
+  it('reads git\'s list of a bare repository for a portler.yml in a subfolder', async () => {
+    const bare = path.join(dir, 'repo.git');
+    await write(path.join(bare, 'config'), '[core]\n\tbare = true\n');
+    await write(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
+    await fs.mkdir(path.join(bare, 'objects'));
+    await fs.mkdir(path.join(bare, 'refs'));
+    for (const name of ['wta', 'wtb']) {
+      await write(path.join(bare, 'worktrees', name, 'commondir'), '../..\n');
+      await write(path.join(bare, 'worktrees', name, 'gitdir'), `${path.join(dir, name, '.git')}\n`);
+      await write(path.join(dir, name, '.git'), `gitdir: ${path.join(bare, 'worktrees', name)}\n`);
+    }
+    const wtaWeb = path.join(dir, 'wta', 'apps', 'web');
+    await write(path.join(wtaWeb, 'portler.yml'), YML);
+    const config = await loadConfig(wtaWeb);
+    assert.equal(config.checkoutSource, path.join(bare, 'apps', 'web'));
+    const wtbWeb = path.join(dir, 'wtb', 'apps', 'web');
+    await setState({ volumes: { [`${projectVolumePrefix(wtbWeb)}data`]: { 'portler.project': wtbWeb, 'portler.source': config.checkoutSource! } } });
+    await fs.rm(path.join(dir, 'wtb'), { recursive: true });
+    assert.equal((await linkedCheckoutVolumes(config))[0]?.status, 'missing', 'git still lists wtb');
+    await fs.rm(path.join(bare, 'worktrees', 'wtb'), { recursive: true });
+    assert.equal((await linkedCheckoutVolumes(config))[0]?.status, 'gone');
+  });
+
   it('sees a removed checkout as gone when its portler.yml is in a subfolder', async () => {
     const mainWeb = path.join(dir, 'main', 'apps', 'web');
     await write(path.join(dir, 'main', '.git', 'HEAD'), 'ref: refs/heads/main\n');
     await write(path.join(mainWeb, 'portler.yml'), YML);
+    // A project folder named like a git file.
+    await fs.mkdir(path.join(mainWeb, 'config'));
     const main = await loadConfig(mainWeb);
     const removed = path.join(dir, 'removed', 'apps', 'web');
     const half = path.join(dir, 'half', 'apps', 'web');

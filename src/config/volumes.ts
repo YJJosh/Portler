@@ -202,9 +202,10 @@ export async function gitRepository(dir: string): Promise<{ commonDir: string; t
   }
 }
 
-// Only a missing file means "not here": a file that cannot be read stops the walk, so it never finds an outer repository.
+// Only a missing file (or a folder of that name, like a project's `config/`) means "not here": a file that cannot be
+// read stops the walk, so it never finds an outer repository.
 function absentOnly(error: NodeJS.ErrnoException): undefined {
-  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR') return undefined;
   throw error;
 }
 

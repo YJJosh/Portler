@@ -236,7 +236,12 @@ export function copyBatchPath(batch: string): string {
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
   if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
-  await dockerOrThrow(['pull', COPY_IMAGE], { signal });
+  try {
+    await dockerOrThrow(['pull', COPY_IMAGE], { signal });
+  } catch (error) {
+    if (signal?.aborted) throw new Error(`interrupted (${String(signal.reason)}) while pulling ${COPY_IMAGE}`);
+    throw error;
+  }
 }
 
 /** Creates `target` with `labelArgs` (which must make it `owner`'s) and copies `source` into it with `cp -a` in a

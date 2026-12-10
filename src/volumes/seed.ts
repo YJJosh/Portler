@@ -45,6 +45,25 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
   return typeof record.attempt === 'string' ? record.attempt : '';
 }
 
+/** Removes a target's record, and its batch marker once no record names that batch. */
+async function dropRecord(target: string): Promise<void> {
+  let batch: unknown;
+  try {
+    batch = (JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { batch?: unknown }).batch;
+  } catch {
+    batch = undefined;
+  }
+  await fs.rm(pendingPath(target), { force: true });
+  if (typeof batch !== 'string') return;
+  const dir = path.dirname(pendingPath(target));
+  const others = (await fs.readdir(dir).catch(() => [] as string[])).filter((name) => name.endsWith('.json'));
+  for (const name of others) {
+    const text = await fs.readFile(path.join(dir, name), 'utf8').catch(() => '');
+    if (text.includes(`"${batch}"`)) return;
+  }
+  await fs.rm(copyBatchPath(batch), { force: true });
+}
+
 async function pathExists(file: string): Promise<boolean> {
   return fs.stat(file).then(() => true, () => false);
 }
@@ -100,7 +119,7 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
   }
   const removed = await runDocker(['volume', 'rm', copy.to]);
   if (removed.code !== 0) throw new Error(`could not remove the interrupted copy ${copy.to}: ${removed.stderr.trim()}`);
-  await fs.rm(pendingPath(copy.to), { force: true });
+  await dropRecord(copy.to);
   process.stdout.write(`[portler] @${copy.name}: the last copy was interrupted; copying again\n`);
 }
 

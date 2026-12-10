@@ -32,9 +32,13 @@ export function repositoryRoot(config: PortlerConfig): string {
 // Undefined when the repository or git's files cannot be read (a source that is offline too): then no worktree
 // counts as gone.
 async function registeredWorktrees(repoRoot: string): Promise<string[] | undefined> {
-  if ((await pathState(repoRoot)) !== 'present') return undefined;
+  const state = await pathState(repoRoot);
+  if (state === 'unknown') return undefined;
   const repository = await gitRepository(repoRoot).catch(() => undefined);
   if (repository === undefined) return undefined;
+  // A missing source is only fine inside a bare repository, which has no `apps/web` of its own.
+  const bare = repository.commonDir === repository.top;
+  if (state === 'absent' && !(bare && repoRoot.startsWith(`${repository.top}${path.sep}`))) return undefined;
   const worktrees = path.join(repository.commonDir, 'worktrees');
   const entries = await fs.readdir(worktrees).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : undefined));
   if (entries === undefined) return undefined;
