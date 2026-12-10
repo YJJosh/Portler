@@ -2,6 +2,7 @@ import { loadConfig } from '../../config/index.ts';
 import { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
+import { printable } from '../../util/terminal.ts';
 
 const MAX_ADVISORIES_SHOWN = 10;
 
@@ -17,7 +18,9 @@ function report(audit: RuntimeAudit, today: string): { lines: string[]; found: b
   let found = false;
   let unchecked = false;
 
-  if (audit.advisories === undefined) {
+  if (audit.advisoriesNotCovered) {
+    lines.push('    advisories: not covered: OSV.dev has no advisories for this tool');
+  } else if (audit.advisories === undefined) {
     unchecked = true;
     lines.push(`    advisories: not checked: ${audit.advisoryError}`);
   } else if (audit.advisories.length === 0) {
@@ -28,6 +31,10 @@ function report(audit: RuntimeAudit, today: string): { lines: string[]; found: b
     lines.push(...audit.advisories.slice(0, MAX_ADVISORIES_SHOWN).map(advisoryLine));
     if (audit.advisories.length > MAX_ADVISORIES_SHOWN) lines.push(`      and ${audit.advisories.length - MAX_ADVISORIES_SHOWN} more on https://osv.dev`);
   }
+  if (audit.commitError) {
+    unchecked = true;
+    lines.push(`    advisories by commit: not checked: ${audit.commitError}`);
+  }
   if (audit.securityError) {
     unchecked = true;
     lines.push(`    security release: not checked: ${audit.securityError}`);
@@ -37,9 +44,11 @@ function report(audit: RuntimeAudit, today: string): { lines: string[]; found: b
   }
 
   const eol = audit.endOfLife;
-  if (eol === undefined || 'error' in eol) {
+  if (eol === undefined) {
+    lines.push('    end of life: not covered: endoflife.date has no entry for this tool or build');
+  } else if ('error' in eol) {
     unchecked = true;
-    lines.push(`    end of life: not checked: ${eol?.error ?? 'no lookup'}`);
+    lines.push(`    end of life: not checked: ${eol.error}`);
   } else if (ended(eol, today)) {
     found = true;
     lines.push(`    end of life: ${eol.cycle} gets no more fixes${eol.eolFrom ? ` since ${eol.eolFrom}` : ''}`);
@@ -61,6 +70,7 @@ function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown
     error: audit.error ?? null,
     advisories: audit.advisories?.map((advisory) => ({ ...advisory, severity: advisory.severity ?? null })) ?? null,
     advisoryError: audit.advisoryError ?? null,
+    commitError: audit.commitError ?? null,
     securityRelease: audit.securityRelease ?? null,
     securityError: audit.securityError ?? null,
     endOfLife:
@@ -69,6 +79,8 @@ function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown
         : 'error' in eol
           ? { cycle: eol.cycle, eolFrom: null, ended: null, error: eol.error }
           : { cycle: eol.cycle, eolFrom: eol.eolFrom ?? null, ended: ended(eol, today), error: null },
+    // What OSV.dev or endoflife.date has no entry for: not a finding, and not a failed lookup.
+    notCovered: audit.version === undefined ? [] : [...(audit.advisoriesNotCovered ? ['advisories'] : []), ...(eol === undefined ? ['endOfLife'] : [])],
   };
 }
 
@@ -90,7 +102,8 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
     const audit = await auditRuntime(entry);
     audits.push(audit);
     reports.push(report(audit, today));
-    if (!args.json) process.stdout.write(`${reports.at(-1)!.lines.join('\n')}\n`);
+    // OSV.dev's and endoflife.date's answers are in these lines.
+    if (!args.json) process.stdout.write(`${printable(reports.at(-1)!.lines.join('\n'))}\n`);
   }
   const dated = services.filter((service) => service.endOfLife);
   const found = reports.filter((entry) => entry.found).length + dated.filter((service) => service.endOfLife!.date < today).length;

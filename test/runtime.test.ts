@@ -13,7 +13,7 @@ import { applyImageOverrides, configForRunMode, loadConfig } from '../src/config
 import { applyProduction } from '../src/config/production.ts';
 import { imageRuntimeDir, type ImageRuntime } from '../src/runtime/dockerfile.ts';
 import { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from '../src/runtime/index.ts';
-import { hostTarget, targetName } from '../src/runtime/platform.ts';
+import { hostTarget, IMAGE_TARGETS, targetName } from '../src/runtime/platform.ts';
 import { installRelease } from '../src/runtime/store.ts';
 import { RUNTIME_TOOLS } from '../src/runtime/tools.ts';
 import { checkUrl, displayUrl } from '../src/runtime/http.ts';
@@ -58,6 +58,10 @@ interface Fixture {
   /** OSV.dev answers by `<ecosystem> <name> <version>`. */
   osv: Map<string, unknown[]>;
   osvDown: boolean;
+  /** OSV.dev always says there is another page. */
+  osvEndless?: boolean;
+  /** The git server is down. */
+  gitDown?: boolean;
   /** endoflife.date answers by `<product>/<cycle>`; others are a 404. */
   eol: Map<string, unknown>;
   /** Serve archives that do not match their checksums. */
@@ -99,6 +103,8 @@ function archive(top: string, tool: string, version: string, mode = 0o755): Prom
 }
 
 const sha = (data: Buffer): string => createHash('sha256').update(data).digest('hex');
+/** The commit the fixture's git server says `tag` of `repo` (`nodejs/node`) is at. */
+const tagCommitOf = (repo: string, tag: string): string => createHash('sha1').update(`${repo} ${tag}`).digest('hex');
 const nodeFile = (version: string, listed: string): string => `node-v${version}-${listed.replace(/^osx-(\w+)-tar$/, 'darwin-$1')}`;
 
 async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
@@ -155,12 +161,23 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
         response.writeHead(302, { location: `http://example.test${url.pathname.slice('/redirect'.length)}` });
         return response.end();
       }
+      // GitHub's git protocol v2: the one tag asked for, at a commit made up from its name.
+      if ((match = /^\/github\/([^/]+\/[^/]+)\.git\/git-upload-pack$/.exec(url.pathname)) && request.method === 'POST') {
+        let body = '';
+        for await (const chunk of request) body += chunk;
+        if (fixture.gitDown) return send(503, 'down', 'text/plain');
+        if (request.headers['git-protocol'] !== 'version=2' || !body.includes('command=ls-refs')) return send(400, 'not v2 ls-refs', 'text/plain');
+        const tag = /ref-prefix refs\/tags\/(\S+)\n/.exec(body)![1]!;
+        const line = `${tagCommitOf(match[1]!, tag)} refs/tags/${tag}\n`;
+        return send(200, `${(line.length + 4).toString(16).padStart(4, '0')}${line}0000`, 'application/x-git-upload-pack-result');
+      }
       if (url.pathname === '/osv/v1/query' && request.method === 'POST') {
         if (fixture.osvDown) return send(503, '{"code":14}');
         let body = '';
         for await (const chunk of request) body += chunk;
-        const query = JSON.parse(body) as { version: string; package: { ecosystem: string; name: string } };
-        const vulns = fixture.osv.get(`${query.package.ecosystem} ${query.package.name} ${query.version}`) ?? [];
+        const query = JSON.parse(body) as { version: string; package: { ecosystem: string; name: string }; commit?: string };
+        const vulns = fixture.osv.get(query.commit !== undefined ? `commit ${query.commit}` : `${query.package.ecosystem} ${query.package.name} ${query.version}`) ?? [];
+        if (fixture.osvEndless) return send(200, JSON.stringify({ vulns, next_page_token: 'again' }));
         return send(200, JSON.stringify(vulns.length > 0 ? { vulns } : {}));
       }
       if ((match = /^\/eol\/products\/([^/]+)\/releases\/([^/]+)$/.exec(url.pathname))) {
@@ -175,13 +192,22 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as { port: number };
   fixture.url = `http://127.0.0.1:${port}`;
+  // GitHub's git requests (for a release's commit) go to the fixture by a mirror rule in the user config.
+  const userConfig = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-fixture-')), 'config.yml');
+  await fs.writeFile(userConfig, `mirrors:\n  urls:\n    "https://github.com/": "${fixture.url}/github/"\n`);
   fixture.env = {
+    PORTLER_CONFIG: userConfig,
     PORTLER_NODE_MIRROR: `${fixture.url}/node`,
     PORTLER_GO_MIRROR: `${fixture.url}/go`,
     PORTLER_OSV_API: `${fixture.url}/osv`,
     PORTLER_ENDOFLIFE_API: `${fixture.url}/eol`,
   };
-  return Object.assign(fixture, { close: () => new Promise<void>((resolve) => server.close(() => resolve())) });
+  return Object.assign(fixture, {
+    close: async () => {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await fs.rm(path.dirname(userConfig), { recursive: true, force: true });
+    },
+  });
 }
 
 let upstream: Fixture & { close(): Promise<void> };
@@ -242,11 +268,16 @@ describe('runtime: in portler.yml', () => {
 
   it('refuses a tool it cannot install, an entry without a version or with one it does not understand, and doubles', async () => {
     const load = async (runtime: string) => loadConfig(await project(['services:', '  api:', `    runtime: ${runtime}`, '    command: x']));
-    await assert.rejects(load('node'), /services\.api\.runtime: "node" needs a version, such as "node@24"/);
+    await assert.rejects(load('node'), /services\.api\.runtime: "node" needs a version: a version such as 24/);
+    await assert.rejects(load('java@corretto-../x'), /has no version Portler understands; java versions are/);
+    await assert.rejects(load('python@three'), /has no version Portler understands; python versions are a version such as 3/);
     await assert.rejects(load('pnpm@10'), /services\.api\.runtime: Portler cannot install "pnpm"/);
     await assert.rejects(load('constructor@24'), /cannot install "constructor"/);
     await assert.rejects(load('"node@24; rm -rf /"'), /"node@24; rm -rf \/" has no version Portler understands/);
     await assert.rejects(load('[node@24, node@22]'), /lists "node" twice/);
+    for (const entry of ['java@corretto-21', 'java@8u442', 'java@semeru-11.0.15+10_openj9-0.32.0', 'elixir@1.18.4-otp-27', 'python@3.14.0b1', 'dotnet@10.0.100']) {
+      assert.deepEqual((await load(entry)).services.api!.runtime, [entry]);
+    }
     await assert.rejects(loadConfig(await project(['runtime: { node: 24 }', 'services:', '  api:', '    command: x'])), /^Error: runtime must be a tool with its version/);
   });
 
@@ -382,7 +413,7 @@ describe('runtime: commands on this machine', () => {
   it('runs an older install when the connection breaks during a download, and reads a kept checksum file again when it lacks the build', async () => {
     const dir = await project(['runtime: node@24', 'tasks:', '  t: node', '  old:', '    run: node', '    service: x', 'services:', '  x:', '    runtime: node@24.1.0', '    command: "true"']);
     assert.equal((await portler(dir, ['run', 'old'])).status, 0);
-    const shasums = path.join(dir, '.global', 'runtimes', 'node', `shasums-${fnv1aBase36(`${upstream.env.PORTLER_NODE_MIRROR}/v24.2.0/SHASUMS256.txt`)}.txt`);
+    const shasums = path.join(dir, '.global', 'runtimes', 'node', `kept-${fnv1aBase36(`${upstream.env.PORTLER_NODE_MIRROR}/v24.2.0/SHASUMS256.txt`)}.txt`);
     await fs.writeFile(shasums, 'not the checksums\n');
     upstream.cut = true;
     try {
@@ -428,11 +459,12 @@ describe('runtime: commands on this machine', () => {
     process.env.PORTLER_GLOBAL_DIR = global;
     try {
       const hollow = await archive('go', 'other', '1');
-      const release = { version: '9.9.9', lts: false, security: false, has: () => true, artifact: async () => ({ url: `${upstream.url}/hollow/go.tar.gz`, sha256: createHash('sha256').update(hollow).digest('hex'), top: 'go' }) };
+      const artifact = (url: string, body: Buffer) => [{ url, checksum: { algorithm: 'sha256' as const, hex: createHash('sha256').update(body).digest('hex') }, format: 'tar.gz' as const, root: 'go' }];
+      const release = { version: '9.9.9', lts: false, security: false, has: () => true, artifacts: async () => artifact(`${upstream.url}/hollow/go.tar.gz`, hollow) };
       await assert.rejects(installRelease(RUNTIME_TOOLS.go!, release, hostTarget()), /hollow\/go\.tar\.gz has no bin\/go; nothing was installed/);
       await assert.rejects(fs.access(path.join(global, 'runtimes', 'go', `9.9.9-${HOST}`)));
       const plain = await archive('go', 'go', '1', 0o644);
-      const notRunnable = { ...release, artifact: async () => ({ url: `${upstream.url}/hollow/go-plain.tar.gz`, sha256: createHash('sha256').update(plain).digest('hex'), top: 'go' }) };
+      const notRunnable = { ...release, artifacts: async () => artifact(`${upstream.url}/hollow/go-plain.tar.gz`, plain) };
       await assert.rejects(installRelease(RUNTIME_TOOLS.go!, notRunnable, hostTarget()), /has no bin\/go/, 'a bin/go that cannot run is no Go');
     } finally {
       if (saved === undefined) delete process.env.PORTLER_GLOBAL_DIR;
@@ -478,8 +510,20 @@ describe('runtime: commands on this machine', () => {
 });
 
 function imageRuntime(tool: string, version: string): ImageRuntime {
-  const artifact = (arch: string) => ({ url: `https://example.test/${tool}-${version}-${arch}.tar.gz`, sha256: `${arch === 'amd64' ? 'a' : 'b'}`.repeat(64), top: tool });
-  return { tool, version, downloads: { amd64: artifact('amd64'), arm64: artifact('arm64') }, env: RUNTIME_TOOLS[tool]!.env(imageRuntimeDir(tool, version)) };
+  const artifact = (arch: string) => [
+    { url: `https://example.test/${tool}-${version}-${arch}.tar.gz`, checksum: { algorithm: 'sha256' as const, hex: `${arch === 'amd64' ? 'a' : 'b'}`.repeat(64) }, format: 'tar.gz' as const, root: tool },
+  ];
+  const definition = RUNTIME_TOOLS[tool]!;
+  return {
+    tool,
+    version,
+    downloads: { amd64: artifact('amd64'), arm64: artifact('arm64') },
+    bins: definition.bins,
+    links: {},
+    setup: [],
+    aptPackages: [...(definition.aptPackages ?? [])],
+    env: definition.env(imageRuntimeDir(tool, version)),
+  };
 }
 
 const IMAGE_RUNTIMES = new Map([
@@ -488,8 +532,9 @@ const IMAGE_RUNTIMES = new Map([
   ['go@1.27', imageRuntime('go', '1.27.1')],
 ]);
 
-const installLine = (tool: string, version: string): RegExp =>
-  new RegExp(`^RUN \\["sh","-c","set -eu\\\\narch=.*amd64\\) url='https://example\\.test/${tool}-${version}-amd64\\.tar\\.gz'; sum=a{64}; login='' ;;.*sha256sum -c -.*tar -xzf /tmp/runtime\\.tar\\.gz -C '/opt/portler/runtimes/${tool}/${version}' --strip-components=1 --no-same-owner\\\\nchown -R 10001:10001 '/opt/portler/runtimes/${tool}/${version}'\\\\n`);
+/** The shell script of a `RUN ["sh","-c",…]` line, after any secret mounts. */
+const runScript = (line: string): string => (JSON.parse(line.replace(/^RUN (?:--mount=\S+ )*/, '')) as string[])[2]!;
+const getLine = (arch: string, url: string, sum: string, root: string, login = "''"): string => `\n  ${arch}) get '${url}' sha256 '${sum}' tar.gz '${root}' ${login} ;;\n`;
 const profile = (...lines: string[]): string => `RUN ${JSON.stringify(['sh', '-c', `cat > /etc/profile.d/portler-runtime.sh <<'EOF'\n${lines.join('\n')}\nEOF`])}`;
 
 describe('runtime: the image Docker and Kubernetes mode build', () => {
@@ -576,9 +621,13 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
       'RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --home-dir /home/app --create-home --shell /bin/sh app && install -d -o 10001 -g 10001 /app',
     ]);
-    assert.match(lines[5]!, installLine('node', '24.2.0'));
-    assert.match(lines[6]!, installLine('go', '1.27.1'));
-    assert.match(lines[6]!, /arm64\) url='https:\/\/example\.test\/go-1\.27\.1-arm64\.tar\.gz'; sum=b{64}; login='' ;;\\n  \*\) echo \\"portler: go 1\.27\.1 has no Linux download for \$arch\\" >&2; exit 1 ;;/);
+    const node = runScript(lines[5]!);
+    assert.ok(node.startsWith(`set -eu\ndir='/opt/portler/runtimes/node/24.2.0'\nget() {\n`), node);
+    assert.ok(node.includes(getLine('amd64', 'https://example.test/node-24.2.0-amd64.tar.gz', 'a'.repeat(64), 'node')), node);
+    assert.ok(node.includes(`\ntest -x "$dir"/'bin/node' || `), 'the image checks the tool is there, as this machine does');
+    assert.ok(node.endsWith('\nchown -R 10001:10001 "$dir"'), 'the image user owns the install');
+    const go = runScript(lines[6]!);
+    assert.ok(go.includes(`  arm64) get 'https://example.test/go-1.27.1-arm64.tar.gz' sha256 '${'b'.repeat(64)}' tar.gz 'go' '' ;;\n  *) echo "portler: go 1.27.1 has no Linux download for $(dpkg --print-architecture)" >&2; exit 1 ;;`), go);
     assert.deepEqual(lines.slice(7), [
       profile(`export PATH='/opt/portler/runtimes/node/24.2.0/bin':"$PATH"`),
       'ENV HOME=/home/app',
@@ -598,18 +647,32 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 
     const prod = applyProduction(config, true);
     assert.ok(renderDockerfile(prod, prod.services.api!, IMAGE_RUNTIMES).includes('RUN ["sh","-lc","pnpm install --frozen-lockfile"]'), 'prod.setup replaces setup in the image too');
+
+    // A tool's setup command is a file of the install: './Install', not a command looked up on PATH.
+    const erlang = { ...imageRuntime('erlang', '28.1'), setup: RUNTIME_TOOLS.erlang!.setup!(IMAGE_TARGETS.amd64)! };
+    const erlangConfig = configForRunMode(await loadConfig(await project(['services:', '  api:', '    runtime: erlang@28', '    command: x'])), 'docker');
+    const withErlang = renderDockerfile(erlangConfig, erlangConfig.services.api!, new Map([['erlang@28', erlang]])).split('\n').find((line) => line.includes('erlang/28.1'))!;
+    assert.ok(runScript(withErlang).includes(`\n(cd "$dir" && './Install' '-cross' '-minimal' "$dir")\ntest -x "$dir"/'bin/erl'`), runScript(withErlang));
+
+    // Files an archive leaves out on this machine (Rust's manifest.in) stay out of the image too.
+    const rust = imageRuntime('rust', '1.83.0');
+    rust.downloads.amd64 = rust.downloads.amd64!.map((artifact) => ({ ...artifact, skip: ['manifest.in'] }));
+    const rustConfig = configForRunMode(await loadConfig(await project(['services:', '  api:', '    runtime: rust@1.83.0', '    command: x'])), 'docker');
+    const withRust = runScript(renderDockerfile(rustConfig, rustConfig.services.api!, new Map([['rust@1.83.0', rust]])).split('\n').find((line) => line.includes('rust/1.83.0'))!);
+    assert.ok(withRust.includes(`\n  shift 6; for skip in "$@"; do rm -rf "/tmp/runtime.unpacked/$root/$skip"; done\n`), withRust);
+    assert.ok(withRust.includes(`tar.gz 'rust' '' 'manifest.in' ;;`), withRust);
   });
 
   it('installs each version once, before the project is copied in', async () => {
     const same = configForRunMode(await loadConfig(await project(['runtime: node@24', 'setup: npm ci', 'services:', '  api:', '    command: node x'])), 'docker');
     const both = configForRunMode(await loadConfig(await project(['runtime: node@24', 'setup: npm ci', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
     const untooled = configForRunMode(await loadConfig(await project(['setup: make prepare', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
-    const installs = (text: string) => text.split('\n').filter((line) => line.includes('sha256sum')).map((line) => /runtimes\/(\w+\/[\d.]+)'/.exec(line)![1]);
+    const installs = (text: string) => text.split('\n').filter((line) => line.includes('get() {')).map((line) => /runtimes\/(\w+\/[\d.]+)'/.exec(line)![1]);
     assert.deepEqual(installs(renderDockerfile(same, same.services.api!, IMAGE_RUNTIMES)), ['node/24.2.0']);
     assert.deepEqual(installs(renderDockerfile(both, both.services.api!, IMAGE_RUNTIMES)), ['node/24.2.0', 'node/22.5.0']);
     const lines = renderDockerfile(untooled, untooled.services.api!, IMAGE_RUNTIMES).split('\n');
     const copy = lines.indexOf('COPY --chown=10001:10001 . .');
-    assert.ok(lines.findIndex((line) => line.includes('sha256sum')) < copy, 'every install comes before the project is copied');
+    assert.ok(lines.findIndex((line) => line.includes('get() {')) < copy, 'every install comes before the project is copied');
     assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line, i) => i > copy && line.includes('node/22.5.0/bin')), 'a top-level step without top-level tools runs before the service\'s are put on PATH');
     assert.throws(() => renderDockerfile(same, same.services.api!, new Map()), /service "api": node@24 was not resolved for the image/);
     const unused = configForRunMode(await loadConfig(await project(['runtime: node@24', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
@@ -651,8 +714,9 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     const goSum = createHash('sha256').update(await archive('go', 'go', '1.27.1')).digest('hex');
     const nodeSum = createHash('sha256').update(await archive('node-v24.2.0-linux-arm64', 'node', '24.2.0')).digest('hex');
-    assert.match(dockerfile, new RegExp(`amd64\\) url='${upstream.url}/go/go1\\.27\\.1\\.linux-amd64\\.tar\\.gz'; sum=${goSum}; login='' ;;`));
-    assert.match(dockerfile, new RegExp(`arm64\\) url='${upstream.url}/node/v24\\.2\\.0/node-v24\\.2\\.0-linux-arm64\\.tar\\.gz'; sum=${nodeSum}; login='' ;;`));
+    const scripts = dockerfile.split('\n').filter((line) => line.includes('get() {')).map(runScript).join('\n');
+    assert.ok(scripts.includes(getLine('amd64', `${upstream.url}/go/go1.27.1.linux-amd64.tar.gz`, goSum, 'go')), scripts);
+    assert.ok(scripts.includes(getLine('arm64', `${upstream.url}/node/v24.2.0/node-v24.2.0-linux-arm64.tar.gz`, nodeSum, 'node-v24.2.0-linux-arm64')), scripts);
     await assert.rejects(fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`)), 'nothing is installed on this machine for the image');
   });
 
@@ -753,11 +817,69 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     await assert.rejects(fs.access(/src=(\S+)/.exec(build.slice(build.indexOf('id=portler-ca')))![1]!), 'the CA file is gone after the build');
 
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
-    assert.match(dockerfile, /\nRUN --mount=type=secret,id=portler-ca,required=true \["sh","-c","cp \/run\/secrets\/portler-ca \/usr\/local\/share\/ca-certificates\/portler-ca.crt && update-ca-certificates # sha256 [0-9a-f]{64}"\]\nENV NODE_EXTRA_CA_CERTS=\/etc\/ssl\/certs\/ca-certificates.crt\nRUN groupadd [^\n]*\nRUN --mount=type=secret,id=portler-login-0,required=true \["sh","-c",".*amd64\) url='http:\/\/127\.0\.0\.1:\d+\/node\/[^']+'; sum=[0-9a-f]{64}; login=\/run\/secrets\/portler-login-0 ;;.*curl [^"]*\$\{login:\+-K \\"\$login\\"\} \\"\$url\\"/);
+    assert.match(dockerfile, /\nRUN --mount=type=secret,id=portler-ca,required=true \["sh","-c","cp \/run\/secrets\/portler-ca \/usr\/local\/share\/ca-certificates\/portler-ca.crt && update-ca-certificates # sha256 [0-9a-f]{64}"\]\nENV NODE_EXTRA_CA_CERTS=\/etc\/ssl\/certs\/ca-certificates.crt\nRUN groupadd [^\n]*\nRUN --mount=type=secret,id=portler-login-0,required=true \["sh","-c",".*amd64\) get 'http:\/\/127\.0\.0\.1:\d+\/node\/[^']+' sha256 '[0-9a-f]{64}' tar\.gz '[^']+' \/run\/secrets\/portler-login-0 ;;/);
+    assert.match(dockerfile, /curl [^"]*\$\{6:\+-K \\"\$6\\"\} \\"\$1\\"/, 'curl reads the login from the secret');
     assert.doesNotMatch(dockerfile, /s3cret|BEGIN CERTIFICATE/, 'neither the login nor the CA is written into the Dockerfile');
     assert.match(await fs.readFile(`${generatedDockerfilePath(dir, 'api')}.dockerignore`, 'utf8'), /\nnetrc\n/, 'a netrc in the project stays out of the image');
     const caHash = createHash('sha256').update(await fs.readFile(path.join(dir, 'secret-portler-ca'))).digest('hex');
     assert.ok(dockerfile.includes(`update-ca-certificates # sha256 ${caHash}`), 'a new CA changes the step, so Docker does not reuse the old one from its cache');
+  });
+
+  // The image's own tools: Debian has them all; a Mac without GNU coreutils lacks sha512sum.
+  const imageTools = ['tar', 'xz', 'unzip', 'sha256sum', 'sha512sum'].every((tool) => {
+    try {
+      execFileSync('sh', ['-c', `command -v ${tool}`], { stdio: 'ignore' });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  it('runs the install step it writes: zip and tar.xz, SHA-512, several files into one folder', { skip: !imageTools && 'needs xz, unzip and sha512sum' }, async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node x']);
+    const fixtures = path.join(import.meta.dirname, 'fixtures', 'archives');
+    const digest = async (algorithm: string, file: string) => createHash(algorithm).update(await fs.readFile(path.join(fixtures, file))).digest('hex');
+    const xzSum = await digest('sha256', 'tool-blocks.tar.xz');
+    const runtime = (zipSum: string): ImageRuntime => ({
+      tool: 'node',
+      version: '24.2.0',
+      downloads: {
+        amd64: [
+          { url: 'https://example.test/tool.zip', checksum: { algorithm: 'sha512', hex: zipSum }, format: 'zip', root: 'top/bin' },
+          { url: 'https://example.test/tool-blocks.tar.xz', checksum: { algorithm: 'sha256', hex: xzSum }, format: 'tar.xz', root: 'top/lib' },
+        ],
+      },
+      bins: ['tool'],
+      links: { 'tool-link': 'tool' },
+      setup: [],
+      aptPackages: ['unzip', 'xz-utils'],
+      env: { paths: [], env: {}, defaults: {} },
+    });
+    const config = configForRunMode(await loadConfig(dir), 'docker');
+    const render = (zipSum: string) => renderDockerfile(config, config.services.api!, new Map([['node@24', runtime(zipSum)]])).split('\n');
+    const lines = render(await digest('sha512', 'tool.zip'));
+    assert.equal(lines[3], 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils && rm -rf /var/lib/apt/lists/*');
+
+    // curl and dpkg stand in for the image's; tar, xz, unzip and the checksum tools are the real ones.
+    const stubs = path.join(dir, 'stubs');
+    await fs.mkdir(stubs);
+    await fs.writeFile(path.join(stubs, 'dpkg'), '#!/bin/sh\necho amd64\n', { mode: 0o755 });
+    await fs.writeFile(path.join(stubs, 'curl'), `#!/bin/sh\nout=\nurl=\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; https://*) url=$1 ;; esac; shift; done\ncp "${fixtures}/\${url##*/}" "$out"\n`, { mode: 0o755 });
+    const install = path.join(dir, 'install');
+    const runInstall = (script: string) => {
+      // Only root can hand the files to the image user; the build runs as root, this test does not.
+      const local = script.replace(`dir='/opt/portler/runtimes/node/24.2.0'`, `dir='${install}'`).replaceAll('/tmp/runtime.', `${dir}/runtime.`).replace(/\nchown -R 10001:10001 "\$dir"/, '');
+      return execFileSync('sh', ['-c', local], { env: { ...process.env, PATH: `${stubs}:${process.env.PATH}` }, encoding: 'utf8', stdio: 'pipe' });
+    };
+    runInstall(runScript(lines.find((line) => line.includes('get() {'))!));
+    assert.deepEqual((await fs.readdir(install)).sort(), ['alias', 'random.bin', 'text.txt', 'tool', 'tool-link']);
+    assert.equal(await fs.readlink(path.join(install, 'tool-link')), 'tool');
+    assert.equal(await fs.readFile(path.join(install, 'tool'), 'utf8'), '#!/bin/sh\necho tool\n');
+
+    await fs.rm(install, { recursive: true });
+    const wrong = render('0'.repeat(128));
+    assert.throws(() => runInstall(runScript(wrong.find((line) => line.includes('get() {'))!)), /Command failed/, 'a file that fails its checksum stops the build');
+    await assert.rejects(fs.access(path.join(install, 'tool')));
   });
 
   it('still marks a pinned image as built from runtime, and writes no Dockerfile for it', async () => {
@@ -842,14 +964,16 @@ describe('portler check', () => {
     assert.match(result.stdout, /Not checked: Docker images/);
     const asked = upstream.requests.slice(before);
     assert.ok(!asked.some((request) => request.endsWith('.tar.gz')), asked.join('\n'));
-    assert.equal(asked.filter((request) => request === 'POST /osv/v1/query').length, 3, 'Node once, Go as stdlib and as toolchain');
+    assert.equal(asked.filter((request) => request === 'POST /osv/v1/query').length, 4, 'Node by version and by commit, Go as stdlib and as toolchain');
   });
 
   it('exits 1 and lists the advisories, fixed versions and a newer security release', async () => {
     eol({ 'nodejs/24': { isEol: false, eolFrom: '2099-04-30' }, 'go/1.20': { isEol: true, eolFrom: '2024-02-06' } });
     const vuln = (id: string, extra: Record<string, unknown> = {}) => ({ id, summary: 's', ...extra });
     upstream.osv.clear();
-    upstream.osv.set('GIT https://github.com/nodejs/node 24.1.0', Array.from({ length: 12 }, (_, index) => vuln(`CVE-2026-${index}`, index === 0 ? { database_specific: { severity: 'HIGH' } } : {})));
+    upstream.osv.set('GIT https://github.com/nodejs/node 24.1.0', Array.from({ length: 11 }, (_, index) => vuln(`CVE-2026-${index}`, index === 0 ? { database_specific: { severity: 'HIGH' } } : {})));
+    // OSV.dev files some advisories by commit only: the tag's commit finds them, and one found both ways counts once.
+    upstream.osv.set(`commit ${tagCommitOf('nodejs/node', 'v24.1.0')}`, [vuln('CVE-2026-10'), vuln('CVE-2026-11')]);
     upstream.osv.set('Go stdlib 1.20.0', [
       vuln('GO-1', { affected: [{ package: { name: 'stdlib' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '1.20.1' }] }] }, { package: { name: 'golang.org/x/net' }, ranges: [{ type: 'SEMVER', events: [{ fixed: '0.36.0' }] }] }] }),
     ]);
@@ -872,6 +996,17 @@ describe('portler check', () => {
     assert.equal(node!.advisories[1].severity, null, 'a missing severity is null');
     assert.deepEqual(go!.endOfLife, { cycle: '1.20', eolFrom: '2024-02-06', ended: true, error: null });
     assert.equal(go!.advisoryError, null);
+
+    // Without the commit, the advisories by version are still listed, and the missing part is said.
+    upstream.gitDown = true;
+    try {
+      const partly = await portler(dir, ['check']);
+      assert.equal(partly.status, 1);
+      assert.match(partly.stdout, /node@24\.1\.0 +24\.1\.0\n +advisories: 11 known to OSV\.dev\n/);
+      assert.match(partly.stdout, /advisories by commit: not checked: http:\/\/127\.0\.0\.1:\d+\/github\/nodejs\/node\.git\/git-upload-pack answered 503/);
+    } finally {
+      upstream.gitDown = false;
+    }
   });
 
   it('reports a security release published after up cached the release list', async () => {
@@ -935,6 +1070,24 @@ describe('portler check', () => {
     const broken = await portler(dir, ['check']);
     assert.equal(broken.status, 3);
     assert.match(broken.stdout, /advisories: not checked: OSV\.dev answered with an advisory without an id/);
+
+    upstream.osv.set('GIT https://github.com/nodejs/node 24.2.0', [{ id: 'CVE-1' }]);
+    upstream.osvEndless = true;
+    try {
+      const endless = await portler(dir, ['check']);
+      assert.equal(endless.status, 3);
+      assert.match(endless.stdout, /advisories: not checked: OSV\.dev sent more than 20 pages, or one twice/);
+    } finally {
+      upstream.osvEndless = false;
+    }
+
+    // Terminal control characters from a server reach the terminal written out.
+    upstream.osv.set('GIT https://github.com/nodejs/node 24.2.0', [{ id: '\u001b[31mFAKE' }]);
+    eol({ 'nodejs/24': { isEol: false, eolFrom: '2099-04-30\u001b]0;title\u0007' } });
+    const escaped = await portler(dir, ['check']);
+    assert.doesNotMatch(escaped.stdout, /[\u001b\u0007]/);
+    assert.match(escaped.stdout, /\\u\{1b\}\[31mFAKE/);
+    assert.match(escaped.stdout, /2099-04-30\\u\{1b\}\]0;title\\u\{7\}/);
     upstream.osv.clear();
   });
 

@@ -11,8 +11,8 @@ import { caBundle, extraCaFiles } from '../net/ca.ts';
 import { loginFor, netrcFile, rewriteUrl } from '../net/mirrors.ts';
 import { userConfigPath } from '../net/settings.ts';
 import { checkUrl } from './http.ts';
-import { planVersion, releaseIndex, type Plan } from './store.ts';
-import { splitEntry, type Artifact, type ToolEnv } from './tools.ts';
+import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
+import { NoDownloadError, splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
 import { portlerDir } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
@@ -29,7 +29,14 @@ const PROFILE = '/etc/profile.d/portler-runtime.sh';
 export interface ImageRuntime {
   tool: string;
   version: string;
-  downloads: Partial<Record<keyof typeof IMAGE_TARGETS, Artifact>>;
+  downloads: Partial<Record<keyof typeof IMAGE_TARGETS, Artifact[]>>;
+  /** Files the install must have, relative to its folder. */
+  bins: readonly string[];
+  links: Readonly<Record<string, string>>;
+  /** The tool's setup command (RuntimeTool.setup), run in the install folder. */
+  setup: readonly string[];
+  /** Debian packages the install and the tool need. */
+  aptPackages: string[];
   env: ToolEnv;
 }
 
@@ -58,7 +65,7 @@ function downloadHost(url: string): string {
 export function imageNetwork(runtimes: Iterable<ImageRuntime>): ImageNetwork {
   const hosts = new Set<string>();
   for (const runtime of runtimes) {
-    for (const artifact of Object.values(runtime.downloads)) {
+    for (const artifact of Object.values(runtime.downloads).flat()) {
       const host = downloadHost(artifact.url);
       if (loginFor(host)) hosts.add(host);
     }
@@ -120,7 +127,7 @@ export function imageRuntimeDir(tool: string, version: string): string {
   return `${RUNTIMES_DIR}/${tool}/${version}`;
 }
 
-/** Downloads the build for the image's architecture, checks it against the checksum this machine read, unpacks it.
+/** Downloads the files for the image's architecture, checks each against the checksum this machine read, unpacks them.
  * A login comes in as a curl config from a BuildKit secret, so it never ends up in a layer; curl sends its
  * Authorization header to that host only, not across a redirect. */
 function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
@@ -129,29 +136,57 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     const index = network.loginHosts.indexOf(downloadHost(url));
     return index >= 0 ? loginSecret(index) : undefined;
   };
-  const cases = Object.entries(runtime.downloads).map(([arch, artifact]) => {
+  const artifacts = Object.values(runtime.downloads).flat();
+  const get = (artifact: Artifact): string => {
     const secret = secretOf(artifact.url);
+    const { algorithm, hex } = artifact.checksum;
     // The checks this machine makes: no login in a URL a rule made, no plain http but to localhost.
-    return `  ${arch}) url=${quote(checkUrl(rewriteUrl(artifact.url)).href)}; sum=${artifact.sha256}; login=${secret ? `/run/secrets/${secret}` : "''"} ;;`;
-  });
-  const secrets = [...new Set(Object.values(runtime.downloads).map((artifact) => secretOf(artifact.url)).filter((secret) => secret !== undefined))];
+    const url = checkUrl(rewriteUrl(artifact.url)).href;
+    const skip = (artifact.skip ?? []).map((name) => ` ${quote(name)}`).join('');
+    return `get ${quote(url)} ${algorithm} ${quote(hex)} ${artifact.format} ${quote(artifact.root)} ${secret ? `/run/secrets/${secret}` : "''"}${skip}`;
+  };
+  const cases = Object.entries(runtime.downloads).map(([arch, list]) => `  ${arch}) ${list.map(get).join('; ')} ;;`);
+  const secrets = [...new Set(artifacts.map((artifact) => secretOf(artifact.url)).filter((secret) => secret !== undefined))];
   const script = [
     'set -eu',
-    'arch="$(dpkg --print-architecture)"',
-    'case "$arch" in',
+    `dir=${quote(dir)}`,
+    // url, checksum algorithm, checksum, format, folder in the archive, curl config with the login, files to leave out
+    'get() {',
+    `  curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download`,
+    '  echo "$3  /tmp/runtime.download" | "$2sum" -c -',
+    '  rm -rf /tmp/runtime.unpacked && mkdir /tmp/runtime.unpacked',
+    '  case "$4" in',
+    '    zip) unzip -q /tmp/runtime.download -d /tmp/runtime.unpacked ;;',
+    '    *) tar -xf /tmp/runtime.download -C /tmp/runtime.unpacked --no-same-owner ;;',
+    '  esac',
+    '  root=$5',
+    // `*` is the archive's top folder, whatever its name.
+    '  case "$root" in "*"|"*/"*) for top in /tmp/runtime.unpacked/*/; do break; done; top=${top%/}; root="${top##*/}${root#\\*}" ;; esac',
+    // The archive's files the install leaves out, as on the host.
+    '  shift 6; for skip in "$@"; do rm -rf "/tmp/runtime.unpacked/$root/$skip"; done',
+    '  mkdir -p "$dir" && cp -a "/tmp/runtime.unpacked/$root/." "$dir/"',
+    '  rm -rf /tmp/runtime.download /tmp/runtime.unpacked',
+    '}',
+    'case "$(dpkg --print-architecture)" in',
     ...cases,
-    `  *) echo "portler: ${runtime.tool} ${runtime.version} has no Linux download for $arch" >&2; exit 1 ;;`,
+    `  *) echo "portler: ${runtime.tool} ${runtime.version} has no Linux download for $(dpkg --print-architecture)" >&2; exit 1 ;;`,
     'esac',
-    `curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \${login:+-K "$login"} "$url" -o /tmp/runtime.tar.gz`,
-    'echo "$sum  /tmp/runtime.tar.gz" | sha256sum -c -',
-    `mkdir -p ${quote(dir)}`,
-    `tar -xzf /tmp/runtime.tar.gz -C ${quote(dir)} --strip-components=1 --no-same-owner`,
+    ...Object.entries(runtime.links).map(([link, target]) => `ln -s ${quote(target)} "$dir"/${quote(link)}`),
+    // The program is a file of the install, not a command on PATH.
+    ...(runtime.setup.length > 0
+      ? [`(cd "$dir" && ${[quote(`./${runtime.setup[0]}`), ...runtime.setup.slice(1).map((arg) => (arg === '{dir}' ? '"$dir"' : quote(arg)))].join(' ')})`]
+      : []),
+    ...runtime.bins.map((bin) => `test -x "$dir"/${quote(bin)} || { echo "portler: ${runtime.tool} ${runtime.version} has no ${bin}" >&2; exit 1; }`),
     // Owned by the image user, so a setup step such as `npm install -g pnpm` can write into it, as it can on the host.
-    `chown -R ${IMAGE_USER} ${quote(dir)}`,
-    'rm /tmp/runtime.tar.gz',
+    `chown -R ${IMAGE_USER} "$dir"`,
   ];
   const mounts = secrets.map((secret) => `--mount=type=secret,id=${secret},required=true `).join('');
   return run(script.join('\n')).replace(/^RUN /, `RUN ${mounts}`);
+}
+
+/** What the image installs with apt: curl and the CA store for the downloads, git for the project, and what the tools need. */
+function aptPackages(runtimes: readonly ImageRuntime[]): string[] {
+  return ['ca-certificates', 'curl', 'git', ...[...new Set(runtimes.flatMap((runtime) => runtime.aptPackages))].sort()];
 }
 
 /** Writes the profile that puts `runtimes` first on PATH, in their order. */
@@ -194,8 +229,7 @@ export function renderDockerfile(
     `# Written by Portler for service "${service.name}" from its runtime, setup and cwd in the Portler config.`,
     '# Portler overwrites this file on every build.',
     `FROM ${BASE_IMAGE}`,
-    // libatomic1: Node.js 25 and later link libatomic.so.1, which the slim image lacks.
-    'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
+    `RUN apt-get update && apt-get install -y --no-install-recommends ${aptPackages(installs).join(' ')} && rm -rf /var/lib/apt/lists/*`,
     // The company CA goes into the image for good: the downloads, the setup steps and the app all need it. A CA is
     // no secret; the secret mount only gets the file in without a build context of its own.
     ...(network.caFiles.length > 0
@@ -242,14 +276,41 @@ export async function resolveImageRuntimes(entries: readonly string[], signal?: 
       }
     }
     if (!plan) throw failure;
-    const release = plan.release ?? (await releaseIndex(plan.tool, signal)).releases.find((candidate) => candidate.version === plan.version);
-    if (!release) throw new Error(`${plan.tool.name} ${plan.version} is not in its release list, so its Linux download is unknown`);
+    const { tool, version } = plan;
     const downloads: ImageRuntime['downloads'] = {};
     for (const [arch, target] of Object.entries(IMAGE_TARGETS) as Array<[keyof typeof IMAGE_TARGETS, (typeof IMAGE_TARGETS)[keyof typeof IMAGE_TARGETS]]>) {
-      if (release.has(target)) downloads[arch] = await release.artifact(target, signal);
+      // A tool with a list per machine has its own release entry for each; a kept list may predate the version.
+      const find = (read: IndexRead) => read.releases.find((candidate) => candidate.version === version);
+      const kept = await releaseIndex(tool, target, signal);
+      const fresh = async () => {
+        try {
+          return find(await releaseIndex(tool, target, signal, true));
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          return undefined;
+        }
+      };
+      const release = find(kept) ?? (kept.cached ? await fresh() : undefined);
+      if (!release?.has(target)) continue;
+      try {
+        downloads[arch] = await release.artifacts(target, signal);
+      } catch (error) {
+        // One architecture without a build still leaves the other.
+        if (!(error instanceof NoDownloadError)) throw error;
+      }
     }
     if (Object.keys(downloads).length === 0) throw new Error(`${plan.tool.name} ${plan.version} has no Linux download for amd64 or arm64`);
-    resolved.set(entry, { tool: plan.tool.name, version: plan.version, downloads, env: plan.tool.env(imageRuntimeDir(plan.tool.name, plan.version)) });
+    const formats = new Set(Object.values(downloads).flat().map((artifact) => artifact.format));
+    resolved.set(entry, {
+      tool: plan.tool.name,
+      version: plan.version,
+      downloads,
+      bins: plan.tool.bins,
+      links: plan.tool.links ?? {},
+      setup: plan.tool.setup?.(IMAGE_TARGETS.amd64) ?? [],
+      aptPackages: [...(plan.tool.aptPackages ?? []), ...(formats.has('tar.xz') ? ['xz-utils'] : []), ...(formats.has('zip') ? ['unzip'] : [])],
+      env: plan.tool.env(imageRuntimeDir(plan.tool.name, plan.version)),
+    });
   }
   return resolved;
 }

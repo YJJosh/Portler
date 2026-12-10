@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { authorizationHeader, loginFor, rewriteUrl } from '../net/mirrors.ts';
 import { ConnectionError, request } from '../net/request.ts';
 import { writeAll } from '../util/write-all.ts';
@@ -82,10 +83,17 @@ function hop(url: string, secure: boolean): { target: URL; authorization?: strin
   return login ? { target, authorization: authorizationHeader(login, target.hostname) } : { target };
 }
 
+/** A POST request's body, its type and any other headers. */
+export interface PostBody {
+  type: string;
+  body: string;
+  headers?: Record<string, string>;
+}
+
 // Redirects are followed here, so every hop passes checkUrl and the mirror rules, and each hop gets only its own
 // host's login: one never follows a redirect to another host.
-async function open(url: string, signal: AbortSignal, json?: unknown): Promise<Opened> {
-  let post = json !== undefined;
+async function open(url: string, signal: AbortSignal, sent?: PostBody): Promise<Opened> {
+  let post = sent !== undefined;
   let current = url;
   // Once any hop was https, every later one must be too.
   let secure = false;
@@ -98,10 +106,10 @@ async function open(url: string, signal: AbortSignal, json?: unknown): Promise<O
         method: post ? 'POST' : 'GET',
         headers: {
           'user-agent': 'portler',
-          ...(post ? { 'content-type': 'application/json' } : {}),
+          ...(post ? { ...sent!.headers, 'content-type': sent!.type } : {}),
           ...(authorization ? { authorization } : {}),
         },
-        ...(post ? { body: JSON.stringify(json) } : {}),
+        ...(post ? { body: sent!.body } : {}),
         signal,
       });
     } catch (error) {
@@ -157,9 +165,14 @@ const MAX_TEXT_BYTES = 64 * 1024 ** 2;
 
 /** GET, or POST of `json` when given. */
 export async function fetchText(url: string, signal?: AbortSignal, json?: unknown): Promise<string> {
+  return (await fetchBytes(url, signal, json === undefined ? undefined : { type: 'application/json', body: JSON.stringify(json) })).toString('utf8');
+}
+
+/** fetchText's bytes, or the answer to a POST of `post`; a `.gz` file is unpacked. */
+export async function fetchBytes(url: string, signal?: AbortSignal, post?: PostBody): Promise<Buffer> {
   const idle = idleController(signal, url);
   try {
-    const { response } = await open(url, idle.signal, json);
+    const { response } = await open(url, idle.signal, post);
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of response) {
@@ -168,7 +181,8 @@ export async function fetchText(url: string, signal?: AbortSignal, json?: unknow
       if (size > MAX_TEXT_BYTES) throw new Error(`${displayUrl(url)}: more than ${MAX_TEXT_BYTES / 1024 ** 2} MiB, which no release list or checksum file is`);
       chunks.push(Buffer.from(chunk as Uint8Array));
     }
-    return Buffer.concat(chunks).toString('utf8');
+    const body = Buffer.concat(chunks);
+    return new URL(url).pathname.endsWith('.gz') ? gunzipSync(body, { maxOutputLength: MAX_TEXT_BYTES }) : body;
   } catch (error) {
     if (idle.signal.aborted) throw idle.signal.reason;
     throw bodyError(error, url);
@@ -177,14 +191,20 @@ export async function fetchText(url: string, signal?: AbortSignal, json?: unknow
   }
 }
 
-/** Larger than any Node.js or Go archive: a server that keeps sending fails instead of filling the disk. */
-const MAX_DOWNLOAD_BYTES = 1024 ** 3;
+/** Larger than any runtime archive: a server that keeps sending fails instead of filling the disk. */
+const MAX_DOWNLOAD_BYTES = 2 * 1024 ** 3;
 
-/** Streams `url` into `file` and throws unless its SHA-256 is `sha256`. `onSize` gets the length once the server says it. */
-export async function downloadVerified(url: string, file: string, sha256: string, signal?: AbortSignal, onSize?: (bytes: number | undefined, from: string) => void): Promise<void> {
+/** A file's published checksum. SHA-1 only where a vendor publishes nothing stronger (some Java builds). */
+export interface Checksum {
+  algorithm: 'sha256' | 'sha512' | 'sha1';
+  hex: string;
+}
+
+/** Streams `url` into `file` and throws unless it matches `checksum`. `onSize` gets the length once the server says it. */
+export async function downloadVerified(url: string, file: string, checksum: Checksum, signal?: AbortSignal, onSize?: (bytes: number | undefined, from: string) => void): Promise<void> {
   const handle = await fs.open(file, 'w');
   const idle = idleController(signal, url);
-  const hash = createHash('sha256');
+  const hash = createHash(checksum.algorithm);
   let from = url;
   try {
     const opened = await open(url, idle.signal);
@@ -209,7 +229,7 @@ export async function downloadVerified(url: string, file: string, sha256: string
     await handle.close();
   }
   const actual = hash.digest('hex');
-  if (actual !== sha256.toLowerCase()) {
-    throw new Error(`${displayUrl(from)} does not match its published checksum (expected sha256 ${sha256}, got ${actual}); nothing was installed`);
+  if (actual !== checksum.hex.toLowerCase()) {
+    throw new Error(`${displayUrl(from)} does not match its published checksum (expected ${checksum.algorithm} ${checksum.hex}, got ${actual}); nothing was installed`);
   }
 }

@@ -37,16 +37,15 @@ export function isStable(version: string): boolean {
   return parse(version)?.pre === '';
 }
 
-/** `24` matches every stable 24.x.y and `1.2` every stable 1.2.x but not 1.20; a full version or a prerelease matches only itself. */
+/** `24` matches every stable 24.x.y and `1.2` every stable 1.2.x but not 1.20; a full version (three numbers or more)
+ * or a prerelease matches only itself: Erlang's 27.3.4 is not 27.3.4.21. */
 export function matchesSelector(version: string, selector: string): boolean {
   if (version === selector) return true;
   const wanted = parse(selector);
   const actual = parse(version);
   if (!wanted || !actual || wanted.pre !== '' || actual.pre !== '') return false;
-  if (wanted.numbers.length > actual.numbers.length) {
-    // go1.20 is the first 1.20 release: a selector 1.20.0 means it.
-    return wanted.numbers.every((part, i) => part === (actual.numbers[i] ?? 0));
-  }
+  // go1.20 is the first 1.20 release: a selector 1.20.0 means it.
+  if (isExact(selector)) return compareVersions(version, selector) === 0;
   return wanted.numbers.every((part, i) => part === actual.numbers[i]);
 }
 
@@ -63,3 +62,15 @@ export function semverOf(version: string): string | undefined {
   if (parsed.pre.startsWith('-')) return `${core}${parsed.pre}`;
   return `${core}-${parsed.pre.replace(/^([a-z]+)(\d+)$/, '$1.$2')}`;
 }
+
+/** How one tool's versions compare and what its selectors match. */
+export interface VersionScheme {
+  compare(a: string, b: string): number;
+  /** A selector that names one release, so an install of it needs no release list. */
+  isExact(selector: string): boolean;
+  isStable(version: string): boolean;
+  matches(version: string, selector: string): boolean;
+}
+
+/** Plain version numbers, as most tools write them. */
+export const NUMERIC: VersionScheme = { compare: compareVersions, isExact, isStable, matches: matchesSelector };

@@ -1,6 +1,6 @@
 # Runtimes
 
-`runtime:` names the Node.js or Go version a project needs. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
+`runtime:` names the language versions a project needs: Node.js, Go, Python, Java, Rust, Ruby, Bun, Deno, .NET, Zig, Erlang or Elixir. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
 
 ```yaml
 runtime: node@24
@@ -25,13 +25,29 @@ services:
 
 An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 
-| Tool | Versions | From |
-| --- | --- | --- |
-| `node` | `24`, `24.11`, `24.11.0`, or `lts` | [nodejs.org/dist](https://nodejs.org/dist/) |
-| `go` | `1.27`, `1.27.4` | [go.dev/dl](https://go.dev/dl/) |
+| Tool | Versions | Builds | musl | macOS |
+| --- | --- | --- | --- | --- |
+| `node` | `24`, `24.11`, `24.11.0`, `lts` | [nodejs.org](https://nodejs.org/dist/) | Yes | Yes |
+| `go` | `1.27`, `1.27.4` | [go.dev](https://go.dev/dl/) | Yes | Yes |
+| `python` | `3`, `3.13`, `3.13.5` | [python-build-standalone](https://github.com/astral-sh/python-build-standalone), as uv and mise use | Yes | Yes |
+| `java` | `21`, `21.0.9`, `corretto-21`, `zulu-17`, `8u442` | Each vendor's JDK, listed by [mise-java](https://mise-java.jdx.dev) | Some vendors | Yes |
+| `rust` | `1`, `1.83`, `1.83.0` | [static.rust-lang.org](https://static.rust-lang.org), as rustup installs it | Yes | Yes |
+| `ruby` | `3`, `3.4`, `3.4.5` | [jdx/ruby](https://github.com/jdx/ruby), as mise installs it | No | Apple silicon |
+| `bun` | `1`, `1.2`, `1.2.20` | [GitHub releases](https://github.com/oven-sh/bun/releases) | 1.1.35 and later | Yes |
+| `deno` | `2`, `2.5`, `2.5.0` (2.0.1 and later) | [GitHub releases](https://github.com/denoland/deno/releases) | No | Yes |
+| `dotnet` | `10`, `10.0`, `10.0.100` (SDK) | [Microsoft](https://dotnet.microsoft.com/download/dotnet) | Yes | Yes |
+| `zig` | `0.14`, `0.14.1` | [ziglang.org](https://ziglang.org/download/) | Yes | Yes |
+| `erlang` | `28`, `28.1`, `28.1.2` | [Hex.pm builds](https://builds.hex.pm) on Linux, [erlef/otp_builds](https://github.com/erlef/otp_builds) on macOS | No | Yes |
+| `elixir` | `1.18`, `1.18.4`, `1.18.4-otp-27` | [Hex.pm builds](https://builds.hex.pm) | Yes | Yes |
 
-- The version is required, as with [presets](/guide/databases#versions). A prefix (`24`, `1.27`) means the newest release in that line, and `lts` the newest Node.js LTS release. A full version pins one release. A prerelease (`1.28rc1`) only works as an exact version.
-- Other tools (pnpm, Python, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile.
+- The version is required, as with [presets](/guide/databases#versions). A prefix (`24`, `1.27`) means the newest release in that line, and `lts` the newest Node.js LTS release. A full version (three numbers) pins one release: `erlang@27.3.4` is OTP 27.3.4, not 27.3.4.21. A prerelease (`1.28rc1`) only works as an exact version.
+- **Java:** `java@21` is Eclipse Temurin. For another vendor, put its name first: `corretto`, `zulu`, `liberica`, `microsoft`, `oracle`, `sapmachine`, `semeru`, `graalvm-community` and the others mise-java lists. The number after the vendor is the vendor's own, as mise matches it: `zulu-17` is Zulu 17.x (Java 17), `corretto-8` takes the newest Corretto 8. Portler installs the plain JDK (no JavaFX or CRaC build), and only builds with a SHA-256, SHA-512 or SHA-1 checksum. `JAVA_HOME` points at it.
+- **Elixir** runs on Erlang: list both, such as `[erlang@28, elixir@1.18]`. `1.18.4` is the build for the oldest Erlang/OTP that Elixir version supports, which runs on newer ones too.
+- **Rust** comes with cargo, the standard library for this machine, clippy and rustfmt, as rustup's default profile, without the docs. rustup itself is not installed, so `rustup target add` is not there, and a `rust-toolchain.toml` file is not read.
+- **Bun** on x64 is the baseline build, which runs on every x64 CPU.
+- **Python** is a full CPython with pip. `pip install` without a virtual environment writes into the shared install; use `python -m venv`.
+- **Erlang** on Linux is built for Ubuntu 22.04 and runs on that, Debian 12 and anything newer.
+- Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile.
 
 A service gets the top-level entries plus its own. An entry of its own replaces a top-level entry for the same tool, so `runtime: node@22` on one service keeps the rest of the project on the top-level Node.
 
@@ -49,16 +65,40 @@ Everything Portler runs on this machine for the service:
 
 A container service's healthcheck command runs on this machine without the tools; it usually calls `docker exec`.
 
-The tools come first on `PATH`, so a child process (`npm` starting `node`) finds the same version. Go also gets `GOROOT`, which replaces a value from your shell or env files, and `GOTOOLCHAIN=local` unless you set `GOTOOLCHAIN` yourself, so a `toolchain` line in `go.mod` cannot switch to another Go.
+The tools come first on `PATH`, so a child process (`npm` starting `node`) finds the same version. Some also set variables, which replace a value from your shell or env files:
+
+| Tool | Sets |
+| --- | --- |
+| `go` | `GOROOT`, and `GOTOOLCHAIN=local` unless you set `GOTOOLCHAIN` yourself, so a `toolchain` line in `go.mod` cannot switch to another Go |
+| `java` | `JAVA_HOME` |
+| `dotnet` | `DOTNET_ROOT` |
+| `elixir` | `ELIXIR_ERL_OPTIONS=+fnu` unless you set it, so Erlang reads file names as UTF-8 without a UTF-8 locale |
 
 ## Downloads and the cache
 
 A missing version is downloaded before anything starts, with a `[portler] runtime:` line on stderr. Later runs take a few milliseconds.
 
-1. Portler reads the tool's release list: `index.json` on nodejs.org, the JSON list on go.dev. It keeps the list for a day.
+1. Portler reads the tool's release list (see the table below). It keeps the list for a day.
 2. It picks the newest release that matches the entry and has a build for this machine.
-3. It downloads the `.tar.gz` over HTTPS and compares its SHA-256 with the checksum the project publishes: `SHASUMS256.txt` for Node.js, the release list itself for Go. A mismatch installs nothing.
-4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder.
+3. It downloads the archive (`.tar.gz`, `.tar.xz` or `.zip`) over HTTPS and compares it with the checksum the project publishes (SHA-256, or SHA-512 for .NET; some Java vendors publish only SHA-1). A mismatch installs nothing.
+4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder. Erlang's Linux builds then run their own `Install` script, which writes the paths of the install into it.
+
+| Tool | Release list | Checksums |
+| --- | --- | --- |
+| `node` | `nodejs.org/dist/index.json` | `SHASUMS256.txt` of the release |
+| `go` | `go.dev/dl/?mode=json&include=all` | The release list |
+| `python` | `mise-versions.jdx.dev/tools/python-precompiled-<machine>.gz` | `SHA256SUMS` of the build |
+| `java` | `mise-java.jdx.dev/jvm/ga/<os>/<arch>.json` | The release list (from each vendor) |
+| `rust` | `mise-versions.jdx.dev/rust` | `channel-rust-<version>.toml` on static.rust-lang.org |
+| `ruby` | The git tags of `github.com/jdx/ruby` | The build's `.intoto.jsonl` provenance |
+| `bun` | `mise-versions.jdx.dev/bun` | `SHASUMS256.txt` of the release |
+| `deno` | `mise-versions.jdx.dev/deno` | The `.sha256sum` next to each file |
+| `dotnet` | `mise-versions.jdx.dev/dotnet` | Microsoft's `releases.json` of the channel |
+| `zig` | `ziglang.org/download/index.json` | The release list, and the file's minisign signature |
+| `erlang` | `builds.hex.pm/builds/otp/<…>/builds.txt`; on macOS the git tags of `github.com/erlef/otp_builds` | The release list; on macOS the file's sigstore bundle |
+| `elixir` | `builds.hex.pm/builds/elixir/builds.txt` | The release list |
+
+`mise-versions.jdx.dev` and `mise-java.jdx.dev` are the lists [mise](https://mise.jdx.dev) itself reads. They only name the versions (and, for Java, each vendor's download and checksum); the files come from each project.
 
 Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by every project on the machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it). Two commands that need the same version at once download it once. To free space, delete a version's folder while nothing uses it. A crashed or interrupted install leaves a lock the next run takes over after 15 seconds, and a download folder in `.staging/` that is removed after a day.
 
@@ -70,11 +110,11 @@ Without a network:
 - For a prefix such as `node@24`, Portler uses the release list from earlier today; when it has none and cannot fetch one, it runs the newest installed match and says so.
 - A version that is not installed needs the network.
 
-Linux (glibc, and musl where Node.js publishes a build) and macOS are supported, on x64 and arm64.
+Linux (glibc, and musl where the project publishes a build) and macOS are supported, on x64 and arm64. Windows is not.
 
 ### What is checked, and what is not
 
-The archive's checksum comes from the same site as the archive, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Portler does not check the Node.js release signatures (GPG). Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
+The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Zig is the exception: Portler also checks each file's minisign signature against the Zig project's key, on this machine (an image build relies on the checksum). Portler does not check GPG signatures (Node.js) or sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
 
 Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies and mirrors](/guide/mirrors).
 
@@ -90,7 +130,7 @@ Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies
 | The service's `setup` steps | Run in the service's `cwd`, with the service's entries |
 | `command` (`prod.command` under `--prod`) | What the container runs |
 
-Portler resolves each entry on this machine first, so the image gets the same version that runs here. It writes that version's Linux download URLs and checksums for amd64 and arm64 into the Dockerfile, and the build runs `curl`, `sha256sum -c` and `tar`. Nothing from Portler is in the image. Portler keeps the release list and the checksums it read, so only the first build of a version needs the network on this machine (the build itself downloads unless Docker has the layer cached).
+Portler resolves each entry on this machine first, so the image gets the same version that runs here. It writes that version's Linux download URLs and checksums for amd64 and arm64 into the Dockerfile, and the build runs `curl`, `sha256sum -c` (or `sha512sum`, `sha1sum`) and `tar` or `unzip`. Nothing from Portler is in the image. Portler keeps the release list and the checksums it read, so only the first build of a version needs the network on this machine (the build itself downloads unless Docker has the layer cached).
 
 The service then behaves like any other [Docker service](/guide/docker): `port` is the port inside the container, references such as `${db.address}` resolve to the in-network address, and the app has to listen on `0.0.0.0`.
 
@@ -112,7 +152,7 @@ The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, ever
 ### Limits
 
 - The build needs BuildKit (the default of current Docker), because only BuildKit reads the ignore file Portler writes next to the Dockerfile; Portler sets `DOCKER_BUILDKIT=1` for it, so a Docker without BuildKit fails the build instead of copying env files in.
-- The image is built on `debian:13-slim` with `git`, `curl` and CA certificates. A step that needs a compiler or system library fails; use your own `dockerfile` then.
+- The image is built on `debian:13-slim` with `git`, `curl` and CA certificates, plus what a tool needs to run: `gcc` and `libc6-dev` for Rust (it links with them), `libicu76` for .NET, `libatomic1` for Node.js, and `unzip` or `xz-utils` to unpack. Any other compiler or system library a step needs is not there; use your own `dockerfile` then.
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
@@ -120,3 +160,17 @@ The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, ever
 ## Checking versions
 
 [`portler check`](/reference/cli/check) looks up the version every `runtime` entry resolves to: known advisories on OSV.dev, a newer security release, and its end-of-life date. It also lists the [`end_of_life`](/guide/databases#end-of-life) dates of the project's presets.
+
+For a tool whose advisories OSV.dev files by git repository (Node.js, Python, Ruby, Erlang, Bun, Deno), `check` asks both by version and by the commit of the release's tag, which it reads from GitHub with one small git request. OSV.dev lists some advisories by commit only. When GitHub cannot be reached, `check` still lists the advisories by version and says the rest was not checked.
+
+Not every tool is covered by each source. Where one is not, `check` says "not covered" instead of reporting nothing:
+
+| Tool | Advisories (OSV.dev) | Security release | End of life (endoflife.date) |
+| --- | --- | --- | --- |
+| `node` | Yes | Yes | Yes |
+| `go` | Yes | No | Yes |
+| `python`, `ruby`, `erlang` | Yes | No | Yes |
+| `bun`, `deno` | Yes, as far as OSV.dev has them | No | Yes |
+| `java` | Not covered | No | Temurin, Corretto, Zulu, Microsoft, Red Hat, SapMachine, Liberica, Oracle, Semeru, Dragonwell, OpenJDK |
+| `rust`, `dotnet`, `elixir` | Not covered | No | Yes |
+| `zig` | Not covered | No | Not covered |

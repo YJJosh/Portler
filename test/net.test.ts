@@ -382,7 +382,7 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     assert.equal(await fetchText('https://upstream.test/dist/index.json'), '{"ok":true}');
     const file = path.join(dir, 'download');
     let from = '';
-    await downloadVerified('https://upstream.test/dist/archive.tar.gz', file, payloadSum, undefined, (_size, url) => (from = url));
+    await downloadVerified('https://upstream.test/dist/archive.tar.gz', file, { algorithm: 'sha256', hex: payloadSum }, undefined, (_size, url) => (from = url));
     assert.deepEqual(await fs.readFile(file), payload);
     assert.equal(from, `https://mirror.test:${mirrorPort}/archive.tar.gz`);
     const login = `Basic ${Buffer.from('ci:s3cret').toString('base64')}`;

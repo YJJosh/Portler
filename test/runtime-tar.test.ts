@@ -5,10 +5,28 @@ import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, describe, it } from 'node:test';
-import { extractTarGz } from '../src/runtime/tar.ts';
+import { extractArchive, unpackState } from '../src/runtime/archive.ts';
+import { extractFileFromTarGz } from '../src/runtime/tar.ts';
 import { compareVersions, matchesSelector, semverOf } from '../src/runtime/versions.ts';
 
+async function extractTarGz(archive: string, target: string, root: string, foldsNames?: boolean): Promise<void> {
+  await fs.mkdir(target, { recursive: true });
+  await extractArchive(archive, 'tar.gz', target, { root, ...(foldsNames === undefined ? {} : { foldsNames }) });
+}
+
 const cleanup: string[] = [];
+
+/** Whether the temp folder's disk keeps `e` and `E` apart, as Linux does and macOS by default does not. */
+async function tempKeepsCase(): Promise<boolean> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-case-'));
+  try {
+    await fs.writeFile(path.join(dir, 'e'), '');
+    return await fs.access(path.join(dir, 'E')).then(() => false, () => true);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+}
+const keepsCase = await tempKeepsCase();
 afterEach(async () => {
   for (const dir of cleanup.splice(0)) await fs.rm(dir, { recursive: true, force: true });
 });
@@ -61,12 +79,12 @@ function pax(records: Record<string, string>): string {
     .join('');
 }
 
-async function unpack(archive: Buffer): Promise<string> {
+async function unpack(archive: Buffer, foldsNames?: boolean): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-tar-'));
   cleanup.push(dir);
   await fs.writeFile(path.join(dir, 'a.tar.gz'), gzipSync(archive));
   await fs.mkdir(path.join(dir, 'out'));
-  await extractTarGz(path.join(dir, 'a.tar.gz'), path.join(dir, 'out'), 'top');
+  await extractTarGz(path.join(dir, 'a.tar.gz'), path.join(dir, 'out'), 'top', foldsNames);
   return path.join(dir, 'out');
 }
 
@@ -85,8 +103,10 @@ describe('runtime archives', () => {
         { name: 'ignored', body: 'long' },
         { name: '././@LongLink', type: 'L', body: `top/${'gnu/'.repeat(30)}x\0` },
         { name: 'ignored', body: 'gnu' },
+        { name: 'other/beside', body: 'left out' },
       ]),
     );
+    assert.deepEqual((await fs.readdir(out)).sort(), ['bin', 'deep', 'gnu', 'lib'], 'what is beside the top folder is left out');
     assert.equal((await fs.stat(path.join(out, 'bin/tool'))).mode & 0o7777, 0o755, 'setuid and the like are dropped');
     assert.equal((await fs.stat(path.join(out, 'lib/data.txt'))).mode & 0o777, 0o644);
     assert.equal(await fs.readlink(path.join(out, 'bin/alias')), '../lib/data.txt');
@@ -99,7 +119,7 @@ describe('runtime archives', () => {
     const cases: Array<[Entry[], RegExp]> = [
       [[{ name: 'top/../evil', body: 'x' }], /outside its folder/],
       [[{ name: '/etc/evil', body: 'x' }], /outside its folder/],
-      [[{ name: 'other/file', body: 'x' }], /outside "top\/"/],
+      [[{ name: 'other/file', body: 'x' }], /nothing under "top\/"/],
       [[{ name: 'top/link', type: '2', link: '../../etc' }], /link pointing outside/],
       [[{ name: 'top/link', type: '2', link: '/etc' }], /link pointing outside/],
       [[{ name: 'top/sub/', type: '5' }, { name: 'top/link', type: '2', link: 'sub' }, { name: 'top/link/file', body: 'x' }], /writes through a link/],
@@ -108,6 +128,14 @@ describe('runtime archives', () => {
       [[{ name: 'top/x/', type: '5' }, { name: 'top/x/l1', type: '2', link: '..' }, { name: 'top/x/l2', type: '2', link: 'l1/..' }], /link leading outside its folder: x\/l2 -> l1\/\.\./],
       [[{ name: 'top/sub/', type: '5' }, { name: 'top/l2', type: '2', link: 'a/..' }, { name: 'top/a', type: '2', link: 'sub/..' }], /link leading outside its folder: l2 -> a\/\.\./],
       [[{ name: 'top/a', type: '2', link: 'b' }, { name: 'top/b', type: '2', link: 'a' }], /link leading outside/],
+      [[{ name: 'top/dev', type: '3' }], /kind a runtime does not need/],
+      [[{ name: 'top/f', body: 'one' }, { name: 'top/f', body: 'two' }], /EEXIST/],
+    ];
+    for (const [entries, error] of cases) await assert.rejects(unpack(tar(entries)), error, JSON.stringify(entries));
+  });
+
+  it('on a disk that joins two spellings of a name (macOS), refuses an archive with both', async () => {
+    const cases: Array<[Entry[], RegExp]> = [
       [[{ name: 'top/sub/', type: '5' }, { name: 'top/e', type: '2', link: 'sub' }, { name: 'top/E/x', body: 'x' }], /differ only in case or Unicode form: e and E/],
       [
         [
@@ -124,10 +152,58 @@ describe('runtime archives', () => {
       [[{ name: 'top/\u017f/', type: '5' }, { name: 'top/s/f', body: 'y' }], /differ only in case or Unicode form/],
       [[{ name: 'top/d/\u00df', type: '2', link: '..' }, { name: 'top/d/l', type: '2', link: '\u1e9e/..' }], /link leading outside its folder: d\/l/],
       [[{ name: 'top/\u00df/', type: '5' }, { name: 'top/\u1e9e/', type: '5' }], /differ only in case or Unicode form/],
-      [[{ name: 'top/dev', type: '3' }], /kind a runtime does not need/],
-      [[{ name: 'top/f', body: 'one' }, { name: 'top/f', body: 'two' }], /EEXIST/],
     ];
-    for (const [entries, error] of cases) await assert.rejects(unpack(tar(entries)), error, JSON.stringify(entries));
+    for (const [entries, error] of cases) await assert.rejects(unpack(tar(entries), true), error, JSON.stringify(entries));
+  });
+
+  it('on a disk that keeps two spellings apart (Linux), unpacks both, and still follows each link on its own', { skip: !keepsCase && 'the temp disk joins e and E' }, async () => {
+    const out = await unpack(
+      tar([
+        { name: 'top/E/', type: '5' },
+        { name: 'top/E/Eterm', body: 'upper' },
+        { name: 'top/e/', type: '5' },
+        { name: 'top/e/eterm', body: 'lower' },
+        { name: 'top/P/', type: '5' },
+        { name: 'top/P/P12', type: '2', link: '../e/eterm' },
+        { name: 'top/p/', type: '5' },
+        { name: 'top/p/p12', type: '2', link: '../E/Eterm' },
+      ]),
+      false,
+    );
+    assert.equal(await fs.readFile(path.join(out, 'P/P12'), 'utf8'), 'lower');
+    assert.equal(await fs.readFile(path.join(out, 'p/p12'), 'utf8'), 'upper');
+    // A harmless twin must not stand in for the link that leads out.
+    await assert.rejects(
+      unpack(tar([{ name: 'top/x/', type: '5' }, { name: 'top/x/l1', type: '2', link: '..' }, { name: 'top/x/L1', type: '2', link: '.' }, { name: 'top/x/l2', type: '2', link: 'l1/..' }]), false),
+      /link leading outside its folder: x\/l2/,
+    );
+  });
+
+  it('checks links across the archives of one install, and refuses long names and header runs', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-tar-'));
+    cleanup.push(dir);
+    await fs.mkdir(path.join(dir, 'out'));
+    await fs.writeFile(path.join(dir, '1.tar.gz'), gzipSync(tar([{ name: 'top/deep/', type: '5' }, { name: 'top/deep/up', type: '2', link: '..' }])));
+    await fs.writeFile(path.join(dir, '2.tar.gz'), gzipSync(tar([{ name: 'top/x', type: '2', link: 'deep/up/..' }])));
+    const shared = unpackState();
+    await extractArchive(path.join(dir, '1.tar.gz'), 'tar.gz', path.join(dir, 'out'), { root: 'top', shared });
+    // Alone, x stays inside; after the first archive's link it leads out.
+    await assert.rejects(extractArchive(path.join(dir, '2.tar.gz'), 'tar.gz', path.join(dir, 'out'), { root: 'top', shared }), /link leading outside its folder: x/);
+
+    await assert.rejects(unpack(tar([{ name: 'pax', type: 'x', body: pax({ path: `top/${'a/'.repeat(2100)}f` }) }, { name: 'top/f', body: 'x' }])), /longer than 4096 characters/);
+    const headers = Array.from({ length: 17 }, (): Entry => ({ name: 'pax', type: 'x', body: pax({ comment: 'c' }) }));
+    await assert.rejects(unpack(tar([...headers, { name: 'top/f', body: 'x' }])), /more than 16 header entries in a row/);
+  });
+
+  it('refuses a header entry over 1 MiB, and an archive that unpacks to far more than the one file asked for', async () => {
+    // A pax global header of spaces compresses to almost nothing; reading it whole used to take seconds and then memory.
+    await assert.rejects(unpack(tar([{ name: 'pax', type: 'g', body: ' '.repeat(2 * 1024 ** 2) }, { name: 'top/f', body: 'x' }])), /header entry larger than 1048576 bytes/);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-tar-'));
+    cleanup.push(dir);
+    const size = 65 * 1024 ** 2;
+    const archive = Buffer.concat([header({ name: 'other' }, size), Buffer.alloc(size), header({ name: 'portler' }, 0), Buffer.alloc(1024)]);
+    await fs.writeFile(path.join(dir, 'a.tar.gz'), gzipSync(archive));
+    await assert.rejects(extractFileFromTarGz(path.join(dir, 'a.tar.gz'), 'portler', path.join(dir, 'portler'), 1024), /unpacks to more than/);
   });
 
   it('checks the disk too: no folder is made through a link the name checks cannot know about', async () => {
@@ -159,6 +235,8 @@ describe('runtime versions', () => {
     assert.ok(matchesSelector('1.20', '1.20.0'), 'go1.20 is 1.20.0');
     assert.ok(!matchesSelector('27.0.0-rc.1', '27'));
     assert.ok(matchesSelector('1.21rc2', '1.21rc2'));
+    assert.ok(!matchesSelector('27.3.4.21', '27.3.4'), 'Erlang: three numbers name one release');
+    assert.ok(matchesSelector('27.3.4.21', '27.3') && matchesSelector('27.3.4.21', '27.3.4.21') && matchesSelector('27.3.4', '27.3.4'));
     assert.ok(!matchesSelector('1.21rc2', '1.21'));
     assert.deepEqual(['1.9', '1.21rc2', '1.10.1', '1.21.0', '1.20'].sort(compareVersions), ['1.9', '1.10.1', '1.20', '1.21rc2', '1.21.0']);
     assert.equal(semverOf('1.20'), '1.20.0');

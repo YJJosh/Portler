@@ -974,7 +974,7 @@
       }
     },
     "runtime": {
-      "description": "Node.js and Go versions Portler downloads and puts first on PATH, each as tool@version: node@24, node@lts, go@1.27, or a list such as [node@24, go@1.27].",
+      "description": "Language versions Portler downloads and puts first on PATH, each as tool@version: node@24, node@lts, go@1.27, python@3.13, java@21 (Eclipse Temurin), java@corretto-21, rust@1.83, ruby@3.4, bun@1.2, deno@2, dotnet@10, zig@0.14, erlang@28, elixir@1.18, or a list such as [node@24, go@1.27].",
       "oneOf": [
         {
           "$ref": "#/$defs/runtimeEntry"
@@ -989,7 +989,7 @@
     },
     "runtimeEntry": {
       "type": "string",
-      "pattern": "^(node@(lts|\\d[A-Za-z0-9.+-]*)|go@\\d[A-Za-z0-9.+-]*)$"
+      "pattern": "^(node@(lts|\\d[A-Za-z0-9.+-]*)|(go|python|rust|ruby|bun|deno|dotnet|zig|erlang|elixir)@\\d[A-Za-z0-9.+-]*|java@([a-z][a-z-]*-)?\\d[A-Za-z0-9_.+-]*)$"
     },
     "httpStatus": {
       "oneOf": [
