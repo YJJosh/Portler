@@ -139,7 +139,7 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const filePath = serviceLogPath(projectDir, serviceName);
 
     const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
-    const localGone = !entry || (hasLaunchRecord && (await serviceLiveness(projectDir, entry)).status === 'dead');
+    const localGone = !(serviceName === PROXY_SERVICE_NAME && config.proxy) && (!entry || (hasLaunchRecord && (await serviceLiveness(projectDir, entry)).status === 'dead'));
     const inCluster = entry?.runMode === 'k8s' || (localGone && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
     if (inCluster) {
       const target = await cluster();
