@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvKey } from '../env/index.ts';
+import { generatedSecret } from '../env/generated-secrets.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { assertUsablePortlerDir, projectStatePath, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
@@ -11,6 +12,9 @@ import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 export function k8sManifestDir(projectDir: string): string {
   return projectStatePath(projectDir, 'k8s');
 }
+
+/** The stored value that keys the `portler.dev/env-checksum` annotation. */
+export const ENV_CHECKSUM_KEY = 'PORTLER_ENV_CHECKSUM_KEY';
 
 /** Sorts first so `kubectl apply -f dir` creates the namespace before namespaced resources. */
 export const NAMESPACE_MANIFEST_FILE = '00-namespace.yml';
@@ -48,6 +52,7 @@ export async function renderManifests(
     { fileName: NAMESPACE_MANIFEST_FILE, ...texts([namespaceManifest(config)]) },
   ];
 
+  let envChecksumKey: string | undefined;
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
     const name = names.get(serviceName)!;
@@ -57,7 +62,10 @@ export async function renderManifests(
     const { env, explicitKeys, secrets } = environments.get(serviceName)!;
     // What `portler env` masks: secret keys and values, and passwords in URLs.
     const isSecret = (key: string) => (secrets.get(key) ?? isSecretEnvKey(key)) || urlCredentials(env[key]!).length > 0;
-    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, isSecret), runId);
+    const entries = containerEnvEntries(env, explicitKeys, isSecret);
+    // Made on first use and kept with the project's generated values, so a re-render of unchanged values changes nothing.
+    if (entries.some((entry) => entry.secret)) envChecksumKey ??= generatedSecret(config.secretsRoot ?? config.volumeRoot, ENV_CHECKSUM_KEY);
+    const manifests = serviceManifests(config, service, name, entries, runId, envChecksumKey);
     files.push({ fileName: `${name}.yml`, ...texts(manifests) });
   }
 
