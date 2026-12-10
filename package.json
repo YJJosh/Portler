@@ -39,14 +39,13 @@
   },
   "devDependencies": {
     "@types/node": "^22.13.14",
-    "esbuild": "0.25.12",
+    "esbuild": "0.28.2",
     "postject": "1.0.0-alpha.6",
     "typescript": "^5.8.3",
     "vitepress": "^1.6.4"
   },
   "overrides": {
-    "vite": "^6.4.4",
-    "esbuild": "$esbuild"
+    "vite": "^6.4.4"
   },
   "engines": {
     "node": ">=22.6"
