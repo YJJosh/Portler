@@ -77,7 +77,7 @@ if (args.includes('current-context') || args.includes('get-contexts')) {
 `;
 
 const CONFIG = [
-  'port_range: {start: 56300, end: 56399}',
+  'port_range: {start: 23500, end: 23599}',
   'services:',
   '  api:',
   '    image: example/api:latest',

@@ -1,0 +1,115 @@
+/**
+ * One HTTP request for Portler's downloads, with node:http and node:https instead of fetch: through the proxy in
+ * HTTPS_PROXY / HTTP_PROXY (an https target through a CONNECT tunnel), and trusting the CAs in ca.ts. Local readiness
+ * probes keep using fetch and never go through a proxy.
+ */
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import type { Duplex } from 'node:stream';
+import tls from 'node:tls';
+import { trustedCertificates } from './ca.ts';
+import { proxyAuthorization, proxyFor, proxyLabel } from './proxy.ts';
+
+export interface RequestOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  signal: AbortSignal;
+}
+
+/** The server could not be reached, as opposed to an answer Portler did not want. */
+export class ConnectionError extends Error {}
+
+function hostOf(url: URL): string {
+  return url.hostname.replace(/^\[(.*)\]$/, '$1');
+}
+
+function portOf(url: URL): number {
+  return Number(url.port || (url.protocol === 'https:' ? 443 : 80));
+}
+
+// No SNI for an IP address: TLS forbids it, and Node warns.
+function servername(host: string): string | undefined {
+  return net.isIP(host) ? undefined : host;
+}
+
+function describe(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException).code;
+  const message = (error as Error).message;
+  return code && !message.includes(code) ? `${message} (${code})` : message;
+}
+
+/** A tunnel to `target` through `proxy`, as a socket TLS can run on. */
+function tunnel(proxy: URL, target: URL, signal: AbortSignal): Promise<Duplex> {
+  const authority = `${target.hostname}:${portOf(target)}`;
+  const authorization = proxyAuthorization(proxy);
+  return new Promise((resolve, reject) => {
+    const client = proxy.protocol === 'https:' ? https : http;
+    const request = client.request({
+      host: hostOf(proxy),
+      port: portOf(proxy),
+      method: 'CONNECT',
+      path: authority,
+      headers: { host: authority, ...(authorization ? { 'proxy-authorization': authorization } : {}) },
+      agent: false,
+      signal,
+      ...(proxy.protocol === 'https:' ? { ca: trustedCertificates(), servername: servername(hostOf(proxy)) } : {}),
+    });
+    request.once('connect', (response, socket, head) => {
+      if (response.statusCode !== 200) {
+        socket.destroy();
+        reject(new ConnectionError(`the proxy ${proxyLabel(proxy)} answered ${response.statusCode} ${response.statusMessage ?? ''} to CONNECT ${authority}`.trim()));
+        return;
+      }
+      if (head.length > 0) socket.unshift(head);
+      resolve(socket);
+    });
+    request.once('error', (error) => {
+      reject(signal.aborted ? signal.reason : new ConnectionError(`could not reach the proxy ${proxyLabel(proxy)}: ${describe(error)}`));
+    });
+    request.end();
+  });
+}
+
+/** Sends one request and resolves with the answer's head; the body is the returned stream. Redirects are the caller's. */
+export async function request(url: URL, options: RequestOptions): Promise<http.IncomingMessage> {
+  const proxy = proxyFor(url);
+  const headers: Record<string, string> = { ...options.headers };
+  if (options.body !== undefined) headers['content-length'] = String(Buffer.byteLength(options.body));
+  let requestOptions: https.RequestOptions;
+  let client: typeof http | typeof https;
+
+  // Plain http only ever goes to this machine (checkUrl in src/runtime/http.ts), which proxyFor never proxies.
+  if (url.protocol === 'https:' && proxy) {
+    const socket = await tunnel(proxy, url, options.signal);
+    client = https;
+    requestOptions = {
+      host: hostOf(url),
+      port: portOf(url),
+      path: `${url.pathname}${url.search}`,
+      headers,
+      createConnection: () => tls.connect({ socket, host: hostOf(url), servername: servername(hostOf(url)), ca: trustedCertificates(), ALPNProtocols: ['http/1.1'] }),
+    };
+  } else {
+    client = url.protocol === 'https:' ? https : http;
+    requestOptions = {
+      host: hostOf(url),
+      port: portOf(url),
+      path: `${url.pathname}${url.search}`,
+      headers,
+      ...(url.protocol === 'https:' ? { ca: trustedCertificates(), servername: servername(hostOf(url)) } : {}),
+    };
+  }
+
+  return new Promise((resolve, reject) => {
+    // `createConnection` only takes effect without an agent; otherwise `agent: false` keeps no connection for later.
+    const outgoing = client.request({ ...requestOptions, method: options.method ?? 'GET', ...(requestOptions.createConnection ? {} : { agent: false }), signal: options.signal });
+    outgoing.once('response', resolve);
+    outgoing.once('error', (error) => {
+      if (options.signal.aborted) reject(options.signal.reason);
+      else reject(new ConnectionError(`could not reach ${url.origin}${url.pathname}${proxy ? ` through the proxy ${proxyLabel(proxy)}` : ''}: ${describe(error)}`));
+    });
+    outgoing.end(options.body);
+  });
+}

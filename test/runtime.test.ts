@@ -489,7 +489,7 @@ const IMAGE_RUNTIMES = new Map([
 ]);
 
 const installLine = (tool: string, version: string): RegExp =>
-  new RegExp(`^RUN \\["sh","-c","set -eu\\\\narch=.*amd64\\) url='https://example\\.test/${tool}-${version}-amd64\\.tar\\.gz'; sum=a{64} ;;.*sha256sum -c -.*tar -xzf /tmp/runtime\\.tar\\.gz -C '/opt/portler/runtimes/${tool}/${version}' --strip-components=1 --no-same-owner\\\\nchown -R 10001:10001 '/opt/portler/runtimes/${tool}/${version}'\\\\n`);
+  new RegExp(`^RUN \\["sh","-c","set -eu\\\\narch=.*amd64\\) url='https://example\\.test/${tool}-${version}-amd64\\.tar\\.gz'; sum=a{64}; login='' ;;.*sha256sum -c -.*tar -xzf /tmp/runtime\\.tar\\.gz -C '/opt/portler/runtimes/${tool}/${version}' --strip-components=1 --no-same-owner\\\\nchown -R 10001:10001 '/opt/portler/runtimes/${tool}/${version}'\\\\n`);
 const profile = (...lines: string[]): string => `RUN ${JSON.stringify(['sh', '-c', `cat > /etc/profile.d/portler-runtime.sh <<'EOF'\n${lines.join('\n')}\nEOF`])}`;
 
 describe('runtime: the image Docker and Kubernetes mode build', () => {
@@ -578,7 +578,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     ]);
     assert.match(lines[5]!, installLine('node', '24.2.0'));
     assert.match(lines[6]!, installLine('go', '1.27.1'));
-    assert.match(lines[6]!, /arm64\) url='https:\/\/example\.test\/go-1\.27\.1-arm64\.tar\.gz'; sum=b{64} ;;\\n  \*\) echo \\"portler: go 1\.27\.1 has no Linux download for \$arch\\" >&2; exit 1 ;;/);
+    assert.match(lines[6]!, /arm64\) url='https:\/\/example\.test\/go-1\.27\.1-arm64\.tar\.gz'; sum=b{64}; login='' ;;\\n  \*\) echo \\"portler: go 1\.27\.1 has no Linux download for \$arch\\" >&2; exit 1 ;;/);
     assert.deepEqual(lines.slice(7), [
       profile(`export PATH='/opt/portler/runtimes/node/24.2.0/bin':"$PATH"`),
       'ENV HOME=/home/app',
@@ -651,8 +651,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     const goSum = createHash('sha256').update(await archive('go', 'go', '1.27.1')).digest('hex');
     const nodeSum = createHash('sha256').update(await archive('node-v24.2.0-linux-arm64', 'node', '24.2.0')).digest('hex');
-    assert.match(dockerfile, new RegExp(`amd64\\) url='${upstream.url}/go/go1\\.27\\.1\\.linux-amd64\\.tar\\.gz'; sum=${goSum} ;;`));
-    assert.match(dockerfile, new RegExp(`arm64\\) url='${upstream.url}/node/v24\\.2\\.0/node-v24\\.2\\.0-linux-arm64\\.tar\\.gz'; sum=${nodeSum} ;;`));
+    assert.match(dockerfile, new RegExp(`amd64\\) url='${upstream.url}/go/go1\\.27\\.1\\.linux-amd64\\.tar\\.gz'; sum=${goSum}; login='' ;;`));
+    assert.match(dockerfile, new RegExp(`arm64\\) url='${upstream.url}/node/v24\\.2\\.0/node-v24\\.2\\.0-linux-arm64\\.tar\\.gz'; sum=${nodeSum}; login='' ;;`));
     await assert.rejects(fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`)), 'nothing is installed on this machine for the image');
   });
 
@@ -706,6 +706,58 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     await assert.rejects(fs.access(path.join(dir, 'service-setup.txt')), 'the service\'s setup runs in the image, not here');
     const order = up.stdout.split('\n');
     assert.ok(order.findIndex((line) => line.includes('building image')) < order.findIndex((line) => line.includes('setup project')), up.stdout);
+  });
+
+  it('hands the build the proxy by name, the company CA and only the mirror logins it needs, as secrets it removes after', { timeout: 30_000 }, async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node server.js']);
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    const log = path.join(dir, 'docker-calls.log');
+    // Copies each secret it gets, to show what the build could read.
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> '${log}'`,
+        'if [ "$1" = build ]; then',
+        '  previous=',
+        '  for arg in "$@"; do',
+        '    if [ "$previous" = --secret ]; then',
+        '      id=${arg#id=}; id=${id%%,*}',
+        '      case "$arg" in *,src=*) cp "${arg#*,src=}" "' + dir + '/secret-$id" ;; *,env=*) printenv "${arg#*,env=}" > "' + dir + '/secret-$id" ;; esac',
+        '    fi',
+        '    previous=$arg',
+        '  done',
+        '  exit 0',
+        'fi',
+        `case "$1" in network) echo '${dir}' ;; run) exec sleep 30 ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const netrc = path.join(dir, 'netrc');
+    await fs.writeFile(netrc, 'machine 127.0.0.1 login ci password s3cret\nmachine github.com login me password ghp_unrelated\n');
+    const ca = path.join(import.meta.dirname, 'fixtures/tls/ca.pem');
+    const env = { HTTPS_PROXY: 'http://user:proxypass@proxy.corp:3128', no_proxy: 'localhost,127.0.0.1', PORTLER_CA_CERTS: ca, NETRC: netrc };
+    cleanup.unshift(async () => void (await portler(dir, ['down'], { pathDirs: [bin], env })));
+
+    const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin], env });
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const build = (await fs.readFile(log, 'utf8')).split('\n').find((call) => call.startsWith('build '))!;
+    // Both cases: apt reads only the lowercase name, curl never the uppercase HTTP_PROXY.
+    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy --secret id=portler-ca,src=\S+ --secret id=portler-login-0,env=PORTLER_BUILD_LOGIN_0 /);
+    assert.doesNotMatch(build, /proxypass|s3cret/, 'no secret in the process list');
+    // printenv adds a line break of its own.
+    assert.equal((await fs.readFile(path.join(dir, 'secret-portler-login-0'), 'utf8')).trimEnd(), `header = "Authorization: Basic ${Buffer.from('ci:s3cret').toString('base64')}"`, 'only the login of the mirror the image downloads from');
+    assert.equal((await fs.readFile(path.join(dir, 'secret-portler-ca'), 'utf8')).trim(), (await fs.readFile(ca, 'utf8')).trim());
+    await assert.rejects(fs.access(/src=(\S+)/.exec(build.slice(build.indexOf('id=portler-ca')))![1]!), 'the CA file is gone after the build');
+
+    const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
+    assert.match(dockerfile, /\nRUN --mount=type=secret,id=portler-ca,required=true \["sh","-c","cp \/run\/secrets\/portler-ca \/usr\/local\/share\/ca-certificates\/portler-ca.crt && update-ca-certificates # sha256 [0-9a-f]{64}"\]\nENV NODE_EXTRA_CA_CERTS=\/etc\/ssl\/certs\/ca-certificates.crt\nRUN groupadd [^\n]*\nRUN --mount=type=secret,id=portler-login-0,required=true \["sh","-c",".*amd64\) url='http:\/\/127\.0\.0\.1:\d+\/node\/[^']+'; sum=[0-9a-f]{64}; login=\/run\/secrets\/portler-login-0 ;;.*curl [^"]*\$\{login:\+-K \\"\$login\\"\} \\"\$url\\"/);
+    assert.doesNotMatch(dockerfile, /s3cret|BEGIN CERTIFICATE/, 'neither the login nor the CA is written into the Dockerfile');
+    assert.match(await fs.readFile(`${generatedDockerfilePath(dir, 'api')}.dockerignore`, 'utf8'), /\nnetrc\n/, 'a netrc in the project stays out of the image');
+    const caHash = createHash('sha256').update(await fs.readFile(path.join(dir, 'secret-portler-ca'))).digest('hex');
+    assert.ok(dockerfile.includes(`update-ca-certificates # sha256 ${caHash}`), 'a new CA changes the step, so Docker does not reuse the old one from its cache');
   });
 
   it('still marks a pinned image as built from runtime, and writes no Dockerfile for it', async () => {

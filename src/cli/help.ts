@@ -4,7 +4,7 @@ export function printHelp(): void {
   process.stdout.write(`${PACKAGE_NAME} ${VERSION}
 
 Usage:
-  ${PACKAGE_NAME} setup [docker] [service...] [--prod]
+  ${PACKAGE_NAME} setup [docker] [service...] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} start [service] [--prod] [--drain-ms <ms>]
   ${PACKAGE_NAME} up [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]
   ${PACKAGE_NAME} up docker [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]
@@ -148,6 +148,12 @@ A recorded launch also requires the original KUBECONFIG; names can collide acros
 "runtime:" (node@24, go@1.27, or a list) is downloaded, checked against its published
 checksum and put first on PATH for a service's command, setup steps and tasks. "up docker" and "up k8s" build an image
 from it for a service without Docker config; its setup steps then run in that build.
+
+Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rules
+("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a
+mirror such as JFrog Artifactory; logins come from there or ~/.netrc. None of this goes in
+portler.yml: it is about the machine's network. Image builds get the same proxy, CA and
+logins (as build secrets).
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed.

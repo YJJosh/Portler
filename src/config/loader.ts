@@ -15,6 +15,7 @@ import { generatedSecret } from '../env/generated-secrets.ts';
 import { applyServicePreset } from './presets.ts';
 import { normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from './docker.ts';
 import { normalizeHealthcheck } from './healthcheck.ts';
+import { assertKnownKeys, SERVICE_KEYS, TOP_LEVEL_KEYS } from './keys.ts';
 import { normalizeK8sConfig } from './k8s.ts';
 import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { normalizeProduction, normalizeSetup } from './production.ts';
@@ -32,6 +33,8 @@ import {
 } from './scalars.ts';
 import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap, WorktreeVolumes } from '../types/index.ts';
 
+const PORT_RANGE_KEYS = ['start', 'end'];
+
 function normalizePortRange(root: UnknownMap): PortRange {
   const rawRange = root.port_range;
   if (rawRange !== undefined && rawRange !== null && !isObject(rawRange)) {
@@ -41,6 +44,7 @@ function normalizePortRange(root: UnknownMap): PortRange {
   const startFromRoot = optionalPort(root.port_start, 'port_start');
   const endFromRoot = optionalPort(root.port_end, 'port_end');
   const range = isObject(rawRange) ? rawRange : {};
+  assertKnownKeys(range, PORT_RANGE_KEYS, 'port_range.');
 
   const start = optionalPort(range.start, 'port_range.start') ?? startFromRoot ?? DEFAULT_PORT_RANGE.start;
   const end = optionalPort(range.end, 'port_range.end') ?? endFromRoot ?? DEFAULT_PORT_RANGE.end;
@@ -141,28 +145,7 @@ function normalizeEndOfLife(value: unknown, serviceName: string): string | undef
 }
 
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
-const TASK_KEYS = ['run', 'service', 'description'];
-
-/** The keys portler.yml may use; `x-` keys are free for the user's own notes. schema/portler.schema.json lists the same. */
-export const TOP_LEVEL_KEYS = [
-  'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'min_portler_version', 'name', 'port_end', 'port_range',
-  'port_start', 'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host',
-  'use_env', 'worktrees',
-] as const;
-export const SERVICE_KEYS = [
-  'build', 'command', 'containerName', 'container_name', 'cwd', 'dependsOn', 'depends_on', 'docker', 'dockerfile',
-  'end_of_life', 'env', 'environment', 'exports', 'healthcheck', 'host', 'image', 'k8s', 'port', 'portEnv', 'port_env',
-  'prefer_declared_port', 'prod', 'protocol', 'ready', 'runtime', 'setup', 'share', 'transport', 'type', 'url_host', 'use',
-  'volumes',
-] as const;
-
-// A typo such as `comand:` or `prot:` would otherwise be ignored, and the service start without it.
-function assertKnownKeys(value: UnknownMap, allowed: readonly string[], field: string): void {
-  for (const key of Object.keys(value)) {
-    if (key.startsWith('x-') || allowed.includes(key)) continue;
-    throw new Error(`unknown key "${field}${key}"${didYouMean(key, allowed)}; allowed keys: ${allowed.join(', ')} (or x-<anything> for notes)`);
-  }
-}
+export const TASK_KEYS = ['run', 'service', 'description'];
 
 const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -191,9 +174,7 @@ function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>)
     if (services[name]) throw new Error(`${field} has the same name as a service; "portler run ${name}" must name one or the other`);
     const spec = typeof raw === 'string' ? { run: raw } : raw;
     if (!isObject(spec)) throw new Error(`${field} must be a command or a {run, service, description} mapping`);
-    for (const key of Object.keys(spec)) {
-      if (!TASK_KEYS.includes(key)) throw new Error(`unknown key "${field}.${key}"; allowed keys: ${TASK_KEYS.join(', ')}`);
-    }
+    assertKnownKeys(spec, TASK_KEYS, `${field}.`, { notes: false });
     const run = optionalString(spec.run, `${field}.run`);
     if (run === undefined || run.trim() === '') throw new Error(`${field}.run must be a shell command`);
     const service = optionalString(spec.service, `${field}.service`);
@@ -211,7 +192,7 @@ const WORKTREE_VOLUMES: readonly WorktreeVolumes[] = ['fork', 'empty', 'share'];
 function normalizeWorktrees(value: unknown): WorktreeVolumes | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isObject(value)) throw new Error('worktrees must be a mapping, e.g. "worktrees: { volumes: fork }"');
-  assertKnownKeys(value, ['volumes'], 'worktrees');
+  assertKnownKeys(value, ['volumes'], 'worktrees.');
   if (value.volumes === undefined || value.volumes === null) return undefined;
   if (!WORKTREE_VOLUMES.includes(value.volumes as WorktreeVolumes)) {
     throw new Error(`worktrees.volumes must be one of ${WORKTREE_VOLUMES.join(', ')}`);
@@ -297,6 +278,10 @@ export async function loadConfigFromText(
   const root = parseYaml(rawText, path.basename(filePath));
   // Before any other check: a project written for a newer Portler should say so, not fail on a key this one lacks.
   assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
+  // A mirror is a fact about the network a machine is in, not about the app: the same portler.yml works everywhere.
+  if (Object.hasOwn(root, 'mirrors')) {
+    throw new Error('portler.yml cannot hold "mirrors:": mirror rules belong to the machine, not the project. Put them in ~/.portler/config.yml (mirrors: urls:) or PORTLER_URL_REPLACEMENTS.');
+  }
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
   const servicesRoot = root.services;
@@ -454,7 +439,6 @@ export async function loadConfigFromText(
 
   config.volumes = collectDeclaredVolumes(config.services);
   attachGeneratedValues(config);
-
   return config;
 }
 

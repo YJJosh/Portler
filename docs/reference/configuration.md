@@ -17,7 +17,7 @@ Portler ships a JSON schema for `portler.yml` (`schema/portler.schema.json` in t
 # yaml-language-server: $schema=https://raw.githubusercontent.com/YJJosh/Portler/main/schema/portler.schema.json
 ```
 
-It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key at the top level or in a service too, and suggests the closest one; a key starting with `x-` is free for your own notes there.
+It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key too, at every level (top level, services, nested blocks such as `healthcheck`, `docker`, `build`, `k8s`, `proxy`, and preset files), and suggests the closest one. A key starting with `x-` is free for your own notes, except inside `prod`, `setup` steps, `tasks` and env entries.
 :::
 
 ## Top-level options
@@ -111,6 +111,8 @@ setup:
 
 Every command, bare or as `run`, must be non-empty; `if_missing`, `always` and `watch` cannot be combined with each other; other keys are rejected.
 
+[References](#service-references) in a command resolve as seen from this machine, like in a healthcheck command (`${db.address}` is `localhost:<port>`); `self` works only in a service's own setup. `if_missing` and `watch` paths are read as written. Receipts and the printed command use the text as written, so a new port does not run a step again. A reference that does not resolve stops `up` and `setup` before any step runs. A step that runs in an image build from [`runtime`](/guide/runtimes#setup-steps-run-in-the-build) runs as written.
+
 Top-level `prod` accepts `setup`, `env`, `require` and `services`; service `prod` accepts `setup`, `env`, `command` and `require`. Unknown keys are rejected. With `--prod`, setup and command replace their ordinary definitions, while env merges over env at the same level. Omitted overrides inherit ordinary values; `setup: []` disables an inherited setup.
 
 `prod.env` wins over Docker-mode env. `prod.command` only replaces a container command that comes from `command` (top-level `image`/`build` services); a `docker:` block keeps `docker.command` or the image `CMD`. With `--prod` and in `portler start`, the deployment wins over config: process env, then the `use_env` file (a missing one is skipped), then config env. `up k8s` and a plain `k8s render` apply no production overrides and run no setup; production/setup flags are rejected in `up k8s`. `k8s render --prod`/`--release` and `compose render --prod` apply the overrides and leave setup out, with a warning. `prod` is a config key but **not** a reserved service name or positional mode; use `--prod`. See [Setup & production](/guide/setup-and-production).
@@ -192,6 +194,7 @@ Each built-in preset declares a managed volume `@<service>-data`, a readiness co
 - A preset cannot `use` another preset.
 - A built-in preset needs a version: bare `use: postgres` is an error that lists the choices, and so is a version it doesn't list. Portler never picks one, because a data volume may not open with a different version. For a version that isn't listed, keep a listed one in `use:` and set `image:` and `volumes:` on the service yourself. What changing the version does to existing data depends on the database: see [Versions](/guide/databases#versions).
 - A version can carry an `end_of_life` date. The built-in Postgres versions and MySQL 8.0 do. MySQL 8.4 and 9.7 have no announced day yet, and one Redis major covers releases with different dates.
+- A preset file holds only service keys (and `versions:`); an unknown key in it is an error, as in `portler.yml`.
 - A preset of your own can list `versions:` too, a mapping of version to the service keys that differ. `${version}` in the preset becomes the chosen version when the file loads, and the version's keys replace the preset's, except `env` and `exports`, which merge key by key. `@` after a file name picks a version (`./db.yml@2`); an `@` inside a file name doesn't (`./db@2.yml`).
 
 ## exports

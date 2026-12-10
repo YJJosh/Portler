@@ -1,6 +1,9 @@
 import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS } from '../constants.ts';
+import { assertKnownKeys } from './keys.ts';
 import { isObject, optionalPositiveDuration, optionalString } from './scalars.ts';
 import type { HealthcheckConfig, HealthcheckType, UnknownMap } from '../types/index.ts';
+
+export const HEALTHCHECK_KEYS = ['accept', 'command', 'intervalMs', 'interval_ms', 'test', 'timeoutMs', 'timeout_ms', 'type', 'url'];
 
 function inferHealthcheckType(value: UnknownMap): HealthcheckType {
   if (value.command !== undefined || value.test !== undefined) return 'command';
@@ -46,6 +49,7 @@ export function normalizeHealthcheck(value: unknown, serviceName: string): Healt
   }
 
   if (!isObject(value)) throw new Error(`services.${serviceName}.healthcheck must be a string or object`);
+  assertKnownKeys(value, HEALTHCHECK_KEYS, `services.${serviceName}.healthcheck.`);
 
   const type = normalizeHealthcheckType(optionalString(value.type, `services.${serviceName}.healthcheck.type`) ?? inferHealthcheckType(value), `services.${serviceName}.healthcheck.type`);
 

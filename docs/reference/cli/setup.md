@@ -3,8 +3,8 @@
 Run installation, build and generation steps without starting services.
 
 ```bash
-portler setup [service...] [--prod]
-portler setup docker [service...] [--prod]
+portler setup [service...] [--prod] [--volume-set <name>]
+portler setup docker [service...] [--prod] [--volume-set <name>]
 ```
 
 - Always runs the top-level `setup` first, from the project root.
@@ -13,6 +13,7 @@ portler setup docker [service...] [--prod]
 - Top-level setup receives process env, `use_env` files, then top-level `env`. Service setup receives the same resolved env and `port_env` values as `up`.
 - Allocates/reuses development port assignments like `env`. This writes `.portler/state.json` and may reserve ports, but starts no services, containers or proxy.
 - Writes a receipt per successful plain step to [`.portler/setup.json`](/reference/generated-files), so a subsequent `up` skips it. Explicit `setup` **ignores receipts**: every plain step, `watch` step and `always` step runs. An `if_missing` step still skips while its path exists (`skip <command> (<path> exists)`); delete the path to run it again.
+- With managed `@` volumes, receipts are kept per [volume set](/guide/volumes#volume-sets): `--volume-set <name>` (or `PORTLER_VOLUME_SET`) records them for that set, so a later `up --volume-set <name>` skips the steps.
 - With `--prod`, uses production setup and env overrides, checks `prod.require` before running anything and runs only the services in `prod.services`. With `docker`, resolves Docker-mode env; setup still runs **on the host**, never inside containers. A service whose image Portler builds from its [`runtime`](/guide/runtimes#setup-steps-run-in-the-build) is left out: its steps run in the image build of `up docker`.
 - Steps run with the [`runtime`](/guide/runtimes) tools of their owner: the top-level entries for top-level setup, a service's for its own steps.
 

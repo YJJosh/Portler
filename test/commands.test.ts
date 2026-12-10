@@ -58,6 +58,7 @@ describe('CLI command contracts', () => {
   it('rejects flags and positional arguments a command would otherwise silently ignore', async () => {
     await assert.rejects(main(['ports', '--force']), /--force does not apply to "portler ports"/);
     await assert.rejects(main(['down', '--image', 'api=img']), /--image does not apply to "portler down"/);
+    await assert.rejects(main(['run', 'api', '--volume-set', 'branch', '--', 'env']), /--volume-set does not apply to "portler run"/);
     await assert.rejects(main(['ports', 'api']), /ports does not accept positional arguments/);
     await assert.rejects(main(['init', 'extra']), /init does not accept positional arguments/);
     await assert.rejects(main(['volumes', 'list', '--force']), /--force only applies to "portler volumes remove"/);
@@ -114,12 +115,12 @@ describe('up startup liveness', () => {
     // db passes its check, then dies while api is still coming up.
     await fs.writeFile(
       path.join(projectDir, 'db.js'),
-      "require('net').createServer().listen(process.env.PORT, '127.0.0.1'); setTimeout(() => process.exit(1), 1500);\n",
+      "require('net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT, '127.0.0.1'); setTimeout(() => process.exit(1), 1500);\n",
       'utf8',
     );
     await fs.writeFile(
       path.join(projectDir, 'api.js'),
-      "setTimeout(() => require('net').createServer().listen(process.env.PORT, '127.0.0.1'), 2500); setInterval(() => {}, 1000);\n",
+      "setTimeout(() => require('net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT, '127.0.0.1'), 2500); setInterval(() => {}, 1000);\n",
       'utf8',
     );
     await fs.writeFile(
@@ -153,7 +154,7 @@ describe('up startup liveness', () => {
     try {
       await fs.writeFile(
         path.join(projectDir, 'api.js'),
-        "setTimeout(() => require('net').createServer().listen(process.env.PORT, '127.0.0.1'), 2000); setInterval(() => {}, 1000);\n",
+        "setTimeout(() => require('net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT, '127.0.0.1'), 2000); setInterval(() => {}, 1000);\n",
         'utf8',
       );
       await fs.writeFile(

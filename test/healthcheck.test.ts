@@ -73,7 +73,7 @@ function makeConfig(): PortlerConfig {
     host: '127.0.0.1',
     urlHost: 'localhost',
     protocol: 'http',
-    portRange: { start: 51000, end: 59999 },
+    portRange: { start: 22500, end: 22999 },
     preferDeclaredPort: false,
     dockerNetwork: 'portler-net',
     volumeRoot: os.tmpdir(),
@@ -232,7 +232,7 @@ describe('waitForServiceReady', () => {
 
   it('lets an exit during the probe win over a late "ready"', async () => {
     // Docker's proxy keeps accepting after the process behind the port dies.
-    await withServer(net.createServer(() => {}), async (port) => {
+    await withServer(silentServer(), async (port) => {
       let exited = false;
       setTimeout(() => {
         exited = true;

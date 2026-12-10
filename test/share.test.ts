@@ -53,7 +53,7 @@ function service(name: string, overrides: Partial<ServiceConfig> = {}): ServiceC
 function config(services: ServiceConfig[]): PortlerConfig {
   return {
     filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env: {},
-    host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', portRange: { start: 52300, end: 52999 }, preferDeclaredPort: false,
+    host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', portRange: { start: 24300, end: 24999 }, preferDeclaredPort: false,
     dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [], k8sNamespace: 'portler-test',
     services: Object.fromEntries(services.map((entry) => [entry.name, entry])),
   };
@@ -512,7 +512,8 @@ describe('a shared service under spawn and stop', { skip: process.platform !== '
     return { child, port };
   }
 
-  const server = `node -e 'require("net").createServer((s) => s.end("hi")).listen(+process.env.PORT, "127.0.0.1")'`;
+  // A client that resets before the reply makes an unhandled socket error, which would crash the service.
+  const server = `node -e 'require("net").createServer((s) => { s.on("error", () => {}); s.end("hi"); }).listen(+process.env.PORT, "127.0.0.1")'`;
 
   it('down stops the wrapper, the service and the forwarder as one group', async () => {
     const { child, port } = await startShared(server);

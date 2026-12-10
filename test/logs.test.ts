@@ -193,7 +193,7 @@ async function runLogs(t: TestContext, argv: string[]): Promise<{ code: number; 
 }
 
 it('writes the detached proxy output to a private proxy.log that "logs proxy" prints', { timeout: 15_000 }, async (t) => {
-  await fs.writeFile('server.cjs', "require('node:net').createServer().listen(Number(process.env.PORT), '127.0.0.1');\n");
+  await fs.writeFile('server.cjs', "require('node:net').createServer((s) => s.on('error', () => {})).listen(Number(process.env.PORT), '127.0.0.1');\n");
   await fs.writeFile('portler.yml', proxyConfig(`exec "${process.execPath}" server.cjs`));
   const config = await loadConfig(projectDir);
   const logPath = serviceLogPath(projectDir, PROXY_SERVICE_NAME);

@@ -66,7 +66,7 @@ function makeConfig(services: Record<string, ServiceConfig> = {}): PortlerConfig
   return {
     filePath: `${PROJECT_DIR}/portler.yml`, projectDir: PROJECT_DIR, useEnv: [], env: {},
     host: '127.0.0.1', urlHost: 'localhost', protocol: 'http',
-    portRange: { start: 51000, end: 59999 }, preferDeclaredPort: false,
+    portRange: { start: 23000, end: 23499 }, preferDeclaredPort: false,
     dockerNetwork: 'portler-net', volumeRoot: PROJECT_DIR, volumes: [],
     k8sNamespace: 'portler-myapp-abc', services,
   };

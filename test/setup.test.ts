@@ -11,12 +11,14 @@ import { commandUp, StartSetChangedError, startPhase } from '../src/cli/commands
 import { commandDown } from '../src/cli/commands/down.ts';
 import { commandRestart } from '../src/cli/commands/restart.ts';
 import { commandSetup } from '../src/cli/commands/setup.ts';
+import { main } from '../src/cli/index.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { readPids, writePids } from '../src/process/pids.ts';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupFingerprint, setupModeKey } from '../src/setup/index.ts';
-import type { PidServiceInfo, PortlerConfig } from '../src/types/index.ts';
+import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupFingerprint, setupModeKey } from '../src/setup/index.ts';
+import { hostResolveOptions } from '../src/env/index.ts';
+import type { Assignments, PidServiceInfo, PortlerConfig } from '../src/types/index.ts';
 
 let dir: string;
 let oldCwd: string;
@@ -131,6 +133,81 @@ services: {db: {image: postgres, volumes: ['@data:/var/lib/postgresql']}}`);
     await pruneSetupReceipts({ ...withVolumes, setup: [] }, 'local:dev');
     const state = await setupState();
     assert.deepEqual(Object.keys(state.steps), ['local:dev@feature:project']);
+  });
+
+  it('setup --volume-set records receipts for that set', async () => {
+    await config(`setup: echo migrate >> steps
+services: {db: {image: postgres, volumes: ['@data:/var/lib/postgresql']}}`);
+    assert.equal(await main(['setup', '--volume-set', 'feature']), 0);
+    assert.deepEqual(await lines(), ['migrate']);
+    assert.deepEqual(Object.keys((await setupState()).steps), ['local:dev@feature:project']);
+  });
+
+  it('resolves references in setup commands, prints and keys receipts by the written text', async (t) => {
+    const cfg = await config(`services:
+  db: {command: sleep 300, port: 5432}
+  api:
+    command: sleep 300
+    port: 4100
+    setup: 'echo \${self.port} \${db.port} \${db.address} >> steps'
+`);
+    const api = cfg.services.api!;
+    const references = (apiPort: number) => {
+      const assignment = (name: string, port: number) => ({ name, port, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: `http://localhost:${port}` });
+      const assignments: Assignments = { api: assignment('api', apiPort), db: assignment('db', 5433) };
+      return { assignments, options: hostResolveOptions(cfg, api, {}, {}, assignments) };
+    };
+    const printed: string[] = [];
+    t.mock.method(process.stdout, 'write', (chunk: string | Uint8Array) => printed.push(String(chunk)));
+    await runSetupStep(cfg, api, {}, 'local:dev', false, undefined, references(4101));
+    const receipts = (await setupState()).steps;
+    await runSetupStep(cfg, api, {}, 'local:dev', false, undefined, references(4999));
+    t.mock.restoreAll();
+    assert.deepEqual(await lines(), ['4101 5433 localhost:5433'], 'a port change does not rerun the step');
+    assert.deepEqual((await setupState()).steps, receipts);
+    assert.ok(printed.includes('[portler] setup service:api: echo ${self.port} ${db.port} ${db.address} >> steps\n'), printed.join(''));
+  });
+
+  it('runs a step named like a reference (db.sh) as written', async () => {
+    const cfg = await config(`setup: db.sh
+services: {db: {command: sleep 300, port: 5432}}
+`);
+    const assignments: Assignments = { db: { name: 'db', port: 5433, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:5433' } };
+    const options = hostResolveOptions(cfg, null, {}, {}, assignments);
+    assert.deepEqual(setupCommands(cfg, null, { assignments, options }), ['db.sh']);
+  });
+
+  it('setup fails on a bad reference in any step before the first step runs, naming the step', async () => {
+    await config(`setup: echo top >> steps
+services:
+  api: {command: sleep 300, setup: 'echo \${nope.port}'}
+`);
+    await assert.rejects(main(['setup']), /setup service:api: step "echo \$\{nope\.port\}": .*"nope"/);
+    await assert.rejects(fs.access(path.join(dir, 'steps')), 'the top-level step did not run');
+    await config(`setup: 'echo \${self.port} >> steps'
+services: {api: {command: sleep 300, port: 4100}}
+`);
+    await assert.rejects(main(['setup']), /setup project: step "echo \$\{self\.port\} >> steps": cannot resolve "self\.port": "self" only works in a service's own env/);
+  });
+
+  it('up fails on a bad setup reference before any step runs or anything starts', async () => {
+    await config(`setup: echo top >> steps
+services:
+  db: {command: sleep 300}
+  api: {command: sleep 300, depends_on: [db], setup: 'echo \${nope.port}'}
+`);
+    await assert.rejects(commandUp(parseArgs(['-d'], 'up')), /setup service:api: step "echo \$\{nope\.port\}"/);
+    await assert.rejects(fs.access(path.join(dir, 'steps')), 'the top-level step did not run');
+    assert.deepEqual(Object.keys((await readPids(dir))?.services ?? {}), [], 'nothing started');
+  });
+
+  it('setup runs a per-service step with the port the service is assigned', async () => {
+    await config(`services:
+  api: {command: sleep 300, port: 4100, setup: 'echo \${self.port} >> steps'}
+`);
+    assert.equal(await main(['setup']), 0);
+    const state = JSON.parse(await fs.readFile(path.join(dir, '.portler/state.json'), 'utf8'));
+    assert.deepEqual(await lines(), [String(state.services.api.port)]);
   });
 
   it('allows shared self references when no project setup reads them, or setup is skipped', async () => {

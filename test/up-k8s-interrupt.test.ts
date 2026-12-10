@@ -38,7 +38,7 @@ if (args.includes('current-context')) {
   if (hang === 'forward') forever();
   else {
     const mapping = args.find((arg) => /^\\d+:\\d+$/.test(arg));
-    const server = net.createServer((socket) => socket.end());
+    const server = net.createServer((socket) => { socket.on('error', () => {}); socket.end(); });
     server.listen(Number(mapping.split(':')[0]), '127.0.0.1');
     const close = () => server.close(() => process.exit(0));
     process.on('SIGTERM', close);
@@ -96,7 +96,7 @@ async function fixture(prefix: string) {
   await Promise.all([projectDir, fakeDir, bin].map((target) => fs.mkdir(target, { recursive: true })));
   await fs.writeFile(path.join(bin, 'kubectl'), kubectl, { mode: 0o755 });
   await fs.writeFile(path.join(fakeDir, 'calls.log'), '', 'utf8');
-  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'port_range: {start: 57000, end: 57099}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n', 'utf8');
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'port_range: {start: 25700, end: 25799}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n', 'utf8');
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,

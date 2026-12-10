@@ -32,6 +32,8 @@ Settings:
 | `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout. The script runs what the mirror serves, so use an `https://` mirror you trust |
 | `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary. Use one that only you can write to |
 
+The script downloads with curl, so curl's own `HTTPS_PROXY` and CA store apply. Portler itself reads the same proxy settings; see [Proxies and mirrors](/guide/mirrors).
+
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
 ```

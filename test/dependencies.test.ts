@@ -38,7 +38,7 @@ function makeConfig(services: Record<string, string[]>): PortlerConfig {
   });
   return {
     filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env: {}, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http',
-    portRange: { start: 51000, end: 59999 }, preferDeclaredPort: false, dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [],
+    portRange: { start: 21000, end: 21499 }, preferDeclaredPort: false, dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [],
     k8sNamespace: 'portler-test',
     services: Object.fromEntries(Object.entries(services).map(([name, deps]) => [name, service(name, deps)])),
   };

@@ -1,0 +1,110 @@
+/** The proxy for a download, from HTTPS_PROXY / HTTP_PROXY / NO_PROXY as curl reads them (lowercase first). */
+import net from 'node:net';
+import { userNetwork } from './settings.ts';
+
+/** The lowercase spelling, else the uppercase one; an empty one counts as not set, as in curl. */
+function variable(name: string, env: NodeJS.ProcessEnv): string | undefined {
+  return env[name.toLowerCase()]?.trim() || env[name.toUpperCase()]?.trim() || undefined;
+}
+
+/** `host` with IPv6 brackets removed and lowercased. */
+function bareHost(host: string): string {
+  return host.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+}
+
+function ipv4Number(address: string): number | undefined {
+  if (net.isIPv4(address)) return address.split('.').reduce((value, part) => value * 256 + Number(part), 0);
+  return undefined;
+}
+
+/** One NO_PROXY entry: `*`, a host or domain (covering its subdomains too, also with a leading `.`, as in curl;
+ * `*.domain` only the subdomains), an IP, or an IPv4 CIDR range, each with an optional `:port`. */
+function bypassedBy(entry: string, host: string, port: string): boolean {
+  let pattern = entry.trim().toLowerCase();
+  if (pattern === '') return false;
+  if (pattern === '*') return true;
+  // `[::1]:8080` and `host:8080` carry a port; a bare IPv6 address has more than one colon and none.
+  const withPort = /^\[(.+)\](?::(\d+))?$/.exec(pattern) ?? (pattern.split(':').length === 2 ? /^(.+):(\d+)$/.exec(pattern) : null);
+  if (withPort) {
+    if (withPort[2] !== undefined && withPort[2] !== port) return false;
+    pattern = withPort[1]!;
+  }
+  pattern = bareHost(pattern);
+  const cidr = /^([\d.]+)\/(\d{1,2})$/.exec(pattern);
+  if (cidr) {
+    const base = ipv4Number(cidr[1]!);
+    const address = ipv4Number(host);
+    const bits = Number(cidr[2]);
+    if (base === undefined || address === undefined || bits > 32) return false;
+    const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+    return ((base & mask) >>> 0) === ((address & mask) >>> 0);
+  }
+  if (net.isIP(pattern)) return pattern === host;
+  const domain = pattern.replace(/^\*?\./, '');
+  return (host === domain && !pattern.startsWith('*.')) || host.endsWith(`.${domain}`);
+}
+
+/** localhost, ::1 and 127.0.0.0/8: this machine's own addresses, which no proxy can reach. */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = bareHost(hostname);
+  return host === 'localhost' || host === '::1' || (net.isIPv4(host) && host.startsWith('127.'));
+}
+
+const DEFAULT_PORTS: Record<string, string> = { 'http:': '80', 'https:': '443' };
+
+/**
+ * The proxy to reach `url` through, or undefined for a direct connection. Loopback addresses are always direct, as
+ * the proxy could not reach this machine's own servers. Throws on a proxy URL Portler cannot use.
+ */
+export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | undefined {
+  const host = bareHost(url.hostname);
+  if (isLoopbackHost(host)) return undefined;
+  const value = url.protocol === 'https:' ? (variable('https_proxy', env) ?? variable('all_proxy', env)) : (variable('http_proxy', env) ?? variable('all_proxy', env));
+  if (value === undefined) return undefined;
+  const port = url.port || DEFAULT_PORTS[url.protocol] || '';
+  const noProxy = variable('no_proxy', env);
+  if (noProxy !== undefined && noProxy.split(/[,\s]+/).some((entry) => bypassedBy(entry, host, port))) return undefined;
+  let proxy: URL;
+  try {
+    // A bare `host:port` is an http proxy, as curl reads it.
+    proxy = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
+  } catch {
+    throw new Error('the proxy in HTTPS_PROXY / HTTP_PROXY is not a URL');
+  }
+  if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
+    throw new Error(`Portler connects through http and https proxies, not ${proxy.protocol.slice(0, -1)} ones (HTTPS_PROXY / HTTP_PROXY / ALL_PROXY)`);
+  }
+  return proxy;
+}
+
+const PROXY_URLS = ['https_proxy', 'http_proxy', 'all_proxy'];
+
+/** The environment's proxy variables, else the user config's `proxy:`. A proxy URL from the environment, ALL_PROXY too,
+ * replaces all of the config's, so the config never picks a proxy the environment did not; NO_PROXY counts alone. */
+export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const configured = userNetwork(env).proxy;
+  const merged: NodeJS.ProcessEnv = { ...env };
+  const envHasProxy = PROXY_URLS.some((name) => variable(name, env) !== undefined);
+  for (const [name, value] of Object.entries(configured)) {
+    const isUrl = PROXY_URLS.includes(name.toLowerCase());
+    if (variable(name, env) === undefined && !(isUrl && envHasProxy)) merged[name] = value;
+  }
+  return merged;
+}
+
+/** The proxy URL for messages: host and port only, never a login. */
+export function proxyLabel(proxy: URL): string {
+  return `${proxy.protocol}//${proxy.host}`;
+}
+
+/** `Proxy-Authorization` for a proxy URL with a login. */
+export function proxyAuthorization(proxy: URL): string | undefined {
+  if (proxy.username === '' && proxy.password === '') return undefined;
+  let credentials: string;
+  try {
+    credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+  } catch {
+    throw new Error('the proxy login in HTTPS_PROXY / HTTP_PROXY is not URL-encoded; write a "%" in it as %25');
+  }
+  return `Basic ${Buffer.from(credentials).toString('base64')}`;
+}

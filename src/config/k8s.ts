@@ -1,7 +1,11 @@
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
 import { generatedDockerConfig } from './runtime.ts';
+import { assertKnownKeys } from './keys.ts';
 import type { K8sConfig, K8sVolumeConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
+
+export const K8S_KEYS = ['env', 'environment', 'replicas', 'volume'];
+export const K8S_VOLUME_KEYS = ['mountPath', 'mount_path', 'size'];
 
 function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeConfig | undefined {
   if (rawVolume === undefined || rawVolume === null) return undefined;
@@ -11,6 +15,7 @@ function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeCo
   }
 
   if (!isObject(rawVolume)) throw new Error(`${pathPrefix}.volume must be a string size or an object`);
+  assertKnownKeys(rawVolume, K8S_VOLUME_KEYS, `${pathPrefix}.volume.`);
 
   const size = optionalString(rawVolume.size, `${pathPrefix}.volume.size`);
   if (!size) throw new Error(`${pathPrefix}.volume.size is required (e.g. 1Gi)`);
@@ -47,6 +52,7 @@ export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string):
       throw new Error(`${pathPrefix}.${key} is not a portler.yml key: it depends on the cluster, so pass ${flag} to "portler k8s render --prod" instead`);
     }
   }
+  assertKnownKeys(rawK8s, K8S_KEYS, `${pathPrefix}.`);
 
   const replicas = optionalNumber(rawK8s.replicas, `${pathPrefix}.replicas`) ?? 1;
   // `up k8s` waits for a stable pod and port-forwards to it, which replicas: 0 never gives.

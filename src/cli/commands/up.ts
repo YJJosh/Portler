@@ -1,6 +1,6 @@
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, proxyServiceConfig, type RunMode } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
-import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupModeKey } from '../../setup/index.ts';
+import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
@@ -481,12 +481,18 @@ export async function startPhase(
     // for setup steps and healthcheck commands: `${db.address}` differs between the two.
     const serviceEnvs = new Map<string, ServiceEnv>();
     const hostEnvs = new Map<string, EnvMap>();
+    const setupReferences = (service: ServiceConfig | null): SetupReferences => ({
+      assignments,
+      options: hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
+    });
+    if (options.setup !== false) setupCommands(config, null, setupReferences(null));
     for (const serviceName of selectedNames) {
       const service = config.services[serviceName]!;
       const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
       serviceEnvs.set(serviceName, built);
       hostEnvs.set(serviceName, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env : built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(config, service, baseEnv, generatedEnv, assignments));
+      if (options.setup !== false && !service.docker?.fromRuntime) setupCommands(config, service, setupReferences(service));
     }
 
     // Only build the project view for project steps: shared env may use `self.*`, which
@@ -521,8 +527,8 @@ export async function startPhase(
     // Before setup and before anything starts: a failed build then leaves nothing behind.
     const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated);
     if (generatedBuilds.length > 0) {
-      await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
-      await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv);
+      const networks = await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
+      await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv, networks);
     }
     // Before setup, which then runs against this checkout's copy.
     await seedCheckoutVolumes(config, selectedNames, options.signal);
@@ -539,7 +545,7 @@ export async function startPhase(
       }
     }
     if (options.setup !== false) {
-      await runSetupStep(config, null, projectSetupEnv, setupMode, options.setup, options.signal);
+      await runSetupStep(config, null, projectSetupEnv, setupMode, options.setup, options.signal, setupReferences(null));
     }
 
     // A member can die after its readiness wait, while a later level or the proxy starts: check after
@@ -602,7 +608,7 @@ export async function startPhase(
         const hostEnv = hostEnvs.get(serviceName)!;
         // An image built from `runtime` runs the service's setup steps in its build.
         if (options.setup !== false && !service.docker?.fromRuntime) {
-          await runSetupStep(config, service, setupEnvs.get(serviceName) ?? hostEnv, setupMode, options.setup, options.signal);
+          await runSetupStep(config, service, setupEnvs.get(serviceName) ?? hostEnv, setupMode, options.setup, options.signal, setupReferences(service));
         }
         options.signal?.throwIfAborted();
         let childExited = false;
