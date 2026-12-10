@@ -4,7 +4,7 @@ import { isObject, normalizeEnvObject, optionalBoolean, optionalString } from '.
 import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
 
-const SETUP_STEP_KEYS = ['run', 'if_missing', 'always', 'watch'];
+export const SETUP_STEP_KEYS = ['run', 'if_missing', 'always', 'watch'];
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** `setup` is a command, a `{run, if_missing | always | watch}` step, or a list of either. */

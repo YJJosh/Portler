@@ -1,4 +1,5 @@
 import { applyK8sMode } from './k8s.ts';
+import { assertKnownKeys } from './keys.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
@@ -7,6 +8,9 @@ import { isObject, normalizeEnvObject, normalizeStringArray, optionalString } fr
 import type { DockerBuildConfig, DockerConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 export type RunMode = 'local' | 'docker' | 'k8s';
+
+export const DOCKER_KEYS = ['build', 'command', 'containerName', 'container_name', 'dockerfile', 'env', 'environment', 'image', 'volumes'];
+export const BUILD_KEYS = ['args', 'context', 'dockerfile', 'target'];
 
 function normalizeDockerBuild(
   rawBuild: unknown,
@@ -34,6 +38,7 @@ function normalizeDockerBuild(
   }
 
   if (!isObject(rawBuild)) throw new Error(`${pathPrefix}.build must be a string or object`);
+  assertKnownKeys(rawBuild, BUILD_KEYS, `${pathPrefix}.build.`);
 
   const args = normalizeEnvObject(rawBuild.args, `${pathPrefix}.build.args`);
 
@@ -128,6 +133,7 @@ export function normalizeDockerModeConfig(
   }
 
   if (!isObject(rawDocker)) throw new Error(`services.${serviceName}.docker must be true, a string image, or an object`);
+  assertKnownKeys(rawDocker, DOCKER_KEYS, `services.${serviceName}.docker.`);
 
   return normalizeDockerConfigFromObject(
     rawDocker,

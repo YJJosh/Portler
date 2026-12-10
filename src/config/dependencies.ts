@@ -1,3 +1,4 @@
+import { assertKnownKeys } from './keys.ts';
 import { isObject, optionalString } from './scalars.ts';
 import type { DependencyConfig, DependencyCondition, ServiceConfig } from '../types/index.ts';
 
@@ -33,6 +34,7 @@ export function normalizeDependsOn(value: unknown, serviceName: string): Depende
     }
 
     if (isObject(rawDependency)) {
+      assertKnownKeys(rawDependency, ['condition'], `services.${serviceName}.depends_on.${dependencyName}.`);
       const condition = optionalString(rawDependency.condition, `services.${serviceName}.depends_on.${dependencyName}.condition`);
       return {
         service: dependencyName,

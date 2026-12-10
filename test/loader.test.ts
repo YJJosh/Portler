@@ -254,6 +254,89 @@ describe('unknown keys', () => {
     assert.equal(config.services.api!.command, 'x');
   });
 
+  it('refuses a typo in every nested block, naming the full path and the closest key', async () => {
+    const load = async (text: string) => loadConfig(await makeProject({ 'portler.yml': text }));
+    const api = (keys: string) => `services:\n  db: {image: postgres}\n  api:\n    command: x\n    port: 3000\n${keys}`;
+    const cases: Array<[string, string, string]> = [
+      [api('    healthcheck: {intervall_ms: 5}\n'), 'services.api.healthcheck.intervall_ms', 'interval_ms'],
+      [api('    ready: {tmeout_ms: 5}\n'), 'services.api.healthcheck.tmeout_ms', 'timeout_ms'],
+      [api('    docker: {imagee: node}\n'), 'services.api.docker.imagee', 'image'],
+      [api('    docker: {build: {contxt: .}}\n'), 'services.api.docker.build.contxt', 'context'],
+      [api('    build: {contxt: .}\n'), 'services.api.build.contxt', 'context'],
+      [api('    k8s: {replica: 2}\n'), 'services.api.k8s.replica', 'replicas'],
+      [api('    k8s: {volume: {sise: 1Gi}}\n'), 'services.api.k8s.volume.sise', 'size'],
+      [api('    depends_on: {db: {conditon: started}}\n'), 'services.api.depends_on.db.conditon', 'condition'],
+      [api('    dependsOn: {db: {conditon: started}}\n'), 'services.api.depends_on.db.conditon', 'condition'],
+      [`port_range: {start: 40000, ennd: 41000}\n${api('')}`, 'port_range.ennd', 'end'],
+      [`proxy:\n  routes: {/: api}\n  allowed_host: [a.test]\n${api('')}`, 'proxy.allowed_host', 'allowed_hosts'],
+    ];
+    for (const [text, field, suggestion] of cases) {
+      await assert.rejects(load(text), (error: Error) => {
+        assert.ok(error.message.startsWith(`unknown key "${field}" (did you mean "${suggestion}"?); allowed keys: `), error.message);
+        assert.ok(error.message.endsWith(' (or x-<anything> for notes)'), error.message);
+        return true;
+      }, field);
+    }
+    await assert.rejects(load(api('    healthcheck: {retries: 3}\n')), /^Error: unknown key "services\.api\.healthcheck\.retries"; allowed keys: accept, command, /);
+    await assert.rejects(load(api('    docker: {ports: ["80:80"]}\n')), /unknown key "services\.api\.docker\.ports"; allowed keys:/);
+  });
+
+  it('still accepts every alias and short form in nested blocks, and x- notes in each of them', async () => {
+    const config = await loadConfig(await makeProject({
+      'portler.yml': `port_range: {start: 40000, end: 41000, x-why: shared box}
+proxy:
+  routes: {/: api}
+  allowedHosts: [a.test]
+  trusted_proxies: [127.0.0.1]
+  host: 127.0.0.1
+  port: auto
+  x-note: n
+services:
+  db:
+    image: postgres
+    build: {context: ., dockerfile: Dockerfile, target: dev, args: {A: "1"}, x-note: n}
+    ready: {test: pg_isready, timeoutMs: 1000, intervalMs: 100, x-note: n}
+    k8s: {replicas: 1, environment: {A: "1"}, volume: {size: 1Gi, mountPath: /data, x-note: n}, x-note: n}
+  api:
+    command: x
+    port: 3000
+    dependsOn: {db: {condition: started, x-note: n}}
+    healthcheck: {type: http, url: http://localhost/, accept: [200], timeout_ms: 1000, interval_ms: 100, x-note: n}
+    docker:
+      image: node
+      containerName: api-box
+      environment: {A: "1"}
+      command: x
+      volumes: []
+      build: {context: ., x-note: n}
+      x-note: n
+    k8s: {env: {A: "1"}, volume: 1Gi}
+  worker:
+    command: x
+    depends_on: [db]
+    healthcheck: none
+    docker: true
+    k8s: true
+  web:
+    command: x
+    port: 3001
+    depends_on: db
+    docker: {container_name: web-box, dockerfile: Dockerfile}
+    k8s: {volume: {size: 1Gi, mount_path: /data}}
+`,
+    }));
+    assert.equal(config.portRange.end, 41000);
+    assert.deepEqual(config.proxy?.allowedHosts, ['a.test']);
+    assert.equal(config.services.db!.healthcheck?.command, 'pg_isready');
+    assert.equal(config.services.db!.k8s?.volume?.mountPath, '/data');
+    assert.equal(config.services.web!.k8s?.volume?.mountPath, '/data');
+    assert.equal(config.services.api!.k8s?.volume?.size, '1Gi');
+    assert.deepEqual(config.services.api!.dependsOn, [{ service: 'db', condition: 'started' }]);
+    assert.equal(config.services.api!.dockerModeOverride?.containerName, 'api-box');
+    assert.equal(config.services.web!.dockerModeOverride?.containerName, 'web-box');
+    assert.equal(config.services.api!.healthcheck?.intervalMs, 100);
+  });
+
   it('suggests the closest key in tasks, setup steps, prod and env specs, which take no x- notes', async () => {
     const load = async (text: string) => loadConfig(await makeProject({ 'portler.yml': `services:\n  api: {command: x}\n${text}` }));
     await assert.rejects(load('tasks:\n  seed: {runn: x}\n'), /unknown key "tasks\.seed\.runn" \(did you mean "run"\?\); allowed keys: run, service, description$/);
@@ -261,5 +344,21 @@ describe('unknown keys', () => {
     await assert.rejects(load('prod: {requir: [A]}\n'), /unknown key "prod\.requir" \(did you mean "require"\?\)/);
     await assert.rejects(load('env:\n  A: {defualt: x}\n'), /unknown key "env\.A\.defualt" \(did you mean "default"\?\)/);
     await assert.rejects(load('tasks:\n  seed: {run: x, x-note: y}\n'), /unknown key "tasks\.seed\.x-note"; allowed keys: run, service, description$/);
+  });
+
+  it('refuses a typo in a local preset file and in its versions', async () => {
+    const load = async (preset: string, use = './db.yml') =>
+      loadConfig(await makeProject({ 'db.yml': preset, 'portler.yml': `services:\n  db: {use: "${use}"}\n` }));
+    await assert.rejects(
+      load('imagee: acme/db\n'),
+      /^Error: unknown key "imagee" in preset \.\/db\.yml \(services\.db\.use\) \(did you mean "image"\?\); allowed keys: build, .*, versions \(or x-<anything> for notes\)$/,
+    );
+    await assert.rejects(
+      load('image: acme/db:${version}\nversions:\n  "1": {port: 1}\n  "2": {imagee: x}\n', './db.yml@1'),
+      /unknown key "versions\.2\.imagee" in preset \.\/db\.yml \(services\.db\.use\) \(did you mean "image"\?\)/,
+    );
+    await assert.rejects(load('image: acme/db\nhealthcheck: {intervall_ms: 5}\n'), /unknown key "services\.db\.healthcheck\.intervall_ms" \(did you mean "interval_ms"\?\)/);
+    const config = await load('image: acme/db:${version}\nx-note: n\nversions:\n  "1": {port: 1, x-note: n}\n', './db.yml@1');
+    assert.equal(config.services.db!.port, 1);
   });
 });

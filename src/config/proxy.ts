@@ -2,8 +2,11 @@ import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS, PROXY_
 import { usesTcp } from '../ports/transport.ts';
 import { isPort } from '../util/guards.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
+import { assertKnownKeys } from './keys.ts';
 import { isObject, normalizeStringArray, optionalString } from './scalars.ts';
 import type { PortlerConfig, ProxyConfig, ProxyRoute, ServiceConfig, UnknownMap } from '../types/index.ts';
+
+export const PROXY_KEYS = ['allowedHosts', 'allowed_hosts', 'host', 'port', 'routes', 'trusted_proxies'];
 
 function normalizeProxyPort(value: unknown): number | undefined {
   if (value === undefined || value === null || value === 'auto') return undefined;
@@ -22,6 +25,7 @@ export function normalizeProxyConfig(root: UnknownMap, services: Record<string, 
   const rawProxy = root.proxy;
   if (rawProxy === undefined || rawProxy === null) return undefined;
   if (!isObject(rawProxy)) throw new Error('proxy must be an object with routes');
+  assertKnownKeys(rawProxy, PROXY_KEYS, 'proxy.');
 
   if (services[PROXY_SERVICE_NAME]) {
     throw new Error(`service name "${PROXY_SERVICE_NAME}" is reserved when a proxy block exists; rename the service`);

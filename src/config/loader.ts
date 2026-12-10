@@ -32,6 +32,8 @@ import {
 } from './scalars.ts';
 import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap } from '../types/index.ts';
 
+const PORT_RANGE_KEYS = ['start', 'end'];
+
 function normalizePortRange(root: UnknownMap): PortRange {
   const rawRange = root.port_range;
   if (rawRange !== undefined && rawRange !== null && !isObject(rawRange)) {
@@ -41,6 +43,7 @@ function normalizePortRange(root: UnknownMap): PortRange {
   const startFromRoot = optionalPort(root.port_start, 'port_start');
   const endFromRoot = optionalPort(root.port_end, 'port_end');
   const range = isObject(rawRange) ? rawRange : {};
+  assertKnownKeys(range, PORT_RANGE_KEYS, 'port_range.');
 
   const start = optionalPort(range.start, 'port_range.start') ?? startFromRoot ?? DEFAULT_PORT_RANGE.start;
   const end = optionalPort(range.end, 'port_range.end') ?? endFromRoot ?? DEFAULT_PORT_RANGE.end;

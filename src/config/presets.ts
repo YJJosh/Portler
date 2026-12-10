@@ -7,6 +7,7 @@ import { standalone } from '../standalone.ts';
 import { isObject } from '../util/guards.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
+import { assertKnownKeys, SERVICE_KEYS } from './keys.ts';
 import { normalizeEnvObject } from './scalars.ts';
 import type { UnknownMap } from '../types/index.ts';
 
@@ -127,7 +128,12 @@ async function readPreset(
   }
   const preset = parseYaml(text, path.basename(filePath));
   if (!isObject(preset)) throw new Error(`${field}: preset ${filePath} must be a mapping of service keys`);
+  const source = ` in preset ${use} (${field})`;
+  assertKnownKeys(preset, [...SERVICE_KEYS, 'versions'], '', { source });
   const { keys, override, values } = applyPresetVersion(preset, use, version, field);
+  for (const [name, keysOfVersion] of Object.entries(isObject(preset.versions) ? preset.versions : {})) {
+    if (isObject(keysOfVersion)) assertKnownKeys(keysOfVersion, SERVICE_KEYS, `versions.${name}.`, { source });
+  }
   if (keys.use !== undefined || override.use !== undefined) throw new Error(`${field}: preset ${filePath} sets "use", but a preset cannot use another preset`);
   const placeholders = { ...values, 'self.name': serviceName };
   return {

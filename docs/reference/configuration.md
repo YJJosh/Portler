@@ -17,7 +17,7 @@ Portler ships a JSON schema for `portler.yml` (`schema/portler.schema.json` in t
 # yaml-language-server: $schema=https://raw.githubusercontent.com/YJJosh/Portler/main/schema/portler.schema.json
 ```
 
-It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key at the top level or in a service too, and suggests the closest one; a key starting with `x-` is free for your own notes there.
+It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key too, at every level (top level, services, nested blocks such as `healthcheck`, `docker`, `build`, `k8s`, `proxy`, and preset files), and suggests the closest one. A key starting with `x-` is free for your own notes, except inside `prod`, `setup` steps, `tasks` and env entries.
 :::
 
 ## Top-level options
@@ -192,6 +192,7 @@ Each built-in preset declares a managed volume `@<service>-data`, a readiness co
 - A preset cannot `use` another preset.
 - A built-in preset needs a version: bare `use: postgres` is an error that lists the choices, and so is a version it doesn't list. Portler never picks one, because a data volume may not open with a different version. For a version that isn't listed, keep a listed one in `use:` and set `image:` and `volumes:` on the service yourself. What changing the version does to existing data depends on the database: see [Versions](/guide/databases#versions).
 - A version can carry an `end_of_life` date. The built-in Postgres versions and MySQL 8.0 do. MySQL 8.4 and 9.7 have no announced day yet, and one Redis major covers releases with different dates.
+- A preset file holds only service keys (and `versions:`); an unknown key in it is an error, as in `portler.yml`.
 - A preset of your own can list `versions:` too, a mapping of version to the service keys that differ. `${version}` in the preset becomes the chosen version when the file loads, and the version's keys replace the preset's, except `env` and `exports`, which merge key by key. `@` after a file name picks a version (`./db.yml@2`); an `@` inside a file name doesn't (`./db@2.yml`).
 
 ## exports

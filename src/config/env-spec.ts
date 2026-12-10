@@ -2,7 +2,7 @@ import { isObject } from '../util/guards.ts';
 import { assertKnownKeys } from './keys.ts';
 import type { UnknownMap } from '../types/index.ts';
 
-const SPEC_KEYS = ['value', 'default', 'required', 'secret', 'description', 'generate'];
+export const SPEC_KEYS = ['value', 'default', 'required', 'secret', 'description', 'generate'];
 
 export interface EnvSpecFields {
   value?: unknown;
