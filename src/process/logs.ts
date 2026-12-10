@@ -145,8 +145,11 @@ export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream,
   stream.on('end', () => {
     if (open()) printer.flush();
   });
-  signal?.addEventListener('abort', () => {
+  const stopWaiting = (): void => {
     paused.delete(stream);
     stream.resume();
-  }, { once: true });
+  };
+  signal?.addEventListener('abort', stopWaiting, { once: true });
+  // One signal serves every step of an `up k8s` run.
+  stream.on('close', () => signal?.removeEventListener('abort', stopWaiting));
 }
