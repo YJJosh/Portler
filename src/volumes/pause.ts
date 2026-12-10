@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { readProcessStartToken } from '../process/identity.ts';
 import { isPidAlive } from '../process/pids.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { runDocker as runDockerAttached } from './docker.ts';
 
 // A Ctrl-C between `docker pause` and the record update must not leave a container paused unrecorded.
@@ -28,7 +28,7 @@ interface PauseRecord {
 const PAUSE_SETTLE_MS = 60_000;
 
 function pausedDir(): string {
-  return path.join(globalPortlerDir(), 'paused');
+  return globalStatePath('paused');
 }
 
 function recordPath(id: string): string {

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
+import { projectStatePath, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 
 export function logsDir(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'logs');
+  return projectStatePath(projectDir, 'logs');
 }
 
 export function serviceLogPath(projectDir: string, serviceName: string): string {

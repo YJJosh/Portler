@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { slug } from '../config/naming.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { projectHash } from '../util/hash.ts';
 
 const KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -14,7 +14,7 @@ const REFERENCE_LIKE = /\$\{/;
 
 /** The directory holding a project's generated values. */
 export function generatedSecretsDir(volumeRoot: string): string {
-  return path.join(globalPortlerDir(), 'secrets', `${slug(path.basename(volumeRoot))}-${projectHash(volumeRoot)}`);
+  return globalStatePath('secrets', `${slug(path.basename(volumeRoot))}-${projectHash(volumeRoot)}`);
 }
 
 /** 32 random bytes as hex, the same as Cloudler generates. */

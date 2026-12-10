@@ -176,9 +176,13 @@ path in the PR description.
   SIGTERM and SIGHUP `docker kill` the copy container it started, named by its
   attempt (`copyIntoNewVolume`), before it unpauses. The source's data is
   only read.
-- Never follow a link in `.portler/`: every command that uses it refuses one
-  up front (`assertNoLinksInPortlerDir` in `src/state/index.ts`, called from
-  `src/cli/index.ts`).
+- Never follow a link in `.portler/`, and never use a global folder as a
+  project's `.portler/` (a project in the home folder): every command that uses
+  it refuses both up front (`assertUsablePortlerDir` in `src/state/index.ts`,
+  called from `src/cli/index.ts`; `init` checks the global folder too). Name a
+  path in `.portler/` only with `projectStatePath` and one in the global folder
+  only with `globalStatePath`: their lists are how `clean` knows what to remove
+  (and nothing else), and how a `.portler/` holding global files is told apart.
 - Change `.portler/` state and the registry only under the existing locks
   (`src/state/lock.ts`, `src/ports/lock.ts`).
 

@@ -21,7 +21,7 @@ import { unpauseLeftovers } from '../volumes/index.ts';
 import { commandUp } from './commands/up.ts';
 import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
-import { assertNoLinksInPortlerDir } from '../state/index.ts';
+import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
@@ -119,7 +119,11 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     update: new Set(['--check', '--force', '--json']),
   };
   const commandAllowed = allowed[command];
-  if (!commandAllowed) return;
+  if (!commandAllowed) {
+    // Before any check of the working folder, so a typo says so wherever it is typed.
+    if (command !== 'help') throw new UsageError(`unknown command "${command}"`);
+    return;
+  }
 
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
@@ -161,7 +165,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
-  if (usesProjectState(command, args)) await assertNoLinksInPortlerDir(process.cwd());
+  if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
   if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);

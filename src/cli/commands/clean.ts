@@ -4,7 +4,7 @@ import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
 import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
 import { describeRecorded, recordedPidsFile } from '../../process/pids.ts';
-import { portlerDir } from '../../state/index.ts';
+import { projectStatePath, removeProjectState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -16,7 +16,7 @@ import type { PidsFile } from '../../types/index.ts';
 async function readPidsForClean(projectDir: string, force: boolean): Promise<PidsFile | null> {
   if (!force) return readPids(projectDir);
 
-  const pidsFile = path.join(portlerDir(projectDir), 'pids.json');
+  const pidsFile = projectStatePath(projectDir, 'pids.json');
   const existed = await pathExists(pidsFile);
   const pids = await readPidsOrNull(projectDir);
 
@@ -91,7 +91,7 @@ async function cleanProject(projectDir: string, args: ParsedArgs): Promise<numbe
   if (!args.ports) {
     // The record is the only way `down k8s` finds the cluster; forgetting it is how a cluster gone for good is dropped.
     const k8sContext = await readLaunchContext(projectDir).catch(() => null);
-    await fs.rm(portlerDir(projectDir), { recursive: true, force: true });
+    const kept = await removeProjectState(projectDir);
     if (k8sContext !== null) {
       process.stderr.write(
         `[portler] warning: forgot kubectl context "${k8sContext}", where "portler up k8s" started this project; what it deployed ` +
@@ -99,6 +99,7 @@ async function cleanProject(projectDir: string, args: ParsedArgs): Promise<numbe
       );
     }
     process.stdout.write('[portler] removed .portler/ runtime files\n');
+    if (kept.length > 0) process.stdout.write(`[portler] kept .portler/ for what Portler did not write there: ${kept.join(', ')}\n`);
   }
 
   return 0;

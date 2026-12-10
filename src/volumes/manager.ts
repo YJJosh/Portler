@@ -15,7 +15,7 @@ import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/
 import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
 import { mirroredImage } from '../net/images.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { DockerCommandOptions } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
@@ -226,12 +226,12 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
 /** A linked checkout's copy in progress, by target volume (seedCheckoutVolumes): one still there after the copy
  * ended was interrupted, and its target holds part of the data. */
 export function copyRecordPath(target: string): string {
-  return path.join(globalPortlerDir(), 'copies', `${target}.json`);
+  return globalStatePath('copies', `${target}.json`);
 }
 
 /** Exists while a batch of copies runs; removing it marks all of them done at once. Never a volume's name. */
 export function copyBatchPath(batch: string): string {
-  return path.join(globalPortlerDir(), 'copies', `batch-${batch}`);
+  return globalStatePath('copies', `batch-${batch}`);
 }
 
 /** Removes a target's record, and its batch marker once no record names that batch. */

@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
 import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
 import { extractFileFromTarGz } from '../runtime/tar.ts';
@@ -223,7 +223,7 @@ interface Check {
 }
 
 function cachePath(): string {
-  return path.join(globalPortlerDir(), 'update-check.json');
+  return globalStatePath('update-check.json');
 }
 
 /** Where `source` is looked up: the key of its entry in the cache, so a mirror or a second install keeps its own. */

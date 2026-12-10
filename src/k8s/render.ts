@@ -4,12 +4,12 @@ import { loadBaseEnv } from '../config/index.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvKey } from '../env/index.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
-import { assertNoLinksInPortlerDir, portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
+import { assertUsablePortlerDir, projectStatePath, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 import { checkDevVolumes, containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests, type K8sManifest } from './manifests.ts';
 import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
 export function k8sManifestDir(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'k8s');
+  return projectStatePath(projectDir, 'k8s');
 }
 
 /** Sorts first so `kubectl apply -f dir` creates the namespace before namespaced resources. */
@@ -75,7 +75,7 @@ function texts(manifests: K8sManifest[]): { text: string; shown: string } {
 export async function writeManifestFiles(projectDir: string, rendered: { files: ReadonlyArray<{ fileName: string; text: string }> }): Promise<string> {
   const dir = k8sManifestDir(projectDir);
 
-  await assertNoLinksInPortlerDir(projectDir);
+  await assertUsablePortlerDir(projectDir);
   await fs.rm(dir, { recursive: true, force: true });
   await fs.mkdir(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
