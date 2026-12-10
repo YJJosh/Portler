@@ -61,6 +61,17 @@
     "k8s_namespace": {
       "type": "string"
     },
+    "worktrees": {
+      "type": "object",
+      "description": "How a linked git worktree or Workler clone gets its managed @ volumes in development.",
+      "properties": {
+        "volumes": {
+          "enum": ["fork", "empty", "share"],
+          "description": "fork (default): copy the source checkout's data on first use; empty: start empty; share: a git worktree uses the main checkout's volumes."
+        }
+      },
+      "additionalProperties": false
+    },
     "use_env": {
       "oneOf": [
         {

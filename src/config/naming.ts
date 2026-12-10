@@ -2,14 +2,18 @@ import path from 'node:path';
 import { fnv1aBase36 } from '../util/hash.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
-export function slug(input: string): string {
-  const value = input
+export const SLUG_MAX_LENGTH = 40;
+
+/** `slug` before it is cut to SLUG_MAX_LENGTH and before the "project" fallback. */
+export function fullSlug(input: string): string {
+  return input
     .toLowerCase()
     .replace(/[^a-z0-9_.-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
+    .replace(/^-+|-+$/g, '');
+}
 
-  return value || 'project';
+export function slug(input: string): string {
+  return fullSlug(input).slice(0, SLUG_MAX_LENGTH) || 'project';
 }
 
 // The hash keeps projects with the same directory name apart.
@@ -47,7 +51,7 @@ export function namedDockerNetwork(name: string): string {
 /** Before the volume set suffix. Volume and set names must not contain it, so names parse. */
 export const VOLUME_SET_SEPARATOR = '--';
 
-/** Hashes volumeRoot, not projectDir, so git worktrees of one repository share volumes; other objects stay per directory. */
+/** Hashes volumeRoot, not projectDir, so worktrees with `worktrees.volumes: share` share volumes; other objects stay per directory. */
 export function projectVolumePrefix(volumeRoot: string): string {
   return `portler-${slug(path.basename(volumeRoot))}-${fnv1aBase36(volumeRoot)}-`;
 }

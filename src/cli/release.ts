@@ -7,7 +7,7 @@ import {
   verifyPortlerConfigSha256,
   type ReleaseManifest,
 } from '../compose/index.ts';
-import { findConfigFile, loadConfig, loadConfigFromText } from '../config/index.ts';
+import { findConfigFile, loadConfig, loadConfigFromText, withReleaseVolumeRoot } from '../config/index.ts';
 import { defaultDockerContainer } from '../config/naming.ts';
 import { pathExists } from '../util/fs.ts';
 import { didYouMean } from '../util/suggest.ts';
@@ -63,7 +63,7 @@ export async function loadRenderInput(
         volumeSetEnv: false,
         allowFilePresets: false,
       });
-      return { config, release, releaseLabel, embeddedRelease: true, warnings };
+      return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: true, warnings };
     }
 
     const filePath = await resolveExternalReleaseConfig(cwd, options.file, release.portler.path);
@@ -85,14 +85,14 @@ export async function loadRenderInput(
       volumeSet: options.volumeSet,
       volumeSetEnv: false,
     });
-    return { config, release, releaseLabel, embeddedRelease: false, warnings };
+    return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: false, warnings };
   }
 
   const config = await loadConfig(cwd, options.file, {
     volumeSet: options.volumeSet,
     volumeSetEnv: false,
   });
-  return { config, embeddedRelease: false, warnings };
+  return { config: withReleaseVolumeRoot(config), embeddedRelease: false, warnings };
 }
 
 // Applies image pins (`deploy.json` or `--image`) to selected services; services without `docker:`

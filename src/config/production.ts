@@ -1,6 +1,7 @@
 import { mergeEnvMaps, normalizeEnvSpecs, withoutGeneratedValues } from './env-spec.ts';
 import { isObject, normalizeEnvObject, optionalBoolean, optionalString } from './scalars.ts';
 import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
+import { withReleaseVolumeRoot } from './volumes.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
 
 const SETUP_STEP_KEYS = ['run', 'if_missing', 'always', 'watch'];
@@ -131,7 +132,7 @@ export function withoutGeneration(config: PortlerConfig): PortlerConfig {
 /** Apply after run-mode overrides so production values win in Docker mode too. */
 export function applyProduction(config: PortlerConfig, prod = false): PortlerConfig {
   if (!prod) return config;
-  const base = productionServices(config, true);
+  const base = withReleaseVolumeRoot(productionServices(config, true));
   // A `name:` replaces the directory hash in network and container names (volumes: volumeScope).
   const projectName = base.name;
   return withoutGeneration({

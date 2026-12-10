@@ -1,39 +1,66 @@
 import { loadConfig, volumeScope } from '../../config/index.ts';
 import { applyProduction } from '../../config/production.ts';
-import { forkVolume, listProjectVolumes, removeVolume } from '../../volumes/index.ts';
+import { forkVolume, linkedCheckoutVolumes, listProjectVolumes, pruneCheckoutVolumes, removeVolume } from '../../volumes/index.ts';
+import type { CheckoutVolume } from '../../volumes/index.ts';
 import { shellQuote } from '../../process/docker.ts';
 import type { PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printTable } from '../table.ts';
 
+function checkoutLabel(volume: CheckoutVolume): string {
+  if (volume.status === 'gone') return `${volume.checkout} (gone)`;
+  if (volume.status === 'missing') return `${volume.checkout} (folder missing; not counted as gone)`;
+  return volume.checkout;
+}
+
 async function listVolumes(config: PortlerConfig, json: boolean): Promise<number> {
   const volumes = await listProjectVolumes(config);
+  const linked = (await linkedCheckoutVolumes(config)).filter((volume) => volume.status !== 'here');
 
   // `owner` is the portler.project label value a tool must set on volumes it creates for this project.
   if (json) {
     const scope = volumeScope(config);
     const rows = volumes.map((v) => ({ name: v.name, fullName: v.fullName, volumeSet: v.volumeSet ?? null, services: v.services, exists: v.exists, size: v.size ?? null, usedBy: v.usedBy }));
-    process.stdout.write(`${JSON.stringify({ prefix: scope.prefix, owner: scope.owner, volumeSet: config.volumeSet ?? null, volumes: rows }, null, 2)}\n`);
+    const checkouts = linked.map((v) => ({ name: v.name, fullName: v.fullName, volumeSet: v.volumeSet ?? null, checkout: v.checkout, status: v.status, usedBy: v.usedBy.map((user) => user.container) }));
+    process.stdout.write(`${JSON.stringify({
+      prefix: scope.prefix, owner: scope.owner, source: config.checkoutSource ?? null, volumeSet: config.volumeSet ?? null, volumes: rows, checkouts,
+    }, null, 2)}\n`);
     return 0;
   }
 
-  if (volumes.length === 0) {
+  if (volumes.length === 0 && linked.length === 0) {
     process.stdout.write('[portler] no project volumes. Declare one with "@name:/path" under a service\'s volumes.\n');
     return 0;
   }
 
+  const owner = volumeScope(config).owner;
   printTable(
-    ['VOLUME', 'SET', 'SERVICES', 'SIZE', 'IN USE BY'],
-    volumes.map((volume) => [
-      volume.name,
-      volume.volumeSet ?? '-',
-      volume.services.join(',') || '-',
-      volume.exists ? (volume.size ?? '-') : 'not created',
-      volume.usedBy.join(',') || '-',
-    ]),
+    ['VOLUME', 'SET', 'SERVICES', 'SIZE', 'IN USE BY', 'CHECKOUT'],
+    [
+      ...volumes.map((volume) => [
+        volume.name,
+        volume.volumeSet ?? '-',
+        volume.services.join(',') || '-',
+        volume.exists ? (volume.size ?? '-') : 'not created',
+        volume.usedBy.join(',') || '-',
+        config.production ? '-' : owner === config.projectDir ? 'this one' : `${owner} (shared)`,
+      ]),
+      ...linked.map((volume) => [
+        volume.name,
+        volume.volumeSet ?? '-',
+        '-',
+        '-',
+        volume.usedBy.map((user) => user.container).join(',') || '-',
+        checkoutLabel(volume),
+      ]),
+    ],
   );
 
   process.stdout.write(`\n[portler] Docker name prefix: ${volumeScope(config).prefix}\n`);
+  if (config.checkoutSource) process.stdout.write(`[portler] made from: ${config.checkoutSource} (worktrees.volumes: ${config.worktreeVolumes ?? 'fork'})\n`);
+  if (linked.some((volume) => volume.status === 'gone')) {
+    process.stdout.write('[portler] some checkouts are gone; "portler volumes prune" lists what it would delete\n');
+  }
   if (config.production) process.stdout.write(`[portler] production scope: ${config.name ? `name "${config.name}"` : 'no name set, directory hash'}\n`);
   if (config.volumeSet) process.stdout.write(`[portler] active volume set: ${config.volumeSet}\n`);
   return 0;
@@ -52,6 +79,7 @@ export function forkUpCommand(volumeSet: string, args: Pick<ParsedArgs, 'file' |
 export async function commandVolumes(args: ParsedArgs): Promise<number> {
   const [subcommand = 'list', ...rest] = args.positionals;
   if (args.json && !['list', 'ls'].includes(subcommand)) throw new UsageError('--json only applies to "portler volumes list"');
+  if (args.yes && subcommand !== 'prune') throw new UsageError('--yes only applies to "portler volumes prune"');
   if (args.force && !['remove', 'rm', 'fork'].includes(subcommand)) {
     throw new UsageError('--force only applies to "portler volumes remove" and "portler volumes fork"');
   }
@@ -82,7 +110,12 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       return 0;
     }
 
+    case 'prune':
+      if (rest.length > 0) throw new UsageError('usage: portler volumes prune [--yes]');
+      if (args.volumeSet !== undefined) throw new UsageError('"portler volumes prune" covers every volume set; it does not take --volume-set');
+      return pruneCheckoutVolumes(config, args.yes);
+
     default:
-      throw new UsageError(`unknown volumes subcommand "${subcommand}" (expected list, fork, or remove)`);
+      throw new UsageError(`unknown volumes subcommand "${subcommand}" (expected list, fork, remove, or prune)`);
   }
 }

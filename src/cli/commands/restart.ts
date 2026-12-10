@@ -1,7 +1,8 @@
-import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode } from '../../config/index.ts';
+import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode, withReleaseVolumeRoot } from '../../config/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements } from '../../env/index.ts';
+import { assertVolumesFree } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
@@ -342,7 +343,10 @@ async function legacyVolumeSets(
       if (candidates.length === 0) return;
       // Volumes are labelled with the volume root, or the project's name for a named
       // production stack. Production volumes made without `name:` carry the volume root, so it always counts.
-      const owners = [loadedConfig.volumeRoot, ...(info.prod === true && loadedConfig.name ? [loadedConfig.name] : [])];
+      const owners = [
+        info.prod === true ? withReleaseVolumeRoot(loadedConfig).volumeRoot : loadedConfig.volumeRoot,
+        ...(info.prod === true && loadedConfig.name ? [loadedConfig.name] : []),
+      ];
       const found = await Promise.all(
         candidates.map((expected) => mountedVolumeSet(info.dockerContainer!, loadedConfig.projectDir, expected, owners)),
       );
@@ -436,6 +440,7 @@ async function prepareRestart(
   const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
+    await assertVolumesFree(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
     assertEnvRequirements(runConfig, names, await loadBaseEnv(runConfig, { allowMissing: plan.prod }), {
       projectSetup: plan.setup !== false,

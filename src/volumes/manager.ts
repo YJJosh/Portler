@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {
   managedVolumeName,
   normalizeVolumeSet,
@@ -10,14 +13,19 @@ import {
 } from '../config/index.ts';
 import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import type { OwnershipVerdict } from '../process/ownership.ts';
+import { shellQuote } from '../process/docker.ts';
+import { globalPortlerDir } from '../ports/locations.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
+import type { DockerCommandOptions } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
+import { sleep } from '../util/sleep.ts';
 
 const COPY_IMAGE = 'alpine:3';
+const KILL_RETRY_MS = 500;
 
 // Random per fork attempt: the project label cannot tell concurrent forks apart, and `docker volume create`
 // succeeds for an existing name, so only this proves the attempt created the target and may roll it back.
-const FORK_ATTEMPT_LABEL = 'portler.fork-attempt';
+export const FORK_ATTEMPT_LABEL = 'portler.fork-attempt';
 
 export interface ProjectVolume {
   fullName: string;
@@ -210,31 +218,88 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
     process.stderr.write(`[portler] warning: volume ${source} is mounted by ${users.join(', ')}; the copy may be inconsistent.\n`);
   }
 
-  const owner = volumeScope(config).owner;
-  const attempt = randomUUID();
+  await copyIntoNewVolume(source, target, volumeScope(config).owner, volumeLabelArgs(volumeScope(config).owner, parsed.name, newSet, config.checkoutSource));
+  return { source, target, volumeSet: newSet };
+}
+
+/** A linked checkout's copy in progress, by target volume (seedCheckoutVolumes): one still there after the copy
+ * ended was interrupted, and its target holds part of the data. */
+export function copyRecordPath(target: string): string {
+  return path.join(globalPortlerDir(), 'copies', `${target}.json`);
+}
+
+/** Exists while a batch of copies runs; removing it marks all of them done at once. Never a volume's name. */
+export function copyBatchPath(batch: string): string {
+  return path.join(globalPortlerDir(), 'copies', `batch-${batch}`);
+}
+
+/** Removes a target's record, and its batch marker once no record names that batch. */
+export async function dropCopyRecord(target: string): Promise<void> {
+  let batch: unknown;
+  try {
+    batch = (JSON.parse(await fs.readFile(copyRecordPath(target), 'utf8')) as { batch?: unknown }).batch;
+  } catch {
+    batch = undefined;
+  }
+  await fs.rm(copyRecordPath(target), { force: true });
+  if (typeof batch !== 'string') return;
+  // When unsure whether another record names the batch, the marker stays: without it, that record would count as done.
+  const dir = path.dirname(copyRecordPath(target));
+  const others = await fs.readdir(dir).catch(() => undefined);
+  if (others === undefined) return;
+  for (const name of others.filter((entry) => entry.endsWith('.json'))) {
+    const text = await fs.readFile(path.join(dir, name), 'utf8').catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? '' : undefined));
+    if (text === undefined || text.includes(`"${batch}"`)) return;
+  }
+  await fs.rm(copyBatchPath(batch), { force: true });
+}
+
+/** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
+export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
+  if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
+  try {
+    await dockerOrThrow(['pull', COPY_IMAGE], { signal });
+  } catch (error) {
+    if (signal?.aborted) throw new Error(`interrupted (${String(signal.reason)}) while pulling ${COPY_IMAGE}`);
+    throw error;
+  }
+}
+
+/** Creates `target` with `labelArgs` (which must make it `owner`'s) and copies `source` into it with `cp -a` in a
+ * throwaway container. Refuses a target that exists or that another attempt created; rolls back only its own.
+ * `signal` kills the copy container (then rolls back). */
+export async function copyIntoNewVolume(
+  source: string,
+  target: string,
+  owner: string,
+  labelArgs: string[],
+  attempt = randomUUID(),
+  signal?: AbortSignal,
+): Promise<void> {
   const created = await runDocker([
     'volume',
     'create',
-    ...volumeLabelArgs(owner, parsed.name, newSet),
+    ...labelArgs,
     '--label',
     `${FORK_ATTEMPT_LABEL}=${attempt}`,
     target,
-  ]);
+  ], { detached: true });
 
   // A failed inspect counts as not ours.
   const createdByThisAttempt = async (): Promise<boolean> => {
-    const labels = await volumeLabels(target).catch(() => null);
+    const labels = await volumeLabels(target, { detached: true }).catch(() => null);
     return labels !== null && ownershipVerdict(labels, owner) === 'owned' && labels[FORK_ATTEMPT_LABEL] === attempt;
   };
   // Re-check right before removing: the name can be recreated between Docker calls,
   // and a concurrent fork's target carries the project label too.
-  const rollback = async (): Promise<void> => {
-    if (await createdByThisAttempt()) await runDocker(['volume', 'rm', target]);
+  const rollback = async (): Promise<boolean> => {
+    if (!(await createdByThisAttempt())) return false;
+    return (await runDocker(['volume', 'rm', target], { detached: true })).code === 0;
   };
 
   // `docker volume create` succeeds for an existing volume and keeps its labels, so a
   // volume that won the race (foreign or another fork's) is never copied into or rolled back.
-  const labels = await volumeLabels(target);
+  const labels = await volumeLabels(target, { detached: true });
   if (labels !== null && ownershipVerdict(labels, owner) !== 'owned') {
     throw new Error(`target volume ${target} appeared during creation but is not owned by this project; refusing to overwrite it`);
   }
@@ -251,10 +316,25 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
   }
   if (labels === null) throw new Error(`target volume ${target} disappeared right after it was created; refusing to continue`);
 
+  // The container started just below in this process, named by this attempt: `cp` runs as its PID 1 and ignores
+  // SIGINT, so only `docker kill` stops it. Retried until `docker run` returns, as the container may not exist yet.
+  const container = `portler-copy-${attempt}`;
+  let copying = true;
+  const kill = async (): Promise<void> => {
+    while (copying) {
+      await runDocker(['kill', container], { detached: true }).catch(() => undefined);
+      await sleep(KILL_RETRY_MS);
+    }
+  };
+  const onAbort = (): void => void kill();
+  signal?.addEventListener('abort', onAbort, { once: true });
   try {
+    signal?.throwIfAborted();
     await dockerOrThrow([
       'run',
       '--rm',
+      '--name',
+      container,
       '-v',
       `${source}:/from:ro`,
       '-v',
@@ -263,13 +343,21 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
       'sh',
       '-c',
       'cd /from && cp -a . /to',
-    ]);
+    ], { detached: true });
+    copying = false;
+    // A signal that came too early for `docker kill` still stops the copy here.
+    signal?.throwIfAborted();
   } catch (error) {
-    await rollback();
+    copying = false;
+    const removed = await rollback();
+    if (signal?.aborted) {
+      throw new Error(`copying volume data was interrupted (${String(signal.reason)}); ${removed ? 'the partial copy is removed' : `the partial copy ${target} is left, and the next up copies again`}`);
+    }
     throw new Error(`copying volume data failed: ${(error as Error).message}`);
+  } finally {
+    copying = false;
+    signal?.removeEventListener('abort', onAbort);
   }
-
-  return { source, target, volumeSet: newSet };
 }
 
 /** Decided by the project label; a volume's name alone is not proof of ownership. */
@@ -279,8 +367,8 @@ export async function volumeOwnership(fullName: string, volumeRoot: string): Pro
 }
 
 // Empty when unlabelled, null when the volume does not exist.
-async function volumeLabels(fullName: string): Promise<Record<string, string> | null> {
-  const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName]);
+export async function volumeLabels(fullName: string, options: DockerCommandOptions = {}): Promise<Record<string, string> | null> {
+  const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName], options);
   if (result.code !== 0) {
     // Not a bare "not found": docker says "context … not found" when it cannot reach a daemon at all.
     if (/no such volume/i.test(result.stderr)) return null;
@@ -293,11 +381,25 @@ async function volumeLabels(fullName: string): Promise<Record<string, string> | 
   return parseInspectLabels(result.stdout);
 }
 
-/** Refuses while a running container mounts the volume, unless `force`. */
+/** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a worktree
+ * with `worktrees.volumes: share` even with `force`: its volumes are the main checkout's. */
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {
+  const fullName = resolveVolumeName(config, volumeArg);
+  if (!config.production && config.volumeRoot !== config.projectDir) {
+    const configFile = path.relative(config.projectDir, config.filePath);
+    const mainHasConfig = existsSync(path.join(config.volumeRoot, configFile));
+    const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : `--file ${shellQuote(configFile)} `;
+    throw new Error(
+      `volume ${fullName} is shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
+        'from this worktree. ' +
+        (mainHasConfig
+          ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${fileArg}${shellQuote(fullName)}`
+          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "docker volume inspect ` +
+            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
+    );
+  }
   await ensureDockerRunning();
 
-  const fullName = resolveVolumeName(config, volumeArg);
   if (!(await volumeExists(fullName))) {
     throw new Error(`volume not found: ${fullName}. Run "portler volumes" to see this project's volumes.`);
   }
@@ -326,6 +428,7 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
   }
 
   await dockerOrThrow(['volume', 'rm', ...(force ? ['-f'] : []), fullName]);
+  await dropCopyRecord(fullName);
   return fullName;
 }
 
@@ -362,7 +465,7 @@ function didYouMean(input: string, candidates: readonly string[]): string | unde
   return best;
 }
 
-function managedVolumesFor(config: PortlerConfig, serviceNames: readonly string[]): string[] {
+export function managedVolumesFor(config: PortlerConfig, serviceNames: readonly string[]): string[] {
   const names = new Set<string>();
 
   for (const serviceName of serviceNames) {
@@ -389,6 +492,8 @@ export async function missingManagedVolumes(config: PortlerConfig, serviceNames:
  * but the base or other sets exist. Never throws on Docker errors; they surface when the services start. */
 export async function warnMissingVolumeSetVariants(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (!config.volumeSet) return;
+  // A linked checkout copies a missing set from its source first (seedCheckoutVolumes), which says when there is none.
+  if (!config.production && config.checkoutSource !== undefined && (config.worktreeVolumes ?? 'fork') === 'fork') return;
 
   const managed = managedVolumesFor(config, serviceNames);
   if (managed.length === 0) return;
