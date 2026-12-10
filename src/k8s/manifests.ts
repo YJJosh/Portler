@@ -99,7 +99,7 @@ function isAtOrUnder(mountPath: string, parent: string): boolean {
   return mountPath === parent || mountPath.startsWith(parent === '/' ? '/' : `${parent}/`);
 }
 
-/** The service's `@name` volumes as PVCs, keyed by volume set like their Docker volumes. */
+/** The service's `@name` volumes as PVCs, named like their Docker volumes (`up k8s` loads the config without a volume set). */
 function namedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
   const volumes: DevVolume[] = [];
   for (const entry of service.docker?.volumes ?? []) {
@@ -123,76 +123,54 @@ function legacyMountPath(service: ServiceConfig): string | undefined {
   return service.k8s?.volume ? normalMountPath(volumeMountPath(service)) : undefined;
 }
 
-// A PVC's `app` label names one service, and `down k8s <service> --volumes` deletes by it, so a shared one stays unmounted.
-function sharedClaims(config: PortlerConfig): Set<string> {
-  const users = new Map<string, number>();
-  for (const service of Object.values(config.services)) {
-    for (const claim of new Set(namedVolumes(config, service).map((volume) => volume.pvcName))) users.set(claim, (users.get(claim) ?? 0) + 1);
+// A PVC's `app` label names one service, and `down k8s <service> --volumes` deletes by it: a PVC that two services,
+// two volume names, or an `@name` volume and a `k8s.volume` would use stays unmounted, as before `up k8s` mounted any.
+function unmountedClaims(config: PortlerConfig): Set<string> {
+  const users = new Map<string, Set<string>>();
+  const use = (claim: string, user: string): void => {
+    users.set(claim, (users.get(claim) ?? new Set()).add(user));
+  };
+  for (const [serviceName, service] of Object.entries(config.services)) {
+    if (service.k8s?.volume) use(`${k8sName(serviceName)}-data`, `${serviceName}:k8s.volume`);
+    // Also a volume this service keeps in its k8s.volume PVC: another service mounting it would not share its data.
+    for (const volume of namedVolumes(config, service)) use(volume.pvcName, `${serviceName}:${volume.key}`);
   }
-  return new Set([...users].filter(([, count]) => count > 1).map(([claim]) => claim));
+  return new Set([...users].filter(([, claimUsers]) => claimUsers.size > 1).map(([claim]) => claim));
 }
 
-// The `@name` volumes that get their own PVC: those at or under the `k8s.volume` path stay in its PVC, as before.
+// The `@name` volumes that get their own PVC: not those at or under the `k8s.volume` path, which stay in its PVC as
+// before, and none with several replicas, which would all mount the same PVC.
 function managedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
+  if ((service.k8s?.replicas ?? 1) > 1) return [];
   const legacy = legacyMountPath(service);
-  const shared = sharedClaims(config);
-  return namedVolumes(config, service).filter((volume) => !shared.has(volume.pvcName) && !(legacy !== undefined && isAtOrUnder(volume.mountPath, legacy)));
+  const unmounted = unmountedClaims(config);
+  return namedVolumes(config, service).filter((volume) => !unmounted.has(volume.pvcName) && !(legacy !== undefined && isAtOrUnder(volume.mountPath, legacy)));
 }
 
-/**
- * Throws when two volumes would share a PVC or a mount path, or several replicas one PVC, and warns about volumes
- * `up k8s` does not mount: bind mounts, plain Docker volume names, and `@name` volumes two services share.
- */
-export function checkDevVolumes(config: PortlerConfig, serviceNames: readonly string[], names: ReadonlyMap<string, string>): string[] {
-  const keys = new Map<string, string>();
-  const owners = new Map<string, string>();
-  const legacyClaims = new Set<string>();
-  const shared = sharedClaims(config);
+/** Throws when two volumes of a service share a mount path; warns about each volume `up k8s` does not mount, and that a new PVC starts empty. */
+export function checkDevVolumes(config: PortlerConfig, serviceNames: readonly string[]): string[] {
   const warnings: string[] = [];
-  for (const serviceName of Object.keys(config.services)) {
+  for (const serviceName of serviceNames) {
     const service = config.services[serviceName]!;
-    for (const volume of namedVolumes(config, service)) {
-      const other = keys.get(volume.pvcName);
-      if (other !== undefined && other !== volume.key) {
-        throw new Error(`volumes "${other}" and "${volume.key}" would both use PVC "${volume.pvcName}" in Kubernetes mode; rename one`);
-      }
-      keys.set(volume.pvcName, volume.key);
-    }
     const managed = managedVolumes(config, service);
-    const claims = [...new Set(managed.map((volume) => volume.pvcName))];
     const legacyPath = legacyMountPath(service);
-    if (legacyPath !== undefined) {
-      const legacy = `${names.get(serviceName) ?? k8sName(serviceName)}-data`;
-      if (claims.includes(legacy)) {
-        throw new Error(`service "${serviceName}": an "@name" volume and k8s.volume both use PVC "${legacy}"; mount it at the k8s.volume path or rename it`);
-      }
-      legacyClaims.add(legacy);
-      claims.push(legacy);
-    }
-    for (const claim of claims) {
-      const owner = owners.get(claim);
-      if (owner !== undefined && legacyClaims.has(claim)) {
-        throw new Error(`services "${owner}" and "${serviceName}" both use PVC "${claim}"; give each its own volume name`);
-      }
-      owners.set(claim, serviceName);
-    }
-    if (!serviceNames.includes(serviceName)) continue;
     const mountPaths = [...managed.map((volume) => volume.mountPath), ...(legacyPath !== undefined ? [legacyPath] : [])];
     const repeated = mountPaths.find((mountPath, index) => mountPaths.indexOf(mountPath) !== index);
     if (repeated !== undefined) throw new Error(`service "${serviceName}": two volumes are mounted at ${repeated}`);
-    if (managed.length > 0 && (service.k8s?.replicas ?? 1) > 1) {
-      throw new Error(`service "${serviceName}": its "@name" volumes need replicas: 1, since every replica would mount the same PVC`);
-    }
+    const replicas = service.k8s?.replicas ?? 1;
     for (const entry of service.docker?.volumes ?? []) {
-      const isNamed = managedVolumeName(entry) !== undefined;
       const target = entry.includes(':') ? normalMountPath(entry.split(':')[1]!) : entry;
       if (legacyPath !== undefined && isAtOrUnder(target, legacyPath)) continue;
-      if (isNamed && !namedVolumes(config, service).some((volume) => volume.mountPath === target && shared.has(volume.pvcName))) continue;
-      warnings.push(
-        isNamed
-          ? `service "${serviceName}": volume "${entry}" is not mounted in Kubernetes mode: another service uses it too, and a PVC belongs to one`
-          : `service "${serviceName}": volume "${entry}" is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist`,
-      );
+      const prefix = `service "${serviceName}": volume "${entry}"`;
+      if (managedVolumeName(entry) === undefined) {
+        warnings.push(`${prefix} is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist`);
+      } else if (managed.some((volume) => volume.mountPath === target)) {
+        warnings.push(`${prefix} mounts a PVC that starts empty: unlike Docker, files the image has at ${target} are not copied in`);
+      } else if (replicas > 1) {
+        warnings.push(`${prefix} is not mounted in Kubernetes mode: with replicas: ${replicas}, every replica would mount the same PVC`);
+      } else {
+        warnings.push(`${prefix} is not mounted in Kubernetes mode: another service or volume name would use its PVC too`);
+      }
     }
   }
   return warnings;

@@ -31,7 +31,7 @@ export async function renderManifests(
   runId?: string,
 ): Promise<RenderedManifests> {
   const names = k8sServiceNames(selectedNames);
-  for (const warning of checkDevVolumes(config, selectedNames, k8sServiceNames(Object.keys(config.services)))) {
+  for (const warning of checkDevVolumes(config, selectedNames)) {
     process.stderr.write(`[portler] warning: ${warning}\n`);
   }
   const generatedEnv = buildGeneratedEnv(assignments);
