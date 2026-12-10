@@ -122,7 +122,8 @@ function deploymentManifest(
     imagePullPolicy: 'IfNotPresent',
   };
 
-  if (docker.command) container.command = ['sh', '-lc', escapeK8sExpansion(docker.command)];
+  // `args` replaces CMD and keeps the image's ENTRYPOINT, as `docker run <image> sh -lc ...` does in Docker mode.
+  if (docker.command) container.args = ['sh', '-lc', escapeK8sExpansion(docker.command)];
   if (service.port !== undefined) {
     const protocols = transportProtocols(serviceTransport(service));
     // TCP is Kubernetes' default, so a TCP-only port needs no name or protocol.
