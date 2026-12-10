@@ -115,6 +115,19 @@ describe('worktree detection', () => {
       assert.deepEqual([config.volumeRoot, config.checkoutSource, config.secretsRoot, config.secretsSource], [attacker, undefined, undefined, undefined]);
     }
 
+    // One that ships its own git dir pointing back at itself and naming the victim's common dir.
+    await write(path.join(attacker, '.git'), 'gitdir: fake\n');
+    await write(path.join(attacker, 'fake', 'gitdir'), '../.git\n');
+    await write(path.join(attacker, 'fake', 'commondir'), `${path.join(victim, '.git')}\n`);
+    assert.equal(await resolveVolumeRoot(attacker), attacker);
+    assert.equal((await loadConfig(attacker)).checkoutSource, undefined);
+    await fs.rm(path.join(attacker, 'fake'), { recursive: true });
+
+    // A worktree folder copied to a machine without its main checkout (a server) keeps its release volume names.
+    const server = path.join(dir, 'server-wt');
+    await write(path.join(server, '.git'), `gitdir: ${path.join(dir, 'elsewhere', '.git', 'worktrees', 'wt')}\n`);
+    assert.equal(await releaseVolumeRoot(server), path.join(dir, 'elsewhere'));
+
     // A plain copy (`cp -r`) of a worktree folder is its own project too.
     await fs.cp(path.join(dir, 'real-wt'), path.join(dir, 'copied-wt'), { recursive: true });
     assert.equal(await resolveVolumeRoot(path.join(dir, 'real-wt')), victim);

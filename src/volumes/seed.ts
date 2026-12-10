@@ -8,7 +8,7 @@ import { resolveVolumeRoot } from '../config/volumes.ts';
 import { ownershipVerdict, PROJECT_LABEL } from '../process/ownership.ts';
 import { runDocker } from './docker.ts';
 import { withVolumeLock } from './in-use.ts';
-import { copyBatchPath, copyIntoNewVolume, copyRecordPath, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
+import { copyBatchPath, copyIntoNewVolume, copyRecordPath, dropCopyRecord, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
 import { whilePaused } from './pause.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -43,25 +43,6 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
     }
   }
   return typeof record.attempt === 'string' ? record.attempt : '';
-}
-
-/** Removes a target's record, and its batch marker once no record names that batch. */
-async function dropRecord(target: string): Promise<void> {
-  let batch: unknown;
-  try {
-    batch = (JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { batch?: unknown }).batch;
-  } catch {
-    batch = undefined;
-  }
-  await fs.rm(pendingPath(target), { force: true });
-  if (typeof batch !== 'string') return;
-  const dir = path.dirname(pendingPath(target));
-  const others = (await fs.readdir(dir).catch(() => [] as string[])).filter((name) => name.endsWith('.json'));
-  for (const name of others) {
-    const text = await fs.readFile(path.join(dir, name), 'utf8').catch(() => '');
-    if (text.includes(`"${batch}"`)) return;
-  }
-  await fs.rm(copyBatchPath(batch), { force: true });
 }
 
 async function pathExists(file: string): Promise<boolean> {
@@ -119,7 +100,7 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
   }
   const removed = await runDocker(['volume', 'rm', copy.to]);
   if (removed.code !== 0) throw new Error(`could not remove the interrupted copy ${copy.to}: ${removed.stderr.trim()}`);
-  await dropRecord(copy.to);
+  await dropCopyRecord(copy.to);
   process.stdout.write(`[portler] @${copy.name}: the last copy was interrupted; copying again\n`);
 }
 
@@ -170,7 +151,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
     for (const copy of candidates) {
       if ((await pendingAttempt(copy.to)) === undefined) continue;
       if (!(await volumeExists(copy.to))) {
-        await fs.rm(pendingPath(copy.to), { force: true });
+        await dropCopyRecord(copy.to);
         continue;
       }
       throw new Error(
@@ -198,7 +179,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       }
       if (!(await volumeExists(copy.from))) {
         process.stdout.write(`[portler] @${copy.name}: ${source} has no data to copy (${copy.from}), so it starts empty\n`);
-        await fs.rm(pendingPath(copy.to), { force: true });
+        await dropCopyRecord(copy.to);
         continue;
       }
       if ((await volumeOwnership(copy.from, source)) !== 'owned') {
@@ -249,7 +230,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
               if ((await runDocker(['volume', 'rm', copy.to], { detached: true })).code === 0) labels = null;
             }
             // A record stays only for a target of this batch that is still there, for the next `up` to redo.
-            if (labels === null || (labels !== undefined && labels[FORK_ATTEMPT_LABEL] !== attempts[index])) await fs.rm(pendingPath(copy.to), { force: true });
+            if (labels === null || (labels !== undefined && labels[FORK_ATTEMPT_LABEL] !== attempts[index])) await dropCopyRecord(copy.to);
           }
           if ((await Promise.all(copies.map((copy) => pathExists(pendingPath(copy.to))))).every((exists) => !exists)) {
             await fs.rm(copyBatchPath(batch), { force: true });

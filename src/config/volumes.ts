@@ -120,8 +120,9 @@ export async function resolveLinkedCheckout(projectDir: string): Promise<LinkedC
     const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(path.join(checkoutRoot, '.git'), 'utf8'));
     if (!match) return undefined;
     const gitDir = path.resolve(checkoutRoot, match[1]!);
-    if (!(await gitDirPointsBack(gitDir, checkoutRoot))) return undefined;
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
+    // The back-pointer counts only inside the common dir's own `worktrees/`: a folder could ship its own git dir.
+    if (!(await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'))) || !(await gitDirPointsBack(gitDir, checkoutRoot))) return undefined;
     let mainRoot = path.dirname(commonDir);
     if (path.basename(commonDir) !== '.git') {
       // A main checkout made with `git init --separate-git-dir` is not named in git's files, so its worktrees cannot find it.
@@ -224,7 +225,8 @@ export async function resolveVolumeRoot(projectDir: string): Promise<string> {
 }
 
 /** The volume root of releases (--prod, renders): only a worktree whose `.git` file sits in projectDir and points into
- * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same. */
+ * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same: where that
+ * main checkout exists, its entry must point back (a folder cannot claim it); a copy elsewhere (a server) keeps the name. */
 export async function releaseVolumeRoot(projectDir: string): Promise<string> {
   try {
     const gitPath = path.join(projectDir, '.git');
@@ -235,7 +237,9 @@ export async function releaseVolumeRoot(projectDir: string): Promise<string> {
 
     const gitDir = path.resolve(projectDir, match[1]!);
     const worktreeMatch = /^(.*)[/\\]\.git[/\\]worktrees[/\\][^/\\]+$/.exec(gitDir);
-    return worktreeMatch && (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
+    if (!worktreeMatch) return projectDir;
+    const mainExists = await fs.stat(worktreeMatch[1]!).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
+    return !mainExists || (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
   } catch {
     return projectDir;
   }

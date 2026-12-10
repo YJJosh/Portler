@@ -233,6 +233,25 @@ export function copyBatchPath(batch: string): string {
   return path.join(globalPortlerDir(), 'copies', `batch-${batch}`);
 }
 
+/** Removes a target's record, and its batch marker once no record names that batch. */
+export async function dropCopyRecord(target: string): Promise<void> {
+  let batch: unknown;
+  try {
+    batch = (JSON.parse(await fs.readFile(copyRecordPath(target), 'utf8')) as { batch?: unknown }).batch;
+  } catch {
+    batch = undefined;
+  }
+  await fs.rm(copyRecordPath(target), { force: true });
+  if (typeof batch !== 'string') return;
+  const dir = path.dirname(copyRecordPath(target));
+  const others = (await fs.readdir(dir).catch(() => [] as string[])).filter((name) => name.endsWith('.json'));
+  for (const name of others) {
+    const text = await fs.readFile(path.join(dir, name), 'utf8').catch(() => '');
+    if (text.includes(`"${batch}"`)) return;
+  }
+  await fs.rm(copyBatchPath(batch), { force: true });
+}
+
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
   if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
@@ -407,7 +426,7 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
   }
 
   await dockerOrThrow(['volume', 'rm', ...(force ? ['-f'] : []), fullName]);
-  await fs.rm(copyRecordPath(fullName), { force: true });
+  await dropCopyRecord(fullName);
   return fullName;
 }
 
