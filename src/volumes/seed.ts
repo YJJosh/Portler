@@ -86,6 +86,7 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
   }
   const removed = await runDocker(['volume', 'rm', copy.to]);
   if (removed.code !== 0) throw new Error(`could not remove the interrupted copy ${copy.to}: ${removed.stderr.trim()}`);
+  await fs.rm(pendingPath(copy.to), { force: true });
   process.stdout.write(`[portler] @${copy.name}: the last copy was interrupted; copying again\n`);
 }
 

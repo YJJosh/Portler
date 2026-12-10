@@ -244,7 +244,7 @@ export async function copyIntoNewVolume(
     '--label',
     `${FORK_ATTEMPT_LABEL}=${attempt}`,
     target,
-  ]);
+  ], { detached: true });
 
   // A failed inspect counts as not ours.
   const createdByThisAttempt = async (): Promise<boolean> => {
@@ -260,7 +260,7 @@ export async function copyIntoNewVolume(
 
   // `docker volume create` succeeds for an existing volume and keeps its labels, so a
   // volume that won the race (foreign or another fork's) is never copied into or rolled back.
-  const labels = await volumeLabels(target);
+  const labels = await volumeLabels(target, { detached: true });
   if (labels !== null && ownershipVerdict(labels, owner) !== 'owned') {
     throw new Error(`target volume ${target} appeared during creation but is not owned by this project; refusing to overwrite it`);
   }

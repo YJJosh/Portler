@@ -330,6 +330,20 @@ describe('generated secrets of a Workler clone', () => {
 });
 
 describe('volumes of removed checkouts', () => {
+  it('sees a removed checkout as gone when its portler.yml is in a subfolder', async () => {
+    const mainWeb = path.join(dir, 'main', 'apps', 'web');
+    await write(path.join(dir, 'main', '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    await write(path.join(mainWeb, 'portler.yml'), YML);
+    const main = await loadConfig(mainWeb);
+    const removed = path.join(dir, 'removed', 'apps', 'web');
+    const half = path.join(dir, 'half', 'apps', 'web');
+    await fs.mkdir(path.join(dir, 'half'));
+    const label = (checkout: string) => ({ 'portler.project': checkout, 'portler.source': mainWeb });
+    await setState({ volumes: { [`${projectVolumePrefix(removed)}data`]: label(removed), [`${projectVolumePrefix(half)}data`]: label(half) } });
+    const status = Object.fromEntries((await linkedCheckoutVolumes(main)).map((v) => [v.checkout, v.status]));
+    assert.deepEqual(status, { [removed]: 'gone', [half]: 'missing' });
+  });
+
   it('lists each checkout, and prunes only volumes of a gone one, with --yes', async () => {
     const { main } = await mainAndWorktree();
     const wtVolume = `${projectVolumePrefix(path.join(dir, 'wt'))}data`;

@@ -55,12 +55,29 @@ async function pathState(target: string): Promise<'present' | 'absent' | 'unknow
   }
 }
 
-async function checkoutStatus(config: PortlerConfig, checkout: string, registered: () => Promise<string[] | undefined>): Promise<CheckoutStatus> {
+/** Where `repoRoot` sits in its repository ('' at the top, `apps/web` for a portler.yml there): a linked checkout's
+ * portler.yml sits at the same place in it. */
+async function subfolderInRepository(repoRoot: string): Promise<string> {
+  const commonDir = await gitCommonDir(repoRoot).catch(() => undefined);
+  if (commonDir === undefined) return '';
+  const top = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
+  const relative = path.relative(top, repoRoot);
+  return relative.startsWith('..') || path.isAbsolute(relative) ? '' : relative;
+}
+
+async function checkoutStatus(
+  config: PortlerConfig,
+  checkout: string,
+  subfolder: string,
+  registered: () => Promise<string[] | undefined>,
+): Promise<CheckoutStatus> {
   if (checkout === config.projectDir) return 'here';
   const state = await pathState(checkout);
   if (state === 'present') return 'exists';
+  const top = subfolder !== '' && checkout.endsWith(`${path.sep}${subfolder}`) ? checkout.slice(0, -subfolder.length - 1) : checkout;
+  if (state === 'unknown' || (top !== checkout && (await pathState(top)) !== 'absent')) return 'missing';
   // An unmounted disk takes the parent with it (macOS /Volumes) or leaves it empty (a Linux mount point).
-  const siblings = state === 'unknown' ? undefined : await fs.readdir(path.dirname(checkout)).catch(() => undefined);
+  const siblings = await fs.readdir(path.dirname(top)).catch(() => undefined);
   if (siblings === undefined || siblings.length === 0) return 'missing';
   const roots = await registered();
   const known = roots === undefined || roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
@@ -93,6 +110,7 @@ export async function linkedCheckoutVolumes(config: PortlerConfig): Promise<Chec
     .map((line) => line.trim())
     .filter(Boolean);
   let registered: Promise<string[] | undefined> | undefined;
+  const subfolder = names.length === 0 ? '' : await subfolderInRepository(root);
   const volumes: CheckoutVolume[] = [];
   for (const fullName of names) {
     const labels = await volumeLabels(fullName);
@@ -108,7 +126,7 @@ export async function linkedCheckoutVolumes(config: PortlerConfig): Promise<Chec
       name: separator === -1 ? rest : rest.slice(0, separator),
       ...(separator === -1 ? {} : { volumeSet: rest.slice(separator + VOLUME_SET_SEPARATOR.length) }),
       checkout,
-      status: await checkoutStatus(config, checkout, () => (registered ??= registeredWorktrees(root))),
+      status: await checkoutStatus(config, checkout, subfolder, () => (registered ??= registeredWorktrees(root))),
       usedBy: await usersOf(fullName),
     });
   }
