@@ -120,6 +120,7 @@ export async function resolveLinkedCheckout(projectDir: string): Promise<LinkedC
     const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(path.join(checkoutRoot, '.git'), 'utf8'));
     if (!match) return undefined;
     const gitDir = path.resolve(checkoutRoot, match[1]!);
+    if (!(await gitDirPointsBack(gitDir, checkoutRoot))) return undefined;
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
     let mainRoot = path.dirname(commonDir);
     if (path.basename(commonDir) !== '.git') {
@@ -134,14 +135,50 @@ export async function resolveLinkedCheckout(projectDir: string): Promise<LinkedC
   }
 }
 
-// Workler writes `[workler] root = <source checkout>` into a clone's `.git/config`.
+// A `.git` file or config anyone can write (a downloaded folder) must not link it to another project, whose data it
+// would copy and whose secrets it would read. Like git, trust the link only when the other side names this checkout.
+
+/** git: `<gitDir>/gitdir` holds the path of the worktree's `.git` file (relative to gitDir with `--relative-paths`). */
+async function gitDirPointsBack(gitDir: string, checkoutRoot: string): Promise<boolean> {
+  const text = await fs.readFile(path.join(gitDir, 'gitdir'), 'utf8').catch(() => undefined);
+  return text !== undefined && (await samePath(path.resolve(gitDir, text.trim()), path.join(checkoutRoot, '.git')));
+}
+
+async function samePath(left: string, right: string): Promise<boolean> {
+  const [a, b] = await Promise.all([left, right].map((file) => fs.realpath(file).catch(() => path.resolve(file))));
+  return a === b;
+}
+
+function configSection(gitConfig: string, header: RegExp): string[] {
+  const sections: string[] = [];
+  let current: string[] | undefined;
+  for (const line of gitConfig.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) {
+      current = header.test(line) ? [] : undefined;
+      if (current) sections.push('');
+      continue;
+    }
+    if (current) sections[sections.length - 1] += `${line}\n`;
+  }
+  return sections;
+}
+
+function configValue(section: string, key: string): string | undefined {
+  const raw = new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`, 'im').exec(section)?.[1];
+  return raw === undefined ? undefined : raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+}
+
+// Workler writes `[workler] root = <source checkout>` into a clone's `.git/config`, and
+// `[workler-workspace "<name>"] path = <clone>` into the source's.
 async function worklerClone(checkoutRoot: string, projectDir: string): Promise<LinkedCheckout | undefined> {
   const gitConfig = await fs.readFile(path.join(checkoutRoot, '.git', 'config'), 'utf8').catch(() => '');
-  const section = /^\s*\[workler\]\s*$([\s\S]*?)(?=^\s*\[|(?![\s\S]))/im.exec(gitConfig)?.[1] ?? '';
-  const raw = /^\s*root\s*=\s*(.+?)\s*$/im.exec(section)?.[1];
-  if (raw === undefined) return undefined;
-  const root = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
-  if (!path.isAbsolute(root) || path.resolve(root) === checkoutRoot) return undefined;
+  const root = configSection(gitConfig, /^\s*\[workler\]\s*$/i).map((section) => configValue(section, 'root')).find(Boolean);
+  if (root === undefined || !path.isAbsolute(root) || path.resolve(root) === checkoutRoot) return undefined;
+  const repository = await gitRepository(path.resolve(root)).catch(() => undefined);
+  const sourceConfig = repository ? await fs.readFile(path.join(repository.commonDir, 'config'), 'utf8').catch(() => '') : '';
+  const clones = configSection(sourceConfig, /^\s*\[workler-workspace\s+"[^"]*"\]\s*$/i).map((section) => configValue(section, 'path'));
+  const known = await Promise.all(clones.map((clone) => clone !== undefined && samePath(clone, checkoutRoot)));
+  if (!known.includes(true)) return undefined;
   return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
 }
 
@@ -197,7 +234,7 @@ export async function releaseVolumeRoot(projectDir: string): Promise<string> {
 
     const gitDir = path.resolve(projectDir, match[1]!);
     const worktreeMatch = /^(.*)[/\\]\.git[/\\]worktrees[/\\][^/\\]+$/.exec(gitDir);
-    return worktreeMatch ? worktreeMatch[1]! : projectDir;
+    return worktreeMatch && (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
   } catch {
     return projectDir;
   }

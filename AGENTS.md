@@ -150,6 +150,11 @@ path in the PR description.
   finished (proven by their attempt labels), or removing on a later `up` a
   target an interrupted copy left, proven by the attempt id recorded in
   `~/.portler/copies/` (`src/volumes/seed.ts`).
+- A folder counts as a linked checkout of another one (its data copied, its
+  secrets read, `share` mode) only when that other side names it: git's
+  `worktrees/<name>/gitdir` points back, or the source's `.git/config` lists the
+  clone as a `workler-workspace` (`resolveLinkedCheckout`,
+  `src/config/volumes.ts`). The same holds for the release volume root.
 - A linked checkout's first `up` pauses (`docker pause`) the containers that
   use the source volume while it copies it, only Portler's containers of a
   checkout of the same repository, and always unpauses them. A record in

@@ -326,6 +326,7 @@ describe('generated secrets of a Workler clone', () => {
     const source = path.join(dir, 'source');
     const clone = path.join(dir, 'clone');
     await write(path.join(clone, '.git', 'config'), `[core]\n\tbare = false\n[workler]\n\troot = ${source}\n`);
+    await write(path.join(source, '.git', 'config'), `[workler-workspace "clone"]\n\tpath = ${clone}\n`);
     await write(path.join(clone, 'portler.yml'), `env:\n  KEY: { generate: true }\n${YML}`);
     const sourceValue = generatedSecret(source, 'KEY');
 

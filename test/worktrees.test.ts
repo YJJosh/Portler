@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { normalizeVolumeSet, resolveVolumeRoot } from '../src/config/volumes.ts';
+import { normalizeVolumeSet, releaseVolumeRoot, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
 import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
 import { removeVolume } from '../src/volumes/manager.ts';
@@ -34,10 +34,11 @@ async function write(file: string, text: string): Promise<void> {
   await fs.writeFile(file, text);
 }
 
-// The files `git worktree add` writes: `.git` names the private git dir, `commondir` the shared one.
+// The files `git worktree add` writes: `.git` names the private git dir, `commondir` the shared one, `gitdir` points back.
 async function linkedWorktree(checkout: string, commonDir: string, name: string): Promise<void> {
   const gitDir = path.join(commonDir, 'worktrees', name);
   await write(path.join(gitDir, 'commondir'), '../..\n');
+  await write(path.join(gitDir, 'gitdir'), `${path.join(checkout, '.git')}\n`);
   await write(path.join(checkout, '.git'), `gitdir: ${gitDir}\n`);
 }
 
@@ -95,6 +96,36 @@ describe('worktree detection', () => {
     const broken = path.join(dir, 'broken');
     await write(path.join(broken, '.git'), 'not a gitdir line\n');
     assert.equal(await resolveVolumeRoot(broken), broken);
+  });
+
+  it('takes a link to another checkout only when the other side names this one, as git does', async () => {
+    const victim = path.join(dir, 'victim');
+    await fs.mkdir(path.join(victim, '.git'), { recursive: true });
+    await linkedWorktree(path.join(dir, 'real-wt'), path.join(victim, '.git'), 'real');
+    await write(path.join(victim, 'portler.yml'), 'env:\n  KEY: { generate: true }\nservices: {web: {command: x}}\n');
+
+    // A downloaded folder whose `.git` file names the victim's git dir: a missing entry, then another worktree's.
+    const attacker = path.join(dir, 'attacker');
+    await write(path.join(attacker, 'portler.yml'), 'env:\n  KEY: { generate: true }\nservices: {web: {command: x}}\n');
+    for (const entry of ['whatever', 'real']) {
+      await write(path.join(attacker, '.git'), `gitdir: ${path.join(victim, '.git', 'worktrees', entry)}\n`);
+      assert.equal(await resolveVolumeRoot(attacker), attacker);
+      assert.equal(await releaseVolumeRoot(attacker), attacker);
+      const config = await loadConfig(attacker);
+      assert.deepEqual([config.volumeRoot, config.checkoutSource, config.secretsRoot, config.secretsSource], [attacker, undefined, undefined, undefined]);
+    }
+
+    // A plain copy (`cp -r`) of a worktree folder is its own project too.
+    await fs.cp(path.join(dir, 'real-wt'), path.join(dir, 'copied-wt'), { recursive: true });
+    assert.equal(await resolveVolumeRoot(path.join(dir, 'real-wt')), victim);
+    assert.equal(await resolveVolumeRoot(path.join(dir, 'copied-wt')), path.join(dir, 'copied-wt'));
+
+    // A `[workler] root` the source does not list as its workspace is not a clone.
+    await fs.rm(path.join(attacker, '.git'));
+    await write(path.join(attacker, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tpath = ${attacker}\n`);
+    assert.equal((await loadConfig(attacker)).checkoutSource, undefined);
+    await write(path.join(victim, '.git', 'config'), `[workler-workspace "a"]\n\tpath = ${attacker}\n`);
+    assert.equal((await loadConfig(attacker)).checkoutSource, victim);
   });
 });
 
