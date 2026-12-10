@@ -499,8 +499,10 @@ describe('withDirLock', () => {
       await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 'other' }));
       const old = new Date(Date.now() - 60_000);
       await fs.utimes(lockDir, old, old);
+      // As the file system stores it: it can round the milliseconds.
+      const baseline = (await fs.stat(lockDir)).mtimeMs;
       await new Promise((resolve) => setTimeout(resolve, 150));
-      assert.equal((await fs.stat(lockDir)).mtimeMs, old.getTime());
+      assert.equal((await fs.stat(lockDir)).mtimeMs, baseline);
       release();
       await holder;
     } finally {
