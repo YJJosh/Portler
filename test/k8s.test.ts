@@ -21,11 +21,13 @@ import {
   deleteSelector,
   ensureNamespace,
   ensureNamespaceClaimable,
+  followPodLogs,
   getNamespacePhase,
   isNamespaceNotFound,
   namespaceOwnership,
   K8S_FORWARD_COMMAND,
   parseNamespaceRead,
+  podLogRetryMs,
   portForwardPidInfo,
   readNamespace,
 } from '../src/k8s/kubectl.ts';
@@ -522,6 +524,60 @@ describe('port-forward supervisor spec', () => {
     assert.equal(isForwardSpec({ ...spec, context: '' }), false);
     const { context: _dropped, ...withoutContext } = spec;
     assert.equal(isForwardSpec(withoutContext), false);
+  });
+});
+
+describe('followPodLogs', () => {
+  it('retries every 2 s for five quick ends, then doubles up to 16 s', () => {
+    assert.deepEqual([0, 1, 5, 6, 7, 8, 9, 50].map(podLogRetryMs), [2_000, 2_000, 2_000, 4_000, 8_000, 16_000, 16_000, 16_000]);
+  });
+
+  it('keeps --since-time when a run read nothing, backs off on quick ends and says why once', { timeout: 40_000 }, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-k8s-logs-'));
+    const calls = path.join(dir, 'calls');
+    // Call 1 reads nothing, call 2 reads a line, later calls fail as a crash-looping pod does.
+    await fs.writeFile(path.join(dir, 'kubectl'), [
+      '#!/bin/sh',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      `n=$(wc -l < ${JSON.stringify(calls)})`,
+      '[ "$n" -eq 2 ] && { echo hello-from-pod; exit 0; }',
+      // Two writes, so the error line reaches Portler in two chunks.
+      'printf "error: container api is waiting to start: " >&2; sleep 0.05; echo CrashLoopBackOff >&2',
+      'exit 1',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${originalPath}`;
+    const write = process.stdout.write.bind(process.stdout);
+    t.mock.method(process.stdout, 'write', (chunk: string, ...rest: never[]) => String(chunk).includes('hello-from-pod') || write(chunk, ...rest));
+    const logged: string[] = [];
+    t.mock.method(process.stderr, 'write', (chunk: string) => logged.push(String(chunk)) > 0);
+    const config = makeConfig({ api: { name: 'api', command: 'node server.js', port: 3000 } as ServiceConfig });
+    const stop = followPodLogs(CLUSTER, config, 'api');
+    const readCalls = async () => (await fs.readFile(calls, 'utf8').catch(() => '')).split('\n').filter(Boolean);
+    const slower = (line: string) => line.includes('[portler] api: kubectl logs keeps ending (error: container api is waiting to start: CrashLoopBackOff)');
+    try {
+      const deadline = Date.now() + 30_000;
+      while (!logged.some(slower)) {
+        assert.ok(Date.now() < deadline, 'no message about the slower retries');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const started = (await readCalls()).length;
+      assert.ok(started >= 6, `${started} runs before the backoff`);
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      assert.equal((await readCalls()).length, started, 'the next run waits 4 s');
+      assert.equal(logged.filter(slower).length, 1);
+
+      const sinceOf = (line: string) => /--since-time=(\S+)/.exec(line)?.[1];
+      const lines = await readCalls();
+      assert.equal(sinceOf(lines[1]!), undefined, 'a run that read nothing keeps the cursor');
+      assert.ok(sinceOf(lines[2]!), 'a run that read logs moves it');
+      assert.deepEqual(new Set(lines.slice(2).map(sinceOf)).size, 1, 'failed runs do not move it');
+    } finally {
+      stop();
+      process.env.PATH = originalPath;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

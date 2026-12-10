@@ -20,12 +20,13 @@ export function shareForwardSpec(
   return { service: service.name, port: assignment.port, upstream: assignment.host, addresses, tailnetOnly: share.tailnetOnly };
 }
 
+/** The wrapper's env variable for the service's NODE_OPTIONS, which must not apply to the wrapper's own Node. */
+export const SHARE_NODE_OPTIONS_ENV = 'PORTLER_SHARE_NODE_OPTIONS';
+
 /** How to start a shared service: a Portler wrapper that leads the process group, runs `command` in a shell as its
  * child and listens on the shared addresses until the shell exits. Whatever stops the service stops the forwarder. */
 export function shareWrapperSpawn(spec: ShareForwardSpec, command: string, env: EnvMap): { file: string; args: string[]; env: EnvMap } {
-  // The service's NODE_OPTIONS go to the service as an argument, so they never apply to the wrapper's own Node.
-  const wrapperEnv: EnvMap = { ...env };
-  delete wrapperEnv.NODE_OPTIONS;
-  const nodeOptions = env.NODE_OPTIONS !== undefined ? [env.NODE_OPTIONS] : [];
-  return { ...selfCommand('__share', [JSON.stringify(spec), command, ...nodeOptions]), env: wrapperEnv };
+  const { NODE_OPTIONS: nodeOptions, [SHARE_NODE_OPTIONS_ENV]: _, ...wrapperEnv } = env;
+  if (nodeOptions !== undefined) wrapperEnv[SHARE_NODE_OPTIONS_ENV] = nodeOptions;
+  return { ...selfCommand('__share', [JSON.stringify(spec), command]), env: wrapperEnv };
 }
