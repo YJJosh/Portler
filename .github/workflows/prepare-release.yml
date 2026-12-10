@@ -131,8 +131,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # One folder per artifact: release/ gets the four expected files by full path, and nothing else that a job of
-      # this run may have uploaded under a portler-* name.
+      # One folder per artifact: release/ gets the archive and SBOM of each target by full path, and nothing else that
+      # a job of this run may have uploaded under a portler-* name.
       - name: Download the binaries
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -144,10 +144,10 @@ jobs:
           set -euo pipefail
           mkdir release
           for target in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
-            cp "artifacts/portler-${target}/portler-${target}.tar.gz" release/
+            cp "artifacts/portler-${target}/portler-${target}.tar.gz" "artifacts/portler-${target}/portler-${target}.cdx.json" release/
           done
           cp install.sh release/
-          (cd release && sha256sum portler-*.tar.gz install.sh > SHA256SUMS && cat SHA256SUMS)
+          (cd release && sha256sum portler-*.tar.gz portler-*.cdx.json install.sh > SHA256SUMS && cat SHA256SUMS)
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
@@ -212,5 +212,5 @@ jobs:
           {
             echo "Draft release: ${url}"
             echo "Review the generated notes without removing the hidden release-sha comment, then publish the release to start npm publishing."
-            echo "Keep the attached binaries, install.sh and SHA256SUMS: npm publish checks them."
+            echo "Keep the attached binaries, SBOMs, install.sh and SHA256SUMS: npm publish checks them."
           } >> "$GITHUB_STEP_SUMMARY"
