@@ -400,6 +400,116 @@ describe('withDirLock', () => {
     await fs.rm(lockDir, { recursive: true, force: true });
   });
 
+  it('waits past waitMs for a live holder that keeps working, says what it waits for, and names it on a timeout', async () => {
+    const lockDir = path.join(dir, 'copy.lock');
+    const options = { staleMs: 30_000, waitMs: 300, heartbeatMs: 50, description: 'test' };
+    const writes: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((chunk: string) => (writes.push(String(chunk)), true)) as typeof process.stderr.write;
+    try {
+      let release!: () => void;
+      const holder = withDirLock(lockDir, { ...options, purpose: 'copying the data of /repo for /repo-wt' }, () => new Promise<void>((resolve) => (release = resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      setTimeout(() => release(), 1_500);
+      const order: string[] = [];
+      await withDirLock(lockDir, options, async () => void order.push('waiter'));
+      await holder;
+      assert.deepEqual(order, ['waiter']);
+      assert.ok(!writes.some((line) => line.includes('waiting for pid')), 'its own holder (another service of one up) is no news');
+
+      // A holder that stops touching the lock (hung) is waited for only waitMs more, and the timeout names its work.
+      await fs.mkdir(lockDir);
+      await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 't', purpose: 'starting db of /repo-wt' }));
+      await assert.rejects(withDirLock(lockDir, options, async () => undefined), /held by pid \d+ on this host \(since then, starting db of \/repo-wt\)/);
+    } finally {
+      process.stderr.write = write;
+    }
+  });
+
+  it('follows a live holder no longer than followMaxMs, and takes no future mtime for a heartbeat', { timeout: 10_000 }, async () => {
+    const options = { staleMs: 30_000, waitMs: 200, heartbeatMs: 30, description: 'test' };
+    const write = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      const held = path.join(dir, 'held.lock');
+      let release!: () => void;
+      const holder = withDirLock(held, options, () => new Promise<void>((resolve) => (release = resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      let started = Date.now();
+      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 500 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
+      assert.ok(Date.now() - started < 1_500, 'a holder still at work is followed up to followMaxMs');
+      release();
+      await holder;
+
+      const future = path.join(dir, 'future.lock');
+      await fs.mkdir(future);
+      await fs.writeFile(path.join(future, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 'f' }));
+      const later = new Date(Date.now() + 3_600_000);
+      await fs.utimes(future, later, later);
+      started = Date.now();
+      await assert.rejects(withDirLock(future, options, async () => undefined), LockTimeoutError);
+      assert.ok(Date.now() - started < 1_000, 'an mtime that never changes is no heartbeat');
+    } finally {
+      process.stderr.write = write;
+    }
+  });
+
+  it('says whom it waits for, and takes over the lock of a holder that worked long and then died', { timeout: 10_000 }, async () => {
+    const lockDir = path.join(dir, 'crash.lock');
+    const script = path.join(dir, 'holder.ts');
+    const lockModule = new URL('../src/util/lock.ts', import.meta.url).href;
+    await fs.writeFile(script, `import { withDirLock } from ${JSON.stringify(lockModule)};\n` +
+      `await withDirLock(${JSON.stringify(lockDir)}, { staleMs: 500, waitMs: 200, heartbeatMs: 50, description: 'test', purpose: 'copying /a for /b' }, async () => {\n` +
+      `  process.stdout.write('held\\n');\n  await new Promise(() => setInterval(() => {}, 1000));\n});\n`);
+    const holder = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise<void>((resolve) => holder.stdout!.once('data', () => resolve()));
+      const write = process.stderr.write;
+      const writes: string[] = [];
+      process.stderr.write = ((chunk: string) => (writes.push(String(chunk)), true)) as typeof process.stderr.write;
+      setTimeout(() => holder.kill('SIGKILL'), 1_500);
+      try {
+        const started = Date.now();
+        await withDirLock(lockDir, { staleMs: 500, waitMs: 200, heartbeatMs: 50, description: 'test' }, async () => undefined);
+        assert.ok(Date.now() - started < 4_000);
+        assert.ok(writes.some((line) => line.includes(`waiting for pid ${holder.pid}, copying /a for /b (Ctrl-C stops waiting)`)), writes.join(''));
+      } finally {
+        process.stderr.write = write;
+      }
+    } finally {
+      holder.kill('SIGKILL');
+    }
+  });
+
+  it('touches only the lock it took, not a replacement at the same path', async () => {
+    const lockDir = path.join(dir, 'moved.lock');
+    const write = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      let release!: () => void;
+      let entered!: () => void;
+      const inside = new Promise<void>((resolve) => (entered = resolve));
+      const holder = withDirLock(lockDir, { staleMs: 30_000, waitMs: 200, heartbeatMs: 20, description: 'test' }, () => new Promise<void>((resolve) => {
+        release = resolve;
+        entered();
+      }));
+      await inside;
+      await fs.rename(lockDir, `${lockDir}.old`);
+      await fs.mkdir(lockDir);
+      await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 'other' }));
+      const old = new Date(Date.now() - 60_000);
+      await fs.utimes(lockDir, old, old);
+      // As the file system stores it: it can round the milliseconds.
+      const baseline = (await fs.stat(lockDir)).mtimeMs;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal((await fs.stat(lockDir)).mtimeMs, baseline);
+      release();
+      await holder;
+    } finally {
+      process.stderr.write = write;
+    }
+  });
+
   it('times out instead of spinning when a stale lock cannot be moved out of the way', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
     // A dead owner's stale lock in a directory we may not write to: the takeover's
     // rename fails with EACCES every time.

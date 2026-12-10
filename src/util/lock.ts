@@ -48,6 +48,13 @@ export interface LockOptions {
   signal?: AbortSignal;
   /** Tests only. Defaults to fs.stat. */
   stat?: (target: string) => Promise<LockDirStat>;
+  /** What the holder does, for the messages of those waiting, e.g. "copying the volumes of /repo for /repo-wt". */
+  purpose?: string;
+  /** The holder touches the lock this often; a waiter then waits as long as a holder on this host is alive and
+   * touches it, not only waitMs (work that can take long, such as copying a database), up to followMaxMs. */
+  heartbeatMs?: number;
+  /** With heartbeatMs: the longest a waiter waits for live holders in all (a holder stuck at work still touches it). */
+  followMaxMs?: number;
 }
 
 export interface LockDirStat {
@@ -62,6 +69,7 @@ export interface LockOwner {
   at: string;
   /** Unique per acquisition: proves the lock is still the one we took. */
   token?: string;
+  purpose?: string;
 }
 
 function randomToken(): string {
@@ -79,6 +87,7 @@ export function parseOwner(text: string): LockOwner | null {
       host: owner.host,
       at: typeof owner.at === 'string' ? owner.at : '',
       token: typeof owner.token === 'string' ? owner.token : undefined,
+      ...(typeof owner.purpose === 'string' ? { purpose: owner.purpose } : {}),
     };
   } catch {
     return null;
@@ -235,14 +244,19 @@ function timeoutError(
   owner: LockOwner | null,
   thisHost: string,
   takeoverError: NodeJS.ErrnoException | null = null,
+  stillWorking = false,
 ): LockTimeoutError {
+  const doing = owner?.purpose ? `, ${owner.purpose}` : '';
   const held =
     owner === null
       ? ''
+      : stillWorking
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still at work. Run the ` +
+          'command again once it is done.'
       : owner.host === thisHost
-        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}). If that is not a Portler ` +
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}). If that is not a Portler ` +
           `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`
-        : ` It is held by pid ${owner.pid} on host "${owner.host}" (since ${owner.at || 'unknown'}), which this host ` +
+        : ` It is held by pid ${owner.pid} on host "${owner.host}" (since ${owner.at || 'unknown'}${doing}), which this host ` +
           'cannot probe for liveness, so it is never taken over automatically. If that process is definitely gone, ' +
           `remove ${lockDir} by hand.`;
 
@@ -255,7 +269,7 @@ function timeoutError(
   return new LockTimeoutError(`timed out waiting for the ${options.description} lock: ${lockDir}.${held}${stuck}`, lockDir);
 }
 
-async function acquire(lockDir: string, options: LockOptions): Promise<() => Promise<void>> {
+async function acquire(lockDir: string, options: LockOptions): Promise<{ release: () => Promise<void>; token: string }> {
   await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const host = os.hostname();
@@ -271,6 +285,9 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
   let seenOwner: LockOwner | null = null;
   let seenAt = startedAt;
   let takeoverError: NodeJS.ErrnoException | null = null;
+  let announced: LockOwner | null = null;
+  // When this waiter last saw the lock's mtime change, by its own clock: a mtime in the future is no heartbeat.
+  let beat: { mtimeMs: number; seenAt: number } | null = null;
 
   for (;;) {
     options.signal?.throwIfAborted();
@@ -296,10 +313,15 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         if (lastOwner !== null && (seenOwner === null || !sameOwner(lastOwner, seenOwner))) {
           seenOwner = lastOwner;
           seenAt = now;
+          beat = null;
         }
-        // The lock's clock may run ahead of ours: cap the mtime at when we first saw this owner (fixed, so
-        // a future mtime cannot push the deadline out or slide it on every poll).
-        const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : seenAt);
+        if (beat === null || beat.mtimeMs !== snapshot.mtimeMs) {
+          const young: boolean = beat !== null || (snapshot.mtimeMs <= now && now - snapshot.mtimeMs < 3 * (options.heartbeatMs ?? 0));
+          beat = { mtimeMs: snapshot.mtimeMs, seenAt: young ? now : -Infinity };
+        }
+        // The lock's clock may run ahead of ours: cap the mtime at when we first saw this owner, or last saw it touch
+        // the lock (fixed between changes, so a future mtime cannot push the deadline out or slide it on every poll).
+        const mtime = Math.min(snapshot.mtimeMs, lastOwner === null ? now : Math.max(seenAt, beat.seenAt));
 
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
           const failed = await takeOverStaleLock(lockDir, async () => {
@@ -314,6 +336,19 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
           if (failed === null) continue;
           // EBUSY: another waiter is taking it over, which is no reason to touch the lock by hand.
           if (failed.code !== 'EBUSY') takeoverError = failed;
+        }
+
+        // A live holder on this host that keeps touching the lock is still at work: wait for it, and say for what.
+        if (
+          options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && isProcessAlive(lastOwner.pid) &&
+          now - beat.seenAt < 3 * options.heartbeatMs
+        ) {
+          deadline = Math.max(deadline, Math.min(now + options.waitMs, startedAt + (options.followMaxMs ?? Infinity)));
+          // This process's own holder (two services of one `up`) is no news to the user.
+          if (lastOwner.pid !== process.pid && now - startedAt >= 1_000 && (announced === null || !sameOwner(announced, lastOwner))) {
+            announced = lastOwner;
+            process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`} (Ctrl-C stops waiting)\n`);
+          }
         }
 
         // A dead owner's lock becomes takeable once staleMs old, so wait for
@@ -336,13 +371,17 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         if ((statError as NodeJS.ErrnoException).code === 'ENOENT') continue;
       }
 
-      if (Date.now() > deadline) throw timeoutError(lockDir, options, lastOwner, host, takeoverError);
+      if (Date.now() > deadline) {
+        const working = options.heartbeatMs !== undefined && beat !== null && Date.now() - beat.seenAt < 3 * options.heartbeatMs &&
+          lastOwner?.host === host && isProcessAlive(lastOwner.pid);
+        throw timeoutError(lockDir, options, lastOwner, host, takeoverError, working);
+      }
 
       await sleep(POLL_MS);
       continue;
     }
 
-    const owner: LockOwner = { pid: process.pid, host, at: new Date().toISOString(), token };
+    const owner: LockOwner = { pid: process.pid, host, at: new Date().toISOString(), token, ...(options.purpose ? { purpose: options.purpose } : {}) };
     try {
       await fs.writeFile(path.join(lockDir, OWNER_FILE), JSON.stringify(owner), 'utf8');
     } catch (error) {
@@ -352,17 +391,24 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
       throw error;
     }
 
-    return async () => {
-      await releaseIfOurs(lockDir, token, options.description);
-    };
+    return { release: () => releaseIfOurs(lockDir, token, options.description), token };
   }
 }
 
 export async function withDirLock<T>(lockDir: string, options: LockOptions, fn: () => Promise<T>): Promise<T> {
-  const release = await acquire(lockDir, options);
+  const { release, token } = await acquire(lockDir, options);
+  // Only while the lock is still the one taken: a path can name a replacement by then.
+  const touch = async () => {
+    if ((await readOwner(lockDir))?.token !== token) return;
+    const now = new Date();
+    await fs.utimes(lockDir, now, now);
+  };
+  const heartbeat = options.heartbeatMs === undefined ? undefined : setInterval(() => void touch().catch(() => {}), options.heartbeatMs);
+  heartbeat?.unref();
   try {
     return await fn();
   } finally {
+    clearInterval(heartbeat);
     await release();
   }
 }

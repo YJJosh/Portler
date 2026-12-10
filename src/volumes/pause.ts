@@ -4,7 +4,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { readProcessStartToken } from '../process/identity.ts';
+import { identityVerdict, recordedIdentity, startIdentity } from '../process/identity.ts';
 import { isPidAlive } from '../process/pids.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { runDocker as runDockerAttached } from './docker.ts';
@@ -18,7 +18,9 @@ interface PauseRecord {
   id: string;
   pid: number;
   host: string;
-  startToken: string | null;
+  /** startIdentity of the copier: the same for every reader, whatever its time zone or language. */
+  startToken?: string | null;
+  startTime?: string;
   /** When the pause was asked for (ms since the epoch). */
   at?: number;
 }
@@ -50,7 +52,9 @@ async function unpause(id: string): Promise<boolean> {
 export async function whilePaused<T>(containers: readonly string[], fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (containers.length === 0) return fn();
   await fs.mkdir(pausedDir(), { recursive: true, mode: 0o700 });
-  const owner = { pid: process.pid, host: os.hostname(), startToken: await readProcessStartToken(process.pid) };
+  // startToken null where there is only a start time (macOS): Portler before startTime then never unpauses under it.
+  const identity = await startIdentity(process.pid);
+  const owner = { pid: process.pid, host: os.hostname(), ...identity, startToken: identity.startToken ?? null };
   const paused: PauseRecord[] = [];
   try {
     for (const container of containers) {
@@ -83,6 +87,16 @@ export async function whilePaused<T>(containers: readonly string[], fn: () => Pr
   }
 }
 
+/** The copier still runs: its pid lives and its start time matches, or cannot be read (never unpause under it). */
+async function copierAlive(record: PauseRecord): Promise<boolean> {
+  if (!isPidAlive(record.pid)) return false;
+  // A macOS token from before startTime is in the writer's time zone and language: a mismatch proves nothing.
+  if (process.platform === 'darwin' && record.startTime === undefined) return true;
+  const identity = recordedIdentity({ startToken: record.startToken ?? undefined, startTime: record.startTime });
+  if (identity.token === undefined) return true;
+  return identityVerdict(identity.token, await identity.read(record.pid), true) !== 'reused';
+}
+
 /** Unpauses containers a Portler process paused and did not unpause because it died. Never throws; returns their names.
  * A record stays until Docker confirms the container runs unpaused or is gone. */
 export async function unpauseLeftovers(): Promise<string[]> {
@@ -99,7 +113,7 @@ export async function unpauseLeftovers(): Promise<string[]> {
       const record = JSON.parse(await fs.readFile(file, 'utf8')) as PauseRecord;
       // Another host's record (a shared home folder) cannot be checked from here.
       if (record.host !== os.hostname()) continue;
-      if (isPidAlive(record.pid) && (record.startToken === null || (await readProcessStartToken(record.pid)) === record.startToken)) continue;
+      if (await copierAlive(record)) continue;
       const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', record.id]);
       const pausedNow = state.code === 0 && state.stdout.trim() === 'true';
       if (pausedNow && !(await unpause(record.id))) continue;

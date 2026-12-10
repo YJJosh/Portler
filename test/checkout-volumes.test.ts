@@ -7,9 +7,9 @@ import { loadConfig } from '../src/config/loader.ts';
 import { projectVolumePrefix } from '../src/config/naming.ts';
 import { generatedSecret, generatedSecretFile } from '../src/env/generated-secrets.ts';
 import { linkedCheckoutVolumes, pruneCheckoutVolumes } from '../src/volumes/checkouts.ts';
-import { unpauseLeftovers } from '../src/volumes/pause.ts';
+import { unpauseLeftovers, whilePaused } from '../src/volumes/pause.ts';
 import { seedCheckoutVolumes } from '../src/volumes/seed.ts';
-import { copyBatchPath, copyRecordPath, dropCopyRecord, ensureCopyImage } from '../src/volumes/manager.ts';
+import { copyBatchPath, copyRecordPath, dropCopyRecord, ensureCopyImage, forkVolume } from '../src/volumes/manager.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
@@ -190,6 +190,26 @@ describe('the first up of a linked checkout', () => {
     // One whose attempt cannot be proven is left for the user.
     await write(path.join(dir, 'global', 'copies', `${targetName}.json`), JSON.stringify({ attempt: 'someone-else' }));
     await assert.rejects(seedCheckoutVolumes(worktree, ['db']), /copy of @data .* was interrupted.*portler volumes remove/);
+  });
+
+  it('points to prune once volumes of three removed checkouts pile up', async () => {
+    const { main, worktree } = await mainAndWorktree();
+    const gone = (name: string) => path.join(dir, name);
+    const volumes: FakeState['volumes'] = { [`${projectVolumePrefix(main.projectDir)}data`]: { 'portler.project': main.projectDir } };
+    for (const name of ['gone-a', 'gone-b']) volumes[`${projectVolumePrefix(gone(name))}data`] = { 'portler.project': gone(name), 'portler.source': main.projectDir };
+    await setState({ volumes });
+    const output: string[] = [];
+    const write = process.stdout.write;
+    process.stdout.write = ((chunk: string) => (output.push(String(chunk)), true)) as typeof process.stdout.write;
+    try {
+      await seedCheckoutVolumes(worktree, ['db']);
+      assert.ok(!output.join('').includes('portler volumes prune'), 'two are no pile yet');
+      await setState({ volumes: { [`${projectVolumePrefix(gone('gone-c'))}data`]: { 'portler.project': gone('gone-c'), 'portler.source': main.projectDir }, ...volumes } });
+      await seedCheckoutVolumes(worktree, ['db']);
+      assert.match(output.join(''), new RegExp(`3 volumes of 3 removed checkouts of ${main.projectDir} still take disk space.*"portler volumes prune --yes"`));
+    } finally {
+      process.stdout.write = write;
+    }
   });
 
   it('stops the copy on a signal, removes the partial copy and unpauses the source', async () => {
@@ -381,6 +401,41 @@ describe('a container an interrupted copy left paused', () => {
   });
 });
 
+describe('a copy in progress, seen from a shell with another time zone', () => {
+  it('keeps the source paused: the copier is recognised whatever TZ and LC_ALL the reader has', async () => {
+    // macOS reads start times with ps, whose output depends on TZ and LC_ALL; Linux ps does too, so this runs anywhere.
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const env = { TZ: process.env.TZ, LC_ALL: process.env.LC_ALL };
+    Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+    try {
+      await setState({ containers: [{ name: 'main-db', id: 'aaaaaaaaaaaa1', volumes: [] }] });
+      process.env.TZ = 'Asia/Tokyo';
+      const seen = await whilePaused(['main-db'], async () => {
+        const [file] = await fs.readdir(path.join(dir, 'global', 'paused'));
+        const record = JSON.parse(await fs.readFile(path.join(dir, 'global', 'paused', file!), 'utf8')) as Record<string, unknown>;
+        assert.equal(record.startToken, null, 'Portler before startTime never unpauses under it');
+        assert.equal(typeof record.startTime, 'string');
+        process.env.TZ = 'America/New_York';
+        process.env.LC_ALL = 'C';
+        return unpauseLeftovers();
+      });
+      assert.deepEqual(seen, [], 'nothing is unpaused while the copier runs');
+
+      // A record from before startTime holds a token in its writer's time zone: a live pid keeps the pause.
+      await setState({ containers: [{ name: 'old-db', id: 'bbbbbbbbbbbb2', volumes: [], paused: true }] });
+      await write(path.join(dir, 'global', 'paused', 'bbbbbbbbbbbb2.json'), JSON.stringify({ container: 'old-db', id: 'bbbbbbbbbbbb2', pid: process.pid, host: os.hostname(), startToken: 'Thu Dec 10 01:02:03 2026 1' }));
+      assert.deepEqual(await unpauseLeftovers(), []);
+      assert.equal((await state()).calls.filter((call) => call.startsWith('unpause')).length, 1, 'only the copier itself unpauses, once done');
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      for (const [key, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+});
+
 describe('generated secrets of a Workler clone', () => {
   it('reads the source value without writing there, and keeps its own once it has one', async () => {
     const source = path.join(dir, 'source');
@@ -565,5 +620,22 @@ describe('the copy container\'s image', () => {
     }
     const { calls } = JSON.parse(await fs.readFile(statePath, 'utf8')) as { calls: string[] };
     assert.deepEqual(calls, ['image inspect alpine:3', 'pull mirror.example.com/hub/library/alpine:3', 'tag mirror.example.com/hub/library/alpine:3 alpine:3']);
+  });
+
+  it('comes through a mirror from the user config for "portler volumes fork" too', async () => {
+    const { main } = await mainAndWorktree();
+    const source = `${projectVolumePrefix(main.projectDir)}data`;
+    await setState({ noImage: true, volumes: { [source]: { 'portler.project': main.projectDir, 'portler.volume': 'data' } } });
+    await write(path.join(dir, 'global', 'config.yml'), 'mirrors:\n  images:\n    "docker.io/": "mirror.example.com/hub/"\n');
+    resetNetworkSettings();
+    try {
+      await forkVolume(main, 'data', 'feature');
+    } finally {
+      resetNetworkSettings();
+    }
+    const calls = (await state()).calls;
+    assert.ok(calls.includes('pull mirror.example.com/hub/library/alpine:3'), calls.join('\n'));
+    assert.ok(calls.includes('tag mirror.example.com/hub/library/alpine:3 alpine:3'));
+    assert.ok(calls.indexOf('tag mirror.example.com/hub/library/alpine:3 alpine:3') < calls.findIndex((call) => call.startsWith('run ')), 'pulled before the copy runs');
   });
 });

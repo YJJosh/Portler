@@ -219,6 +219,7 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
     process.stderr.write(`[portler] warning: volume ${source} is mounted by ${users.join(', ')}; the copy may be inconsistent.\n`);
   }
 
+  await ensureCopyImage();
   await copyIntoNewVolume(source, target, volumeScope(config).owner, volumeLabelArgs(volumeScope(config).owner, parsed.name, newSet, config.checkoutSource));
   return { source, target, volumeSet: newSet };
 }
