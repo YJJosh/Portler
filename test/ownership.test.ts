@@ -164,8 +164,8 @@ describe('ownedContainerLiveness', () => {
   it("reads the id, labels and running state in ONE inspect and reports this project's running container as running", async () => {
     // Between two calls the container can be replaced under its name: an unchecked id, or a
     // running state that belongs to another container.
-    const docker = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, true)]);
-    assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, docker.run), { status: 'running', id: 'sha256:deadbeef' });
+    const docker = fakeDocker([inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'api' }, true)]);
+    assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, 'api', docker.run), { status: 'running', id: 'sha256:deadbeef' });
     assert.equal(docker.calls.length, 1, 'one inspect, nothing removed');
     const [call] = docker.calls;
     assert.deepEqual(call!.slice(0, 5), ['docker', 'inspect', '--type', 'container', '--format']);
@@ -173,19 +173,22 @@ describe('ownedContainerLiveness', () => {
     assert.equal(call![6], 'portler-api');
   });
 
-  it("reports an exited container, a missing one, and a stranger's as gone", async () => {
+  it("reports an exited container, a missing one, a stranger's and another service's as gone", async () => {
     for (const outcome of [
-      inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT }, false),
+      inspected('sha256:deadbeef', { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'api' }, false),
+      // A container_name moved to another service while the first one runs.
+      inspected('sha256:db', { [PROJECT_LABEL]: PROJECT, [SERVICE_LABEL]: 'db' }, true),
+      inspected('sha256:unlabelled', { [PROJECT_LABEL]: PROJECT }, true),
       NOT_FOUND,
       inspected('sha256:strangers', null, true),
       inspected('sha256:other', { [PROJECT_LABEL]: '/someone/else' }, true),
     ]) {
-      assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, fakeDocker([outcome]).run), { status: 'gone' }, outcome.stdout || outcome.stderr);
+      assert.deepEqual(await ownedContainerLiveness('portler-api', PROJECT, 'api', fakeDocker([outcome]).run), { status: 'gone' }, outcome.stdout || outcome.stderr);
     }
   });
 
   it('does not guess when the daemon cannot be asked', async () => {
-    const result = await ownedContainerLiveness('portler-api', PROJECT, fakeDocker([DAEMON_DOWN]).run);
+    const result = await ownedContainerLiveness('portler-api', PROJECT, 'api', fakeDocker([DAEMON_DOWN]).run);
     assert.equal(result.status, 'error');
   });
 });

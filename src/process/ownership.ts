@@ -201,18 +201,20 @@ export type ContainerLiveness =
   | { status: 'error'; message: string };
 
 /**
- * A `docker run` container outlives its shell pid. Only a running container with this project's
- * label counts; a failed inspect is reported, never guessed.
+ * A `docker run` container outlives its shell pid. Only a running container labelled with this project and
+ * `serviceName` counts: another service's container of the same name is not this one's. A failed inspect is
+ * reported, never guessed.
  */
 export async function ownedContainerLiveness(
   name: string,
   projectDir: string,
+  serviceName: string,
   run: CommandRunner = runCommand,
 ): Promise<ContainerLiveness> {
   const inspection = await inspectResource('container', name, run);
   if (inspection.status === 'absent') return { status: 'gone' };
   if (inspection.status === 'error') return { status: 'error', message: inspection.message };
-  if (ownershipVerdict(inspection.labels, projectDir) !== 'owned') return { status: 'gone' };
+  if (ownershipVerdict(inspection.labels, projectDir) !== 'owned' || inspection.labels[SERVICE_LABEL] !== serviceName) return { status: 'gone' };
   return inspection.running === true ? { status: 'running', id: inspection.id } : { status: 'gone' };
 }
 

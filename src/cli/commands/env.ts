@@ -97,7 +97,7 @@ export async function runningImagePins(
   for (const [name, info] of Object.entries(recordedServices)) {
     if (info.image === undefined || modeConfig.services[name]?.docker === undefined) continue;
     if (!loadedConfig.services[name] || recordedRunMode(localConfig, name, info) !== mode) continue;
-    if (name !== lastLaunch && (await serviceLiveness(loadedConfig.projectDir, info)).status === 'dead') continue;
+    if (name !== lastLaunch && (await serviceLiveness(loadedConfig.projectDir, name, info)).status === 'dead') continue;
     pins[name] = info.image;
   }
   return pins;
@@ -149,7 +149,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     let recordedProd = recorded?.prod === true;
     // Only an entry that still runs settles it. With none, or one that has stopped, the
     // cluster may run the service: a Kubernetes service without a port is never recorded.
-    const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, recorded)).status !== 'dead';
+    const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, serviceName!, recorded)).status !== 'dead';
     if (serviceName && !recordRuns && !modeExplicit) {
       const inCluster = await deployedInCluster(loadedConfig, serviceName);
       if (inCluster) {
