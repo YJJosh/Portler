@@ -1,5 +1,6 @@
 import { envEntrySecret, envEntryValue, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName } from '../config/naming.ts';
+import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
@@ -140,7 +141,7 @@ function parseReference(reference: string): { serviceName: string; property: str
 
 function missingAssignment(reference: string, serviceName: string, assignments: Assignments, config: PortlerConfig | undefined): Error {
   // A service of this config, or its proxy, is meant as one: its reference is no text to keep.
-  const known = serviceOf(config, serviceName) !== undefined || (serviceName === 'proxy' && config?.proxy !== undefined);
+  const known = serviceOf(config, serviceName) !== undefined || (serviceName === PROXY_SERVICE_NAME && config?.proxy !== undefined);
   return new (known ? Error : UnknownReferenceError)(
     `cannot resolve "${reference}": service "${serviceName}" has no assigned port` +
       `${didYouMean(serviceName, Object.keys(assignments))}. ` +

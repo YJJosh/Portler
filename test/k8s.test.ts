@@ -156,6 +156,10 @@ describe('development manifests and kubelet expansion', () => {
     assert.match(annotation('key-1'), /^[0-9a-f]{64}$/);
     assert.notEqual(annotation('key-1'), annotation('key-2'));
     assert.notEqual(annotation('key-1'), createHash('sha256').update(JSON.stringify({ TOKEN: 'one' })).digest('hex'));
+    const other = { name: 'web', dependsOn: [], env: {}, docker: { image: 'web:1', containerName: 'web', volumes: [], env: {} } } as unknown as ServiceConfig;
+    const ofWeb = (serviceManifests(makeConfig({ web: other }), other, 'web', containerEnvEntries({ TOKEN: 'one' }, new Set(['TOKEN']), () => true), undefined, 'key-1')
+      .find((manifest) => manifest.kind === 'Deployment') as any).spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.notEqual(ofWeb, annotation('key-1'), 'two services with the same values do not show it');
     assert.throws(() => devManifests({}, { TOKEN: 'one' }, () => true, ''), /needs an env checksum key/);
     assert.doesNotThrow(() => devManifests({}, { PLAIN: 'x' }, () => false, ''));
   });

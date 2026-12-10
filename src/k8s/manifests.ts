@@ -259,10 +259,10 @@ function secretData(env: readonly ContainerEnvEntry[]): Record<string, string> {
 }
 
 // Keyed: whoever may read Deployments but not Secrets (the built-in `view` role) cannot test guesses of the values
-// against a plain hash of them.
-function envChecksum(env: readonly ContainerEnvEntry[], key: string | undefined): string {
+// against a plain hash of them. Per name, so two services with the same values do not show it.
+function envChecksum(name: string, env: readonly ContainerEnvEntry[], key: string | undefined): string {
   if (!key) throw new Error('a Deployment with secret env values needs an env checksum key');
-  return createHmac('sha256', key).update(JSON.stringify(secretData(env))).digest('hex');
+  return createHmac('sha256', key).update(JSON.stringify([name, secretData(env)])).digest('hex');
 }
 
 function secretManifest(config: PortlerConfig, name: string, env: readonly ContainerEnvEntry[], runId: string | undefined): K8sManifest {
@@ -350,7 +350,7 @@ function deploymentManifest(
         metadata: {
           labels: { ...projectLabels(config), app: name },
           // Pods read a Secret's values only when they start, so a change to them has to change the template.
-          ...(env.some((entry) => entry.secret) ? { annotations: { 'portler.dev/env-checksum': envChecksum(env, envChecksumKey) } } : {}),
+          ...(env.some((entry) => entry.secret) ? { annotations: { 'portler.dev/env-checksum': envChecksum(name, env, envChecksumKey) } } : {}),
         },
         spec: podSpec,
       },
