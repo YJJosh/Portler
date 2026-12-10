@@ -193,6 +193,15 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     const calls = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
     assert.equal(calls.length, 2);
     for (const call of calls) assert.match(call, /^-fsSL --proto =https,file --proto-redir =https --noproxy localhost,127\.0\.0\.1,::1 --tlsv1\.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o /);
+    // --noproxy replaces NO_PROXY in curl, so the user's list is kept next to this machine.
+    const bypass = (env: Record<string, string>) => {
+      fs.rmSync(log, { force: true });
+      assert.equal(install(box, { PATH: `${stubs}:${process.env.PATH}`, CURL_LOG: log, REAL_CURL: realCurl, ...env }).status, 0);
+      return /--noproxy (\S+)/.exec(fs.readFileSync(log, 'utf8'))?.[1];
+    };
+    assert.equal(bypass({ NO_PROXY: 'corp.example,.internal' }), 'localhost,127.0.0.1,::1,corp.example,.internal');
+    assert.equal(bypass({ no_proxy: 'mirror.example', NO_PROXY: 'other.example' }), 'localhost,127.0.0.1,::1,mirror.example');
+    assert.equal(bypass({ no_proxy: '*' }), '*');
 
     // BusyBox wget does not check certificates, so a machine with only wget gets an error, not a download.
     const wgetRan = path.join(box.root, 'wget-ran');

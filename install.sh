@@ -13,8 +13,11 @@ fail() {
 # curl only: BusyBox wget does not check TLS certificates, and no wget refuses a redirect from https to http.
 download() {
   # A stalled mirror fails instead of hanging: under 1 byte/s for 60 s ends the download.
-  # This machine is never reached through a proxy, as in Portler's own downloads.
-  curl -fsSL --proto "$protocols" --proto-redir '=https' --noproxy 'localhost,127.0.0.1,::1' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
+  # This machine is never reached through a proxy, as in Portler's own downloads. --noproxy replaces NO_PROXY, so
+  # the user's list is added; curl reads "*" only as the whole value.
+  bypass="${no_proxy:-${NO_PROXY:-}}"
+  [ "$bypass" = '*' ] || bypass="localhost,127.0.0.1,::1${bypass:+,$bypass}"
+  curl -fsSL --proto "$protocols" --proto-redir '=https' --noproxy "$bypass" --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
 }
 
 detect_target() {
