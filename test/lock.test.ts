@@ -10,6 +10,7 @@ import { waitForForegroundServices } from '../src/process/supervise.ts';
 import { portlerDir } from '../src/state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown, withProjectLock } from '../src/state/lock.ts';
 import { CorruptStateFileError } from '../src/util/json-file.ts';
+import { startIdentitySync } from '../src/process/identity.ts';
 import { isTakeoverAllowed, LockTimeoutError, withDirLock } from '../src/util/lock.ts';
 
 const OPTIONS = { staleMs: 30_000, waitMs: 5_000, description: 'test' };
@@ -31,6 +32,9 @@ describe('isTakeoverAllowed', () => {
       ['not yet stale', { pid: process.pid, host, at: '' }, 1_000, false],
       // A slow holder is still a holder; age alone would let two writers in.
       ['stale-looking, owner alive', { pid: process.pid, host, at: '' }, 60_000, false],
+      ['stale-looking, owner alive and started then', { pid: process.pid, host, at: '', started: startIdentitySync(process.pid) ?? undefined }, 60_000, false],
+      // After a crash and a restart its pid went to another program, which started at another time.
+      ['stale, pid taken by another program', { pid: process.pid, host, at: '', started: 'another start' }, 60_000, startIdentitySync(process.pid) !== null],
       // pid 2^22 is above the default pid_max and cannot be running.
       ['stale, owner dead', { pid: 4_194_303, host, at: '' }, 60_000, true],
       // The holder crashed between mkdir and writing the owner file.
@@ -75,7 +79,7 @@ describe('the lifecycle lock and the project lock do not deadlock', () => {
     // one lock) this hangs.
     await withLifecycleLock(dir, async () => {
       await updatePids(dir, (pids) => {
-        pids.services.api = { pid: 1, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
+        pids.services.api = { pid: 4_194_303, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
       });
       await withProjectLock(dir, async () => undefined);
     });
@@ -427,17 +431,21 @@ describe('withDirLock', () => {
   });
 
   it('follows a live holder no longer than followMaxMs, and takes no future mtime for a heartbeat', { timeout: 10_000 }, async () => {
-    const options = { staleMs: 30_000, waitMs: 200, heartbeatMs: 30, description: 'test' };
+    // A loaded CI runner can delay the in-process heartbeat timer by a few hundred ms: 3 × 200 ms covers that.
+    // waitMs gives the first heartbeat time to land: a lock written within the same ms can look dated in the future.
+    const options = { staleMs: 30_000, waitMs: 700, heartbeatMs: 200, description: 'test' };
     const write = process.stderr.write;
     process.stderr.write = (() => true) as typeof process.stderr.write;
     try {
       const held = path.join(dir, 'held.lock');
       let release!: () => void;
-      const holder = withDirLock(held, options, () => new Promise<void>((resolve) => (release = resolve)));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      let entered!: () => void;
+      const holding = new Promise<void>((resolve) => (entered = resolve));
+      const holder = withDirLock(held, options, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
+      await holding;
       let started = Date.now();
-      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 500 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
-      assert.ok(Date.now() - started < 1_500, 'a holder still at work is followed up to followMaxMs');
+      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 2_000 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
+      assert.ok(Date.now() - started < 4_500, 'a holder still at work is followed up to followMaxMs');
       release();
       await holder;
 
@@ -448,7 +456,7 @@ describe('withDirLock', () => {
       await fs.utimes(future, later, later);
       started = Date.now();
       await assert.rejects(withDirLock(future, options, async () => undefined), LockTimeoutError);
-      assert.ok(Date.now() - started < 1_000, 'an mtime that never changes is no heartbeat');
+      assert.ok(Date.now() - started < 2_500, 'an mtime that never changes is no heartbeat');
     } finally {
       process.stderr.write = write;
     }
@@ -479,6 +487,26 @@ describe('withDirLock', () => {
     } finally {
       holder.kill('SIGKILL');
     }
+  });
+
+  it('tells a waiter to run again when the holder removes the folder the lock is in', async () => {
+    const stateDir = path.join(dir, 'state');
+    const lockDir = path.join(stateDir, 'lifecycle.lock');
+    let release!: () => void;
+    let entered!: () => void;
+    const holding = new Promise<void>((resolve) => (entered = resolve));
+    const holder = withDirLock(lockDir, OPTIONS, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
+    await holding;
+    let looked!: () => void;
+    const waiting = new Promise<void>((resolve) => (looked = resolve));
+    // The waiter has made the folder and found the lock held once it reads the lock's age.
+    const stat = async (target: string) => (looked(), fs.stat(target));
+    const waiter = assert.rejects(withDirLock(lockDir, { ...OPTIONS, stat }, async () => undefined), /state was removed while this command waited for the test lock\. Run the command again\./);
+    await waiting;
+    await fs.rm(stateDir, { recursive: true, force: true });
+    release();
+    await holder;
+    await waiter;
   });
 
   it('touches only the lock it took, not a replacement at the same path', async () => {
@@ -567,7 +595,7 @@ describe('updatePids under the project lock', () => {
 
     await assert.rejects(
       updatePids(dir, (pids) => {
-        pids.services.api = { pid: 1, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
+        pids.services.api = { pid: 4_194_303, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
       }),
       CorruptStateFileError,
     );

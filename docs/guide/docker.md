@@ -75,7 +75,7 @@ Portler derives stable, project-scoped default names so projects never collide:
 | Image (built) | `portler-<project>-<hash>-<service>` |
 | Network | `portler-<project>-<hash>` |
 
-`<project>` is the project directory basename, `<hash>` a short hash of its full path. Override with `container_name:` per service or a top-level `docker_network:`. Explicit container names must remain unique across the project's services in each run mode; Portler rejects a collision before starting anything.
+`<project>` is the project directory basename, `<hash>` a short hash of its full path. Override with `container_name:` per service or a top-level `docker_network:`. Explicit container names must remain unique across the project's services in each run mode; Portler rejects a collision before starting anything. A leftover container of the name is removed only when its labels name the same project and service. Moving a `container_name` to another service while the first one runs leaves that container and its volumes alone, and the other service's start is refused until the name is free.
 
 Under `--prod` a top-level `name:` replaces the directory part: containers are `portler-<name>--<service>`, the network `portler-<name>`, and managed volumes `portler-<name>--<volume>`; the double dash keeps project `foo` with service `bar-api` apart from project `foo-bar` with service `api`. An explicit `container_name:` or `docker_network:` is kept, and built images keep the hashed default. That is what lets a release that unpacks into a new folder find its volumes again, and what makes Docker refuse a second release while the previous one is still up. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server).
 

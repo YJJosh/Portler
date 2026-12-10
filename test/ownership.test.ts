@@ -6,6 +6,7 @@ import {
   ownershipVerdict,
   parseInspectLabels,
   PROJECT_LABEL,
+  SERVICE_LABEL,
   isNotFoundError,
   removeOwnedContainer,
   removeOwnedNetwork,
@@ -84,6 +85,15 @@ describe('removeOwnedContainer', () => {
       assert.deepEqual(await removeOwnedContainer('portler-api', PROJECT, docker.run), expected, label);
       assert.equal(docker.calls.length, outcomes.length, `${label}: calls`);
       for (const call of docker.calls.slice(1)) assert.ok(!call.includes('portler-api'), `${label}: ${call.join(' ')} goes by ID`);
+    }
+  });
+
+  it("leaves another service's container of the same name alone when the services are given", async () => {
+    for (const [label, service, status] of [['another service', 'cache', 'foreign'], ['no service label', undefined, 'foreign'], ['this service', 'api', 'removed']] as const) {
+      const labels = { [PROJECT_LABEL]: PROJECT, ...(service ? { [SERVICE_LABEL]: service } : {}) };
+      const docker = fakeDocker([inspected('sha256:c', labels), OK]);
+      assert.equal((await removeOwnedContainer('portler-api', PROJECT, docker.run, ['api'])).status, status, label);
+      assert.equal(docker.calls.length, status === 'removed' ? 2 : 1, `${label}: calls`);
     }
   });
 

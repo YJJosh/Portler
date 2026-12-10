@@ -80,11 +80,18 @@ export async function removeProjectState(projectDir: string): Promise<string[]> 
   const root = portlerDir(projectDir);
   const kept: string[] = [];
   for (const name of await fs.readdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : Promise.reject(error)))) {
+    // The caller holds it: its own release removes it, so a waiting command never starts on half-removed state.
+    if (name === 'lifecycle.lock') continue;
     if (isProjectEntry(name)) await fs.rm(path.join(root, name), { recursive: true, force: true });
     else kept.push(name);
   }
-  if (kept.length === 0) await fs.rmdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? undefined : Promise.reject(error)));
   return kept;
+}
+
+/** After `removeProjectState` and the lock's release: `.portler/` only if nothing is left in it. */
+export async function removeEmptyPortlerDir(projectDir: string): Promise<void> {
+  // ENOTEMPTY: kept files, or a command that waited for the lock took it meanwhile.
+  await fs.rmdir(portlerDir(projectDir)).catch((error: NodeJS.ErrnoException) => (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '') ? undefined : Promise.reject(error)));
 }
 
 export async function readState(projectDir: string): Promise<StateFile | null> {

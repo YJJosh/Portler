@@ -5,6 +5,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { startIdentitySync } from '../process/start-time.ts';
 import { sleep } from './sleep.ts';
 
 const OWNER_FILE = 'owner';
@@ -69,6 +70,8 @@ export interface LockOwner {
   at: string;
   /** Unique per acquisition: proves the lock is still the one we took. */
   token?: string;
+  /** The holder's start time (startIdentitySync): a live pid that started otherwise is another program. */
+  started?: string;
   purpose?: string;
 }
 
@@ -87,6 +90,7 @@ export function parseOwner(text: string): LockOwner | null {
       host: owner.host,
       at: typeof owner.at === 'string' ? owner.at : '',
       token: typeof owner.token === 'string' ? owner.token : undefined,
+      ...(typeof owner.started === 'string' ? { started: owner.started } : {}),
       ...(typeof owner.purpose === 'string' ? { purpose: owner.purpose } : {}),
     };
   } catch {
@@ -109,11 +113,33 @@ export function isTakeoverAllowed(owner: LockOwner | null, ageMs: number, staleM
   if (owner === null) return true;
   if (owner.host !== thisHost) return false;
 
-  return !isProcessAlive(owner.pid);
+  return !ownerAlive(owner);
 }
 
 function ownerProvablyDead(owner: LockOwner | null, thisHost: string): boolean {
-  return owner !== null && owner.host === thisHost && !isProcessAlive(owner.pid);
+  return owner !== null && owner.host === thisHost && !ownerAlive(owner);
+}
+
+// After a crash and a restart, the pid can belong to another program: then the holder is dead too. On macOS that check
+// runs `ps`, so once per owner a second, not on every poll.
+const START_CHECK_MS = 1_000;
+const startMatches = new Map<string, { matches: boolean; at: number }>();
+function ownerAlive(owner: LockOwner): boolean {
+  if (!isProcessAlive(owner.pid)) return false;
+  if (owner.started === undefined) return true;
+  const key = `${owner.pid} ${owner.started}`;
+  const cached = startMatches.get(key);
+  if (cached !== undefined && Date.now() - cached.at < START_CHECK_MS) return cached.matches;
+  const started = startIdentitySync(owner.pid);
+  const matches = started === null || started === owner.started;
+  startMatches.set(key, { matches, at: Date.now() });
+  return matches;
+}
+
+let ownStart: string | null | undefined;
+function ownStarted(): { started?: string } {
+  if (ownStart === undefined) ownStart = startIdentitySync(process.pid);
+  return ownStart === null ? {} : { started: ownStart };
 }
 
 function sameOwner(a: LockOwner, b: LockOwner): boolean {
@@ -174,7 +200,7 @@ async function takeOverStaleLock(lockDir: string, stillStale: () => Promise<bool
   }
 
   try {
-    const owner: LockOwner = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token };
+    const owner: LockOwner = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token, ...ownStarted() };
     await fs.writeFile(path.join(guard, OWNER_FILE), JSON.stringify(owner), 'utf8');
     if (!(await stillStale())) return null;
     // Another waiter can have cleared our guard as a dead taker's in the moment we took it.
@@ -296,6 +322,10 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
     try {
       await fs.mkdir(lockDir);
     } catch (error) {
+      // ENOENT: the lock's folder went away while we waited (`portler clean` removes `.portler/` under the lifecycle lock).
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(`${path.dirname(lockDir)} was removed while this command waited for the ${options.description} lock. Run the command again.`);
+      }
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       // A link is never a lock: a dangling one fails mkdir and stat alike, which would retry at once forever.
       if ((await fs.lstat(lockDir).catch(() => undefined))?.isSymbolicLink()) {
@@ -340,7 +370,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
         // A live holder on this host that keeps touching the lock is still at work: wait for it, and say for what.
         if (
-          options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && isProcessAlive(lastOwner.pid) &&
+          options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && ownerAlive(lastOwner) &&
           now - beat.seenAt < 3 * options.heartbeatMs
         ) {
           deadline = Math.max(deadline, Math.min(now + options.waitMs, startedAt + (options.followMaxMs ?? Infinity)));
@@ -373,7 +403,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
       if (Date.now() > deadline) {
         const working = options.heartbeatMs !== undefined && beat !== null && Date.now() - beat.seenAt < 3 * options.heartbeatMs &&
-          lastOwner?.host === host && isProcessAlive(lastOwner.pid);
+          lastOwner?.host === host && ownerAlive(lastOwner);
         throw timeoutError(lockDir, options, lastOwner, host, takeoverError, working);
       }
 
@@ -381,7 +411,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
       continue;
     }
 
-    const owner: LockOwner = { pid: process.pid, host, at: new Date().toISOString(), token, ...(options.purpose ? { purpose: options.purpose } : {}) };
+    const owner: LockOwner = { pid: process.pid, host, at: new Date().toISOString(), token, ...ownStarted(), ...(options.purpose ? { purpose: options.purpose } : {}) };
     try {
       await fs.writeFile(path.join(lockDir, OWNER_FILE), JSON.stringify(owner), 'utf8');
     } catch (error) {

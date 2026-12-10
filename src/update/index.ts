@@ -317,7 +317,6 @@ function startBackgroundCheck(source: Source): void {
   try {
     const self = selfCommand('__update-check', [source]);
     // cwd: the check must not keep the user's folder busy (an unmount) while it runs.
-    // A relative PORTLER_GLOBAL_DIR would name another folder from there.
     const env = { ...process.env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
     const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore', cwd: os.tmpdir(), env });
     child.on('error', () => undefined);
