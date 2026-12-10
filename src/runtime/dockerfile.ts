@@ -13,7 +13,7 @@ import { userConfigPath } from '../net/settings.ts';
 import { checkUrl, displayUrl } from './http.ts';
 import { isLoopbackHost } from '../net/proxy.ts';
 import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
-import { NoDownloadError, splitEntry, type Artifact, type ToolEnv } from './tools.ts';
+import { NoDownloadError, splitEntry, toolFolder, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
 import { projectStatePath } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
@@ -182,7 +182,7 @@ function runStep(step: SetupStep): string {
 }
 
 export function imageRuntimeDir(tool: string, version: string): string {
-  return `${RUNTIMES_DIR}/${tool}/${version}`;
+  return `${RUNTIMES_DIR}/${toolFolder(tool)}/${version}`;
 }
 
 /** Downloads the files for the image's architecture, checks each against the checksum this machine read, unpacks them.
@@ -201,7 +201,9 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     // The checks this machine makes: no login in a URL a rule made, no plain http but to localhost.
     const url = reachableFromBuild(checkUrl(rewriteUrl(artifact.url))).href;
     const skip = (artifact.skip ?? []).map((name) => ` ${quote(name)}`).join('');
-    return `get ${quote(url)} ${algorithm} ${quote(hex)} ${artifact.format} ${quote(artifact.root)} ${secret ? `/run/secrets/${secret}` : "''"}${skip}`;
+    // `*?`: the archive's only folder, if that is all it holds (Artifact.hoist).
+    const root = artifact.hoist ? '*?' : artifact.root;
+    return `get ${quote(url)} ${algorithm} ${quote(hex)} ${artifact.format} ${quote(root)} ${secret ? `/run/secrets/${secret}` : "''"}${skip}`;
   };
   const cases = Object.entries(runtime.downloads).map(([arch, list]) => `  ${arch}) ${list.map(get).join('; ')} ;;`);
   const secrets = [...new Set(artifacts.map((artifact) => secretOf(artifact.url)).filter((secret) => secret !== undefined))];
@@ -213,6 +215,8 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     // A stalled mirror fails the build instead of hanging it: no connection in 30 s, or under 1 byte/s for 60 s.
     `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download`,
     '  echo "$3  /tmp/runtime.download" | "$2sum" -c -',
+    // A bare program, named as the folder argument says.
+    '  if [ "$4" = file ]; then mkdir -p "$dir" && mv /tmp/runtime.download "$dir/$5" && chmod 755 "$dir/$5"; return; fi',
     '  rm -rf /tmp/runtime.unpacked && mkdir /tmp/runtime.unpacked',
     '  case "$4" in',
     '    zip) unzip -q /tmp/runtime.download -d /tmp/runtime.unpacked ;;',
@@ -220,7 +224,10 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     '  esac',
     '  root=$5',
     // `*` is the archive's top folder, whatever its name.
-    '  case "$root" in "*"|"*/"*) for top in /tmp/runtime.unpacked/*/; do break; done; top=${top%/}; root="${top##*/}${root#\\*}" ;; esac',
+    '  case "$root" in',
+    '    "*?") root=""; if [ "$(ls -A /tmp/runtime.unpacked | wc -l)" -eq 1 ]; then only="$(ls -A /tmp/runtime.unpacked)"; if [ -d "/tmp/runtime.unpacked/$only" ] && [ ! -L "/tmp/runtime.unpacked/$only" ]; then root=$only; fi; fi ;;',
+    '    "*"|"*/"*) for top in /tmp/runtime.unpacked/*/; do break; done; top=${top%/}; root="${top##*/}${root#\\*}" ;;',
+    '  esac',
     // The archive's files the install leaves out, as on the host.
     '  shift 6; for skip in "$@"; do rm -rf "/tmp/runtime.unpacked/$root/$skip"; done',
     '  mkdir -p "$dir" && cp -a "/tmp/runtime.unpacked/$root/." "$dir/"',

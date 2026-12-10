@@ -96,7 +96,16 @@ async function queryOsv(pkg: OsvPackage, signal?: AbortSignal, commit?: string):
 }
 
 async function advisories(plan: Plan, audit: RuntimeAudit, signal?: AbortSignal): Promise<RuntimeAdvisory[]> {
-  const packages = plan.tool.osv!(plan.version);
+  let packages = plan.tool.osv!(plan.version);
+  // An installed exact version is planned without the release list, which knows its tag (`jq-1.7.1`, not `v1.7.1`).
+  if (!plan.release && packages.some((pkg) => pkg.tag !== undefined)) {
+    try {
+      await releaseIndex(plan.tool, hostTarget(), signal);
+      packages = plan.tool.osv!(plan.version);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
   if (packages.length === 0) throw new Error(`OSV.dev has no version scheme for ${plan.tool.name} ${plan.version}`);
   const byId = new Map<string, RuntimeAdvisory>();
   for (const pkg of packages) {

@@ -145,7 +145,7 @@ context switch; a full "down k8s" clears it. "up k8s" refuses another context
 while the project still has Deployments there, or that cluster cannot be asked.
 A recorded launch also requires the original KUBECONFIG; names can collide across files.
 
-"runtime:" (node@24, python@3.13, java@21, or a list) is downloaded, checked against its published
+"runtime:" (node@24, python@3.13, java@21, github:cli/cli@2, or a list) is downloaded, checked against its published
 checksum and put first on PATH for a service's command, setup steps and tasks. "up docker" and "up k8s" build an image
 from it for a service without Docker config; its setup steps then run in that build.
 

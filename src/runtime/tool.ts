@@ -17,9 +17,14 @@ import type { EnvMap } from '../types/index.ts';
 export interface Artifact {
   url: string;
   checksum: Checksum;
-  format: ArchiveFormat;
-  /** The folder in the archive that becomes the install folder, `/`-separated; '' for the archive's top. */
+  /** `file` for a bare program, written into the install as `root`. */
+  format: ArchiveFormat | 'file';
+  /** The folder in the archive that becomes the install folder, `/`-separated; '' for the archive's top. For a `file`,
+   * the program's name. */
   root: string;
+  /** When the archive holds just one folder, that folder becomes the install: for archives whose layout is not known
+   * in advance (a release on a forge). */
+  hoist?: boolean;
   /** Paths below `root` to leave out: files that several artifacts of one release all have (Rust's `manifest.in`). */
   skip?: readonly string[];
   /** A further check of the downloaded file on this machine, after its checksum: Zig's minisign signature. A
@@ -92,6 +97,11 @@ export interface RuntimeTool {
   endOfLife?(version: string): { product: string; cycle: string } | undefined;
 }
 
+/** The tool's folder below a runtimes folder: `github/owner/repo` for `github:owner/repo`, as a `:` cannot be in PATH. */
+export function toolFolder(name: string): string {
+  return name.replace(':', '/');
+}
+
 /** A release has no build for a machine, as opposed to a list that could not be read. */
 export class NoDownloadError extends Error {}
 
@@ -116,7 +126,7 @@ export async function keepFile(file: string, text: string): Promise<void> {
  * Dockerfile can then be written offline. Keyed by where it really comes from. */
 export async function keptText(tool: string, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<string> {
   const key = fnv1aBase36(rewriteUrl(url));
-  const file = globalStatePath('runtimes', tool, `kept-${key}.txt`);
+  const file = globalStatePath('runtimes', ...toolFolder(tool).split('/'), `kept-${key}.txt`);
   if (!refresh) {
     // Portler 0.6, which had no mirror rules, kept Node's checksum lists as `shasums-<key of the URL>.txt`.
     for (const name of [file, path.join(path.dirname(file), `shasums-${fnv1aBase36(url)}.txt`)]) {

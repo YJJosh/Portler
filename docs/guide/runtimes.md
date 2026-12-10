@@ -1,6 +1,6 @@
 # Runtimes
 
-`runtime:` names the language versions a project needs: Node.js, Go, Python, Java, Rust, Ruby, Bun, Deno, .NET, Zig, Erlang or Elixir. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
+`runtime:` names the language versions a project needs: Node.js, Go, Python, Java, Rust, Ruby, Bun, Deno, .NET, Zig, Erlang or Elixir, and tools published as release files on GitHub, GitLab or Codeberg. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
 
 ```yaml
 runtime: node@24
@@ -47,7 +47,22 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 - **Bun** on x64 is the baseline build, which runs on every x64 CPU.
 - **Python** is a full CPython with pip. `pip install` without a virtual environment writes into the shared install; use `python -m venv`.
 - **Erlang** on Linux is built for Ubuntu 22.04 and runs on that, Debian 12 and anything newer.
-- Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile.
+- Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile, unless they publish release files; see the next section.
+
+### Tools from a project's releases
+
+A tool that publishes a build for each machine as release files on GitHub, GitLab or a Forgejo forge (Codeberg) needs no entry of its own:
+
+```yaml
+runtime: [node@24, github:cli/cli@2, github:jqlang/jq@1.7, gitlab:gitlab-org/cli@1, forgejo:code.forgejo.org/forgejo/runner@13]
+```
+
+- `github:owner/repo`, `gitlab:group/project` (subgroups too), and `forgejo:owner/repo` for Codeberg. A GitLab or Forgejo forge on its own host goes first: `forgejo:git.example.com/owner/repo`, `gitlab:gitlab.example.com/group/project`. A first part with a dot and a project after it is read as the host, so a GitLab group with a dot in its name needs the host in front: `gitlab:gitlab.com/my.group/sub/project`.
+- **Versions** come from the release tags: `v1.2.3`, `1.2.3` and `jq-1.7.1` are all version 1.2.3 or 1.7.1, matched like any other entry (`2`, `2.60`, `2.60.0`). Drafts and prereleases are left out, and only the newest 100 releases (50 on Forgejo) are read. A repository that releases several products under one version list (`cli/v1.5.0`, `server/v1.6.0`) is read as one list, so pin the exact version there.
+- **The file** is picked by the parts of its name: it has to name this system (`linux`, `darwin`/`macos`/`mac`/`apple`) and this machine (`x86_64`/`amd64`/`x64`, `aarch64`/`arm64`; on macOS `universal`, `universal2` or `all` also fits). On a musl system (Alpine) a `musl`, `alpine`, `linuxstatic` or `static` build comes first (such a name counts as Linux) and a `gnu` one never fits; a build that names no C library is taken too, since most are static Go programs, but one that needs glibc will not start there. Elsewhere a glibc build comes first. An archive (`.tar.gz`, `.tar.xz`, `.zip`) comes before a bare program (unless the archive is that same program packed, as with yq), and the project's own program before other files (`deno` before `denort`, `cosign` before `cosign-pivkey`); files with a `lib` or `libs` part are never picked. An archive comes as `.tar.gz` before `.tar.xz` before `.zip`. When two files still fit equally well, Portler says which and installs neither.
+- **The check:** the SHA-256 GitHub states for each release file, or a checksum file in the same release (`<file>.sha256`, `checksums.txt`, `SHA256SUMS`, …). A file with neither is refused. Both come from the forge, like the file itself.
+- **The install:** an archive with one folder at its top installs that folder; a bare program keeps its file name up to the version, system or machine part (`jq-linux-amd64` becomes `jq`, `forgejo-runner-13.3.0-linux-amd64` becomes `forgejo-runner`). Both the install and its `bin` folder go first on `PATH`.
+- GitHub's API allows 60 requests an hour without a login; Portler asks once a day per project. With a token in [`logins:`](/guide/mirrors#logins) for `api.github.com`, the limit is GitHub's for that token. A [mirror rule](/guide/mirrors) for `https://api.github.com/` and `https://github.com/` sends both to a mirror.
 
 A service gets the top-level entries plus its own. An entry of its own replaces a top-level entry for the same tool, so `runtime: node@22` on one service keeps the rest of the project on the top-level Node.
 
@@ -174,3 +189,4 @@ Not every tool is covered by each source. Where one is not, `check` says "not co
 | `java` | Not covered | No | Temurin, Corretto, Zulu, Microsoft, Red Hat, SapMachine, Liberica, Oracle, Semeru, Dragonwell, OpenJDK |
 | `rust`, `dotnet`, `elixir` | Not covered | No | Yes |
 | `zig` | Not covered | No | Not covered |
+| `github:`, `gitlab:`, `forgejo:` | By the release's tag, on github.com, gitlab.com and codeberg.org | No | Not covered |

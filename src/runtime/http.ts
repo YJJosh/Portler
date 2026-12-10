@@ -122,7 +122,9 @@ async function open(url: string, signal: AbortSignal, sent?: PostBody): Promise<
     if (location === undefined) {
       if (status < 200 || status >= 300) {
         response.destroy();
-        throw new UnreachableError(`${displayUrl(target.href)} answered ${status} ${response.statusMessage ?? ''}`.trim());
+        // GitHub's API allows 60 requests an hour without a login.
+        const limit = target.hostname === 'api.github.com' && (status === 403 || status === 429) ? ' (GitHub\'s limit without a login? See logins: for api.github.com)' : '';
+        throw new UnreachableError(`${displayUrl(target.href)} answered ${status} ${response.statusMessage ?? ''}`.trim() + limit);
       }
       return { response, url: target.href };
     }

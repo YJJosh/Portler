@@ -10,9 +10,9 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { displayUrl, downloadVerified, fetchBytes } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
-import { extractArchive, unpackState } from './archive.ts';
+import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
 import { keepFile } from './tool.ts';
-import { runtimeTool, type Release, type RuntimeTool } from './tools.ts';
+import { runtimeTool, toolFolder, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
 import { globalStatePath } from '../ports/locations.ts';
@@ -50,7 +50,7 @@ export function runtimesDir(): string {
 }
 
 export function installDir(tool: string, version: string, target: RuntimeTarget): string {
-  return path.join(runtimesDir(), tool, `${version}-${targetName(target)}`);
+  return path.join(runtimesDir(), ...toolFolder(tool).split('/'), `${version}-${targetName(target)}`);
 }
 
 export function log(message: string): void {
@@ -72,12 +72,12 @@ export async function installedReleases(tool: string, target: RuntimeTarget): Pr
   const suffix = `-${targetName(target)}`;
   let names: string[];
   try {
-    names = await fs.readdir(path.join(runtimesDir(), tool));
+    names = await fs.readdir(path.join(runtimesDir(), ...toolFolder(tool).split('/')));
   } catch {
     return [];
   }
   const markers = await Promise.all(
-    names.filter((name) => name.endsWith(suffix)).map((name) => readMarker(path.join(runtimesDir(), tool, name))),
+    names.filter((name) => name.endsWith(suffix)).map((name) => readMarker(path.join(runtimesDir(), ...toolFolder(tool).split('/'), name))),
   );
   return markers.filter((marker): marker is Marker => marker !== undefined && marker.target === targetName(target));
 }
@@ -108,7 +108,7 @@ const indexes = new Map<string, Promise<IndexRead>>();
 
 async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
-  const file = path.join(runtimesDir(), tool.name, `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+  const file = path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
   let cached: { releases: Release[]; age: number } | undefined;
   try {
     const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
@@ -260,7 +260,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
       if (await readMarker(dir)) return dir;
       const stagingRoot = path.join(runtimesDir(), '.staging');
       await removeOldStaging(stagingRoot);
-      const staging = path.join(stagingRoot, `${tool.name}-${release.version}-${targetName(target)}-${process.pid}-${Date.now().toString(36)}`);
+      const staging = path.join(stagingRoot, `${toolFolder(tool.name).replaceAll('/', '-')}-${release.version}-${targetName(target)}-${process.pid}-${Date.now().toString(36)}`);
       await fs.mkdir(staging, { recursive: true, mode: 0o700 });
       try {
         const unpacked = path.join(staging, 'unpacked');
@@ -274,7 +274,14 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
           );
           await artifact.verify?.(archive, signal);
           signal?.throwIfAborted();
-          await extractArchive(archive, artifact.format, unpacked, { root: artifact.root, shared, ...(artifact.skip ? { skip: artifact.skip } : {}) });
+          if (artifact.format === 'file') {
+            await fs.rename(archive, path.join(unpacked, artifact.root));
+            await fs.chmod(path.join(unpacked, artifact.root), 0o755);
+            continue;
+          }
+          // The folder is found before unpacking, so the unpacker checks links against the install as it ends up.
+          const root = artifact.hoist ? await singleTopFolder(archive, artifact.format) : artifact.root;
+          await extractArchive(archive, artifact.format, unpacked, { root, shared, ...(artifact.skip ? { skip: artifact.skip } : {}) });
           await fs.rm(archive);
         }
         const home = tool.home?.(unpacked) ?? unpacked;
