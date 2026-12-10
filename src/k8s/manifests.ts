@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { k8sName } from '../config/index.ts';
 import { PORTLER_INTERNAL_ENV_KEYS } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { projectHash } from '../util/hash.ts';
+import { applyPodSettings } from './security.ts';
 import type { EnvMap, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 /** One Kubernetes resource as a plain object ready for YAML serialization. */
@@ -45,18 +47,45 @@ export function escapeK8sExpansion(value: string): string {
   return value.replaceAll(/\$+(?=\()|\${2,}/g, (match) => '$'.repeat(match.length * 2));
 }
 
-/** As in Docker mode, only keys Portler composed are forwarded, never the inherited host env or PORTLER_INTERNAL_ENV_KEYS. */
-export function containerEnvEntries(env: EnvMap, explicitEnvKeys: ReadonlySet<string>): Array<{ name: string; value: string }> {
-  const entries: Array<{ name: string; value: string }> = [];
+/** A container env entry; `secret` ones go into the service's Secret and are read through secretKeyRef. */
+export interface ContainerEnvEntry {
+  name: string;
+  value: string;
+  secret?: true;
+}
+
+// The keys a Secret's data may have. Another env name, and one that starts with `x-`, is stored as `x-` and its hex
+// form, so two names never share a key.
+const SECRET_KEY = /^[-._a-zA-Z0-9]+$/;
+
+function secretKey(name: string): string {
+  return SECRET_KEY.test(name) && !name.startsWith('x-') ? name : `x-${Buffer.from(name, 'utf8').toString('hex')}`;
+}
+
+/**
+ * As in Docker mode, only keys Portler composed are forwarded, never the inherited host env or PORTLER_INTERNAL_ENV_KEYS.
+ * `isSecret` marks the keys whose values belong in a Secret.
+ */
+export function containerEnvEntries(
+  env: EnvMap,
+  explicitEnvKeys: ReadonlySet<string>,
+  isSecret: (key: string) => boolean = () => false,
+): ContainerEnvEntry[] {
+  const entries: ContainerEnvEntry[] = [];
 
   for (const [key, value] of Object.entries(env)) {
     if (PORTLER_INTERNAL_ENV_KEYS.has(key)) continue;
 
     // Not by PORTLER_ prefix: inherited PORTLER_* controls and secrets must not reach a manifest.
-    if (explicitEnvKeys.has(key)) entries.push({ name: key, value: escapeK8sExpansion(value) });
+    if (!explicitEnvKeys.has(key)) continue;
+    entries.push(value !== '' && isSecret(key) ? { name: key, value, secret: true } : { name: key, value });
   }
 
   return entries.sort((left, right) => left.name.localeCompare(right.name));
+}
+
+function secretName(name: string): string {
+  return `${name}-env`;
 }
 
 // `mount_path`, else the container path of the first Docker volume, else /data.
@@ -105,11 +134,25 @@ function pvcManifest(config: PortlerConfig, service: ServiceConfig, name: string
   };
 }
 
+function secretData(env: readonly ContainerEnvEntry[]): Record<string, string> {
+  return Object.fromEntries(env.filter((entry) => entry.secret).map((entry) => [secretKey(entry.name), entry.value]));
+}
+
+function secretManifest(config: PortlerConfig, name: string, env: readonly ContainerEnvEntry[]): K8sManifest {
+  return {
+    apiVersion: 'v1',
+    kind: 'Secret',
+    metadata: namespacedMetadata(config, secretName(name), name),
+    type: 'Opaque',
+    stringData: secretData(env),
+  };
+}
+
 function deploymentManifest(
   config: PortlerConfig,
   service: ServiceConfig,
   name: string,
-  env: Array<{ name: string; value: string }>,
+  env: readonly ContainerEnvEntry[],
 ): K8sManifest {
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" has no container config for Kubernetes`);
@@ -132,13 +175,21 @@ function deploymentManifest(
         : { name: protocol, containerPort: service.port, protocol: protocol.toUpperCase() },
     );
   }
-  if (env.length > 0) container.env = env;
+  // Kubelet does not expand `$(VAR)` in a secretKeyRef value, so only inline values are escaped.
+  if (env.length > 0) {
+    container.env = env.map((entry) => entry.secret
+      ? { name: entry.name, valueFrom: { secretKeyRef: { name: secretName(name), key: secretKey(entry.name) } } }
+      : { name: entry.name, value: escapeK8sExpansion(entry.value) });
+  }
   if (volume) container.volumeMounts = [{ name: 'data', mountPath: volumeMountPath(service) }];
 
-  const podSpec: UnknownMap = { containers: [container] };
+  // Service links would add <NAME>_PORT style variables that Docker mode does not have, and that can replace a
+  // service's own (a service named "postgres" sets POSTGRES_PORT).
+  const podSpec: UnknownMap = { enableServiceLinks: false, automountServiceAccountToken: false, containers: [container] };
   if (volume) {
     podSpec.volumes = [{ name: 'data', persistentVolumeClaim: { claimName: `${name}-data` } }];
   }
+  applyPodSettings(service, podSpec, container);
 
   return {
     apiVersion: 'apps/v1',
@@ -148,7 +199,13 @@ function deploymentManifest(
       replicas: service.k8s?.replicas ?? 1,
       selector: { matchLabels: { app: name } },
       template: {
-        metadata: { labels: { ...projectLabels(config), app: name } },
+        metadata: {
+          labels: { ...projectLabels(config), app: name },
+          // Pods read a Secret's values only when they start, so a change to them has to change the template.
+          ...(env.some((entry) => entry.secret)
+            ? { annotations: { 'portler.dev/env-checksum': createHash('sha256').update(JSON.stringify(secretData(env))).digest('hex') } }
+            : {}),
+        },
         spec: podSpec,
       },
     },
@@ -175,16 +232,17 @@ function serviceManifest(config: PortlerConfig, service: ServiceConfig, name: st
   };
 }
 
-/** A PVC when `k8s.volume` is set, the Deployment, and a Service when it has a port. */
+/** A PVC when `k8s.volume` is set, a Secret when an env value is secret, the Deployment, and a Service when it has a port. */
 export function serviceManifests(
   config: PortlerConfig,
   service: ServiceConfig,
   name: string,
-  env: Array<{ name: string; value: string }>,
+  env: readonly ContainerEnvEntry[],
 ): K8sManifest[] {
   const manifests: K8sManifest[] = [];
 
   if (service.k8s?.volume) manifests.push(pvcManifest(config, service, name));
+  if (env.some((entry) => entry.secret)) manifests.push(secretManifest(config, name, env));
   manifests.push(deploymentManifest(config, service, name, env));
   if (service.port !== undefined) manifests.push(serviceManifest(config, service, name));
 
