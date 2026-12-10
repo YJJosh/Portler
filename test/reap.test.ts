@@ -1,0 +1,214 @@
+/** The watcher of a foreground `up` (`portler __reap`), and a foreground teardown with `.portler` gone. */
+import assert from 'node:assert/strict';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { describe, it } from 'node:test';
+import { readWatchedRun, startWatcher } from '../src/cli/reap.ts';
+import { startIdentity } from '../src/process/identity.ts';
+import { isPidAlive, readPids } from '../src/process/pids.ts';
+import { stopOwnChildren } from '../src/process/supervise.ts';
+import type { PidServiceInfo } from '../src/types/index.ts';
+
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const info = (pid: number): PidServiceInfo => ({ pid, command: 'x', cwd: '/', startedAt: 'now', startToken: `t${pid}` });
+
+async function until(check: () => Promise<boolean> | boolean, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await sleep(50);
+  }
+  return check();
+}
+
+describe('watcher messages', () => {
+  it('reads the plan and the entries across chunks, skips what it cannot read, and notes done', async () => {
+    const input = new PassThrough();
+    const reading = readWatchedRun(input);
+    input.write('{"plan":{"selected":["web"],"reserve":["web","proxy"]}}\n{"record":{"name":"web","in');
+    input.write(`fo":${JSON.stringify(info(4242))}}}\nnot json\n{"record":{"name":"bad","info":{"pid":1}}}\n`);
+    input.end('{"done":true}\n');
+    const run = await reading;
+    assert.equal(run.done, true);
+    assert.deepEqual(run.selected, ['web']);
+    assert.deepEqual(run.reserve, ['web', 'proxy']);
+    assert.deepEqual([...run.started.keys()], ['web'], 'an entry with pid 1 is no entry');
+    assert.equal(run.started.get('web')!.startToken, 't4242');
+  });
+
+  it('without done, the pipe closing means the run died', async () => {
+    const input = new PassThrough();
+    const reading = readWatchedRun(input);
+    input.end(`{"record":{"name":"web","info":${JSON.stringify(info(4242))}}}\n`);
+    assert.equal((await reading).done, false);
+  });
+
+  it('startWatcher sends what it is told and ends the pipe with done; a failed spawn never fails up', async () => {
+    const pipe = new PassThrough();
+    const watcher = startWatcher('/project', () => pipe);
+    const reading = readWatchedRun(pipe);
+    watcher.plan(['web'], ['web']);
+    watcher.record('web', info(4242));
+    await watcher.done();
+    const run = await reading;
+    assert.equal(run.done, true);
+    assert.deepEqual([...run.started.keys()], ['web']);
+    await watcher.done();
+
+    const broken = startWatcher('/project', () => {
+      throw new Error('spawn failed');
+    });
+    broken.record('web', info(4242));
+    await broken.done();
+  });
+});
+
+describe('stopOwnChildren', () => {
+  it('stops the groups of children still held, with SIGKILL for one that ignores SIGTERM', { timeout: 20_000 }, async () => {
+    const polite = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { detached: true, stdio: 'ignore' });
+    const done = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
+    try {
+      await once(done, 'exit');
+      await sleep(300);
+      const children = new Map<string, ChildProcess>([['polite', polite], ['stubborn', stubborn], ['done', done]]);
+      assert.deepEqual(await stopOwnChildren(children, 500), []);
+      assert.ok(polite.exitCode !== null || polite.signalCode !== null);
+      assert.equal(stubborn.signalCode, 'SIGKILL');
+      assert.deepEqual(await stopOwnChildren(children, 500), [], 'nothing left to stop');
+    } finally {
+      for (const child of [polite, stubborn]) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  });
+});
+
+describe('foreground up and its watcher', () => {
+  async function project(): Promise<{ dir: string; env: NodeJS.ProcessEnv }> {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-reap-')));
+    const dir = path.join(root, 'project');
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, 'server.cjs'), `
+      require('node:http').createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');
+    `);
+    await fs.writeFile(path.join(dir, 'portler.yml'), `services:\n  web:\n    command: exec "${process.execPath}" server.cjs\n    port: 4000\n    port_env: PORT\n`);
+    const env = { ...process.env, HOME: path.join(root, 'home'), PORTLER_GLOBAL_DIR: path.join(root, 'global'), PORTLER_NO_UPDATE_CHECK: '1' };
+    return { dir, env };
+  }
+
+  // Only the service this test's own `up` started, and only while its start identity still matches.
+  async function stopLeftover(web: PidServiceInfo | undefined): Promise<void> {
+    if (!web || web.pid <= 1 || !isPidAlive(web.pid)) return;
+    const now = await startIdentity(web.pid);
+    const same = web.startToken ? now.startToken === web.startToken : web.startTime !== undefined && now.startTime === web.startTime;
+    if (!same) return;
+    try {
+      process.kill(-web.pid, 'SIGKILL');
+    } catch {
+      // Already gone.
+    }
+  }
+
+  function watchers(dir: string): string[] {
+    const listing = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
+    return listing.split('\n').filter((line) => line.includes('__reap') && line.includes(dir));
+  }
+
+  async function startForeground(dir: string, env: NodeJS.ProcessEnv): Promise<{ up: ChildProcess; web: PidServiceInfo; output: () => string }> {
+    let output = '';
+    const up = spawn(process.execPath, ['--experimental-strip-types', cli, 'up'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    up.stdout!.on('data', (chunk) => (output += chunk));
+    up.stderr!.on('data', (chunk) => (output += chunk));
+    assert.ok(await until(() => output.includes('web is ready'), 20_000), output);
+    const web = (await readPids(dir))!.services.web!;
+    return { up, web, output: () => output };
+  }
+
+  it('a killed foreground up has its services stopped by its watcher', { timeout: 60_000 }, async () => {
+    const { dir, env } = await project();
+    let up: ChildProcess | undefined;
+    let web: PidServiceInfo | undefined;
+    try {
+      const started = await startForeground(dir, env);
+      ({ up, web } = started);
+      assert.equal(watchers(dir).length, 1, 'one watcher runs');
+      up.kill('SIGKILL');
+      await once(up, 'exit');
+      // The watcher exits once its teardown is over.
+      assert.ok(await until(() => watchers(dir).length === 0, 30_000), 'the watcher exited');
+      assert.equal(isPidAlive(started.web.pid), false, 'after stopping web');
+      assert.equal((await readPids(dir))?.services.web, undefined, 'removing its entry');
+      const registry = JSON.parse(await fs.readFile(path.join(env.PORTLER_GLOBAL_DIR!, 'ports.json'), 'utf8'));
+      assert.deepEqual(registry.ports, {}, 'and releasing its port');
+    } finally {
+      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+      await stopLeftover(web);
+      await fs.rm(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  it('after its own teardown, up tells the watcher, which exits without acting', { timeout: 60_000 }, async () => {
+    const { dir, env } = await project();
+    let up: ChildProcess | undefined;
+    let web: PidServiceInfo | undefined;
+    try {
+      const started = await startForeground(dir, env);
+      ({ up, web } = started);
+      up.kill('SIGINT');
+      assert.deepEqual(await once(up, 'exit'), [130, null], started.output());
+      assert.equal(isPidAlive(started.web.pid), false);
+      assert.ok(await until(() => watchers(dir).length === 0, 5_000), 'the watcher exited');
+    } finally {
+      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+      await stopLeftover(web);
+      await fs.rm(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  it('with the folder deleted, Ctrl-C stops what up holds, exits, and creates nothing again', { timeout: 60_000 }, async () => {
+    const { dir, env } = await project();
+    let up: ChildProcess | undefined;
+    let web: PidServiceInfo | undefined;
+    try {
+      const started = await startForeground(dir, env);
+      ({ up, web } = started);
+      await fs.rm(dir, { recursive: true });
+      up.kill('SIGINT');
+      const exited = await Promise.race([once(up, 'exit'), sleep(20_000).then(() => 'hung')]);
+      assert.deepEqual(exited, [130, null], started.output());
+      assert.match(started.output(), /\.portler is gone.*stopping web directly/);
+      assert.equal(isPidAlive(started.web.pid), false, 'web stopped');
+      await assert.rejects(fs.access(dir), 'the folder stays deleted');
+      assert.ok(await until(() => watchers(dir).length === 0, 5_000), 'the watcher exited');
+    } finally {
+      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+      await stopLeftover(web);
+      await fs.rm(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  it('with the folder deleted, a killed up leaves its services to an explicit command: the watcher does nothing', { timeout: 60_000 }, async () => {
+    const { dir, env } = await project();
+    let up: ChildProcess | undefined;
+    let web: PidServiceInfo | undefined;
+    try {
+      const started = await startForeground(dir, env);
+      ({ up, web } = started);
+      await fs.rm(dir, { recursive: true });
+      up.kill('SIGKILL');
+      await once(up, 'exit');
+      assert.ok(await until(() => watchers(dir).length === 0, 5_000), 'the watcher exited');
+      assert.equal(isPidAlive(started.web.pid), true, 'web left running');
+      await assert.rejects(fs.access(dir), 'the folder stays deleted');
+    } finally {
+      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+      await stopLeftover(web);
+      await fs.rm(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
+});

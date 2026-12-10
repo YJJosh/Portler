@@ -1,4 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
+import { signalOwnedProcessGroup } from './shell.ts';
 
 function childExitCode(code: number | null, signal: NodeJS.Signals | null): number {
   if (typeof code === 'number') return code;
@@ -191,4 +192,47 @@ export function waitForForegroundServices(
       });
     }
   });
+}
+
+const OWN_CHILD_GRACE_MS = 10_000;
+const OWN_CHILD_KILL_MS = 2_000;
+
+/**
+ * Stops the process groups of the children this process spawned and still holds, without pids.json: SIGTERM, then SIGKILL
+ * after `graceMs`. A child not yet reaped keeps its pid, and so its group id, from being reused, so each signal goes only
+ * while the child has not exited. What its group left behind after it exited is not signalled. Returns no kept services.
+ */
+export async function stopOwnChildren(children: Map<string, ChildProcess>, graceMs = OWN_CHILD_GRACE_MS): Promise<string[]> {
+  const running = [...children].filter(([, child]) => child.pid !== undefined && child.exitCode === null && child.signalCode === null);
+  if (running.length === 0) return [];
+  process.stderr.write(`[portler] .portler is gone, so pids.json cannot say what runs; stopping ${running.map(([name]) => name).join(', ')} directly\n`);
+  const exited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
+  const allExited = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      let left = running.filter(([, child]) => !exited(child)).length;
+      if (left === 0) {
+        clearTimeout(timer);
+        resolve();
+        return;
+      }
+      for (const [, child] of running) {
+        if (exited(child)) continue;
+        child.once('exit', () => {
+          if (--left > 0) return;
+          clearTimeout(timer);
+          resolve();
+        });
+      }
+    });
+  const signal = (name: NodeJS.Signals): void => {
+    for (const [, child] of running) if (!exited(child)) signalOwnedProcessGroup(child.pid!, name);
+  };
+  signal('SIGTERM');
+  await allExited(graceMs);
+  signal('SIGKILL');
+  await allExited(OWN_CHILD_KILL_MS);
+  const left = running.filter(([, child]) => !exited(child)).map(([name]) => name);
+  if (left.length > 0) throw new Error(`still running after SIGKILL: ${left.join(', ')}`);
+  return [];
 }
