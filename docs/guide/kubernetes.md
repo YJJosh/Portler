@@ -72,6 +72,16 @@ An endpoint Portler **cannot read** (kubectl reports no server, or an unparseabl
 4. **Applies one dependency level at a time**: a service's manifests are not applied until every dependency's pods have rolled out, stayed stable (ready with no new restarts for a few seconds), and answered through their port-forward — mirroring local and Docker startup ordering.
 5. **Port-forwards each in-cluster Service** to its Portler-assigned localhost port, so generated URLs and env values keep working exactly like local and Docker modes. The supervisor re-establishes the forward when a pod restart kills it (capped backoff, a few retries) and keeps running after `up k8s -d` exits. Before reporting the stack up, Portler re-probes every forwarded port over TCP and fails loudly if one refuses connections.
 
+A foreground `up k8s` stays until Ctrl+C, also when no selected service has a port, and then deletes what this run deployed. A service is already running when its port-forward runs, or, for a service without a port, when its Deployment exists; `up k8s` refuses it like `up` refuses a running local service. A Deployment that existed before the run (a service whose port-forward was gone) is applied again but never deleted by this run, not even when startup fails.
+
+### Services without a port
+
+A service without a `port` gets a Deployment but no Service and no port-forward, so `.portler/pids.json` has no entry for it. `ps`, `env`, `run` and `logs` ask the cluster `up k8s` deployed to whether it runs there: `ps` lists it as `running (cluster)`.
+
+### Logs
+
+`portler logs` reads a Kubernetes service's pods with `kubectl logs` (all their output, every container; `--follow` with `-f`), in the context and namespace `up k8s` deployed to. A pod that restarts ends a `logs -f`; run it again.
+
 ## Namespace ownership
 
 Everything lives in a project-scoped namespace (`portler-<project>-<hash>`, override with a top-level `k8s_namespace:`), labelled `app.kubernetes.io/managed-by=portler` and `portler.dev/project=<digest>`.
@@ -148,7 +158,7 @@ services:
 
 | Option | Meaning |
 | --- | --- |
-| `replicas` | Deployment replica count (default `1`) |
+| `replicas` | Deployment replica count (default `1`); `portler logs` prefixes each line with its pod when there are several |
 | `env` | Env overrides for in-cluster consumption; layered over the service's Docker-mode env |
 | `volume` | Creates a PersistentVolumeClaim of the given `size`, mounted at `mount_path` |
 
@@ -163,6 +173,8 @@ As with Docker services, `port:` is the internal container port; the in-cluster 
 When a top-level [`proxy:`](/guide/proxy) is configured, it runs as a host process after the port-forwards are ready and routes to those forwarded ports, so the project URL and `PORTLER_PROXY_*` variables work in Kubernetes mode too.
 
 A service with `transport: udp` renders its container port and Service port as UDP (`tcp+udp` renders both, named `tcp` and `udp`). `up k8s` refuses a UDP-only service, since `kubectl port-forward` only carries TCP, and forwards only the TCP half of a `tcp+udp` service.
+
+`docker.command` becomes the container's `args`, so it replaces the image's `CMD` and keeps its `ENTRYPOINT`, as in Docker mode and `k8s render --prod`.
 
 `command` healthchecks are **ignored** in local Kubernetes mode (they usually shell into Docker containers); readiness uses the Deployment rollout plus a TCP check through the port-forward.
 

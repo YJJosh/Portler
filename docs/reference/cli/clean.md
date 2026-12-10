@@ -10,6 +10,8 @@ portler clean [--ports] [--global] [--force]
 
 Plain `portler clean` removes the local [`.portler/` runtime files](/reference/generated-files) and releases this project's ports from the global registry (`~/.portler/ports.json`). That includes `.portler/setup.json`, so the next `up` runs the plain [setup steps](/guide/setup-and-production) again.
 
+Removing `.portler/` also forgets which kubectl context [`up k8s`](/guide/kubernetes#later-commands-use-the-context-up-k8s-deployed-to) deployed to: `clean` warns that what it deployed stays in that cluster. Run `portler down k8s` first to delete it; `clean` is the way out when that cluster is gone for good.
+
 It works when `portler.yml` cannot be loaded too, as long as `.portler/` exists: it warns and goes by what `.portler/` records.
 
 Clean **refuses to run while services are running**; pass `--force` to stop them first. This includes a Docker container that outlives its host supervisor, and a container whose liveness cannot be checked (for example, when the Docker daemon is unavailable). A surviving process group whose leader has exited also counts as running, even though its ownership cannot be verified. The same guard applies to `--ports`.
