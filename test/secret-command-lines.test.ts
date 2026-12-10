@@ -40,6 +40,7 @@ describe('a secret read by a reference in a shell command', () => {
       `  - {run: '${probe('setup')}', always: true}`,
       'tasks:',
       `  task: '${probe('task')}'`,
+      `  quoted: "echo '[\${db.dsn}]' > quoted.txt"`,
       'services:',
       '  db:',
       '    command: exec sleep 30',
@@ -56,6 +57,8 @@ describe('a secret read by a reference in a shell command', () => {
     const up = portler('up', '-d');
     assert.equal(up.status, 0, up.stderr);
     assert.equal(portler('run', 'task').status, 0);
+    assert.equal(portler('run', 'quoted').status, 0);
+    assert.match(await read('quoted.txt'), /^\[postgres:\/\/u:hunter2pw@[^ ]+\/app\]\n$/, 'inside single quotes too');
 
     for (const name of ['setup', 'task', 'health']) {
       const args = await read(`${name}-args.txt`);
@@ -84,15 +87,21 @@ describe('secret: false', () => {
       '      API_TOKEN: {default: devtoken, secret: false}',
       '      PUBLIC_TOKEN: {value: shown, secret: false}',
       '      URL: {secret: false}',
+      '    exports: {pub: "${env.PUBLIC_TOKEN}"}',
+      '  web:',
+      '    command: x',
+      '    env: {PUB: "${api.pub}"}',
       '',
     ].join('\n'));
     env.DB_PASSWORD = 'fromshell';
+    env.PUBLIC_TOKEN = 'shadowed';
     env.URL = 'postgres://u:pw@db/app';
     const shown = portler('env', 'api');
     assert.equal(shown.status, 0, shown.stderr);
     assert.match(shown.stdout, /^DB_PASSWORD="\*\*\*"$/m);
     assert.match(shown.stdout, /^API_TOKEN="\*\*\*"$/m);
-    assert.match(shown.stdout, /^PUBLIC_TOKEN=shown$/m);
+    assert.match(shown.stdout, /^PUBLIC_TOKEN=shown$/m, "portler.yml's value wins in development, and so does its secret: false");
     assert.doesNotMatch(shown.stdout, /fromshell|fromfile|u:pw@/);
+    assert.match(portler('env', 'web').stdout, /^PUB=shown$/m, 'also read through an export');
   });
 });

@@ -72,7 +72,8 @@ function resolveConfigLayers(
   for (const [key, entry] of Object.entries(entries)) {
     const secret = envEntrySecret(entry);
     // `secret: false` vouches only for a value portler.yml gives: one from the shell or a use_env file keeps the name guess.
-    if (secret === true || (secret === false && !supplied.has(key))) output.secrets.set(key, secret);
+    const configWins = !supplied.has(key) || (!deploymentPrecedence && Object.hasOwn(values, key));
+    if (secret === true || (secret === false && configWins)) output.secrets.set(key, secret);
   }
   // `secret: false` only disables the name guess: a value read from an exported secret stays secret.
   for (const key of exportSecrets) output.secrets.set(key, true);
