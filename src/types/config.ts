@@ -58,11 +58,25 @@ export interface K8sVolumeConfig {
   mountPath?: string;
 }
 
+/** Kubernetes quantities, as written: cpu such as `500m` or `1`, memory such as `256Mi`. */
+export interface K8sResourceAmounts {
+  cpu?: string;
+  memory?: string;
+}
+
 export interface K8sConfig {
   replicas: number;
   /** Env overrides for in-cluster consumption (services reach each other via k8s DNS names). */
   env: UnknownMap;
   volume?: K8sVolumeConfig;
+  resources?: { requests?: K8sResourceAmounts; limits?: K8sResourceAmounts };
+  /**
+   * The Pod Security "restricted" settings: not root, no privilege escalation, no capabilities, the runtime's
+   * default seccomp profile. Unset means on for an image Portler builds from `runtime:`, off otherwise.
+   */
+  restricted?: boolean;
+  /** runAsUser, runAsGroup and fsGroup of the pod. */
+  runAsUser?: number;
 }
 
 /**

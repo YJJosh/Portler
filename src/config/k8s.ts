@@ -1,7 +1,7 @@
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
 import { generatedDockerConfig } from './runtime.ts';
-import type { K8sConfig, K8sVolumeConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
+import type { K8sConfig, K8sResourceAmounts, K8sVolumeConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeConfig | undefined {
   if (rawVolume === undefined || rawVolume === null) return undefined;
@@ -23,6 +23,38 @@ function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeCo
   };
 }
 
+const CPU_QUANTITY = /^(?:\d+(?:\.\d+)?|\.\d+)m?$/;
+// "m" is milli, so 256m of memory is a quarter of a byte.
+const MEMORY_QUANTITY = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[kMGTPE]|[KMGTPE]i)?$/;
+
+function normalizeResourceAmounts(raw: unknown, pathPrefix: string): K8sResourceAmounts | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isObject(raw)) throw new Error(`${pathPrefix} must be an object with cpu and/or memory`);
+  const amounts: K8sResourceAmounts = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (key !== 'cpu' && key !== 'memory') throw new Error(`${pathPrefix}.${key} is not a known key (cpu, memory)`);
+    const text = typeof value === 'number' && value > 0 ? String(value) : value;
+    if (typeof text !== 'string' || !(key === 'cpu' ? CPU_QUANTITY : MEMORY_QUANTITY).test(text)) {
+      throw new Error(key === 'cpu'
+        ? `${pathPrefix}.cpu must be a Kubernetes CPU amount such as 500m or 1, got ${JSON.stringify(value)}`
+        : `${pathPrefix}.memory must be a Kubernetes memory amount such as 256Mi or 1Gi, got ${JSON.stringify(value)}`);
+    }
+    amounts[key] = text;
+  }
+  return amounts;
+}
+
+function normalizeResources(raw: unknown, pathPrefix: string): K8sConfig['resources'] {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isObject(raw)) throw new Error(`${pathPrefix} must be an object with requests and/or limits`);
+  for (const key of Object.keys(raw)) {
+    if (key !== 'requests' && key !== 'limits') throw new Error(`${pathPrefix}.${key} is not a known key (requests, limits)`);
+  }
+  const requests = normalizeResourceAmounts(raw.requests, `${pathPrefix}.requests`);
+  const limits = normalizeResourceAmounts(raw.limits, `${pathPrefix}.limits`);
+  return { ...(requests ? { requests } : {}), ...(limits ? { limits } : {}) };
+}
+
 /** The service's `k8s:` key, used only by `up k8s`; undefined when absent. */
 export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string): K8sConfig | undefined {
   const rawK8s = rawService.k8s;
@@ -42,10 +74,23 @@ export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string):
 
   const env = normalizeEnvObject(rawK8s.env ?? rawK8s.environment, `${pathPrefix}.env/environment`);
 
+  if (rawK8s.restricted !== undefined && rawK8s.restricted !== null && typeof rawK8s.restricted !== 'boolean') {
+    throw new Error(`${pathPrefix}.restricted must be true or false`);
+  }
+  const runAsUser = optionalNumber(rawK8s.run_as_user, `${pathPrefix}.run_as_user`);
+  // 0 is root, which runAsNonRoot refuses.
+  if (runAsUser !== undefined && (runAsUser < 1 || runAsUser > 2_147_483_647)) {
+    throw new Error(`${pathPrefix}.run_as_user must be a user id from 1 to 2147483647, got ${runAsUser}`);
+  }
+  const resources = normalizeResources(rawK8s.resources, `${pathPrefix}.resources`);
+
   return {
     replicas,
     env: normalizeEnvSpecs(env, `${pathPrefix}.env`),
     volume: normalizeK8sVolume(rawK8s.volume, pathPrefix),
+    ...(resources ? { resources } : {}),
+    ...(typeof rawK8s.restricted === 'boolean' ? { restricted: rawK8s.restricted } : {}),
+    ...(runAsUser === undefined ? {} : { runAsUser }),
   };
 }
 

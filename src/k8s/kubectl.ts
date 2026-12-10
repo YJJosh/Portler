@@ -371,7 +371,7 @@ export function deleteSelector(config: PortlerConfig, serviceNames?: string[]): 
 
 /** Resource kinds a delete targets, with PVCs included only on explicit request. */
 export function deleteResourceKinds(deleteVolumes: boolean): string {
-  return deleteVolumes ? 'deployment,service,persistentvolumeclaim' : 'deployment,service';
+  return deleteVolumes ? 'deployment,service,secret,persistentvolumeclaim' : 'deployment,service,secret';
 }
 
 /** What deleteK8sResources found to delete. */

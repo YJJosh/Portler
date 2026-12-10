@@ -121,9 +121,9 @@ export async function commandK8s(args: ParsedArgs): Promise<number> {
     const manifestDir = await writeManifestFiles(config.projectDir, rendered);
 
     for (const file of rendered.files) {
-      process.stdout.write(file.text);
+      process.stdout.write(file.shown);
     }
-    process.stderr.write(`[portler] wrote ${rendered.files.length} manifest files to ${manifestDir}\n`);
+    process.stderr.write(`[portler] wrote ${rendered.files.length} manifest files to ${manifestDir}${rendered.files.some((file) => file.shown !== file.text) ? '; they hold the secret values this output masks' : ''}\n`);
 
     return 0;
   });
