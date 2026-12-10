@@ -564,7 +564,7 @@ services:
     assert.notEqual(first, createHash('sha256').update(JSON.stringify({ API_TOKEN: 'abc' })).digest('hex'));
 
     const [project] = await fs.readdir(path.join(globalDir, 'secrets'));
-    const keyFile = path.join(globalDir, 'secrets', project!, 'PORTLER_ENV_CHECKSUM_KEY');
+    const keyFile = path.join(globalDir, 'secrets', project!, 'env-checksum.key');
     assert.equal((await fs.stat(keyFile)).mode & 0o777, 0o600);
     await fs.rm(keyFile);
     assert.notEqual(await checksum(), first);

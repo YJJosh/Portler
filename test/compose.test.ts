@@ -398,7 +398,7 @@ services:
     assert.equal(unnamed.length, 1);
     assert.match(unnamed[0]!, /no top-level "name" in portler\.yml; the managed volumes are named and labelled after this folder's path \("portler-[^"]+\.\.\." for /);
     assert.ok(unnamed[0]!.includes(tempDir));
-    assert.match(unnamed[0]!, /Set "name:" in portler\.yml/);
+    assert.match(unnamed[0]!, /Set "name:" in portler\.yml .* that renames them too, so move the data of an existing deployment first\.$/);
 
     assert.deepEqual(await warnings(`name: shop\n${withVolume}`, true), []);
     assert.deepEqual(await warnings(withVolume, true, 'shop-release'), [], 'a release names them');

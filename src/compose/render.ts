@@ -593,7 +593,8 @@ export function renderCompose(
   if (config.production && config.name === undefined && options.releaseName === undefined && [...topLevelVolumes.values()].some((volume) => volume.kind === 'managed')) {
     warnings.push(
       `no top-level "name" in portler.yml; the managed volumes are named and labelled after this folder's path ("${scope.prefix}..." for ${scope.owner}). ` +
-        'Rendered from another folder, the file names other volumes, which start empty. Set "name:" in portler.yml to keep them stable across checkouts.',
+        'Rendered from another folder, the file names other volumes, which start empty. Set "name:" in portler.yml to keep them stable across checkouts; ' +
+        'that renames them too, so move the data of an existing deployment first.',
     );
   }
 

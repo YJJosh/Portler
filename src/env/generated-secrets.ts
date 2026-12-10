@@ -54,11 +54,19 @@ function readValue(file: string, own = true): string | undefined {
 /** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. On first use
  * it stores the value `readOnlySource` has (a linked checkout's source) instead, so copied data keeps its password. */
 export function generatedSecret(volumeRoot: string, key: string, readOnlySource?: string): string {
-  const file = generatedSecretFile(volumeRoot, key);
+  return storedValue(generatedSecretFile(volumeRoot, key), readOnlySource === undefined ? undefined : generatedSecretFile(readOnlySource, key));
+}
+
+/** The key of the `portler.dev/env-checksum` annotation, made on first use. No env key has this file name, so no service can ask for it. */
+export function envChecksumKey(volumeRoot: string): string {
+  return storedValue(path.join(generatedSecretsDir(volumeRoot), 'env-checksum.key'));
+}
+
+function storedValue(file: string, sourceFile?: string): string {
   const dir = path.dirname(file);
   const existing = readValue(file);
   if (existing !== undefined) return existing;
-  const fromSource = readOnlySource === undefined ? undefined : readValue(generatedSecretFile(readOnlySource, key), false);
+  const fromSource = sourceFile === undefined ? undefined : readValue(sourceFile, false);
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // mkdirSync leaves an existing directory's mode as it is.
