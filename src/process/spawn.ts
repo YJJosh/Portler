@@ -13,8 +13,6 @@ function serviceCommandFor(
   env: EnvMap,
   explicitEnvKeys: ReadonlySet<string>,
   assignment: ServiceAssignment | undefined,
-  assignments: Assignments,
-  baseEnv: EnvMap,
 ): string {
   if (service.docker) return dockerShellCommand(config, service, env, explicitEnvKeys, assignment);
   if (!service.command) throw new Error(`service "${service.name}" has no command`);
@@ -35,7 +33,7 @@ export function spawnService(
   baseEnv: EnvMap = {},
 ): ChildProcess {
   const forward = shareForwardSpec(config, service, assignment);
-  const command = serviceCommandFor(config, service, env, explicitEnvKeys, assignment, assignments, baseEnv);
+  const command = serviceCommandFor(config, service, env, explicitEnvKeys, assignment);
   const shellEnv = service.docker ? { ...env, ...dockerShellEnv(config, service, assignments, baseEnv) } : env;
   const cwd = resolveServiceCwd(config, service);
 
