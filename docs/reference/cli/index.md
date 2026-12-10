@@ -10,18 +10,18 @@ portler down [docker|k8s] [service...] [--volumes] [--force]
 portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
-portler ps [service...]
+portler ps [service...] [--json]
 portler logs [service...] [-f|--follow]
-portler ports
-portler env [docker|k8s] [service] [--prod] [--reveal]
+portler ports [--json]
+portler env [docker|k8s] [service] [--prod] [--reveal] [--json]
 portler run [docker|k8s] [task|service] [--prod] [-- <command>...]
 portler clean [--ports] [--global] [--force]
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
-portler check
+portler check [--json]
 portler init
-portler update [--check | --force]
+portler update [--check [--json] | --force]
 ```
 
 ## Global options
@@ -43,7 +43,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
-| `--json` | `volumes [list]` | Print managed volumes as JSON |
+| `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update` | Only say whether a newer release exists |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
@@ -77,6 +77,26 @@ portler up k8s         # everything runs in a local Kubernetes cluster
 A command keeps doing its work when the program reading its output stops early, as in `portler restart | head -1`: Portler drops the rest of its output and exits with the command's own status. When a write fails for another reason, such as a full disk, the command still finishes but exits 1. Setup steps keep running too, because Portler passes their output on through its own pipe. When a setup step leaves a process in the background that still holds that pipe, Portler warns, drops that process's output, and the process may stop once Portler exits; send its output to a file. `logs` ends quietly instead, and so does `logs --follow` at its next line.
 
 The command you give `portler run` writes to the pipe directly, so it may stop early, as it would without Portler.
+
+## JSON output
+
+With `--json`, a command prints exactly one JSON value on stdout and nothing else; notices and warnings stay on stderr, and the [new release notice](/reference/cli/update#new-release-notice) is off. Fields are camelCase, and a field that does not apply is `null` rather than missing. Each command's page describes its fields. Portler adds fields in later releases but does not rename or remove one without a note in the release notes.
+
+```bash
+portler ports --json | jq -r '.services[] | select(.name == "api") | .url'
+portler env api --json | jq -r .DATABASE_URL
+```
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | The command failed: an invalid `portler.yml`, a service that did not start, a failed download, and so on. The message on stderr says why. `check` also exits 1 when it found an advisory or an end of life |
+| `2` | Portler could not read the command line: an unknown command or flag, a flag the command does not take, a missing flag value |
+| `3` | `check` only: a lookup could not be made (network, rate limit) and nothing else was found |
+
+[`portler run`](/reference/cli/run) and [`portler start`](/reference/cli/start) exit with the status of the command they run.
 
 ## Commands
 

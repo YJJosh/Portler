@@ -3,7 +3,7 @@
 Show services started by Portler.
 
 ```bash
-portler ps [service...]
+portler ps [service...] [--json]
 ```
 
 ## Behavior
@@ -31,6 +31,10 @@ The status comes from the recorded process, its surviving process group, and, fo
 | `running (group)` | The leader has exited but its group still has live members (or cannot be confirmed gone). Ownership is unverified; `ps` warns, and `up` keeps the entry instead of starting another copy. This is not permission to signal the group. |
 | `dead (stale)` | The process and its group have exited (including zombie-only groups on Linux), or its pid now belongs to an unrelated process, with no live owned container remaining. |
 | `unknown` | The process is gone and its container could not be inspected (Docker daemon down, permission error); `ps` prints the reason as a warning. |
+
+## JSON
+
+`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid`, `status` (`running`, `dead` or `unknown`), `via` (for `running`: `pid`, `group` or `container`, as in the table), `port`, `transport` (`tcp`, `udp` or `tcp+udp`), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr.
 
 ## Example
 

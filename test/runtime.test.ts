@@ -801,6 +801,16 @@ describe('portler check', () => {
     assert.match(result.stdout, /and 2 more on https:\/\/osv\.dev\n +security release: 24\.2\.0 has security fixes this version lacks\n/);
     assert.match(result.stdout, /go@1\.20\.0 +1\.20\n +advisories: 2 known to OSV\.dev\n +GO-1 +fixed in 1\.20\.1 +https:\/\/osv\.dev\/vulnerability\/GO-1\n +GO-2 +no fixed version listed/);
     assert.match(result.stdout, /end of life: 1\.20 gets no more fixes since 2024-02-06/);
+
+    const json = await portler(dir, ['check', '--json']);
+    assert.equal(json.status, 1);
+    const report = JSON.parse(json.stdout) as { runtimes: Array<Record<string, any>>; services: unknown[]; found: number; unchecked: number };
+    assert.deepEqual([report.found, report.unchecked, report.services], [2, 0, []]);
+    const [node, go] = report.runtimes;
+    assert.deepEqual([node!.entry, node!.version, node!.advisories.length, node!.securityRelease], ['node@24.1.0', '24.1.0', 12, '24.2.0']);
+    assert.deepEqual(node!.advisories[0], { id: 'CVE-2026-0', severity: 'HIGH', summary: 's', fixed: [], url: 'https://osv.dev/vulnerability/CVE-2026-0' });
+    assert.deepEqual(go!.endOfLife, { cycle: '1.20', eolFrom: '2024-02-06', ended: true });
+    assert.equal(go!.advisoryError, null);
   });
 
   it('reports a security release published after up cached the release list', async () => {
@@ -820,7 +830,7 @@ describe('portler check', () => {
     }
   });
 
-  it('exits 1 for a passed end-of-life date and for anything it could not check: OSV.dev, endoflife.date, the release list, a bad answer', async () => {
+  it('exits 1 for a passed end-of-life date, and 3 for anything it could not check: OSV.dev, endoflife.date, the release list, a bad answer', async () => {
     const passed = await project(['services:', '  db:', '    use: mysql@8.0']);
     const old = await portler(passed, ['check']);
     assert.equal(old.status, 1);
@@ -837,11 +847,17 @@ describe('portler check', () => {
     upstream.osvDown = true;
     try {
       const result = await portler(await project(['runtime: [node@24, go@1.99]', 'services:', '  x:', '    command: "true"']), ['check']);
-      assert.equal(result.status, 1, 'a check that did not happen is not a pass');
+      assert.equal(result.status, 3, 'a check that did not happen is not a pass');
       assert.match(result.stdout, /advisories: not checked: http:\/\/127\.0\.0\.1:\d+\/osv\/v1\/query answered 503 Service Unavailable\n/);
       assert.match(result.stdout, /end of life: not checked: http:\/\/127\.0\.0\.1:\d+\/eol\/products\/nodejs\/releases\/24 answered 404 Not Found/);
       assert.match(result.stdout, /go@1\.99 +not checked: no go release matches go@1\.99/);
       assert.doesNotMatch(result.stdout, /none known/);
+      const json = await portler(await project(['runtime: node@24', 'services:', '  x:', '    command: "true"']), ['check', '--json']);
+      assert.equal(json.status, 3);
+      const [node] = (JSON.parse(json.stdout) as { runtimes: Array<Record<string, unknown>> }).runtimes;
+      assert.equal(node!.advisories, null);
+      assert.match(String(node!.advisoryError), /answered 503/);
+      assert.match(String((node!.endOfLife as { error: string }).error), /answered 404/);
     } finally {
       upstream.osvDown = false;
     }
@@ -851,19 +867,19 @@ describe('portler check', () => {
     const dir = await project(['runtime: node@24.2.0', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
     assert.equal((await portler(dir, ['run', 't'])).status, 0);
     const offline = await portler(dir, ['check'], { env: { PORTLER_NODE_MIRROR: 'http://127.0.0.1:9/node' } });
-    assert.equal(offline.status, 1);
+    assert.equal(offline.status, 3);
     assert.match(offline.stdout, /node@24\.2\.0 +24\.2\.0\n +advisories: none known to OSV\.dev\n +security release: not checked: could not read the node release list: could not reach/);
 
     upstream.osv.set('GIT https://github.com/nodejs/node 24.2.0', [{ summary: 'no id' }]);
     const broken = await portler(dir, ['check']);
-    assert.equal(broken.status, 1);
+    assert.equal(broken.status, 3);
     assert.match(broken.stdout, /advisories: not checked: OSV\.dev answered with an advisory without an id/);
     upstream.osv.clear();
   });
 
   it('takes no service names', async () => {
     const result = await portler(await project(YAML), ['check', 'api']);
-    assert.equal(result.status, 1);
+    assert.equal(result.status, 2);
     assert.match(result.stderr, /check does not accept positional arguments/);
   });
 });

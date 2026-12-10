@@ -13,18 +13,18 @@ Usage:
   ${PACKAGE_NAME} compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
   ${PACKAGE_NAME} k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
   ${PACKAGE_NAME} restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
-  ${PACKAGE_NAME} ps [service...]
+  ${PACKAGE_NAME} ps [service...] [--json]
   ${PACKAGE_NAME} logs [service...] [-f|--follow]
-  ${PACKAGE_NAME} ports
-  ${PACKAGE_NAME} env [docker|k8s] [service] [--prod] [--reveal]
+  ${PACKAGE_NAME} ports [--json]
+  ${PACKAGE_NAME} env [docker|k8s] [service] [--prod] [--reveal] [--json]
   ${PACKAGE_NAME} run [docker|k8s] [task|service] [--prod] [-- <command>...]
   ${PACKAGE_NAME} clean [--ports] [--global] [--force]
   ${PACKAGE_NAME} volumes [list] [--prod] [--json] [--volume-set <name>]
   ${PACKAGE_NAME} volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod] [--volume-set <name>]
-  ${PACKAGE_NAME} check
+  ${PACKAGE_NAME} check [--json]
   ${PACKAGE_NAME} init
-  ${PACKAGE_NAME} update [--check | --force]
+  ${PACKAGE_NAME} update [--check [--json] | --force]
 
 Options:
   -f, --file <path>       Use a specific portler.yml file (not for "init"; for "logs",
@@ -39,7 +39,8 @@ Options:
                           volumes, compose render and k8s render
       --release <path>    For "compose render"/"k8s render": render from a deploy.json release
                           manifest (verifies embedded portler.yml sha256 and pins image digests)
-      --json              For "volumes [list]": print managed volumes as JSON
+      --json              For "ps", "ports", "env", "check", "update --check" and
+                          "volumes [list]": print one JSON value instead of text
       --check             For "update": only say whether a newer release exists
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***

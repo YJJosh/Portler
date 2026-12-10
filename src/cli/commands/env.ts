@@ -14,6 +14,7 @@ import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { printJson } from '../table.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, validateDockerMode } from '../services.ts';
 import { k8sForwardConfig, validateK8sForwards, validateK8sMode } from './up-k8s.ts';
 
@@ -214,13 +215,18 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
       // (also through an export) and secret-looking values from the shell or a use_env file.
       const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets, notShown);
       const marked = new Map([...secrets].filter(([, secret]) => secret));
-      process.stdout.write(formatDotEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), { shell: true }));
+      printEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), args.json);
       return 0;
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
     // (process env, then the use_env file, then config) and only the keys it forwards.
     const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets, notShown);
-    process.stdout.write(formatDotEnv(maskSecrets(effective, args.reveal, secrets), { shell: true }));
+    printEnv(maskSecrets(effective, args.reveal, secrets), args.json);
     return 0;
   });
+}
+
+function printEnv(env: EnvMap, json: boolean): void {
+  if (json) printJson(env);
+  else process.stdout.write(formatDotEnv(env, { shell: true }));
 }

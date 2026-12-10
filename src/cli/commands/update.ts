@@ -3,6 +3,7 @@ import { VERSION } from '../../constants.ts';
 import { available, installKind, isNewer, latestVersion, replaceBinary, replaceProblem, saveCheck, sourceOf, sourceUrl, updateCommandFor } from '../../update/index.ts';
 import type { InstallKind } from '../../update/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { printJson } from '../table.ts';
 
 const LOOKUP_TIMEOUT_MS = 15_000;
 
@@ -27,6 +28,10 @@ export async function commandUpdate(args: ParsedArgs): Promise<number> {
   }
   await saveCheck(source, { checkedAt: Date.now(), latest });
   const newer = isNewer(latest, VERSION);
+  if (args.json) {
+    printJson({ current: VERSION, latest, updateAvailable: newer, install: kind });
+    return 0;
+  }
   // Never an older version: --force only reinstalls the one this is.
   if (args.check || !(newer || (args.force && latest === VERSION))) {
     process.stdout.write(`${newer ? available(latest, kind) : `portler ${VERSION} is up to date`}\n`);

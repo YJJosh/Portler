@@ -37,6 +37,17 @@ function ensureSupportedPlatform(): void {
   );
 }
 
+/** A command line Portler cannot run as typed: an unknown command or flag, or a flag in the wrong place. Exits 2. */
+export class UsageError extends Error {}
+
+function usage<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    throw new UsageError((error as Error).message);
+  }
+}
+
 function validateCommandFlags(command: string, args: ParsedArgs): void {
   const used = [
     ...(args.prod ? ['--prod'] : []),
@@ -71,10 +82,10 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     down: new Set(['--force', '--volumes', '--file']),
     restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
     clean: new Set(['--global', '--ports', '--force', '--file']),
-    ps: new Set(['--file']),
+    ps: new Set(['--file', '--json']),
     logs: new Set(['--follow', '--file']),
-    ports: new Set(['--file']),
-    env: new Set(['--file', '--prod', '--reveal']),
+    ports: new Set(['--file', '--json']),
+    env: new Set(['--file', '--prod', '--reveal', '--json']),
     run: new Set(['--file', '--prod', '--volume-set']),
     volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json']),
     compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
@@ -92,15 +103,16 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
       '--tls-secret',
       '--image-pull-secret',
     ]),
-    check: new Set(['--file']),
+    check: new Set(['--file', '--json']),
     init: new Set(),
-    update: new Set(['--check', '--force']),
+    update: new Set(['--check', '--force', '--json']),
   };
   const commandAllowed = allowed[command];
   if (!commandAllowed) return;
 
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
+  if (command === 'update' && args.json && !args.check) throw new Error('--json only applies to "portler update --check"');
 
   if ((command === 'ports' || command === 'init' || command === 'check' || command === 'update') && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);
@@ -122,7 +134,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     return runForwardSupervisor(spec);
   }
 
-  const args = parseArgs(rawArgs.slice(1), command);
+  const args = usage(() => parseArgs(rawArgs.slice(1), command));
 
   if (command === '--help' || command === '-h' || args.help) {
     printHelp();
@@ -137,7 +149,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // After --help/--version, which must work anywhere (`npm run smoke`), and before
   // anything touches processes or state.
   ensureSupportedPlatform();
-  validateCommandFlags(command, args);
+  usage(() => validateCommandFlags(command, args));
 
   const exitCode = await runCommand(command, args);
   await updateNotice(command, args.json, exitCode);
@@ -184,7 +196,7 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       printHelp();
       return 0;
     default:
-      throw new Error(`unknown command "${command}"`);
+      throw new UsageError(`unknown command "${command}"`);
   }
 }
 
@@ -195,7 +207,7 @@ export async function runCli(): Promise<void> {
     process.exitCode = exitCode;
   } catch (error) {
     process.stderr.write(`[portler] error: ${(error as Error).message}\n`);
-    process.exitCode = 1;
+    process.exitCode = error instanceof UsageError ? 2 : 1;
   }
   // The work is done, but its output is incomplete.
   if (outputFailed()) process.exitCode ||= 1;

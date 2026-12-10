@@ -34,7 +34,7 @@ export interface ParsedArgs {
   force: boolean;
   /** `down k8s --volumes`: also delete PersistentVolumeClaims (destroys data). */
   volumes: boolean;
-  /** `volumes list --json`: machine-readable output for other tools. */
+  /** `ps`, `ports`, `env`, `check`, `update --check` and `volumes list`: one JSON value on stdout, for other tools. */
   json: boolean;
   /** `update --check`: only report whether a newer release exists. */
   check: boolean;
