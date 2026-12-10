@@ -1,4 +1,5 @@
 import { isObject } from '../util/guards.ts';
+import { assertKnownKeys } from './keys.ts';
 import type { UnknownMap } from '../types/index.ts';
 
 const SPEC_KEYS = ['value', 'default', 'required', 'secret', 'description', 'generate'];
@@ -49,9 +50,7 @@ function isScalar(value: unknown): boolean {
 }
 
 function normalizeEnvSpec(raw: UnknownMap, name: string): EnvSpec {
-  for (const key of Object.keys(raw)) {
-    if (!SPEC_KEYS.includes(key)) throw new Error(`unknown key "${name}.${key}"; allowed keys: ${SPEC_KEYS.join(', ')}`);
-  }
+  assertKnownKeys(raw, SPEC_KEYS, `${name}.`, { notes: false });
   if (raw.value !== undefined && raw.default !== undefined) {
     throw new Error(`${name} cannot set both value and default: value wins over your shell and .env files, default does not`);
   }

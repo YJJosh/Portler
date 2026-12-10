@@ -14,6 +14,7 @@ import { generatedSecret } from '../env/generated-secrets.ts';
 import { applyServicePreset } from './presets.ts';
 import { normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from './docker.ts';
 import { normalizeHealthcheck } from './healthcheck.ts';
+import { assertKnownKeys, SERVICE_KEYS, TOP_LEVEL_KEYS } from './keys.ts';
 import { normalizeK8sConfig } from './k8s.ts';
 import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { normalizeProduction, normalizeSetup } from './production.ts';
@@ -142,26 +143,6 @@ function normalizeEndOfLife(value: unknown, serviceName: string): string | undef
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
 const TASK_KEYS = ['run', 'service', 'description'];
 
-/** The keys portler.yml may use; `x-` keys are free for the user's own notes. schema/portler.schema.json lists the same. */
-export const TOP_LEVEL_KEYS = [
-  'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'name', 'port_end', 'port_range', 'port_start',
-  'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host', 'use_env',
-] as const;
-export const SERVICE_KEYS = [
-  'build', 'command', 'containerName', 'container_name', 'cwd', 'dependsOn', 'depends_on', 'docker', 'dockerfile',
-  'end_of_life', 'env', 'environment', 'exports', 'healthcheck', 'host', 'image', 'k8s', 'port', 'portEnv', 'port_env',
-  'prefer_declared_port', 'prod', 'protocol', 'ready', 'runtime', 'setup', 'share', 'transport', 'type', 'url_host', 'use',
-  'volumes',
-] as const;
-
-// A typo such as `comand:` or `prot:` would otherwise be ignored, and the service start without it.
-function assertKnownKeys(value: UnknownMap, allowed: readonly string[], field: string): void {
-  for (const key of Object.keys(value)) {
-    if (key.startsWith('x-') || allowed.includes(key)) continue;
-    throw new Error(`unknown key "${field}${key}"${didYouMean(key, allowed)}; allowed keys: ${allowed.join(', ')} (or x-<anything> for notes)`);
-  }
-}
-
 function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>): Record<string, TaskConfig> | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isObject(value)) throw new Error('tasks must be a mapping of name: command');
@@ -173,9 +154,7 @@ function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>)
     if (services[name]) throw new Error(`${field} has the same name as a service; "portler run ${name}" must name one or the other`);
     const spec = typeof raw === 'string' ? { run: raw } : raw;
     if (!isObject(spec)) throw new Error(`${field} must be a command or a {run, service, description} mapping`);
-    for (const key of Object.keys(spec)) {
-      if (!TASK_KEYS.includes(key)) throw new Error(`unknown key "${field}.${key}"; allowed keys: ${TASK_KEYS.join(', ')}`);
-    }
+    assertKnownKeys(spec, TASK_KEYS, `${field}.`, { notes: false });
     const run = optionalString(spec.run, `${field}.run`);
     if (run === undefined || run.trim() === '') throw new Error(`${field}.run must be a shell command`);
     const service = optionalString(spec.service, `${field}.service`);

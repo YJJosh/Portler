@@ -1,4 +1,5 @@
 import { mergeEnvMaps, normalizeEnvSpecs, withoutGeneratedValues } from './env-spec.ts';
+import { assertKnownKeys } from './keys.ts';
 import { isObject, normalizeEnvObject, optionalBoolean, optionalString } from './scalars.ts';
 import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
@@ -21,9 +22,7 @@ function normalizeSetupStep(item: unknown, name: string): SetupStep {
     return { run: item };
   }
   if (!isObject(item)) throw new Error(`${name} must be a command string or a {run, if_missing, always, watch} step`);
-  for (const key of Object.keys(item)) {
-    if (!SETUP_STEP_KEYS.includes(key)) throw new Error(`unknown key "${name}.${key}"; allowed keys: ${SETUP_STEP_KEYS.join(', ')}`);
-  }
+  assertKnownKeys(item, SETUP_STEP_KEYS, `${name}.`, { notes: false });
   const run = optionalString(item.run, `${name}.run`);
   if (run === undefined || run.trim() === '') throw new Error(`${name}.run must be a shell command`);
   const ifMissing = optionalString(item.if_missing, `${name}.if_missing`);
@@ -64,9 +63,7 @@ export function normalizeProduction(value: unknown, name: string, service: boole
   if (value === undefined) return undefined;
   if (!isObject(value)) throw new Error(`${name} must be an object`);
   const allowed = service ? ['setup', 'env', 'command', 'require'] : ['setup', 'env', 'require', 'services'];
-  for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) throw new Error(`unknown key "${name}.${key}"; allowed keys: ${allowed.join(', ')}`);
-  }
+  assertKnownKeys(value, allowed, `${name}.`, { notes: false });
   const production: ProductionConfig = {
     setup: normalizeSetup(value.setup, `${name}.setup`),
     command: optionalString(value.command, `${name}.command`),

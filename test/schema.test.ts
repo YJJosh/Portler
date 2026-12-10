@@ -27,7 +27,7 @@ describe('portler.yml JSON schema', () => {
     assert.ok(serviceKeys.has('use') && serviceKeys.has('exports'));
     for (const key of serviceKeys) assert.ok(service[key], `service key "${key}" is missing from the schema`);
 
-    const { SERVICE_KEYS, TOP_LEVEL_KEYS } = await import('../src/config/loader.ts');
+    const { SERVICE_KEYS, TOP_LEVEL_KEYS } = await import('../src/config/keys.ts');
     assert.deepEqual([...TOP_LEVEL_KEYS].sort(), Object.keys(schema.properties!).sort());
     assert.deepEqual([...SERVICE_KEYS].sort(), Object.keys(service).sort());
   });

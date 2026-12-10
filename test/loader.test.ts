@@ -253,4 +253,13 @@ describe('unknown keys', () => {
     const config = await load('x-owner: team-a\nservices:\n  api:\n    command: x\n    x-note: kept out\n');
     assert.equal(config.services.api!.command, 'x');
   });
+
+  it('suggests the closest key in tasks, setup steps, prod and env specs, which take no x- notes', async () => {
+    const load = async (text: string) => loadConfig(await makeProject({ 'portler.yml': `services:\n  api: {command: x}\n${text}` }));
+    await assert.rejects(load('tasks:\n  seed: {runn: x}\n'), /unknown key "tasks\.seed\.runn" \(did you mean "run"\?\); allowed keys: run, service, description$/);
+    await assert.rejects(load('setup: [{run: x, if_mising: y}]\n'), /unknown key "setup\[0\]\.if_mising" \(did you mean "if_missing"\?\); allowed keys: run, if_missing, always, watch$/);
+    await assert.rejects(load('prod: {requir: [A]}\n'), /unknown key "prod\.requir" \(did you mean "require"\?\)/);
+    await assert.rejects(load('env:\n  A: {defualt: x}\n'), /unknown key "env\.A\.defualt" \(did you mean "default"\?\)/);
+    await assert.rejects(load('tasks:\n  seed: {run: x, x-note: y}\n'), /unknown key "tasks\.seed\.x-note"; allowed keys: run, service, description$/);
+  });
 });
