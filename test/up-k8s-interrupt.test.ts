@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { it } from 'node:test';
-import { readProcessStartToken } from '../src/process/identity.ts';
+import { readProcessStartToken, recordedIdentity } from '../src/process/identity.ts';
 import { isPidAlive, readPids } from '../src/process/pids.ts';
 import { projectHash } from '../src/util/hash.ts';
 
@@ -159,8 +159,9 @@ function killQuietly(pid: number): void {
 }
 
 /** SIGKILLs a recorded leader's group, only while its start token still proves it is the process Portler started. */
-async function killGroupIfOurs(info: { pid: number; startToken?: string }): Promise<void> {
-  if (info.startToken !== undefined && await readProcessStartToken(info.pid) === info.startToken) killQuietly(-info.pid);
+async function killGroupIfOurs(info: { pid: number; startToken?: string; startTime?: string }): Promise<void> {
+  const identity = recordedIdentity(info);
+  if (identity.token !== undefined && await identity.read(info.pid) === identity.token) killQuietly(-info.pid);
 }
 
 for (const [scenario, signal] of [['rollout', 'SIGINT'], ['stubborn-rollout', 'SIGTERM'], ['forward', 'SIGINT']] as const) {

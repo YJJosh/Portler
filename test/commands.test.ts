@@ -526,3 +526,55 @@ describe('down port release safety', () => {
     assert.equal((await readRegistry()).ports['52345']?.service, 'api');
   });
 });
+
+describe('a moved or copied project folder', () => {
+  it('names the folder pids.json was written for and the services it lists, also when clean --force goes ahead', async () => {
+    const startedAt = new Date().toISOString();
+    await writePids(projectDir, {
+      version: 1,
+      project: '/somewhere/else',
+      startedAt,
+      services: { api: { pid: 424242, command: 'x', cwd: '/somewhere/else', startedAt } },
+    });
+    await assert.rejects(readPids(projectDir), /written for \/somewhere\/else, which no longer exists[\s\S]*none of the services it lists \(api \(pid 424242\)\) runs any more[\s\S]*clean --force/);
+    await writePids(projectDir, {
+      version: 1, project: '/somewhere/else', startedAt,
+      services: { api: { pid: process.pid, command: 'x', cwd: '/somewhere/else', startedAt } },
+    });
+    await assert.rejects(readPids(projectDir), (error: Error) => /Move the folder back/.test(error.message) && !error.message.includes('clean --force'));
+
+    // The leader exited, but a child it left in its process group still runs.
+    const leader = spawn('sh', ['-c', 'sleep 30 & exit 0'], { detached: true, stdio: 'ignore' });
+    await new Promise((resolve) => leader.once('exit', resolve));
+    try {
+      await writePids(projectDir, {
+        version: 1, project: '/somewhere/else', startedAt,
+        services: { api: { pid: leader.pid!, command: 'x', cwd: '/somewhere/else', startedAt } },
+      });
+      await assert.rejects(readPids(projectDir), /Move the folder back/);
+    } finally {
+      try {
+        process.kill(-leader.pid!, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+    await writePids(projectDir, {
+      version: 1, project: '/somewhere/else', startedAt,
+      services: { api: { pid: 424242, command: 'x', cwd: '/somewhere/else', startedAt } },
+    });
+
+    let stderr = '';
+    const write = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => ((stderr += chunk), true)) as typeof process.stderr.write;
+    const out = process.stdout.write.bind(process.stdout);
+    process.stdout.write = (() => true) as typeof process.stdout.write;
+    try {
+      await commandClean(parseArgs(['--force'], 'clean'));
+    } finally {
+      process.stderr.write = write;
+      process.stdout.write = out;
+    }
+    assert.match(stderr, /written for \/somewhere\/else[\s\S]*api \(pid 424242\)/);
+  });
+});

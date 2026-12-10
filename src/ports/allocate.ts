@@ -17,7 +17,7 @@ function serviceUrl(service: ServiceConfig, port: number): string {
   return `${service.protocol}://${formatHostForUrl(service.urlHost)}:${port}`;
 }
 
-function makeAssignment(service: ServiceConfig, port: number): ServiceAssignment {
+export function makeAssignment(service: ServiceConfig, port: number): ServiceAssignment {
   const transport = serviceTransport(service);
   return {
     name: service.name,
@@ -34,7 +34,7 @@ function makeAssignment(service: ServiceConfig, port: number): ServiceAssignment
   };
 }
 
-function servicesToAllocate(config: PortlerConfig): ServiceConfig[] {
+export function servicesToAllocate(config: PortlerConfig): ServiceConfig[] {
   const services = Object.values(config.services).filter((service) => service.port !== undefined);
   if (config.proxy) services.push(proxyServiceConfig(config, config.proxy));
   return services;

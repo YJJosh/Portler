@@ -106,9 +106,9 @@ Options:
   -h, --help              Show help
   -v, --version           Print the version
 
-Foreground "up": Ctrl-C or SIGTERM during startup cancels setup, image builds and
-readiness waits, stops only this run's services (in k8s mode also deleting what it
-applied) and releases their ports (exit 130/143).
+Foreground "up": Ctrl-C, SIGTERM or SIGHUP (a closed terminal) during startup cancels
+setup, image builds and readiness waits, stops only this run's services (in k8s mode
+also deleting what it applied) and releases their ports (exit 130/143/129).
 
 "down" only signals a process group whose leader's recorded start token still
 matches, so a recycled pid is never killed. "--force" also signals groups whose
@@ -134,6 +134,10 @@ or both. "up k8s" and explicit "env k8s" refuse UDP-only services, since kubectl
 port-forward carries only TCP; "tcp+udp" forwards TCP only. "k8s render" renders both.
 
 "up k8s" also checks container liveness for overlaps; "env" preserves their ports.
+
+"env <service>" and "run <service>" use the mode, --prod and --image pin the service
+was last started with ("run docker <service>" keeps a recorded --prod too). A task
+without a service gets the development env unless --prod is given.
 
 "env" and "down k8s" use the kubectl context "up k8s" deployed to, even after a
 context switch; a full "down k8s" clears it. "up k8s" refuses another context

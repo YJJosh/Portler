@@ -4,10 +4,13 @@ import path from 'node:path';
 export class CorruptStateFileError extends Error {
   readonly filePath: string;
 
+  /** An empty `recoveryCommand` leaves the advice out, for a cause that gives its own. */
   constructor(filePath: string, description: string, cause: string, recoveryCommand = 'portler clean --force') {
     super(
-      `invalid ${description}: ${filePath} (${cause}). ` +
-        `Run "${recoveryCommand}" to reset ${recoveryCommand.includes('--global') ? 'the global registry' : "this project's runtime state"}.`,
+      `invalid ${description}: ${filePath} (${cause}).` +
+        (recoveryCommand === ''
+          ? ''
+          : ` Run "${recoveryCommand}" to reset ${recoveryCommand.includes('--global') ? 'the global registry' : "this project's runtime state"}.`),
     );
     this.name = 'CorruptStateFileError';
     this.filePath = filePath;

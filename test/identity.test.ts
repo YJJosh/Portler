@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
-import { darwinPsArgs, identityVerdict, maySignal, parseDarwinStartToken, readProcessStartToken } from '../src/process/identity.ts';
+import { darwinPsArgs, identityVerdict, maySignal, parseDarwinStartToken, readProcessStartToken, recordedIdentity, startIdentity } from '../src/process/identity.ts';
 
 describe('identityVerdict', () => {
   const rows: Array<{ name: string; recorded: string | undefined; current: string | null; alive: boolean; verdict: string; signal: boolean }> = [
@@ -65,5 +65,43 @@ describe('macOS start token (parsed off-Mac, so the policy is covered everywhere
     assert.equal(parseDarwinStartToken(0, 'Mon Jul 7 09:15:01 2025 1\nTue Jul 8 10:00:00 2025 2\n'), null, 'two rows');
     assert.equal(parseDarwinStartToken(0, '   \n'), null, 'blank output');
     assert.equal(identityVerdict('token', parseDarwinStartToken(0, ''), true), 'unverifiable', 'no row for a live pid');
+  });
+});
+
+describe('start tokens on macOS', () => {
+  it('record a start time that reads the same in any time zone or language, and keep reading older tokens their way', async (t) => {
+    if (process.platform !== 'darwin') return t.skip('macOS reads the start time from ps');
+    const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+    const saved = { TZ: process.env.TZ, LC_ALL: process.env.LC_ALL, PATH: process.env.PATH };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const recorded = await startIdentity(child.pid!);
+      assert.equal(recorded.startToken, undefined, 'an older Portler sees no token and never signals the entry');
+      assert.ok(recorded.startTime);
+      process.env.TZ = 'Asia/Tokyo';
+      process.env.LC_ALL = 'de_DE.UTF-8';
+      process.env.PATH = '/bin';
+      assert.equal(await recordedIdentity(recorded).read(child.pid!), recorded.startTime);
+      process.env.PATH = saved.PATH;
+
+      const legacy = parseDarwinStartToken(0, spawnSync('ps', darwinPsArgs(child.pid!), { encoding: 'utf8' }).stdout);
+      assert.ok(legacy);
+      assert.equal(await recordedIdentity({ startToken: legacy! }).read(child.pid!), legacy);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      child.kill();
+    }
+  });
+});
+
+describe('a macOS start time read on another OS', () => {
+  it('never matches, so the entry reads as reused and is never signalled', async (t) => {
+    if (process.platform === 'darwin') return t.skip('the other OS case');
+    const recorded = { startTime: 'Thu Dec 10 12:00:47 2026 12345' };
+    const identity = recordedIdentity(recorded);
+    assert.equal(identityVerdict(identity.token, await identity.read(process.pid), true), 'reused');
   });
 });

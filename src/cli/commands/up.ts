@@ -95,7 +95,7 @@ function validateDockerContainerNames(config: PortlerConfig): void {
 }
 
 // A typo like `backend.urll` fails before any service starts, not mid-poll.
-function validateHealthcheckReferences(service: ServiceConfig, assignments: Assignments, options: ResolveOptions): void {
+export function validateHealthcheckReferences(service: ServiceConfig, assignments: Assignments, options: ResolveOptions): void {
   const healthcheck = service.healthcheck;
   if (!healthcheck) return;
 
@@ -342,6 +342,8 @@ export async function startPhase(
   const reserveNames = servicesWithPorts(config, selectedNames);
   if (startProxy) reserveNames.push(PROXY_SERVICE_NAME);
   const readinessNames = servicesNeedingReadiness(config, selectedNames, requestedRootNames);
+  // Before any port is reserved: a missing use_env file must not leave one behind.
+  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
   // Ctrl-C may end the wait for another project's hold on the port registry: nothing
   // is reserved or started yet. Later waits are not cancellable on purpose: the pid
   // entry written after each spawn is how the rollback finds what to stop.
@@ -350,21 +352,29 @@ export async function startPhase(
     recorded: pidsBefore?.services,
   });
   const generatedEnv = buildGeneratedEnv(assignments);
-  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
 
-  await writeState(config.projectDir, assignments);
-  await writeRuntimeEnv(config.projectDir, generatedEnv);
+  let newVolumes: Awaited<ReturnType<typeof missingManagedVolumes>>;
+  try {
+    await writeState(config.projectDir, assignments);
+    await writeRuntimeEnv(config.projectDir, generatedEnv);
 
-  printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
-  reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
-  warnMissingPortEnv(config, selectedNames);
-  if (config.volumeSet && config.volumes.length > 0) {
-    process.stdout.write(`[portler] volume set: ${config.volumeSet}\n`);
+    printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
+    reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
+    warnMissingPortEnv(config, selectedNames);
+    if (config.volumeSet && config.volumes.length > 0) {
+      process.stdout.write(`[portler] volume set: ${config.volumeSet}\n`);
+    }
+    // Fires exactly when a set variant is about to be created empty (typo guard).
+    await warnMissingVolumeSetVariants(config, selectedNames);
+    // Asked before anything spawns: starting a Docker service creates its volumes.
+    newVolumes = await missingManagedVolumes(config, selectedNames);
+  } catch (error) {
+    // Nothing runs yet, so the ports reserved above are this run's alone (no docker CLI, a full disk).
+    await releasePorts(config.projectDir, reserveNames).catch((releaseError: Error) => {
+      process.stderr.write(`[portler] warning: could not release the ports of ${reserveNames.join(', ')}: ${releaseError.message}\n`);
+    });
+    throw error;
   }
-  // Fires exactly when a set variant is about to be created empty (typo guard).
-  await warnMissingVolumeSetVariants(config, selectedNames);
-  // Asked before anything spawns: starting a Docker service creates its volumes.
-  const newVolumes = await missingManagedVolumes(config, selectedNames);
 
   const startedEntries = new Map<string, PidServiceInfo>();
   const children = new Map<string, ReturnType<typeof spawnService>>();
@@ -395,7 +405,7 @@ export async function startPhase(
       const info = current?.services[serviceName];
       if (!info) continue;
       const started = startedEntries.get(serviceName);
-      if (started && info.pid === started.pid && info.startToken === started.startToken) {
+      if (started && info.pid === started.pid && info.startToken === started.startToken && info.startTime === started.startTime) {
         stopNames.push(serviceName);
         continue;
       }
@@ -455,7 +465,7 @@ export async function startPhase(
     const now = await readPids(config.projectDir);
     for (const { name, info } of foreignRoots) {
       const entry = now?.services[name];
-      if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken) return false;
+      if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken || entry.startTime !== info.startTime) return false;
       if ((await entryLiveness(config.projectDir, info)).status === 'dead') return false;
     }
     return true;
@@ -715,9 +725,9 @@ export async function startPhase(
 
 /** Foreground startup cancellation, as `up` and `up k8s` install it. */
 export interface StartupCancellation {
-  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM; none for detached startup. */
+  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none for detached startup. */
   signal: AbortSignal | undefined;
-  /** 130 or 143 once a signal arrived. */
+  /** 130, 143 or 129 once a signal arrived. */
   exitCode: () => number | undefined;
   /** Remove the handlers; call it right before the foreground supervisor installs its own. */
   unlisten: () => void;
@@ -728,25 +738,30 @@ export function listenForStartupCancellation(detach: boolean): StartupCancellati
   if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {} };
   const cancellation = new AbortController();
   let signalCode: number | undefined;
-  const cancel = (signal: 'SIGINT' | 'SIGTERM'): void => {
+  const cancel = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP'): void => {
     if (signalCode !== undefined) return;
-    signalCode = signal === 'SIGINT' ? 130 : 143;
+    signalCode = signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129;
     process.stderr.write(`[portler] received ${signal}, stopping services...\n`);
     // Like the running supervisor: a second Ctrl-C during the rollback gets the
-    // default handling, so a stuck rollback can still be interrupted.
-    unlisten();
-    // Carry the original signal through to an active setup shell, or to the
-    // docker/kubectl command a Kubernetes start is waiting on.
+    // default handling, so a stuck rollback can still be interrupted. A closed terminal
+    // (SIGHUP) stays handled, so it cannot cut the rollback short.
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', terminate);
+    // Carry the signal through to an active setup shell, or to the docker/kubectl command a Kubernetes start
+    // is waiting on (SIGINT as SIGINT, the others as SIGTERM).
     cancellation.abort(signal);
   };
   const interrupt = (): void => cancel('SIGINT');
   const terminate = (): void => cancel('SIGTERM');
+  const hangUp = (): void => cancel('SIGHUP');
   const unlisten = (): void => {
     process.off('SIGINT', interrupt);
     process.off('SIGTERM', terminate);
+    process.off('SIGHUP', hangUp);
   };
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
+  process.on('SIGHUP', hangUp);
   return { signal: cancellation.signal, exitCode: () => signalCode, unlisten };
 }
 

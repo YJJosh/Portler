@@ -51,6 +51,11 @@ export interface PidServiceInfo {
   /** Opaque OS start time of `pid`, re-read before signalling to prove it was not recycled. Absent before 0.2.0. */
   startToken?: string;
   /**
+   * macOS: `pid`'s start time and process group as `ps` prints them in C and UTC, used instead of `startToken`,
+   * which depended on the reader's TZ and locale. An older Portler sees no token and never signals the entry.
+   */
+  startTime?: string;
+  /**
    * The `depends_on` the starting run read, so an edited portler.yml cannot stop a dependency a
    * newer run needs. Absent before 0.2.2.
    */
