@@ -67,6 +67,8 @@ export default defineConfig({
             { text: 'portler.yml', link: '/reference/configuration' },
             { text: 'Environment variables', link: '/reference/environment' },
             { text: 'Generated files', link: '/reference/generated-files' },
+            { text: 'Network access', link: '/reference/network' },
+            { text: 'Versions and support', link: '/reference/versions' },
           ],
         },
         {
