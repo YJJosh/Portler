@@ -111,6 +111,8 @@ describe('portler update', () => {
       assert.equal(await latestVersion('npm', AbortSignal.timeout(5000)), '0.8.0');
       process.env.PORTLER_NPM_REGISTRY = 'https://user:token@mirror.test/npm';
       assert.equal(sourceUrl('npm'), 'https://mirror.test/npm/portler/latest', 'the cache key keeps no login');
+      process.env.PORTLER_NPM_REGISTRY = 'https://user:p@ss@mirror.test/npm';
+      assert.equal(sourceUrl('npm'), 'https://mirror.test/npm/portler/latest', 'a password with @ leaves nothing behind');
       process.env.PORTLER_NPM_REGISTRY = '  ';
       assert.equal(sourceUrl('npm'), 'https://registry.npmjs.org/portler/latest');
     } finally {

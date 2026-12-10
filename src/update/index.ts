@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
-import { downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
+import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
 import { extractFileFromTarGz } from '../runtime/tar.ts';
 import { standalone } from '../standalone.ts';
 import { writeJsonFile } from '../util/json-file.ts';
@@ -225,7 +225,7 @@ function cachePath(): string {
 export function sourceUrl(source: Source): string {
   const url = source === 'npm' ? npmLatestUrl() : releasesUrl();
   // The key is written to the cache file, so a login in a mirror URL stays out of it.
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1');
+  return displayUrl(url);
 }
 
 // A FIFO would block every command and a huge file slow each one down, so only a small regular file is read.
