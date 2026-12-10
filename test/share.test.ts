@@ -18,7 +18,7 @@ import { spawnService } from '../src/process/spawn.ts';
 import { stopServices } from '../src/process/stop.ts';
 import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { isAllowedHost, startProxyServer } from '../src/proxy/server.ts';
-import { shareForwardSpec, shareWrapperSpawn } from '../src/share/command.ts';
+import { SHARE_NODE_OPTIONS_ENV, shareForwardSpec, shareWrapperSpawn } from '../src/share/command.ts';
 import { checkableAddresses } from '../src/share/ready.ts';
 import { startShareForwarder, upstreamHosts } from '../src/share/forwarder.ts';
 import { applyShare, chooseShare, isShareSettings, resolveShare } from '../src/share/settings.ts';
@@ -197,15 +197,15 @@ describe('applyShare', () => {
     assert.equal(shareForwardSpec(v4Only, v4Only.services.self!, assignment('self', '100.64.0.4')), undefined, 'binds every shared address');
   });
 
-  it('wraps the service command and moves NODE_OPTIONS aside for the wrapper', () => {
+  it('wraps the service command and moves NODE_OPTIONS aside for the wrapper, out of its arguments', () => {
     const spec = { service: 'api', port: 52400, upstream: '127.0.0.1', addresses: ['100.64.0.4'], tailnetOnly: true };
     const wrapper = shareWrapperSpawn(spec, 'npm run dev', { PATH: '/bin', NODE_OPTIONS: '--require ./otel.js' });
     assert.equal(wrapper.file, process.execPath);
-    assert.equal(wrapper.args.at(-4), '__share');
-    assert.match(wrapper.args.at(-5)!, /bin[/\\]portler\.(ts|js)$/);
-    assert.deepEqual(wrapper.args.slice(-3), [JSON.stringify(spec), 'npm run dev', '--require ./otel.js']);
-    assert.equal(wrapper.env.NODE_OPTIONS, undefined);
-    assert.equal(shareWrapperSpawn(spec, 'x', { PATH: '/bin' }).args.at(-1), 'x');
+    assert.equal(wrapper.args.at(-3), '__share');
+    assert.match(wrapper.args.at(-4)!, /bin[/\\]portler\.(ts|js)$/);
+    assert.deepEqual(wrapper.args.slice(-2), [JSON.stringify(spec), 'npm run dev']);
+    assert.deepEqual(wrapper.env, { PATH: '/bin', [SHARE_NODE_OPTIONS_ENV]: '--require ./otel.js' });
+    assert.deepEqual(shareWrapperSpawn(spec, 'x', { PATH: '/bin', [SHARE_NODE_OPTIONS_ENV]: 'stray' }).env, { PATH: '/bin' });
   });
 });
 
@@ -399,6 +399,54 @@ describe('share forwarder', { skip: process.platform !== 'linux' }, () => {
     }
   });
 
+  it('logs an accept error once and keeps listening', async (t) => {
+    const upstream = await listen('127.0.0.1');
+    const port = portOf(upstream);
+    const servers: net.Server[] = [];
+    const createServer = net.createServer;
+    t.mock.method(net, 'createServer', (...args: Parameters<typeof net.createServer>) => {
+      const server = createServer(...args);
+      servers.push(server);
+      return server;
+    });
+    const logged: string[] = [];
+    t.mock.method(process.stderr, 'write', (chunk: string) => logged.push(chunk) > 0);
+    const forwarder = startShareForwarder({ service: 'api', port, upstream: '127.0.0.1', addresses: ['127.0.0.2'], tailnetOnly: false });
+    try {
+      await waitFor(async () => (await request('127.0.0.2', port)).startsWith('peer'));
+      // Node emits an accept failure (e.g. EMFILE) as an error on the listening server.
+      const acceptError = () => Object.assign(new Error('accept EMFILE'), { code: 'EMFILE' });
+      servers.at(-1)!.emit('error', acceptError());
+      servers.at(-1)!.emit('error', acceptError());
+      assert.equal(await request('127.0.0.2', port), 'peer 127.0.0.2');
+      assert.equal(logged.filter((line) => line.includes('cannot accept a connection on 127.0.0.2 (accept EMFILE); still listening')).length, 1);
+    } finally {
+      await forwarder.close();
+      upstream.close();
+    }
+  });
+
+  it('polls a service that is slow to open its port less often, says so once, and still shares it', { timeout: 30_000 }, async (t) => {
+    const port = await freePort();
+    const logged: string[] = [];
+    t.mock.method(process.stderr, 'write', (chunk: string) => logged.push(chunk) > 0);
+    const forwarder = startShareForwarder({ service: 'api', port, upstream: '127.0.0.1', addresses: ['127.0.0.2'], tailnetOnly: false });
+    const waiting = (line: string) => line.includes(`waiting for the service to accept connections on port ${port}`);
+    try {
+      await waitFor(async () => logged.some(waiting), 15_000);
+      await new Promise((resolve) => setTimeout(resolve, 2_500));
+      assert.equal(logged.filter(waiting).length, 1);
+      const upstream = await listen('127.0.0.1', port);
+      try {
+        await waitFor(async () => (await request('127.0.0.2', port)).startsWith('peer'));
+      } finally {
+        upstream.close();
+      }
+    } finally {
+      await forwarder.close();
+    }
+  });
+
   it('tries both loopback families only for a localhost service', () => {
     assert.deepEqual(upstreamHosts('localhost'), ['127.0.0.1', '::1']);
     assert.deepEqual(upstreamHosts('127.0.0.1'), ['127.0.0.1']);
@@ -409,8 +457,8 @@ describe('share forwarder', { skip: process.platform !== 'linux' }, () => {
 describe('share wrapper', () => {
   const entry = path.join(import.meta.dirname, '..', 'bin', 'portler.ts');
   const spec = JSON.stringify({ service: 'api', port: 52499, upstream: '127.0.0.1', addresses: ['127.0.0.1'], tailnetOnly: false });
-  const run = (command: string, env: NodeJS.ProcessEnv = process.env, extra: string[] = []) =>
-    spawn(process.execPath, ['--experimental-strip-types', entry, '__share', spec, command, ...extra], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env });
+  const run = (command: string, env: NodeJS.ProcessEnv = process.env) =>
+    spawn(process.execPath, ['--experimental-strip-types', entry, '__share', spec, command], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env });
   const exit = (child: ReturnType<typeof run>) =>
     new Promise<{ code: number | null; signal: NodeJS.Signals | null; out: string }>((resolve) => {
       let out = '';
@@ -419,10 +467,10 @@ describe('share wrapper', () => {
     });
 
   it('gives the service its own NODE_OPTIONS back and exits with its exit code', async () => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
+    const env: NodeJS.ProcessEnv = { ...process.env, [SHARE_NODE_OPTIONS_ENV]: '--max-old-space-size=64' };
     delete env.NODE_OPTIONS;
-    const result = await exit(run('printf "%s" "$NODE_OPTIONS"; exit 3', env, ['--max-old-space-size=64']));
-    assert.deepEqual([result.code, result.out], [3, '--max-old-space-size=64']);
+    const result = await exit(run(`printf "%s|%s" "$NODE_OPTIONS" "\${${SHARE_NODE_OPTIONS_ENV}-unset}"; exit 3`, env));
+    assert.deepEqual([result.code, result.out], [3, '--max-old-space-size=64|unset']);
   });
 
   it('stops with its group and exits after the service, by its signal', async () => {

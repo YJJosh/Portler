@@ -28,7 +28,11 @@ export function isShareForwardSpec(value: unknown): value is ShareForwardSpec {
 }
 
 const UPSTREAM_POLL_MS = 300;
+// A service that takes longer than this to open its port is polled every UPSTREAM_POLL_SLOW_MS.
+const UPSTREAM_POLL_FAST_FOR_MS = 10_000;
+const UPSTREAM_POLL_SLOW_MS = 2_000;
 const BIND_RETRY_MS = 2_000;
+const BIND_RETRY_MAX_MS = 30_000;
 
 /** The hosts to try for a service bound to `host`; `localhost` may be either loopback family. */
 export function upstreamHosts(host: string): string[] {
@@ -180,11 +184,19 @@ export function startShareForwarder(spec: ShareForwardSpec, signal?: AbortSignal
       const server = net.createServer({ allowHalfOpen: true }, (client) => {
         void handle(client, address, upstreamHost);
       });
-      server.once('error', (error: NodeJS.ErrnoException) => {
+      const bindFailed = (error: NodeJS.ErrnoException): void => {
         server.close();
         resolve(error.code === 'EADDRINUSE' ? 'taken' : 'retry');
-      });
+      };
+      server.once('error', bindFailed);
       server.listen({ host: address, port: spec.port, exclusive: true }, () => {
+        server.off('error', bindFailed);
+        // Node: an accept error (e.g. EMFILE) leaves the server listening; without a listener it would crash this process.
+        let warned = false;
+        server.on('error', (error) => {
+          if (!warned) log(spec, `cannot accept a connection on ${address} (${error.message}); still listening`);
+          warned = true;
+        });
         if (closed) server.close();
         else servers.push(server);
         resolve('ok');
@@ -192,23 +204,32 @@ export function startShareForwarder(spec: ShareForwardSpec, signal?: AbortSignal
     });
 
   const run = async (): Promise<void> => {
-    let upstreamHost: string | undefined;
-    while (!closed && upstreamHost === undefined) {
-      upstreamHost = await firstReachable(upstreamHosts(spec.upstream), spec.port, track);
-      if (upstreamHost === undefined) await sleep(UPSTREAM_POLL_MS);
+    let found: string | undefined;
+    const waitingSince = Date.now();
+    let waitWarned = false;
+    while (!closed) {
+      found = await firstReachable(upstreamHosts(spec.upstream), spec.port, track);
+      if (found !== undefined) break;
+      const slow = Date.now() - waitingSince >= UPSTREAM_POLL_FAST_FOR_MS;
+      if (slow && !waitWarned) log(spec, `waiting for the service to accept connections on port ${spec.port} before sharing it`);
+      waitWarned ||= slow;
+      await sleep(slow ? UPSTREAM_POLL_SLOW_MS : UPSTREAM_POLL_MS);
     }
+    if (closed || found === undefined) return;
+    const upstreamHost = found;
     // macOS drops a connection from its Tailscale address to loopback without an answer. Found once here, so the
     // first visitor does not wait for the timeout.
-    const source = spec.addresses.find((address) => sameFamily(address, upstreamHost!));
-    if (source !== undefined && !closed && (await sourceTimesOut(upstreamHost!, spec.port, source, track))) {
+    const source = spec.addresses.find((address) => sameFamily(address, upstreamHost));
+    if (source !== undefined && !closed && (await sourceTimesOut(upstreamHost, spec.port, source, track))) {
       localSourceWorks = false;
       log(spec, `cannot connect from ${source} (connect timed out); the service sees shared connections as local`);
     }
     // In parallel: one address that is missing for a while must not hold up the others.
     await Promise.all(spec.addresses.map(async (address) => {
       let warned = false;
+      let retryMs = BIND_RETRY_MS;
       while (!closed) {
-        const result = await listen(address, upstreamHost!);
+        const result = await listen(address, upstreamHost);
         if (closed) break;
         if (result === 'ok') {
           log(spec, `shared on ${address.includes(':') ? `[${address}]` : address}:${spec.port}`);
@@ -223,9 +244,10 @@ export function startShareForwarder(spec: ShareForwardSpec, signal?: AbortSignal
           break;
         }
         // The address can be missing for a while, e.g. while tailscaled restarts.
-        if (!warned) log(spec, `cannot listen on ${address} yet; retrying`);
+        if (!warned) log(spec, `cannot listen on ${address} yet; retrying, less often over time`);
         warned = true;
-        await sleep(BIND_RETRY_MS);
+        await sleep(retryMs);
+        retryMs = Math.min(retryMs * 2, BIND_RETRY_MAX_MS);
       }
     }));
   };
