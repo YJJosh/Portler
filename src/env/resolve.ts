@@ -273,6 +273,36 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   });
 }
 
+/** A shell command with its references resolved, and the env it needs on top of its own. */
+export interface ShellCommand {
+  command: string;
+  env: EnvMap;
+}
+
+/**
+ * resolveEnvValue for a command run through `sh -c`: a reference whose value reads a secret becomes `${PORTLER_REF_n}`
+ * and its value goes in `env`, so it never shows in the command line `ps` gives every local user. The shell expands it
+ * as it would the written value, except inside single quotes, where it stays as written.
+ */
+export function resolveShellCommand(value: string, assignments: Assignments, options: ResolveOptions = {}): ShellCommand {
+  const env: EnvMap = {};
+  const carry = (reference: string): string => {
+    let secret = false;
+    const resolved = resolveReference(reference, assignments, { ...options, onSecret: () => { secret = true; options.onSecret?.(); } });
+    if (!secret) return resolved;
+    const name = `PORTLER_REF_${Object.keys(env).length + 1}`;
+    env[name] = resolved;
+    return `\${${name}}`;
+  };
+  const exactReference = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/.exec(value);
+  if (exactReference) {
+    const { serviceName, property } = parseReference(value);
+    if (isBareReference(serviceName, property, assignments, options)) return { command: carry(value), env };
+  }
+  const command = value.replaceAll(/\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (_full, reference: string) => carry(reference));
+  return { command, env };
+}
+
 /**
  * Keys in `skip` are validated but not resolved or returned, so a value that never applies cannot fail on a dangling reference.
  * Entries without a value are left out; `secrets` collects keys whose value read a secret through an export.

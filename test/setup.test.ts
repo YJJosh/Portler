@@ -174,7 +174,7 @@ services: {db: {command: sleep 300, port: 5432}}
 `);
     const assignments: Assignments = { db: { name: 'db', port: 5433, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:5433' } };
     const options = hostResolveOptions(cfg, null, {}, {}, assignments);
-    assert.deepEqual(setupCommands(cfg, null, { assignments, options }), ['db.sh']);
+    assert.deepEqual(setupCommands(cfg, null, { assignments, options }), [{ command: 'db.sh', env: {} }]);
   });
 
   it('setup fails on a bad reference in any step before the first step runs, naming the step', async () => {

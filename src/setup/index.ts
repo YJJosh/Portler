@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { assertServiceCwd, resolveServiceCwd } from '../config/index.ts';
-import { composeProjectEnv, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { composeProjectEnv, resolveShellCommand, type ResolveOptions, type ShellCommand } from '../env/index.ts';
 import { runShell } from '../process/shell.ts';
 import { projectStatePath } from '../state/index.ts';
 import { pathExists } from '../util/fs.ts';
@@ -176,13 +176,13 @@ export interface SetupReferences {
 
 /** Each step's `run` with service references resolved (`options` from hostResolveOptions); throws naming the step.
  * Only `run` is resolved: `if_missing` and `watch` paths are read as written. */
-export function setupCommands(config: PortlerConfig, service: ServiceConfig | null, references: SetupReferences): string[] {
+export function setupCommands(config: PortlerConfig, service: ServiceConfig | null, references: SetupReferences): ShellCommand[] {
   const name = service ? `service:${service.name}` : 'project';
   return ((service ? service.setup : config.setup) ?? []).map((step) => {
     // A whole step like `db.sh` runs a script: setup resolves only `${service.property}`, never a bare reference.
-    if (BARE_REFERENCE.test(step.run)) return step.run;
+    if (BARE_REFERENCE.test(step.run)) return { command: step.run, env: {} };
     try {
-      return resolveEnvValue(step.run, references.assignments, references.options);
+      return resolveShellCommand(step.run, references.assignments, references.options);
     } catch (error) {
       throw new Error(`setup ${name}: step "${step.run}": ${(error as Error).message}`);
     }
@@ -258,7 +258,7 @@ export async function runSetupStep(
     process.stdout.write(`[portler] setup ${name}: ${step.run}\n`);
     ran += 1;
     let interrupted = undefined as NodeJS.Signals | undefined;
-    const code = await runShell(commands[index]!, cwd, env, { signal, relayOutput: true, onSignal: (signal) => { interrupted = signal; } });
+    const code = await runShell(commands[index]!.command, cwd, { ...env, ...commands[index]!.env }, { signal, relayOutput: true, onSignal: (signal) => { interrupted = signal; } });
     // A cancelled step is not done even if it handled SIGTERM and exited 0: no receipt, and no later step or service runs.
     signal?.throwIfAborted();
     if (interrupted !== undefined) {
