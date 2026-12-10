@@ -6,7 +6,7 @@ Every host Portler itself contacts, which command contacts it, and how to point 
 
 ## Hosts Portler contacts
 
-All of these use HTTPS (plain HTTP only to `localhost`, for a local mirror).
+All of these use HTTPS (plain HTTP only to `localhost`, for a local mirror). Portler's own requests do not use `HTTPS_PROXY`: behind a proxy that requires it, point the variables below at a mirror.
 
 | Host | When | What is sent | Change or turn off |
 | --- | --- | --- | --- |
@@ -21,9 +21,10 @@ The new release notice never runs in CI (`CI` is set), without a terminal, under
 
 ## Through Docker and kubectl
 
-Portler runs `docker` and `kubectl`, which pull images with your own login and registry settings:
+Portler runs `docker` and `kubectl` (and `kind`, `k3d` or `minikube` to load a built image into that cluster), which pull images with your own login and registry settings:
 
 - the `image:` of each service, and the images of the built-in [presets](/guide/databases) (`postgres`, `mysql` and `redis` from Docker Hub; Docker lists the hosts a pull from Docker Hub needs in its [allowlist](https://docs.docker.com/desktop/enterprise/allow-list/));
+- the `FROM` images of a service's own [`build:`](/reference/configuration#build) Dockerfile, and whatever its steps download;
 - `alpine:3` for [`portler volumes fork`](/reference/cli/volumes) in Docker;
 - `debian:13-slim` as the base of images Portler [builds from `runtime:`](/guide/runtimes). Such a build also runs `apt-get` (Debian's package mirrors) and downloads the runtimes from the hosts above.
 

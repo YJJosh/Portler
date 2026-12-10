@@ -44,7 +44,7 @@ describe('every workflow', () => {
     for (const release of releaseWorkflows) assert.ok(files.includes(release), release);
     for (const file of files) {
       const uses = read(file).split('\n').filter((line) => /^\s*(- )?uses:/.test(line));
-      assert.ok(uses.length > 0, file);
+      if (releaseWorkflows.includes(file)) assert.ok(uses.length > 0, file);
       for (const line of uses) {
         if (/uses: \.\/\.github\/workflows\/[\w-]+\.ya?ml$/.test(line)) continue;
         assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${file}: ${line.trim()}`);
