@@ -12,7 +12,7 @@ import { displayUrl, downloadVerified, fetchBytes } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
 import { keepFile } from './tool.ts';
-import { runtimeTool, toolFolder, type Release, type RuntimeTool } from './tools.ts';
+import { runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
 import { globalStatePath } from '../ports/locations.ts';
@@ -120,7 +120,7 @@ async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | u
   if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: cached.releases, cached: true };
 
   try {
-    const text = (await fetchBytes(url, signal)).toString('utf8');
+    const text = tool.listVersions ? await tool.listVersions(signal) : (await fetchBytes(url, signal)).toString('utf8');
     const releases = tool.parseIndex(text);
     await keepFile(file, text);
     return { releases };
@@ -243,6 +243,36 @@ async function isRunnable(file: string): Promise<boolean> {
   return stat !== undefined && stat.isFile() && (await fs.access(file, fsConstants.X_OK).then(() => true, () => false));
 }
 
+function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[]): string {
+  const marker: Marker = {
+    tool: tool.name,
+    version: release.version,
+    target: targetName(target),
+    lts: release.lts,
+    artifacts: artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex })),
+  };
+  return `${JSON.stringify(marker, null, 2)}\n`;
+}
+
+/** RuntimeTool.install: the tool writes the install folder itself, as its paths must not move after. */
+async function installInPlace(tool: RuntimeTool, release: Release, target: RuntimeTarget, dir: string, signal?: AbortSignal): Promise<string> {
+  // A folder without the marker is a leftover from an install that did not finish; it is not in use.
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { mode: 0o755 });
+  try {
+    await tool.install!(dir, release.version, signal);
+    for (const bin of tool.bins) {
+      if (!(await isRunnable(path.join(dir, ...bin.split('/'))))) throw new Error(`the install has no ${bin}; nothing was installed`);
+    }
+    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, []), { mode: 0o644 });
+  } catch (error) {
+    await fs.rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  log(`installed ${tool.name} ${release.version} in ${dir}`);
+  return dir;
+}
+
 /** Downloads, checks and unpacks `release` unless it is installed already, and returns its folder. */
 export async function installRelease(tool: RuntimeTool, release: Release, target: RuntimeTarget, signal?: AbortSignal): Promise<string> {
   const dir = installDir(tool.name, release.version, target);
@@ -258,6 +288,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
     async () => {
       // Another process may have finished it while this one waited.
       if (await readMarker(dir)) return dir;
+      if (tool.install) return installInPlace(tool, release, target, dir, signal);
       const stagingRoot = path.join(runtimesDir(), '.staging');
       await removeOldStaging(stagingRoot);
       const staging = path.join(stagingRoot, `${toolFolder(tool.name).replaceAll('/', '-')}-${release.version}-${targetName(target)}-${process.pid}-${Date.now().toString(36)}`);
@@ -297,14 +328,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         for (const bin of tool.bins) {
           if (!(await isRunnable(path.join(home, ...bin.split('/'))))) throw new Error(`${artifacts[0]!.url} has no ${bin}; nothing was installed`);
         }
-        const marker: Marker = {
-          tool: tool.name,
-          version: release.version,
-          target: targetName(target),
-          lts: release.lts,
-          artifacts: artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex })),
-        };
-        await fs.writeFile(path.join(unpacked, MARKER), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o644 });
+        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts), { mode: 0o644 });
         // A folder without the marker is a leftover from before the marker was written; it is not in use.
         await fs.rm(dir, { recursive: true, force: true });
         await fs.rename(unpacked, dir);

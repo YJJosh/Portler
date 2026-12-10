@@ -187,6 +187,7 @@ The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-d
 | Download | Proxy and CA | Mirror rules and logins |
 | --- | --- | --- |
 | `runtime:` release lists, checksums and archives | Yes | Yes |
+| What mise downloads for a [`mise:` entry](/guide/runtimes#any-tool-mise-installs) | Yes | Yes, as mise's `url_replacements`; only username and password logins |
 | `portler check`: OSV.dev and endoflife.date | Yes | Yes; `PORTLER_OSV_API` and `PORTLER_ENDOFLIFE_API` also replace them |
 | `portler check`: a release's commit (`github.com/<owner>/<repo>.git/git-upload-pack`) | Yes | Yes. An Artifactory generic remote cannot serve it: keep your GitHub rule to `/releases/download/` paths |
 | `portler update` and its new release notice | Yes | Yes; `PORTLER_RELEASES_URL` also replaces the releases page |

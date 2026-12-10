@@ -14,7 +14,7 @@ import { userConfigPath } from '../net/settings.ts';
 import { checkUrl, displayUrl } from './http.ts';
 import { isLoopbackHost } from '../net/proxy.ts';
 import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
-import { NoDownloadError, splitEntry, toolFolder, type Artifact, type ToolEnv } from './tools.ts';
+import { NoDownloadError, runtimeTool, splitEntry, toolFolder, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
 import { projectStatePath } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
@@ -370,6 +370,9 @@ export function renderDockerfile(
 export async function resolveImageRuntimes(entries: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
   for (const entry of new Set(entries)) {
+    if (runtimeTool(splitEntry(entry)[0]).install) {
+      throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
+    }
     // The version this machine runs; when it has no build of it (musl, an old release on arm64), the image's.
     const host = hostTarget();
     let plan: Plan | undefined;
