@@ -200,13 +200,18 @@ async function worklerClone(checkoutRoot: string, projectDir: string, onUntruste
   return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
 }
 
+/** A group's project path as Workler keeps it: normalized, with no trailing slash. */
+function projectPath(project: string): string {
+  return path.normalize(project).replace(/[\\/]+$/, '');
+}
+
 /** Whether a Workler project group's .workler has a `project <path>` line for `project`. */
 async function groupListsProject(group: string, project: string): Promise<boolean> {
   const text = await fs.readFile(path.join(group, '.workler'), 'utf8').catch(() => '');
   return text.split(/\r?\n/).some((line) => {
     const match = /^\s*project\s+(?:"([^"]+)"|'([^']+)'|([^\s#]+))\s*(?:#.*)?$/.exec(line);
     const listed = match?.[1] ?? match?.[2] ?? match?.[3];
-    return listed !== undefined && path.normalize(listed) === path.normalize(project);
+    return listed !== undefined && projectPath(listed) === projectPath(project);
   });
 }
 
@@ -221,9 +226,9 @@ async function sourceListsClone(root: string, checkoutRoot: string, workler: str
   const project = configValue(workler, 'groupProject');
   if (group !== undefined && project !== undefined && path.isAbsolute(group) && !path.isAbsolute(project) && !project.split(/[\\/]/).includes('..') && (await groupListsProject(group, project))) {
     const [realGroup, realRoot, realCheckout] = await Promise.all([group, root, checkoutRoot].map((dir) => fs.realpath(dir).catch(() => undefined)));
-    if (realGroup !== undefined && realRoot !== undefined && realCheckout !== undefined && path.relative(realGroup, realRoot) === path.normalize(project)) {
+    if (realGroup !== undefined && realRoot !== undefined && realCheckout !== undefined && path.relative(realGroup, realRoot) === projectPath(project)) {
       const inWorkspace = path.relative(realGroup, realCheckout).split(path.sep);
-      if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === path.normalize(project)) return true;
+      if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === projectPath(project)) return true;
     }
   }
 
