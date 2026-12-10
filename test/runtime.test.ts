@@ -622,7 +622,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.match(shell, ownerFix);
     process.env.PORTLER_CONTAINER_ENGINE = 'podman';
     try {
-      const podman = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined);
+      const podman = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
       assert.match(podman, /podman run --rm --init --network none --user 0 --entrypoint sh .* -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c /, 'Podman checks the volume, with the image it built');
     } finally {
       delete process.env.PORTLER_CONTAINER_ENGINE;

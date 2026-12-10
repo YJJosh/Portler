@@ -445,7 +445,7 @@ describe('dockerShellCommand', () => {
       fs.mkdirSync(path.join(root, 'locked'), { mode: 0o000 });
       const service = makeService({ docker: dockerConfig({ volumes: ['./link/data:/data', './own:/own', './dangling:/d', './..data:/dd', `${path.join(root, 'locked', 'x')}:/l`] }) });
       const config = { ...makeConfig({ api: service }), projectDir: path.join(root, 'project') };
-      const command = withEnv({ PORTLER_SELINUX_RELABEL: '1' }, () => dockerShellCommand(config, service, {}, new Set(), undefined));
+      const command = withEnv({ PORTLER_SELINUX_RELABEL: '1' }, () => dockerShellCommand(config, service, {}, new Set(), undefined, {}));
       assert.ok(command.includes(`-v ${path.join(root, 'project', 'link', 'data')}:/data `), command);
       assert.ok(command.includes(`-v ${path.join(root, 'project', 'own')}:/own:z `), command);
       assert.ok(command.includes(`-v ${path.join(root, 'project', 'dangling')}:/d `), 'a symlink that leads nowhere may lead outside');
@@ -481,7 +481,7 @@ describe('registry mirrors', () => {
       assert.match(run, / mirror\.example\.com\/hub\/library\/postgres@sha256:abc$/);
       // Podman tags a bare name as localhost/…, so it pulls, tags and runs the Docker Hub name.
       withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => {
-        const podman = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined);
+        const podman = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined, {});
         assert.ok(podman.startsWith('{ podman image inspect docker.io/library/postgres:16 >/dev/null 2>&1 || { podman pull mirror.example.com/hub/library/postgres:16 && podman tag mirror.example.com/hub/library/postgres:16 docker.io/library/postgres:16; }; } && '), podman);
         assert.match(podman, / docker\.io\/library\/postgres:16$/);
       });
