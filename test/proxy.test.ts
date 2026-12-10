@@ -678,9 +678,10 @@ describe('watchProjectFolder', () => {
     const stopStopped = watchProjectFolder(stoppedFolder, () => stoppedCalls++, 20);
     try {
       await new Promise((resolve) => setTimeout(resolve, 60));
-      // A new folder (a worktree removed and added again) has another inode: the old proxy is not its.
+      // A new folder at the path (a worktree removed and added again) is not the old proxy's.
+      const replacement = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-replacement-'));
       await fs.rm(replaced, { recursive: true });
-      await fs.mkdir(replaced);
+      await fs.rename(replacement, replaced);
       await fs.rm(stoppedFolder, { recursive: true });
       stopStopped();
       await new Promise((resolve) => setTimeout(resolve, 200));

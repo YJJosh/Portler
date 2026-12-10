@@ -21,7 +21,8 @@ export function watchProjectFolder(project: string, onGone: () => void, interval
   let misses = 0;
   const check = async (): Promise<void> => {
     const seen = await fs.promises.stat(project).then(
-      (stat) => `${stat.dev}:${stat.ino}`,
+      // Linux reuses a freed inode number at once; the birth time tells a new folder apart (0 where unsupported).
+      (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`,
       (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : undefined),
     );
     if (stopped) return;
