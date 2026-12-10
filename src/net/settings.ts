@@ -44,8 +44,9 @@ function unknownKeys(value: Record<string, unknown>, allowed: readonly string[],
 }
 
 // A login in a mirror URL would show in messages and generated Dockerfiles; logins go in the user's config or netrc.
+// Also without a scheme: a plain rule's value can replace the middle of a URL.
 function hasLogin(url: string): boolean {
-  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url);
+  return /^\s*(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]*@/i.test(url);
 }
 
 /** `urls:` rules: `from: to`, in the order written. */
@@ -308,7 +309,7 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
       const value = network.proxy[variable]?.trim();
       if (key === 'no_proxy' || !value) continue;
       const url = parseProxyUrl(value);
-      if (!url) throw new Error(`${file}: network.proxy.${key} is not a URL`);
+      if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) throw new Error(`${file}: network.proxy.${key} must be an http or https URL`);
       if (url.username !== '' || url.password !== '') throw new Error(`${file}: network.proxy.${key} carries a login, which every user could read; put it in each user's HTTPS_PROXY or config`);
     }
     const lock = root.network.locked;
@@ -340,7 +341,8 @@ let policyCache: { key: string; policy: Policy | undefined } | undefined;
  * policy aside); undefined when neither is there. Throws on a policy Portler cannot trust or read.
  */
 export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | undefined {
-  const override = env.PORTLER_POLICY_FILE?.trim() || undefined;
+  const value = env.PORTLER_POLICY_FILE?.trim();
+  const override = value ? path.resolve(value) : undefined;
   const key = override ?? '';
   if (policyCache?.key === key) return policyCache.policy;
   const system = systemPolicyPath();
@@ -350,7 +352,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
     found = { file: system, system: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw policyError(system, `cannot be read (${(error as NodeJS.ErrnoException).code})`);
-    if (override !== undefined) found = { file: path.resolve(override), system: false };
+    if (override !== undefined) found = { file: override, system: false };
   }
   let policy: Policy | undefined;
   if (found) {
