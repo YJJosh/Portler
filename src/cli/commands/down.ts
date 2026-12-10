@@ -1,6 +1,6 @@
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
-import { type ClusterInfo, deleteK8sResources, deployedK8sServices, forgetLaunchContext, type K8sDeleteResult, launchCluster, readLaunchContext } from '../../k8s/index.ts';
+import { type ClusterInfo, deleteK8sResources, deployedK8sServices, forgetLaunchContext, forgetLaunchedServices, type K8sDeleteResult, launchCluster, readLaunchContext } from '../../k8s/index.ts';
 import { releasePorts } from '../../ports/index.ts';
 import type { RunMode } from '../../config/index.ts';
 import { shellQuote } from '../../process/docker.ts';
@@ -349,6 +349,7 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
           });
           // The whole project is gone from that cluster: the next `up k8s` may start anywhere.
           if (!selectedNames) await forgetLaunchContext(config.projectDir);
+          else await forgetLaunchedServices(config.projectDir, selectedNames);
         }
       } catch (error) {
         // What already happened on this machine stands; say so, or the cluster error reads as "nothing happened".

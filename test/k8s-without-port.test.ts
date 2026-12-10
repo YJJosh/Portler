@@ -33,7 +33,7 @@ if (args.includes('current-context') || args.includes('get-contexts')) {
   console.log('https://127.0.0.1:6443');
 } else if (args.includes('port-forward')) {
   const mapping = args.find((arg) => /^\\d+:\\d+$/.test(arg));
-  const server = net.createServer((socket) => socket.end());
+  const server = net.createServer((socket) => { socket.on('error', () => {}); socket.end(); });
   server.listen(Number(mapping.split(':')[0]), '127.0.0.1');
   const close = () => server.close(() => process.exit(0));
   process.on('SIGTERM', close);
@@ -238,8 +238,9 @@ describe('a foreground up k8s of a service without a port', () => {
       assert.match(unreachableRun.stderr, /could not ask the cluster whether worker runs there; using the local environment/);
 
       const unreachableLogs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
-      assert.match(unreachableLogs.stderr, /could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only/);
-      assert.match(unreachableLogs.stdout, /stale local line/);
+      assert.equal(unreachableLogs.status, 3, unreachableLogs.stdout + unreachableLogs.stderr);
+      assert.match(unreachableLogs.stderr, /could not reach the cluster this project runs in \(kubectl context "docker-desktop"\); no logs for worker/);
+      assert.doesNotMatch(unreachableLogs.stdout, /stale local line/);
 
       const startedAt = new Date().toISOString();
       await writePids(projectDir, { version: 1, project: projectDir, startedAt, services: { worker: { pid: 4_194_303, command: './work', cwd: projectDir, startedAt } } });
@@ -310,5 +311,43 @@ describe('down and clean on a Kubernetes stack', () => {
 
     const down = portler(['down']);
     assert.equal(down.status, 0, down.stdout + down.stderr);
+  });
+});
+
+describe('a Kubernetes stack whose cluster cannot be reached', () => {
+  it('ps and logs keep the service without a port, say the cluster is unreachable, and exit 3', async () => {
+    const up = portler(['up', 'k8s', 'api', 'worker', '-d']);
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const unreachable = { FAKE_KUBECTL_FAIL_GET: '1' };
+    const warning = /could not reach the cluster this project runs in \(kubectl context "docker-desktop"\)/;
+
+    const ps = portler(['ps'], unreachable);
+    assert.equal(ps.status, 3, ps.stdout + ps.stderr);
+    assert.match(ps.stdout, /api\s+k8s\s+\d+\s+running\s/);
+    assert.match(ps.stdout, /worker\s+k8s\s+-\s+unknown \(cluster unreachable\)/);
+    assert.match(ps.stderr, warning);
+    const psJson = portler(['ps', '--json'], unreachable);
+    assert.equal(psJson.status, 3, psJson.stderr);
+    const rows = JSON.parse(psJson.stdout).services as Array<Record<string, unknown>>;
+    assert.deepEqual(rows.map((row) => [row.name, row.status, row.via]), [['api', 'running', 'pid'], ['worker', 'unknown', 'cluster']]);
+    const reachable = portler(['ps', '--json']);
+    assert.equal(reachable.status, 0, reachable.stderr);
+    assert.deepEqual(JSON.parse(reachable.stdout).services.map((row: Record<string, unknown>) => [row.name, row.status, row.via]), [['api', 'running', 'pid'], ['worker', 'running', 'cluster']]);
+
+    await fs.mkdir(path.join(projectDir, '.portler', 'logs'), { recursive: true });
+    await fs.writeFile(path.join(projectDir, '.portler', 'logs', 'worker.log'), 'stale local line\n');
+    const logsWorker = portler(['logs', 'worker'], unreachable);
+    assert.equal(logsWorker.status, 3, logsWorker.stdout + logsWorker.stderr);
+    assert.doesNotMatch(logsWorker.stdout, /stale local line/);
+    assert.match(logsWorker.stderr, /could not reach the cluster this project runs in \(kubectl context "docker-desktop"\); no logs for worker/);
+    const logsAll = portler(['logs'], unreachable);
+    assert.equal(logsAll.status, 3, logsAll.stdout + logsAll.stderr);
+    assert.match(logsAll.stdout, /\[api\] pod says hello/);
+
+    const downWorker = portler(['down', 'k8s', 'worker']);
+    assert.equal(downWorker.status, 0, downWorker.stdout + downWorker.stderr);
+    const after = portler(['ps'], unreachable);
+    assert.equal(after.status, 3, after.stderr);
+    assert.doesNotMatch(after.stdout, /worker/);
   });
 });
