@@ -2,14 +2,18 @@ import path from 'node:path';
 import { fnv1aBase36 } from '../util/hash.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
-export function slug(input: string): string {
-  const value = input
+export const SLUG_MAX_LENGTH = 40;
+
+/** `slug` before it is cut to SLUG_MAX_LENGTH and before the "project" fallback. */
+export function fullSlug(input: string): string {
+  return input
     .toLowerCase()
     .replace(/[^a-z0-9_.-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40);
+    .replace(/^-+|-+$/g, '');
+}
 
-  return value || 'project';
+export function slug(input: string): string {
+  return fullSlug(input).slice(0, SLUG_MAX_LENGTH) || 'project';
 }
 
 // The hash keeps projects with the same directory name apart.

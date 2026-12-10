@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { slug, VOLUME_SET_SEPARATOR } from './naming.ts';
+import { fullSlug, slug, SLUG_MAX_LENGTH, VOLUME_SET_SEPARATOR } from './naming.ts';
 import type { DeclaredVolume, DockerConfig, ServiceConfig } from '../types/index.ts';
 
 /** `name` of an `@name:/path` entry; undefined for bind mounts and plain Docker volumes. */
@@ -28,6 +28,10 @@ export function normalizeVolumeToken(raw: string, what: string): string {
   // Otherwise slug() would fall back to "project" and map unrelated names to one volume.
   if (!/[A-Za-z0-9]/.test(trimmed)) {
     throw new Error(`${what} "${raw}" must contain at least one ASCII letter or digit`);
+  }
+  // A longer one would be cut, and two names that differ only after the cut would share one volume.
+  if (fullSlug(trimmed).length > SLUG_MAX_LENGTH) {
+    throw new Error(`${what} "${raw}" is longer than ${SLUG_MAX_LENGTH} characters`);
   }
   if (value.includes(VOLUME_SET_SEPARATOR)) {
     throw new Error(`${what} "${raw}" must not contain "${VOLUME_SET_SEPARATOR}" (reserved for volume set variants)`);
@@ -87,20 +91,31 @@ export function collectDeclaredVolumes(services: Record<string, ServiceConfig>):
 }
 
 /**
- * The directory that scopes volume names. A linked git worktree (`.git` is a `gitdir: .../.git/worktrees/<name>` file)
- * resolves to the main repository, so worktrees share volumes.
+ * The directory that scopes volume names and generated secrets. In a linked git worktree it is the same project
+ * directory in the main checkout (a bare repository's directory when there is none), so worktrees share them.
+ * Otherwise, and when git's files cannot be read, it is projectDir.
  */
 export async function resolveVolumeRoot(projectDir: string): Promise<string> {
   try {
-    const gitPath = path.join(projectDir, '.git');
-    if (!(await fs.stat(gitPath)).isFile()) return projectDir;
+    let checkoutRoot = projectDir;
+    for (;;) {
+      const gitPath = path.join(checkoutRoot, '.git');
+      const stat = await fs.stat(gitPath).catch(() => undefined);
+      if (stat?.isDirectory()) return projectDir;
+      if (stat?.isFile()) break;
+      const parent = path.dirname(checkoutRoot);
+      if (parent === checkoutRoot) return projectDir;
+      checkoutRoot = parent;
+    }
 
-    const match = /^gitdir:\s*(.+)\s*$/m.exec(await fs.readFile(gitPath, 'utf8'));
+    // git: a linked worktree's `.git` file names its private git dir, whose `commondir` file names the shared
+    // one. A submodule's git dir has no `commondir`.
+    const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(path.join(checkoutRoot, '.git'), 'utf8'));
     if (!match) return projectDir;
-
-    const gitDir = path.resolve(projectDir, match[1]!);
-    const worktreeMatch = /^(.*)[/\\]\.git[/\\]worktrees[/\\][^/\\]+$/.exec(gitDir);
-    return worktreeMatch ? worktreeMatch[1]! : projectDir;
+    const gitDir = path.resolve(checkoutRoot, match[1]!);
+    const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
+    const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
+    return path.join(mainRoot, path.relative(checkoutRoot, projectDir));
   } catch {
     return projectDir;
   }

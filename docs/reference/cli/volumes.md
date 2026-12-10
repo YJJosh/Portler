@@ -28,7 +28,7 @@ portler volumes fork postgres-data migration
 
 - The copy runs `cp -a` inside a throwaway `alpine:3` container; the original is untouched.
 - `<volume>` can be the short name from portler.yml (`postgres-data`), a `name--set` variant (`postgres-data--migration`), or the full Docker volume name.
-- Set names may contain `a-z0-9_.-` but not `--`.
+- Set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 - A volume that a running container mounts is refused, since copying files under a running database can give a broken copy. Stop the container first (`portler down db`); `--force` copies anyway, with a warning. When Docker cannot say which containers use the volume (`docker ps` fails), the fork is refused too: no answer is not proof that nothing uses it. `remove` refuses in that case the same way; the `volumes` list just shows no users.
 - The target must not exist yet. If two forks into the same target race, only the one that created it copies; the other fails with "another fork created target volume … at the same time" rather than mixing two datasets.
 
@@ -39,6 +39,7 @@ Run the stack against the fork with `portler up --volume-set migration`. A fork 
 Removes a project volume. This destroys its data for good, so Portler refuses when:
 
 - a running container mounts the volume, or
-- the volume is not labelled `portler.project=<project>`, meaning Portler cannot confirm it created it.
+- the volume is not labelled `portler.project=<project>`, meaning Portler cannot confirm it created it, or
+- this is a linked git worktree (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (for a bare repository, which has none, the `docker volume rm` command).
 
-`--force` overrides **only** the in-use protection; ownership is never bypassed. An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.
+`--force` overrides **only** the in-use protection; ownership and the worktree check are never bypassed. An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.

@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { startPhase } from '../src/cli/commands/up.ts';
+import { loadConfig } from '../src/config/loader.ts';
+import { normalizeVolumeSet, normalizeVolumeToken, resolveVolumeRoot } from '../src/config/volumes.ts';
+import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
+import { removeVolume } from '../src/volumes/manager.ts';
+import { sleep } from '../src/util/sleep.ts';
+
+let dir: string;
+let saved: Record<string, string | undefined>;
+
+beforeEach(async () => {
+  dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-worktrees-')));
+  saved = { PATH: process.env.PATH, PORTLER_GLOBAL_DIR: process.env.PORTLER_GLOBAL_DIR };
+  process.env.PORTLER_GLOBAL_DIR = path.join(dir, 'global');
+});
+
+afterEach(async () => {
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+async function write(file: string, text: string): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, text);
+}
+
+// The files `git worktree add` writes: `.git` names the private git dir, `commondir` the shared one.
+async function linkedWorktree(checkout: string, commonDir: string, name: string): Promise<void> {
+  const gitDir = path.join(commonDir, 'worktrees', name);
+  await write(path.join(gitDir, 'commondir'), '../..\n');
+  await write(path.join(checkout, '.git'), `gitdir: ${gitDir}\n`);
+}
+
+describe('worktree detection', () => {
+  it('scopes a linked worktree, also one of a bare repository or a project in a subfolder, to the main checkout', async () => {
+    const main = path.join(dir, 'main');
+    await fs.mkdir(path.join(main, '.git'), { recursive: true });
+    const worktree = path.join(dir, 'wt');
+    await linkedWorktree(worktree, path.join(main, '.git'), 'wt');
+    await fs.mkdir(path.join(worktree, 'apps', 'web'), { recursive: true });
+
+    assert.equal(await resolveVolumeRoot(main), main);
+    assert.equal(await resolveVolumeRoot(path.join(main, 'apps', 'web')), path.join(main, 'apps', 'web'));
+    assert.equal(await resolveVolumeRoot(worktree), main);
+    assert.equal(await resolveVolumeRoot(path.join(worktree, 'apps', 'web')), path.join(main, 'apps', 'web'));
+
+    const bare = path.join(dir, 'repo.git');
+    const bareWorktree = path.join(dir, 'bare-wt');
+    await linkedWorktree(bareWorktree, bare, 'bare-wt');
+    assert.equal(await resolveVolumeRoot(bareWorktree), bare);
+  });
+
+  it('keeps its own directory outside git, in a submodule, and when git files cannot be read', async () => {
+    const plain = path.join(dir, 'plain');
+    await fs.mkdir(plain);
+    assert.equal(await resolveVolumeRoot(plain), plain);
+
+    // A submodule's git dir has no `commondir`.
+    const submodule = path.join(dir, 'sub');
+    await write(path.join(dir, 'super', '.git', 'modules', 'sub', 'HEAD'), 'ref: refs/heads/main\n');
+    await write(path.join(submodule, '.git'), `gitdir: ${path.join(dir, 'super', '.git', 'modules', 'sub')}\n`);
+    assert.equal(await resolveVolumeRoot(submodule), submodule);
+
+    const broken = path.join(dir, 'broken');
+    await write(path.join(broken, '.git'), 'not a gitdir line\n');
+    assert.equal(await resolveVolumeRoot(broken), broken);
+  });
+});
+
+describe('volume and set names', () => {
+  it('rejects a name the 40-character cut would merge with another', () => {
+    const forty = 'a'.repeat(40);
+    assert.equal(normalizeVolumeToken(forty, 'volume name'), forty);
+    assert.throws(() => normalizeVolumeToken(`${forty}b`, 'volume name'), /volume name "a{40}b" is longer than 40 characters/);
+    assert.throws(() => normalizeVolumeSet(`feature-${'x'.repeat(40)}`), /volume set ".*" is longer than 40 characters/);
+  });
+});
+
+describe('a volume another checkout uses', () => {
+  // A fake `docker` whose `ps` prints the lines in `users` and whose `inspect` says running once `running` exists.
+  async function fakeDocker(): Promise<{ users: string; running: string; calls: string }> {
+    const bin = path.join(dir, 'bin');
+    const files = { users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls') };
+    await write(files.users, '');
+    await write(
+      path.join(bin, 'docker'),
+      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && echo true || exit 1 ;;\nesac\n`,
+    );
+    await fs.chmod(path.join(bin, 'docker'), 0o755);
+    process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
+    return files;
+  }
+
+  async function project(name: string, extra = ''): Promise<string> {
+    const projectDir = path.join(dir, name);
+    await write(path.join(projectDir, 'portler.yml'), `${extra}services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data']\n`);
+    return projectDir;
+  }
+
+  it('names the other checkout and the commands that free the volume', async () => {
+    const docker = await fakeDocker();
+    const config = await loadConfig(await project('wt'));
+    const main = path.join(dir, 'main');
+    await fs.mkdir(main);
+    await write(docker.users, [`main-db\t${main}\tdb`, `own-db\t${config.projectDir}\tdb`, 'gone-db\t/no/such/checkout\tdb', 'hand-made\t\t'].join('\n'));
+
+    const busy = await volumesBusyElsewhere(config, ['db']);
+    assert.deepEqual(busy?.[0]?.users.map((user) => user.container), ['main-db', 'gone-db', 'hand-made'], 'its own container is not in the way');
+    const message = busyVolumeMessage(busy!);
+    assert.match(message, new RegExp(`service db of the checkout ${main}\n`));
+    assert.match(message, new RegExp(`cd ${main} && portler down db\n`));
+    assert.match(message, /container gone-db of \/no\/such\/checkout, a folder that no longer exists/);
+    assert.match(message, /docker stop gone-db/);
+    assert.match(message, /container hand-made, which Portler did not start/);
+    assert.match(message, /portler volumes fork data <name> && portler up --volume-set <name>/);
+  });
+
+  it('refuses before ports or setup, so a worktree setup never runs on the data another checkout has open', async () => {
+    const docker = await fakeDocker();
+    const config = await loadConfig(await project('wt', `setup: echo ran > ${path.join(dir, 'setup-ran')}\n`));
+    await write(docker.users, `main-db\t${path.join(dir, 'main')}\tdb\n`);
+
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /volume @data .* is in use by/);
+    await assert.rejects(fs.access(path.join(dir, 'setup-ran')), 'setup did not run');
+    await assert.rejects(fs.access(path.join(config.projectDir, '.portler', 'state.json')), 'no ports were taken');
+  });
+
+  it('lets only one of two checkouts starting at once through, under one lock', async () => {
+    const docker = await fakeDocker();
+    const first = await loadConfig(await project('first'));
+    const second = await loadConfig(await project('second'));
+    // Both share the first's volume scope, as two worktrees of one repository do.
+    second.volumeRoot = first.volumeRoot;
+    const start = (config: typeof first) => startWithVolumesLocked(config, 'db', async () => {
+      await sleep(100);
+      await write(docker.users, `${config.services.db!.docker!.containerName}\t${config.projectDir}\tdb\n`);
+      await write(docker.running, '');
+    }, () => false);
+
+    const results = await Promise.allSettled([start(first), start(second)]);
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+    const refused = results.find((result) => result.status === 'rejected');
+    assert.match(String(refused?.reason), /is in use by/);
+  });
+});
+
+describe('removing a volume from a linked worktree', () => {
+  it('refuses, even with --force, and says where to run it', async () => {
+    const main = path.join(dir, 'main');
+    await write(path.join(main, 'portler.yml'), 'services: {}\n');
+    await fs.mkdir(path.join(main, '.git'));
+    const worktree = path.join(dir, 'wt');
+    await linkedWorktree(worktree, path.join(main, '.git'), 'wt');
+    await write(path.join(worktree, 'portler.yml'), "services:\n  db:\n    image: postgres\n    volumes: ['@data:/d']\n");
+    const config = await loadConfig(worktree);
+
+    await assert.rejects(
+      removeVolume(config, 'data--feature', true),
+      new RegExp(`shared with ${main} and all its worktrees.*run: cd ${main} && portler volumes remove data--feature`),
+    );
+    await fs.rm(path.join(main, 'portler.yml'));
+    await assert.rejects(removeVolume(config, 'data', true), /No checkout of it is there.*docker volume rm portler-main-/);
+  });
+});

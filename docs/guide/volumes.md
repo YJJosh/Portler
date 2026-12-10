@@ -20,9 +20,11 @@ The built-in [presets](/guide/databases) (`use: postgres@18`) declare one for yo
 `@postgres-data` becomes the Docker volume `portler-<project>-<hash>-postgres-data`, where `<project>` and `<hash>` come from the project root (under `--prod` with a top-level `name:` it is `portler-<name>--postgres-data` instead, so a release that unpacks into a new folder keeps it; see [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server)). Portler creates it with `portler.*` labels before the first run so it can find it again later. Before mounting it, Portler verifies that project label again (including after a concurrent create race); an unlabelled or foreign volume that merely has the expected name is refused rather than exposed to the service.
 
 ::: tip Stable across git worktrees
-Linked worktrees of the same repository resolve `@` volumes to the **main repository's** volumes, so a worktree sees the same data as the main checkout. Containers and networks stay per-directory — only volumes are shared.
+Linked worktrees of the same repository resolve `@` volumes to the **main repository's** volumes, so a worktree sees the same data as the main checkout. Containers and networks stay per-directory — only volumes are shared. This also holds for a `portler.yml` in a subfolder (it shares with the same subfolder of the main checkout) and for worktrees of a bare repository (they share with each other). A separate clone does not share.
 
-Two databases on one data directory corrupt it, so `up` refuses to mount a volume that a running container of another checkout or tool uses. Stop that stack first, or give the worktree its own data with a [volume set](#volume-sets) or [`volumes fork`](#the-worktree-flow).
+Two databases on one data directory corrupt it, so `up` refuses to mount a volume that a running container of another checkout or tool uses. It checks before it takes ports or runs setup, names the checkout that uses the volume and prints the commands that free it. Two checkouts that start at the same moment take turns, so only one of them gets the volume. Stop that stack first, or give the worktree its own data with a [volume set](#volume-sets) or [`volumes fork`](#the-worktree-flow).
+
+A worktree's volumes are the main checkout's, so `portler volumes remove` refuses to delete them from a worktree, even with `--force`, and prints the command to run in the main checkout instead.
 :::
 
 ## Listing volumes
@@ -53,7 +55,7 @@ The copy runs `cp -a` inside a throwaway `alpine:3` container, so the original i
 portler up --volume-set <name>
 ```
 
-Runs the stack against the `--<name>` variants of **all** `@` volumes. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`.
+Runs the stack against the `--<name>` variants of **all** `@` volumes. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 
 `portler restart` comes back on the set a service was started with (it records it), unless you give it another one with `--volume-set`.
 
@@ -86,7 +88,7 @@ Now you can test a destructive migration without touching the original data. Avo
 portler volumes remove <volume> [--force]
 ```
 
-Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume.
+Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume. In a linked git worktree it refuses, because the volumes are the main checkout's; run it there.
 
 Older Portler versions could leave a managed-name volume unlabelled. Inspect such a legacy volume yourself with `docker volume inspect <name>`; after confirming its data is disposable, remove it manually with `docker volume rm <name>`. Portler deliberately provides no ownership bypass.
 

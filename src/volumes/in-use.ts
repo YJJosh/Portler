@@ -1,0 +1,144 @@
+// Linked git worktrees share `@` volumes (volumeScope), and two database servers on one data directory corrupt it.
+// `up` checks this before setup and again under a lock right before each container starts; the `docker run` script
+// checks it once more (ensureVolumeCommands in src/process/docker.ts) for starts that bypass this lock.
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { volumeFullName, volumeScope } from '../config/index.ts';
+import { shellQuote } from '../process/docker.ts';
+import { PROJECT_LABEL, SERVICE_LABEL } from '../process/ownership.ts';
+import { globalPortlerDir } from '../ports/locations.ts';
+import { withDirLock } from '../util/lock.ts';
+import { sleep } from '../util/sleep.ts';
+import { runDocker } from './docker.ts';
+import { managedVolumesFor } from './manager.ts';
+import type { PortlerConfig } from '../types/index.ts';
+
+export interface VolumeUser {
+  container: string;
+  /** The `portler.project` label: the checkout that started it. Undefined when Portler did not start it. */
+  checkout?: string;
+  service?: string;
+}
+
+export interface BusyVolume {
+  name: string;
+  fullName: string;
+  users: VolumeUser[];
+}
+
+// Held from the last in-use check until the container runs, which can include an image pull.
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 120_000;
+const CONTAINER_START_WAIT_MS = 120_000;
+const CONTAINER_POLL_MS = 200;
+
+function dockerServiceNames(config: PortlerConfig, serviceNames: readonly string[]): string[] {
+  return serviceNames.filter((name) => config.services[name]?.docker !== undefined);
+}
+
+/** `@` volumes of the services that a running container of another checkout, or of no Portler checkout, mounts.
+ * `undefined` when Docker cannot be asked; the check in the `docker run` script still applies then. */
+export async function volumesBusyElsewhere(config: PortlerConfig, serviceNames: readonly string[]): Promise<BusyVolume[] | undefined> {
+  const busy: BusyVolume[] = [];
+  for (const name of managedVolumesFor(config, dockerServiceNames(config, serviceNames))) {
+    const fullName = volumeFullName(volumeScope(config).prefix, name, config.volumeSet);
+    let result;
+    try {
+      result = await runDocker(['ps', '--filter', `volume=${fullName}`, '--format', `{{.Names}}\t{{.Label "${PROJECT_LABEL}"}}\t{{.Label "${SERVICE_LABEL}"}}`]);
+    } catch {
+      return undefined;
+    }
+    if (result.code !== 0) return undefined;
+    const users = result.stdout
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line): VolumeUser => {
+        const [container = '', checkout = '', service = ''] = line.split('\t');
+        return { container: container.trim(), ...(checkout ? { checkout } : {}), ...(service ? { service } : {}) };
+      })
+      .filter((user) => user.checkout !== config.projectDir);
+    if (users.length > 0) busy.push({ name, fullName, users });
+  }
+  return busy;
+}
+
+/** What uses each volume and the exact commands that free it. */
+export function busyVolumeMessage(busy: readonly BusyVolume[]): string {
+  const lines: string[] = [];
+  const stopCommands = new Set<string>();
+  for (const volume of busy) {
+    lines.push(`volume @${volume.name} (${volume.fullName}) is in use by:`);
+    const servicesByCheckout = new Map<string, string[]>();
+    for (const user of volume.users) {
+      if (user.checkout === undefined) {
+        lines.push(`  - container ${user.container}, which Portler did not start (see "docker inspect ${user.container}")`);
+      } else if (!existsSync(user.checkout)) {
+        lines.push(`  - container ${user.container} of ${user.checkout}, a folder that no longer exists`);
+        stopCommands.add(`docker stop ${shellQuote(user.container)}`);
+      } else {
+        lines.push(`  - ${user.service ? `service ${user.service}` : `container ${user.container}`} of the checkout ${user.checkout}`);
+        if (user.service) servicesByCheckout.set(user.checkout, [...(servicesByCheckout.get(user.checkout) ?? []), user.service]);
+        else stopCommands.add(`docker stop ${shellQuote(user.container)}`);
+      }
+    }
+    for (const [checkout, services] of servicesByCheckout) {
+      stopCommands.add(`cd ${shellQuote(checkout)} && portler down ${[...new Set(services)].sort().join(' ')}`);
+    }
+  }
+  const example = busy[0]!.name;
+  lines.push(
+    'Two servers on one data directory corrupt it, so this checkout cannot use it at the same time.',
+    ...(stopCommands.size > 0 ? ['Stop the other one:', ...[...stopCommands].map((command) => `  ${command}`)] : []),
+    'Or give this checkout its own copy of the data (the other one must be stopped while it copies):',
+    `  portler volumes fork ${example} <name> && portler up --volume-set <name>`,
+  );
+  return lines.join('\n');
+}
+
+/** Throws with busyVolumeMessage when another checkout's running container mounts one of the services' `@` volumes. */
+export async function assertVolumesFree(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
+  const busy = await volumesBusyElsewhere(config, serviceNames);
+  if (busy && busy.length > 0) throw new Error(busyVolumeMessage(busy));
+}
+
+function volumeLockDir(config: PortlerConfig): string {
+  return path.join(globalPortlerDir(), 'volume-locks', `${volumeScope(config).prefix.replace(/-$/, '')}.lock`);
+}
+
+/**
+ * Starts a Docker service with `@` volumes under a lock shared by every checkout of the volume scope, so two
+ * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock, runs
+ * `start`, then holds the lock until the container runs, `exited()` turns true, or two minutes pass.
+ * `signal` ends the wait for the lock and for the container, never `start`.
+ */
+export async function startWithVolumesLocked<T>(
+  config: PortlerConfig,
+  serviceName: string,
+  start: () => Promise<T>,
+  exited: () => boolean,
+  signal?: AbortSignal,
+): Promise<T> {
+  const docker = config.services[serviceName]?.docker;
+  if (!docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
+  await fs.mkdir(path.dirname(volumeLockDir(config)), { recursive: true, mode: 0o700 });
+  return withDirLock(
+    volumeLockDir(config),
+    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: `volumes of ${volumeScope(config).owner} (another checkout is starting a container on them)`, signal },
+    async () => {
+      await assertVolumesFree(config, [serviceName]);
+      const started = await start();
+      await waitForContainerRunning(docker.containerName, () => exited() || signal?.aborted === true);
+      return started;
+    },
+  );
+}
+
+async function waitForContainerRunning(container: string, exited: () => boolean): Promise<void> {
+  const deadline = Date.now() + CONTAINER_START_WAIT_MS;
+  while (!exited() && Date.now() < deadline) {
+    const result = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Running}}', container]).catch(() => undefined);
+    if (result?.code === 0 && result.stdout.trim() === 'true') return;
+    await sleep(CONTAINER_POLL_MS);
+  }
+}

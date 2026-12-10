@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import {
   managedVolumeName,
   normalizeVolumeSet,
@@ -10,6 +12,7 @@ import {
 } from '../config/index.ts';
 import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import type { OwnershipVerdict } from '../process/ownership.ts';
+import { shellQuote } from '../process/docker.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -293,11 +296,23 @@ async function volumeLabels(fullName: string): Promise<Record<string, string> | 
   return parseInspectLabels(result.stdout);
 }
 
-/** Refuses while a running container mounts the volume, unless `force`. */
+/** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a linked git
+ * worktree even with `force`: its volumes are the main checkout's (resolveVolumeRoot). */
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {
+  const fullName = resolveVolumeName(config, volumeArg);
+  if (!config.production && config.volumeRoot !== config.projectDir) {
+    const short = fullName.slice(volumeScope(config).prefix.length);
+    const mainHasConfig = existsSync(path.join(config.volumeRoot, path.relative(config.projectDir, config.filePath)));
+    throw new Error(
+      `volume ${fullName} is shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
+        'from this worktree. ' +
+        (mainHasConfig
+          ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${shellQuote(short)}`
+          : `No checkout of it is there to delete it from (a bare repository); check that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
+    );
+  }
   await ensureDockerRunning();
 
-  const fullName = resolveVolumeName(config, volumeArg);
   if (!(await volumeExists(fullName))) {
     throw new Error(`volume not found: ${fullName}. Run "portler volumes" to see this project's volumes.`);
   }
@@ -362,7 +377,7 @@ function didYouMean(input: string, candidates: readonly string[]): string | unde
   return best;
 }
 
-function managedVolumesFor(config: PortlerConfig, serviceNames: readonly string[]): string[] {
+export function managedVolumesFor(config: PortlerConfig, serviceNames: readonly string[]): string[] {
   const names = new Set<string>();
 
   for (const serviceName of serviceNames) {

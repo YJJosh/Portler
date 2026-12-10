@@ -57,7 +57,7 @@ portler update [--check|--force]          # update the standalone binary (npm, n
 
 ## Database volumes: prefer isolated forks
 
-Port isolation is not data isolation: linked Git worktrees share project-scoped `@` volumes in dev (separate clones do not), and under `--prod` with top-level `name:` **all** checkouts and clones share production volumes. `up` refuses to mount a volume another checkout's running container uses; the fix is a fork, not stopping their stack.
+Port isolation is not data isolation: linked Git worktrees share project-scoped `@` volumes in dev (also bare-repo worktrees and `portler.yml` in a subfolder; separate clones do not), and `volumes remove` refuses in a worktree, and under `--prod` with top-level `name:` **all** checkouts and clones share production volumes. `up` refuses, before setup, to mount a volume another checkout's running container uses, and names that checkout; the fix is a fork, not stopping their stack.
 
 - **Baseline & task forks:** keep a clean seeded **baseline** untouched (refresh only intentionally; no experimental migrations or destructive tests on it) and fork a unique set per task/test (e.g. `work-issue-123`). Never share a writable set across concurrent agents.
 - **Scenario templates:** prepare difficult cases (legacy schemas, odd records, large data) on separate forks, record seed steps and compatible schema version, and re-fork the scenario per experiment (`postgres-data--legacy-schema` → `repro-issue-123`). Use only synthetic or approved sanitized data.

@@ -202,7 +202,8 @@ export interface PortlerConfig {
   portRange: PortRange;
   preferDeclaredPort: boolean;
   dockerNetwork: string;
-  /** Scopes managed volume names: the main repo root for a linked git worktree (shared `@name`), else projectDir. */
+  /** Scopes managed volume names and generated secrets: for a linked git worktree the same directory in the main
+   * checkout (shared `@name`), else projectDir. */
   volumeRoot: string;
   /** From --volume-set or PORTLER_VOLUME_SET: `@name` volumes resolve to `<name>--<set>`. */
   volumeSet?: string;

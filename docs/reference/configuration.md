@@ -292,7 +292,7 @@ volumes:
   - myvolume:/somewhere                         # plain Docker named volume
 ```
 
-Normal Docker syntax is supported. A source starting with `@` declares a [Portler-managed volume](/guide/volumes) named `portler-<project>-<hash>-<name>`; managed names are slugged (`a-z0-9_.-`), must contain an ASCII letter or digit, and must not contain `--`. Two differently written names that normalize to the same slug are rejected rather than silently sharing data.
+Normal Docker syntax is supported. A source starting with `@` declares a [Portler-managed volume](/guide/volumes) named `portler-<project>-<hash>-<name>`; managed names are slugged (`a-z0-9_.-`), must contain an ASCII letter or digit, must not contain `--`, and are up to 40 characters long. Two differently written names that normalize to the same slug are rejected rather than silently sharing data.
 
 ## docker (mode override) {#docker-mode-override}
 
