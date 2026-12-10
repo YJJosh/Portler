@@ -1,9 +1,10 @@
 /** install.sh against a release folder on disk (PORTLER_RELEASES_URL=file://…), with a shell script as the binary. */
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -217,14 +218,50 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.equal(installedVersion(box, backslash), '1.2.3');
   });
 
-  it('refuses a plain http mirror before it connects', () => {
+  it('refuses a plain http mirror on another machine before it connects', () => {
     const box = sandbox();
-    const result = install(box, { PORTLER_RELEASES_URL: 'http://127.0.0.1:9/releases' });
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /PORTLER_RELEASES_URL must start with https:\/\//);
-    const option = install(box, { PORTLER_RELEASES_URL: '-K' });
-    assert.equal(option.status, 1);
-    assert.match(option.stderr, /PORTLER_RELEASES_URL must start with https:\/\//);
+    for (const url of ['http://example.com/releases', 'http://localhost.example.com/releases', 'http://localhost:80@example.com/releases', 'http://127.0.0.1#@example.com/', 'http://[::1]x/', '-K']) {
+      const result = install(box, { PORTLER_RELEASES_URL: url });
+      assert.equal(result.status, 1, url);
+      assert.match(result.stderr, /PORTLER_RELEASES_URL must start with https:\/\//, url);
+    }
+  });
+
+  it('installs from a plain http mirror on this machine', async () => {
+    const box = sandbox();
+    publish(box.releases, '1.2.3', { latest: true });
+    const server = http.createServer((request, response) => {
+      const file = path.join(box.releases, decodeURIComponent(new URL(request.url!, 'http://x').pathname).replace(/^\/releases\//, ''));
+      if (!file.startsWith(`${box.releases}${path.sep}`) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return response.writeHead(404).end();
+      response.writeHead(200).end(fs.readFileSync(file));
+    });
+    server.on('connection', (socket) => socket.on('error', () => undefined));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/releases`;
+      const child = spawn('/bin/sh', [installScript], { cwd: box.root, env: { PATH: process.env.PATH ?? '', HOME: box.home, PORTLER_RELEASES_URL: url } });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => (stderr += chunk));
+      const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+      assert.equal(status, 0, stderr);
+      assert.equal(installedVersion(box), '1.2.3');
+    } finally {
+      server.close();
+    }
+  });
+
+  it('installs the newest download/v<version>/ of a folder without latest/download/, by number', () => {
+    const box = sandbox();
+    for (const version of ['1.9.0', '1.10.0', '1.2.3']) publish(box.releases, version);
+    fs.mkdirSync(path.join(box.releases, 'download', 'vnext'));
+    const result = install(box);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Downloading portler v1\.10\.0 /);
+    assert.equal(installedVersion(box), '1.10.0');
+    const empty = sandbox();
+    const none = install(empty);
+    assert.equal(none.status, 1);
+    assert.match(none.stderr, /has neither latest\/download\/ nor a download\/v<version>\/ folder; set PORTLER_VERSION/);
   });
 
   it('takes a mirror URL with a trailing slash, and SHA256SUMS with Windows line ends and uppercase hex', () => {

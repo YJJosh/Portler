@@ -2,7 +2,7 @@
 # Installs the standalone portler binary, which needs no Node.js:
 #   curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
 # PORTLER_VERSION=0.6.0 picks a release (default: the latest), PORTLER_INSTALL_DIR the folder (default: ~/.local/bin).
-# PORTLER_RELEASES_URL points at a mirror of the GitHub releases page.
+# PORTLER_RELEASES_URL points at a mirror of the GitHub releases page: https://, a file:// folder, or http:// to this machine.
 set -eu
 
 fail() {
@@ -13,7 +13,7 @@ fail() {
 # curl only: BusyBox wget does not check TLS certificates, and no wget refuses a redirect from https to http.
 download() {
   # A stalled mirror fails instead of hanging: under 1 byte/s for 60 s ends the download.
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
+  curl -fsSL --proto "$protocols" --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
 }
 
 detect_target() {
@@ -60,14 +60,38 @@ is_version() {
   esac
 }
 
+# Plain http only to this machine, as for Portler's own downloads: nobody on the network can change what it serves.
+is_loopback_http() {
+  authority="${1#http://}"
+  authority="${authority%%/*}"
+  case "$authority" in
+    localhost | 127.0.0.1 | '[::1]') return 0 ;;
+    localhost:* | 127.0.0.1:*) port="${authority#*:}" ;;
+    '[::1]:'*) port="${authority#'[::1]:'}" ;;
+    *) return 1 ;;
+  esac
+  case "$port" in '' | *[!0-9]*) return 1 ;; esac
+}
+
+# The highest v<version> folder in $1, for a folder mirror without GitHub's latest/download/.
+newest_version() {
+  [ -d "$1" ] || return 1
+  found="$(ls -- "$1" | sed -n 's/^v//p' | while IFS= read -r candidate; do if is_version "$candidate"; then printf '%s\n' "$candidate"; fi; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)"
+  [ -n "$found" ] && printf '%s\n' "$found"
+}
+
 main() {
   command -v curl >/dev/null 2>&1 || fail "needs curl"
   releases="${PORTLER_RELEASES_URL:-https://github.com/YJJosh/Portler/releases}"
   releases="${releases%/}"
   # A value such as "-K" would reach curl as an option.
   case "$releases" in
-    https://* | file://*) ;;
-    *) fail "PORTLER_RELEASES_URL must start with https:// (or file:// for a folder)" ;;
+    https://* | file://*) protocols='=https,file' ;;
+    http://*)
+      is_loopback_http "$releases" || fail "PORTLER_RELEASES_URL must start with https:// (plain http:// only to localhost)"
+      protocols='=http'
+      ;;
+    *) fail "PORTLER_RELEASES_URL must start with https:// (or file:// for a folder, http:// only to localhost)" ;;
   esac
   # sudo on macOS keeps the caller's HOME: root would own ~/.local there and run a file from a folder the user controls.
   # Only under sudo or doas: root in a CI container often has a HOME made by another user, on purpose.
@@ -91,6 +115,16 @@ main() {
   else
     tag=latest
     base="$releases/latest/download"
+    case "$releases" in
+      file://*)
+        folder="${releases#file://}"
+        if ! [ -d "$folder/latest/download" ]; then
+          newest="$(newest_version "$folder/download")" || fail "$releases has neither latest/download/ nor a download/v<version>/ folder; set PORTLER_VERSION"
+          tag="v$newest"
+          base="$releases/download/$tag"
+        fi
+        ;;
+    esac
   fi
   archive="portler-$target.tar.gz"
 

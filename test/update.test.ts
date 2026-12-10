@@ -1,9 +1,10 @@
 /** `portler update` and the background release check, against a local releases page with archives built by `tar`. */
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, it, type TestContext } from 'node:test';
@@ -148,6 +149,42 @@ describe('portler update', () => {
     assert.equal(execFileSync(target, { encoding: 'utf8' }).trim(), '0.7.0');
     assert.equal((await fs.stat(target)).mode & 0o777, 0o755);
     assert.deepEqual(await fs.readdir(path.dirname(target)), ['portler']);
+  });
+
+  it('updates from an HTTP/1.0 mirror that closes the connection after each answer', async () => {
+    const target = await installed();
+    // Big enough that the client pauses reading while the server closes.
+    const work = await fs.mkdtemp(path.join(dir, 'archive-'));
+    await fs.writeFile(path.join(work, 'portler'), '#!/bin/sh\necho 0.7.1\n', { mode: 0o755 });
+    await fs.writeFile(path.join(work, 'padding'), randomBytes(16 * 1024 ** 2));
+    execFileSync('tar', ['-czf', path.join(work, 'out.tar.gz'), '-C', work, 'portler', 'padding']);
+    const data = await fs.readFile(path.join(work, 'out.tar.gz'));
+    const files = new Map<string, Buffer | string>([
+      [`/releases/download/v0.7.1/${ARCHIVE}`, data],
+      ['/releases/download/v0.7.1/SHA256SUMS', `${createHash('sha256').update(data).digest('hex')}  ${ARCHIVE}\n`],
+    ]);
+    const old = net.createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.once('data', (head) => {
+        const url = /^GET (\S+) /.exec(head.toString('latin1'))?.[1] ?? '';
+        const body = files.get(url);
+        if (url === '/releases/latest') socket.end('HTTP/1.0 302 Found\r\nLocation: /releases/tag/v0.7.1\r\n\r\n');
+        else if (body === undefined) socket.end('HTTP/1.0 404 Not Found\r\n\r\n');
+        else socket.end(Buffer.concat([Buffer.from(`HTTP/1.0 200 OK\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n`), Buffer.from(body)]));
+      });
+    });
+    await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve));
+    const before = process.env.PORTLER_RELEASES_URL;
+    process.env.PORTLER_RELEASES_URL = `http://127.0.0.1:${(old.address() as { port: number }).port}/releases`;
+    try {
+      assert.equal(await latestVersion('github', AbortSignal.timeout(30_000)), '0.7.1');
+      await replaceBinary(target, '0.7.1');
+      assert.equal(execFileSync(target, { encoding: 'utf8' }).trim(), '0.7.1');
+      assert.deepEqual(await fs.readdir(path.dirname(target)), ['portler']);
+    } finally {
+      process.env.PORTLER_RELEASES_URL = before;
+      old.close();
+    }
   });
 
   it('keeps the old binary when the archive fails a check', async () => {
