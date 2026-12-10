@@ -22,8 +22,8 @@ export function runStreaming(command: string, args: string[], prefix: string, cw
     const child = spawn(command, args, { cwd, env, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] });
     const cleanup = stopChildOnAbort(child, signal);
 
-    if (child.stdout) prefixStream(prefix, child.stdout, process.stdout);
-    if (child.stderr) prefixStream(prefix, child.stderr, process.stderr);
+    if (child.stdout) prefixStream(prefix, child.stdout, process.stdout, signal);
+    if (child.stderr) prefixStream(prefix, child.stderr, process.stderr, signal);
 
     child.on('error', (error) => {
       void cleanup().then(() => reject(new Error(`failed to run ${command}: ${error.message}`)), reject);

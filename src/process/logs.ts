@@ -41,8 +41,8 @@ export interface LinePrinter {
 const MAX_PARTIAL_LINE = 64 * 1024;
 
 /**
- * Emits whole lines with a `[service]` prefix; `flush` emits a trailing partial line. A lone `\r` (a progress bar
- * redrawing its line) also ends a line.
+ * Emits whole lines with a `[service]` prefix; `flush` emits a trailing partial line. A run of `\r` before `\n` is
+ * part of that line end; a run without `\n` (a progress bar redrawing its line) also ends a line.
  */
 export function createLinePrinter(serviceName: string, output: NodeJS.WritableStream): LinePrinter {
   const prefix = `[${serviceName}]`;
@@ -51,31 +51,32 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
   // Only new text is scanned; the line so far is kept in pieces.
   let partial: string[] = [];
   let partialLength = 0;
-  // A `\r` at the end of a chunk may be the first half of `\r\n`.
-  let pendingCr = false;
+  // `\r` at the end of a chunk may belong to a `\r\n`.
+  let pendingCrs = '';
   // Part of this line went out as a piece: its line end alone prints no empty line.
   let continued = false;
-  const lineEnd = /\r\n|\r(?!$)|\n/g;
+  const lineEnd = /\r*\n|\r+(?![\r\n]|$)/g;
 
   return {
     write(chunk: Buffer | string): boolean {
-      const text = `${pendingCr ? '\r' : ''}${typeof chunk === 'string' ? chunk : decoder.write(chunk)}`;
-      pendingCr = false;
+      const text = pendingCrs + (typeof chunk === 'string' ? chunk : decoder.write(chunk));
+      pendingCrs = '';
       let ready = true;
       let start = 0;
       lineEnd.lastIndex = 0;
       for (let match = lineEnd.exec(text); match !== null; match = lineEnd.exec(text)) {
         const line = partial.join('') + text.slice(start, match.index);
         start = lineEnd.lastIndex;
-        if (line.length > 0 || (match[0] !== '\r' && !continued)) ready = output.write(`${prefix} ${line}\n`);
+        if (line.length > 0 || (match[0].endsWith('\n') && !continued)) ready = output.write(`${prefix} ${line}\n`);
         partial = [];
         partialLength = 0;
         continued = false;
       }
       let rest = text.slice(start);
-      if (rest.endsWith('\r')) {
-        pendingCr = true;
-        rest = rest.slice(0, -1);
+      const crs = /\r*$/.exec(rest)![0];
+      if (crs.length > 0) {
+        pendingCrs = crs;
+        rest = rest.slice(0, -crs.length);
       }
       if (rest.length > 0) {
         partial.push(rest);
@@ -94,7 +95,7 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
       decoder = new StringDecoder('utf8');
       partial = [];
       partialLength = 0;
-      pendingCr = false;
+      pendingCrs = '';
       continued = false;
       if (line.length > 0) output.write(`${prefix} ${line}\n`);
     },
@@ -127,19 +128,22 @@ function pausedOn(output: NodeJS.WriteStream): Set<NodeJS.ReadableStream> {
 
 /**
  * Waits for a slow reader, as an inherited pipe would, so a stalled one holds back the service, not Portler's memory.
- * Once the reader is gone, the rest of the stream is read and dropped.
+ * Once the reader is gone, the rest of the stream is read and dropped. After `signal` aborts, it never waits: what
+ * the stopped command still prints is dropped while the reader is behind, so the caller's wait for 'close' ends.
  */
-export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream, output: NodeJS.WriteStream): void {
+export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream, output: NodeJS.WriteStream, signal?: AbortSignal): void {
   const printer = createLinePrinter(serviceName, output);
   const paused = pausedOn(output);
   const open = (): boolean => !output.destroyed && !closedOutputs.has(output);
 
   stream.on('data', (chunk: Buffer | string) => {
-    if (!open() || printer.write(chunk) || !open()) return;
+    if (!open() || (signal?.aborted && output.writableNeedDrain)) return;
+    if (printer.write(chunk) || !open() || signal?.aborted) return;
     stream.pause();
     paused.add(stream);
   });
   stream.on('end', () => {
     if (open()) printer.flush();
   });
+  signal?.addEventListener('abort', () => stream.resume(), { once: true });
 }

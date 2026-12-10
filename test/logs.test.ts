@@ -283,6 +283,8 @@ it('counts --tail lines as they are printed: a lone carriage return ends one, an
   assert.equal((await runLogs(t, ['api', '--tail', '9'])).output, '[api] start\n[api] 10%\n[api] 50%\n[api] 100%\n[api] done\n');
   await fs.writeFile(serviceLogPath(projectDir, 'api'), 'a\n\nb\r');
   assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] \n[api] b\n');
+  await fs.writeFile(serviceLogPath(projectDir, 'api'), 'foo\r\r\nbar\r\r\nbaz\r\rqux\r\r');
+  assert.equal((await runLogs(t, ['api', '--tail', '3'])).output, '[api] bar\n[api] baz\n[api] qux\n');
 });
 
 it('fails and names the log it cannot read, instead of printing nothing', async (t) => {

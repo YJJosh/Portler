@@ -54,8 +54,8 @@ const LF = 0x0a;
 const CR = 0x0d;
 
 /**
- * Where the last `lines` lines start, counted as `createLinePrinter` prints them: a lone `\r` also ends a line, and
- * neither an empty redraw nor the empty end after a final line end counts.
+ * Where the last `lines` lines start, counted as `createLinePrinter` prints them: a run of `\r` alone also ends a
+ * line, and neither an empty redraw nor the empty end after a final line end counts.
  */
 async function tailStart(handle: FileHandle, buffer: Buffer, size: number, lines: number): Promise<number> {
   if (lines === 0) return size;
@@ -69,9 +69,10 @@ async function tailStart(handle: FileHandle, buffer: Buffer, size: number, lines
     const { bytesRead } = await handle.read(buffer, 0, end - start, start);
     for (let index = bytesRead - 1; index >= 0; index -= 1) {
       const byte = buffer[index]!;
-      const crOfCrlf = byte === CR && next === LF;
+      // A `\r` before another `\r` or a `\n` belongs to the line end found already.
+      const sameLineEnd = byte === CR && (next === LF || next === CR);
       next = byte;
-      if (crOfCrlf) continue;
+      if (sameLineEnd) continue;
       if (byte !== LF && byte !== CR) {
         length += 1;
         continue;

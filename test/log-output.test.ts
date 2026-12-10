@@ -61,6 +61,15 @@ describe('log line printer', () => {
     assert.equal(printed(), `[long] ${piece}${piece}\n[long] end\n`);
   });
 
+  it('takes a run of carriage returns before a newline as one line end, also split across chunks', () => {
+    const { output, printed } = collector();
+    const printer = createLinePrinter('tty', output);
+    printer.write('foo\r\r\nbar\r');
+    printer.write('\r');
+    printer.write('\nbaz\r\rqux\n');
+    assert.equal(printed(), '[tty] foo\n[tty] bar\n[tty] baz\n[tty] qux\n');
+  });
+
   it('prints no empty line when a long line ends after its last piece', () => {
     const { output, printed } = collector();
     const printer = createLinePrinter('long', output);
@@ -135,6 +144,22 @@ describe('prefixStream', () => {
     source.end('dropped\n');
     await new Promise((resolve) => source.once('end', resolve));
     assert.deepEqual(writes, ['[api] first\n']);
+  });
+
+  it('stops waiting for a stalled reader once its signal aborts, so the stopped command can close', async () => {
+    const { output, received } = stalledOutput();
+    const source = new PassThrough();
+    const abort = new AbortController();
+    prefixStream('build', source, output, abort.signal);
+    source.write('a line long enough to fill the buffer\n');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(source.isPaused(), true);
+
+    abort.abort();
+    assert.equal(source.isPaused(), false);
+    source.end('dropped while the reader is behind\n');
+    await new Promise((resolve) => source.once('end', resolve));
+    assert.equal(received(), '[build] a line long enough to fill the buffer\n');
   });
 
   it('stops waiting and drops output once the output is destroyed', async () => {
