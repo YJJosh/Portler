@@ -38,7 +38,7 @@ if (args.includes('current-context')) {
   if (hang === 'forward') forever();
   else {
     const mapping = args.find((arg) => /^\\d+:\\d+$/.test(arg));
-    const server = net.createServer((socket) => socket.end());
+    const server = net.createServer((socket) => { socket.on('error', () => {}); socket.end(); });
     server.listen(Number(mapping.split(':')[0]), '127.0.0.1');
     const close = () => server.close(() => process.exit(0));
     process.on('SIGTERM', close);

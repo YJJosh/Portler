@@ -285,7 +285,7 @@ describe('a broken or missing portler.yml', () => {
       if (pid > 0) try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
       await fs.rm(dir, { recursive: true, force: true });
     });
-    await fs.writeFile(path.join(dir, 'server.js'), "require('node:net').createServer().listen(Number(process.env.PORT), '127.0.0.1');\n");
+    await fs.writeFile(path.join(dir, 'server.js'), "require('node:net').createServer((s) => s.on('error', () => {})).listen(Number(process.env.PORT), '127.0.0.1');\n");
     await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {worker: {command: "exec node server.js", port: 4999, port_env: PORT}}\n');
     const started = run('up', '-d');
     assert.equal(started.status, 0, started.stderr);

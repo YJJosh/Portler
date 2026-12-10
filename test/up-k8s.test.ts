@@ -48,7 +48,7 @@ if (args[0] === 'config' && args[1] === 'current-context') {
 } else if (args.includes('port-forward')) {
   const localPort = Number(args.find((arg) => /^\\d+:\\d+$/.test(arg)).split(':')[0]);
   const addressAt = args.indexOf('--address');
-  const server = net.createServer((socket) => socket.end());
+  const server = net.createServer((socket) => { socket.on('error', () => {}); socket.end(); });
   server.listen(localPort, addressAt === -1 ? '127.0.0.1' : args[addressAt + 1]);
   const close = () => server.close(() => process.exit(0));
   process.on('SIGTERM', close);
@@ -280,7 +280,7 @@ services:
     await fs.writeFile(
       kubectl,
       source.replace(
-        'const server = net.createServer((socket) => socket.end());',
+        "const server = net.createServer((socket) => { socket.on('error', () => {}); socket.end(); });",
         "const server = require('node:http').createServer((req, res) => { res.statusCode = req.url === '/actual' ? 200 : 404; res.end(); });",
       ),
       { mode: 0o755 },

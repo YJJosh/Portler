@@ -115,12 +115,12 @@ describe('up startup liveness', () => {
     // db passes its check, then dies while api is still coming up.
     await fs.writeFile(
       path.join(projectDir, 'db.js'),
-      "require('net').createServer().listen(process.env.PORT, '127.0.0.1'); setTimeout(() => process.exit(1), 1500);\n",
+      "require('net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT, '127.0.0.1'); setTimeout(() => process.exit(1), 1500);\n",
       'utf8',
     );
     await fs.writeFile(
       path.join(projectDir, 'api.js'),
-      "setTimeout(() => require('net').createServer().listen(process.env.PORT, '127.0.0.1'), 2500); setInterval(() => {}, 1000);\n",
+      "setTimeout(() => require('net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT, '127.0.0.1'), 2500); setInterval(() => {}, 1000);\n",
       'utf8',
     );
     await fs.writeFile(
@@ -154,7 +154,7 @@ describe('up startup liveness', () => {
     try {
       await fs.writeFile(
         path.join(projectDir, 'api.js'),
-        "setTimeout(() => require('net').createServer().listen(process.env.PORT, '127.0.0.1'), 2000); setInterval(() => {}, 1000);\n",
+        "setTimeout(() => require('net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT, '127.0.0.1'), 2000); setInterval(() => {}, 1000);\n",
         'utf8',
       );
       await fs.writeFile(

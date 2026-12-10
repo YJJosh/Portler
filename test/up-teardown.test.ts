@@ -39,7 +39,7 @@ beforeEach(async () => {
   process.env.PORTLER_GLOBAL_DIR = globalDir;
   process.chdir(projectDir);
   await fs.writeFile(path.join(projectDir, 'server.cjs'), `
-    require('node:net').createServer().listen(Number(process.env.PORT), '127.0.0.1');
+    require('node:net').createServer((s) => s.on('error', () => {})).listen(Number(process.env.PORT), '127.0.0.1');
   `);
   await fs.writeFile(path.join(projectDir, 'portler.yml'), [
     'services:',
