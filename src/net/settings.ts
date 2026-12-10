@@ -25,13 +25,14 @@ export interface Login {
 export interface UserNetwork {
   file?: string;
   urls: MirrorRule[];
+  images: MirrorRule[];
   logins: Map<string, Login>;
   caCerts: string[];
   proxy: Record<string, string>;
 }
 
 const USER_KEYS = ['mirrors', 'logins', 'ca_certs', 'proxy'];
-const MIRROR_KEYS = ['urls'];
+const MIRROR_KEYS = ['urls', 'images'];
 const LOGIN_KEYS = ['username', 'password', 'password_env', 'token', 'token_env'];
 const PROXY_KEYS: Record<string, string> = { https: 'https_proxy', http: 'http_proxy', no_proxy: 'no_proxy' };
 
@@ -62,6 +63,35 @@ export function normalizeRules(value: unknown, field: string): MirrorRule[] {
       }
     }
     if (hasLogin(to)) throw new Error(`${field}: the mirror URL for "${from}" carries a login; put logins in ~/.portler/config.yml or ~/.netrc instead`);
+    return { from, to };
+  });
+}
+
+/** `images:` rules: an image name prefix (registry, or registry and path), ending in `/`, to the mirror's. */
+// Docker reads a first part without a dot or a port, other than `localhost`, as a path on Docker Hub.
+function namesRegistry(prefix: string): boolean {
+  const first = prefix.slice(0, prefix.indexOf('/'));
+  return first.includes('.') || first.includes(':') || first === 'localhost';
+}
+
+export function normalizeImageRules(value: unknown, field: string): MirrorRule[] {
+  if (value === undefined || value === null) return [];
+  if (!isObject(value) || Array.isArray(value)) {
+    throw new Error(`${field} must map registries to mirrors, such as "docker.io/": "artifactory.example.com/docker-remote/"`);
+  }
+  // A registry, then path parts: what Docker takes before the image's own name.
+  const prefix = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?\/([a-z0-9._-]+\/)*$/;
+  return Object.entries(value).map(([from, to]) => {
+    if (!prefix.test(from) || !namesRegistry(from)) throw new Error(`${field}: "${from}" is not a registry with an optional path, ending in "/", such as "docker.io/" or "ghcr.io/acme/"`);
+    // Images are matched by the name Docker pulls, where Docker Hub is always `docker.io/`.
+    if (/^(index|registry-1)\.docker\.io\//.test(from)) throw new Error(`${field}: write "${from}" as "docker.io/${from.slice(from.indexOf('/') + 1)}"`);
+    if (typeof to !== 'string' || !prefix.test(to)) {
+      throw new Error(`${field}: the mirror for "${from}" must be a registry with an optional path, ending in "/", without a scheme or login, such as "artifactory.example.com/docker-remote/"`);
+    }
+    if (!namesRegistry(to)) {
+      const registry = to.slice(0, to.indexOf('/'));
+      throw new Error(`${field}: the mirror for "${from}" starts with "${registry}", which Docker would read as a path on Docker Hub; name the registry host with a dot or a port, such as "${registry}.example.com/" or "${registry}:5000/"`);
+    }
     return { from, to };
   });
 }
@@ -114,11 +144,12 @@ export function userConfigPath(env: NodeJS.ProcessEnv = process.env): string {
 export function parseUserNetwork(text: string, file: string, env: NodeJS.ProcessEnv = process.env): UserNetwork {
   const root = parseYaml(text, file);
   unknownKeys(root, USER_KEYS, file);
-  const network: UserNetwork = { file, urls: [], logins: new Map(), caCerts: [], proxy: {} };
+  const network: UserNetwork = { file, urls: [], images: [], logins: new Map(), caCerts: [], proxy: {} };
   if (root.mirrors !== undefined && root.mirrors !== null) {
     if (!isObject(root.mirrors) || Array.isArray(root.mirrors)) throw new Error(`${file}: mirrors must be a mapping`);
     unknownKeys(root.mirrors, MIRROR_KEYS, `${file}: mirrors`);
     network.urls = normalizeRules(root.mirrors.urls, `${file}: mirrors.urls`);
+    network.images = normalizeImageRules(root.mirrors.images, `${file}: mirrors.images`);
   }
   if (root.logins !== undefined && root.logins !== null) {
     if (!isObject(root.logins) || Array.isArray(root.logins)) throw new Error(`${file}: logins must map host names to logins`);
@@ -161,7 +192,7 @@ export function userNetwork(env: NodeJS.ProcessEnv = process.env): UserNetwork {
       throw new Error(`cannot read ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
     }
   }
-  const network = text === undefined ? { urls: [], logins: new Map(), caCerts: [], proxy: {} } : parseUserNetwork(text, file, env);
+  const network = text === undefined ? { urls: [], images: [], logins: new Map(), caCerts: [], proxy: {} } : parseUserNetwork(text, file, env);
   userCache = { file, network };
   return network;
 }

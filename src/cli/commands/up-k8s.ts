@@ -29,6 +29,7 @@ import {
   writeManifestFiles,
 } from '../../k8s/index.ts';
 import { runCommand, type CommandRunner } from '../../util/exec.ts';
+import { pullThroughMirror } from '../../net/images.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
 import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
@@ -344,6 +345,14 @@ async function startK8sPhase(
 
     for (const image of builtImages) {
       await loadImageIntoCluster(cluster, image, signal);
+    }
+    // An image a registry mirror serves comes through this machine's Docker (its login and CA), then into the
+    // cluster like a built one; the manifest keeps the name as written.
+    // A cluster of unknown flavor gets no image loaded, so it pulls the name as written itself.
+    const pulled = new Set(selectedNames.flatMap((name) => (config.services[name]?.docker && !config.services[name]!.docker!.build ? [config.services[name]!.docker!.image] : [])));
+    for (const image of builtImages) pulled.delete(image);
+    for (const image of cluster.type === 'allowed' ? [] : pulled) {
+      if (await pullThroughMirror(image, run)) await loadImageIntoCluster(cluster, image, signal);
     }
 
     const manifestDir = await writeManifestFiles(config.projectDir, rendered);

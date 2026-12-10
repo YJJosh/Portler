@@ -153,7 +153,9 @@ Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rul
 ("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a
 mirror such as JFrog Artifactory; logins come from there or ~/.netrc. None of this goes in
 portler.yml: it is about the machine's network. Image builds get the same proxy, CA and
-logins (as build secrets).
+logins (as build secrets), and their apt follows a rule for http://deb.debian.org/debian/.
+"mirrors: images:" ("docker.io/": "<registry mirror>/") or PORTLER_IMAGE_REPLACEMENTS send
+the images Docker pulls to a registry mirror.
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed. A

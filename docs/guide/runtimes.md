@@ -152,7 +152,7 @@ The project's own `.dockerignore` applies. Portler adds `.git`, `.portler`, ever
 ### Limits
 
 - The build needs BuildKit (the default of current Docker), because only BuildKit reads the ignore file Portler writes next to the Dockerfile; Portler sets `DOCKER_BUILDKIT=1` for it, so a Docker without BuildKit fails the build instead of copying env files in.
-- The image is built on `debian:13-slim` with `git`, `curl` and CA certificates, plus what a tool needs to run: `gcc` and `libc6-dev` for Rust (it links with them), `libicu76` for .NET, `libatomic1` for Node.js, and `unzip` or `xz-utils` to unpack. Any other compiler or system library a step needs is not there; use your own `dockerfile` then.
+- The image is built on `debian:13-slim` with `git`, `curl` and CA certificates, plus what a tool needs to run: `gcc` and `libc6-dev` for Rust (it links with them), `libicu76` for .NET, `libatomic1` for Node.js, and `unzip` or `xz-utils` to unpack. Any other compiler or system library a step needs is not there; use your own `dockerfile` then. The base image and apt's packages can come from your mirrors: see [Proxies and mirrors](/guide/mirrors#in-docker-and-kubernetes-mode).
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.

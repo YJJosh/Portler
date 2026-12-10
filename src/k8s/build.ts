@@ -2,10 +2,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
-import { caBundle } from '../net/ca.ts';
+import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv } from '../net/proxy.ts';
-import { CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
+import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
@@ -84,8 +84,8 @@ const NO_SECRETS: BuildSecrets = { args: [], env: {}, cleanup: async () => {} };
 
 /** The BuildKit secrets a generated build mounts. Only the CA goes through a file, which is no secret: one an
  * interrupted build leaves behind does no harm. */
-async function buildSecrets(network: ImageNetwork | undefined): Promise<BuildSecrets> {
-  if (!network || (network.caFiles.length === 0 && network.loginHosts.length === 0)) return NO_SECRETS;
+export async function buildSecrets(network: ImageNetwork | undefined): Promise<BuildSecrets> {
+  if (!network || (network.caFiles.length === 0 && network.loginHosts.length === 0 && network.apt.length === 0)) return NO_SECRETS;
   const args: string[] = [];
   const env: Record<string, string> = {};
   // One curl config per host, holding only that host's login.
@@ -96,11 +96,31 @@ async function buildSecrets(network: ImageNetwork | undefined): Promise<BuildSec
     env[variable] = `header = "${`Authorization: ${authorizationHeader(login, host)}`.replace(/[\\"]/g, '\\$&')}"\n`;
     args.push('--secret', `id=${loginSecret(index)},env=${variable}`);
   }
-  if (network.caFiles.length === 0) return { args, env, cleanup: async () => {} };
+  // apt's auth.conf, one line per mirror host.
+  if (network.aptLoginHosts.length > 0) {
+    env.PORTLER_BUILD_APT_LOGIN = network.aptLoginHosts
+      .map((host) => {
+        const login = loginFor(host);
+        if (!login?.username) throw new Error(`the login for ${host} is gone since the Dockerfile was written; run the command again`);
+        return `machine ${host} login ${login.username} password ${login.password}\n`;
+      })
+      .join('');
+    args.push('--secret', `id=${APT_LOGIN_SECRET},env=PORTLER_BUILD_APT_LOGIN`);
+  }
+  const aptHttps = network.apt.some(({ to }) => to.startsWith('https:'));
+  if (network.caFiles.length === 0 && !aptHttps) return { args, env, cleanup: async () => {} };
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-build-'));
-  const file = path.join(dir, 'ca.pem');
-  await fs.writeFile(file, caBundle(network.caFiles));
-  args.unshift('--secret', `id=${CA_SECRET},src=${file}`);
+  if (network.caFiles.length > 0) {
+    const file = path.join(dir, 'ca.pem');
+    await fs.writeFile(file, caBundle(network.caFiles));
+    args.unshift('--secret', `id=${CA_SECRET},src=${file}`);
+  }
+  // Every CA this machine trusts, for apt before the image has a CA store.
+  if (aptHttps) {
+    const file = path.join(dir, 'apt-ca.pem');
+    await fs.writeFile(file, `${trustedCertificates().join('\n')}\n`);
+    args.unshift('--secret', `id=${APT_CA_SECRET},src=${file}`);
+  }
   return { args, env, cleanup: () => fs.rm(dir, { recursive: true, force: true }) };
 }
 

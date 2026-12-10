@@ -4,6 +4,7 @@ import { buildGeneratedEnv, exportEnvReader, PORTLER_INTERNAL_ENV_KEYS, resolveE
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
+import { mirroredImage, pinnedByDigest } from '../net/images.ts';
 
 export function shellQuote(value: string): string {
   if (value === '') return "''";
@@ -188,13 +189,24 @@ function dockerRunCommand(
   // passes the signal on. An image's own entrypoint (a database) stays PID 1 and shuts down cleanly.
   if (docker.command) args.push('--init');
 
-  args.push(docker.image);
+  // A name pinned by digest runs under the mirror's name: Docker cannot tag it as written, and the digest is the same.
+  args.push(!docker.build && pinnedByDigest(docker.image) ? mirroredImage(docker.image) : docker.image);
 
   if (docker.command) {
     args.push('sh', '-lc', docker.command);
   }
 
   return args.map(shellQuote).join(' ');
+}
+
+// An image Docker pulls, through the registry mirror a rule names: pulled under the mirror's name and tagged with its
+// own, only when Docker does not have it. An image only this machine has (`docker build -t`, `docker load`) runs as it is,
+// and `ps` shows the name as written.
+function mirrorPull(image: string): string | undefined {
+  const mirrored = mirroredImage(image);
+  if (mirrored === image || pinnedByDigest(image)) return undefined;
+  const [own, from] = [shellQuote(image), shellQuote(mirrored)];
+  return `{ docker image inspect ${own} >/dev/null 2>&1 || { docker pull ${from} && docker tag ${from} ${own}; }; }`;
 }
 
 // "<id> <owner label>" from one inspect, so the removed ID is the one whose label was
@@ -338,6 +350,7 @@ export function dockerShellCommand(
   const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), preflightRemoveContainer(config, docker.containerName)];
   const commands = [
     build,
+    docker.build ? undefined : mirrorPull(docker.image),
     ...checks.map((check) => `( ${check} )`),
     `trap ${shellQuote(trapRemoveContainer(config, docker.containerName))} EXIT INT TERM`,
     run,

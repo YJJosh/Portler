@@ -10,12 +10,13 @@ import { hostTarget, IMAGE_TARGETS } from './platform.ts';
 import { caBundle, extraCaFiles } from '../net/ca.ts';
 import { loginFor, netrcFile, rewriteUrl } from '../net/mirrors.ts';
 import { userConfigPath } from '../net/settings.ts';
-import { checkUrl } from './http.ts';
+import { checkUrl, displayUrl } from './http.ts';
 import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
 import { NoDownloadError, splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
 import { portlerDir } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
+import { mirroredImage } from '../net/images.ts';
 
 const BASE_IMAGE = 'debian:13-slim';
 const APP_DIR = '/app';
@@ -47,9 +48,52 @@ export interface ImageRuntime {
 export interface ImageNetwork {
   caFiles: string[];
   loginHosts: string[];
+  /** Debian's sources and the mirror a rule sends each to; none when no rule matches them. */
+  apt: AptMirror[];
+  /** The apt mirror hosts with a login, which apt reads from a secret auth.conf. */
+  aptLoginHosts: string[];
 }
 
-export const NO_IMAGE_NETWORK: ImageNetwork = { caFiles: [], loginHosts: [] };
+export interface AptMirror {
+  /** As the base image's debian.sources writes it. */
+  from: string;
+  to: string;
+}
+
+export const NO_IMAGE_NETWORK: ImageNetwork = { caFiles: [], loginHosts: [], apt: [], aptLoginHosts: [] };
+/** The base image's sources: the security one first, as the other is a prefix of it. */
+const DEBIAN_SOURCES = ['http://deb.debian.org/debian-security', 'http://deb.debian.org/debian'];
+export const APT_CA_SECRET = 'portler-apt-ca';
+export const APT_LOGIN_SECRET = 'portler-apt-login';
+
+/** Where mirror rules send Debian's package sources (a rule for `http://deb.debian.org/debian/`, say). apt checks
+ * the packages' signatures, so plain http is fine for it, but a login only goes over https. */
+export function aptMirrors(): { apt: AptMirror[]; aptLoginHosts: string[] } {
+  const apt: AptMirror[] = [];
+  const hosts = new Set<string>();
+  for (const from of DEBIAN_SOURCES) {
+    const rewritten = rewriteUrl(`${from}/`);
+    if (rewritten === `${from}/`) continue;
+    const url = new URL(rewritten);
+    // As for every download: a login in the URL would end up in the Dockerfile and in messages.
+    if (url.username !== '' || url.password !== '') throw new Error(`${displayUrl(rewritten)}: the apt mirror's URL cannot carry a login; put it in ~/.portler/config.yml or ~/.netrc`);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(`the mirror rule for ${from}/ leads to ${rewritten}, which apt cannot read; use an https or http URL`);
+    const host = url.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+    const login = loginFor(host);
+    if (login) {
+      if (url.protocol !== 'https:') throw new Error(`the apt mirror ${url.origin} has a login, which apt would send unencrypted; use https`);
+      if (login.username === undefined) throw new Error(`the login for the apt mirror ${host} is a token; apt needs a username and password`);
+      if (login.username === '' || login.password === '') throw new Error(`the login for the apt mirror ${host} has an empty username or password`);
+      if (/\s/.test(login.username + login.password)) throw new Error(`the login for the apt mirror ${host} has a space, which apt's auth.conf cannot hold`);
+      // Basic auth splits at the first `:`, so it cannot be part of the username.
+      if (login.username.includes(':')) throw new Error(`the login for the apt mirror ${host} has a ":" in its username, which Basic auth cannot send`);
+      hosts.add(host);
+    }
+    // As parsed: `HTTPS://` would pass, but apt and the https checks below want it lowercase.
+    apt.push({ from, to: url.href.replace(/\/+$/, '') });
+  }
+  return { apt, aptLoginHosts: [...hosts].sort() };
+}
 /** The secret ids the Dockerfile mounts. */
 export const CA_SECRET = 'portler-ca';
 export function loginSecret(index: number): string {
@@ -70,7 +114,7 @@ export function imageNetwork(runtimes: Iterable<ImageRuntime>): ImageNetwork {
       if (loginFor(host)) hosts.add(host);
     }
   }
-  return { caFiles: extraCaFiles(), loginHosts: [...hosts].sort() };
+  return { caFiles: extraCaFiles(), loginHosts: [...hosts].sort(), ...aptMirrors() };
 }
 
 export function generatedDockerfilePath(projectDir: string, serviceName: string): string {
@@ -189,6 +233,25 @@ function aptPackages(runtimes: readonly ImageRuntime[]): string[] {
   return ['ca-certificates', 'curl', 'git', ...[...new Set(runtimes.flatMap((runtime) => runtime.aptPackages))].sort()];
 }
 
+/** Installs `packages`, from the mirrors rules name for Debian's sources. The image has no CA store yet, so apt
+ * gets this machine's (Node's list and the company CAs) from a secret; a login comes as an auth.conf secret. Both
+ * are gone after the step, and so are the mirror's sources: the image keeps Debian's own, as without a rule. */
+function aptStep(packages: readonly string[], network: ImageNetwork): string {
+  const install = `apt-get update && apt-get install -y --no-install-recommends ${packages.join(' ')} && rm -rf /var/lib/apt/lists/*`;
+  if (network.apt.length === 0) return `RUN ${install}`;
+  // sed's replacement: `|` ends it, `&` and `\` mean something.
+  const sed = network.apt.map(({ from, to }) => `-e ${quote(`s|^URIs: ${from}$|URIs: ${to.replace(/[\\|&]/g, '\\$&')}|`)}`).join(' ');
+  const https = network.apt.some(({ to }) => to.startsWith('https:'));
+  const options = https ? ` -o Acquire::https::CaInfo=/run/secrets/${APT_CA_SECRET}` : '';
+  const mounts = [
+    ...(https ? [`--mount=type=secret,id=${APT_CA_SECRET},mode=0444,required=true`] : []),
+    ...(network.aptLoginHosts.length > 0 ? [`--mount=type=secret,id=${APT_LOGIN_SECRET},target=/etc/apt/auth.conf.d/portler.conf,required=true`] : []),
+  ];
+  const sources = '/etc/apt/sources.list.d/debian.sources';
+  const script = `cp ${sources} /tmp/debian.sources && sed -i ${sed} ${sources} && ${install.replaceAll('apt-get ', `apt-get${options} `)} && mv /tmp/debian.sources ${sources}`;
+  return `RUN ${mounts.map((mount) => `${mount} `).join('')}${JSON.stringify(['sh', '-c', script])}`;
+}
+
 /** Writes the profile that puts `runtimes` first on PATH, in their order. */
 function activateStep(runtimes: readonly ImageRuntime[]): string {
   const lines = runtimes.flatMap((runtime) => [
@@ -228,8 +291,8 @@ export function renderDockerfile(
   const lines = [
     `# Written by Portler for service "${service.name}" from its runtime, setup and cwd in the Portler config.`,
     '# Portler overwrites this file on every build.',
-    `FROM ${BASE_IMAGE}`,
-    `RUN apt-get update && apt-get install -y --no-install-recommends ${aptPackages(installs).join(' ')} && rm -rf /var/lib/apt/lists/*`,
+    `FROM ${mirroredImage(BASE_IMAGE)}`,
+    aptStep(aptPackages(installs), network),
     // The company CA goes into the image for good: the downloads, the setup steps and the app all need it. A CA is
     // no secret; the secret mount only gets the file in without a build context of its own.
     ...(network.caFiles.length > 0
