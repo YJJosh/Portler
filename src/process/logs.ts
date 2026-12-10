@@ -39,6 +39,8 @@ export interface LinePrinter {
 
 // A longer line (or a progress bar that never ends one) is printed in pieces, so the buffer stays bounded.
 const MAX_PARTIAL_LINE = 64 * 1024;
+const CR = 0x0d;
+const LF = 0x0a;
 
 /**
  * Emits whole lines with a `[service]` prefix; `flush` emits a trailing partial line. A run of `\r` before `\n` is
@@ -51,33 +53,39 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
   // Only new text is scanned; the line so far is kept in pieces.
   let partial: string[] = [];
   let partialLength = 0;
-  // `\r` at the end of a chunk may belong to a `\r\n`.
-  let pendingCrs = '';
+  // A `\r` run at the end of a chunk may belong to a `\r\n`; a run counts as one `\r`.
+  let pendingCr = false;
   // Part of this line went out as a piece: its line end alone prints no empty line.
   let continued = false;
-  const lineEnd = /\r*\n|\r+(?![\r\n]|$)/g;
+  const lineBreak = /[\r\n]/g;
 
   return {
     write(chunk: Buffer | string): boolean {
-      const text = pendingCrs + (typeof chunk === 'string' ? chunk : decoder.write(chunk));
-      pendingCrs = '';
+      const text = (pendingCr ? '\r' : '') + (typeof chunk === 'string' ? chunk : decoder.write(chunk));
+      pendingCr = false;
       let ready = true;
       let start = 0;
-      lineEnd.lastIndex = 0;
-      for (let match = lineEnd.exec(text); match !== null; match = lineEnd.exec(text)) {
+      let kept = text.length;
+      lineBreak.lastIndex = 0;
+      for (let match = lineBreak.exec(text); match !== null; match = lineBreak.exec(text)) {
+        let next = match.index;
+        while (text.charCodeAt(next) === CR) next += 1;
+        if (next === text.length) {
+          pendingCr = true;
+          kept = match.index;
+          break;
+        }
+        const newline = text.charCodeAt(next) === LF;
+        if (newline) next += 1;
         const line = partial.join('') + text.slice(start, match.index);
-        start = lineEnd.lastIndex;
-        if (line.length > 0 || (match[0].endsWith('\n') && !continued)) ready = output.write(`${prefix} ${line}\n`);
+        if (line.length > 0 || (newline && !continued)) ready = output.write(`${prefix} ${line}\n`);
         partial = [];
         partialLength = 0;
         continued = false;
+        start = next;
+        lineBreak.lastIndex = next;
       }
-      let rest = text.slice(start);
-      const crs = /\r*$/.exec(rest)![0];
-      if (crs.length > 0) {
-        pendingCrs = crs;
-        rest = rest.slice(0, -crs.length);
-      }
+      const rest = text.slice(start, kept);
       if (rest.length > 0) {
         partial.push(rest);
         partialLength += rest.length;
@@ -95,7 +103,7 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
       decoder = new StringDecoder('utf8');
       partial = [];
       partialLength = 0;
-      pendingCrs = '';
+      pendingCr = false;
       continued = false;
       if (line.length > 0) output.write(`${prefix} ${line}\n`);
     },
