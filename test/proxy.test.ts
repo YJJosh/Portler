@@ -4,7 +4,10 @@ import net from 'node:net';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
+import { proxyListening } from '../src/proxy/spawn.ts';
 import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
 
@@ -415,6 +418,218 @@ describe('followAssignments on a shared proxy', () => {
     } finally {
       stop();
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('proxy against hostile or broken backends', () => {
+  it('keeps a Connection-listed Content-Length, so a body never reads as a second request', async () => {
+    const seen: string[] = [];
+    const upstream = http.createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => (body += chunk));
+      request.on('end', () => {
+        seen.push(`${request.method} ${request.url} ${JSON.stringify(body)}`);
+        response.end('ok');
+      });
+    });
+    const port = await proxyTo(await listen(upstream));
+    const smuggled = 'GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n';
+    const reply = await rawRequest(
+      port,
+      `GET /items HTTP/1.1\r\nHost: localhost\r\nConnection: content-length, close\r\nContent-Length: ${smuggled.length}\r\n\r\n${smuggled}`,
+    );
+    assert.match(reply, /^HTTP\/1\.1 200/);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(seen, [`GET /items ${JSON.stringify(smuggled)}`]);
+  });
+
+  it('sends nothing after an upgrade request to a backend that does not switch protocols', async () => {
+    const seen: string[] = [];
+    const upstream = http.createServer((request, response) => {
+      seen.push(request.url ?? '');
+      response.end('plain');
+    });
+    const port = await proxyTo(await listen(upstream));
+    const socket = net.connect(port, '127.0.0.1');
+    let reply = '';
+    socket.on('data', (chunk) => (reply += chunk));
+    await new Promise((resolve) => socket.once('connect', resolve));
+    socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    socket.write('GET /admin HTTP/1.1\r\nHost: attacker.example\r\nX-Forwarded-For: 10.9.9.9\r\n\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    socket.destroy();
+    assert.match(reply, /^HTTP\/1\.1 200/);
+    assert.deepEqual(seen, ['/']);
+  });
+
+  it('writes the upgrade request bytes unchanged, non-ASCII header values included', async () => {
+    let raw = Buffer.alloc(0);
+    const upstream = net.createServer((socket) => {
+      socket.on('data', (chunk) => {
+        raw = Buffer.concat([raw, chunk]);
+        if (raw.includes('\r\n\r\n')) socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+      });
+    });
+    const port = await proxyTo(await listen(upstream));
+    await new Promise<void>((resolve) => {
+      const socket = net.connect(port, '127.0.0.1', () =>
+        socket.write(Buffer.concat([Buffer.from('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nCookie: name=Jos'), Buffer.from([0xc3, 0xa9]), Buffer.from('\r\n\r\n')])),
+      );
+      socket.on('data', () => {});
+      socket.on('close', () => resolve());
+    });
+    assert.ok(raw.includes(Buffer.from([0x4a, 0x6f, 0x73, 0xc3, 0xa9])), raw.toString('latin1'));
+  });
+
+  it('answers 502 and keeps running when a backend sends a status it cannot forward, or switches protocols unasked', async () => {
+    const upstream = net.createServer((socket) => {
+      socket.once('data', (chunk) => {
+        if (chunk.toString().startsWith('GET /zero')) socket.end('HTTP/1.1 000 Nothing\r\nContent-Length: 0\r\n\r\n');
+        else if (chunk.toString().startsWith('GET /switch')) socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n');
+        else if (chunk.toString().startsWith('GET /bare')) socket.end('HTTP/1.1 101 Test\r\nContent-Length: 2\r\n\r\nok');
+        else if (chunk.toString().startsWith('GET /upgradeonly')) socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\n\r\n');
+        else socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+      });
+    });
+    const port = await proxyTo(await listen(upstream));
+    assert.match(await rawRequest(port, 'GET /zero HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 502/);
+    assert.match(await rawRequest(port, 'GET /switch HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 502/);
+    assert.match(await rawRequest(port, 'GET /upgradeonly HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 502/);
+    assert.match(await rawRequest(port, 'GET /bare HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 502/);
+    assert.match(await rawRequest(port, 'GET /fine HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 200/);
+  });
+});
+
+describe('proxy upgrade answers', () => {
+  async function exchange(port: number, request: string, waitMs = 300): Promise<{ reply: string; closed: boolean }> {
+    const socket = net.connect(port, '127.0.0.1');
+    let reply = '';
+    let closed = false;
+    socket.on('data', (chunk) => (reply += chunk));
+    socket.on('close', () => (closed = true));
+    await new Promise((resolve) => socket.once('connect', resolve));
+    socket.write(request);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    return { reply, closed: closed || (socket.destroy(), false) };
+  }
+  const upgrade = 'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n';
+
+  it('relays client bytes after an informational answer and then a 101', async () => {
+    const upstream = net.createServer((socket) => {
+      let switched = false;
+      socket.on('data', (chunk) => {
+        if (!switched) {
+          switched = true;
+          socket.write('HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+        } else socket.write(`echo:${chunk}`);
+      });
+    });
+    const port = await proxyTo(await listen(upstream));
+    const socket = net.connect(port, '127.0.0.1');
+    let reply = '';
+    socket.on('data', (chunk) => (reply += chunk));
+    await new Promise((resolve) => socket.once('connect', resolve));
+    socket.write(upgrade);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    socket.write('ping');
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    socket.destroy();
+    assert.match(reply, /103 Early Hints[\s\S]*101 Switching Protocols[\s\S]*echo:ping$/);
+  });
+
+  it('frees the backend connection when the client leaves before the backend answers, and answers 502 when it never does', async () => {
+    let open = 0;
+    const silent = net.createServer((socket) => {
+      open += 1;
+      socket.on('close', () => (open -= 1));
+      socket.on('data', () => {});
+    });
+    const silentPort = await proxyTo(await listen(silent));
+    await exchange(silentPort, upgrade, 100);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(open, 0, 'the proxy closed its backend connection');
+
+    const hangsUp = net.createServer((socket) => socket.once('data', () => socket.end('garbage without a head')));
+    const hangsUpPort = await proxyTo(await listen(hangsUp));
+    assert.match((await exchange(hangsUpPort, upgrade)).reply, /^HTTP\/1\.1 502/);
+  });
+
+  it('closes the client connection after a declined upgrade, and refuses an upgrade with a body', async () => {
+    const upstream = http.createServer((_request, response) => response.end('plain'));
+    const port = await proxyTo(await listen(upstream));
+    const declined = await exchange(port, upgrade);
+    assert.match(declined.reply, /^HTTP\/1\.1 200[\s\S]*Connection: close\r\n/i);
+    assert.equal(declined.closed, true, 'closed once the answer is through, though the backend keeps its connection');
+    assert.ok(!/keep-alive/i.test(declined.reply), declined.reply);
+
+    const withBody = await exchange(port, 'POST / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 4\r\n\r\nbody');
+    assert.match(withBody.reply, /^HTTP\/1\.1 400/);
+  });
+});
+
+describe('a shared proxy and a declined upgrade', () => {
+  it('forwards nothing the client sends on that connection afterwards, so a local-only route stays out of reach', async () => {
+    const seen: string[] = [];
+    const record = (name: string) => http.createServer((request, response) => {
+      seen.push(`${name} ${request.url} host=${request.headers.host} xff=${request.headers['x-forwarded-for']}`);
+      response.end('ok');
+    });
+    const webPort = await listen(record('web'));
+    const adminPort = await listen(record('admin'));
+    const proxy = await startProxyServer({
+      host: '127.0.0.1', port: 0, allowedHosts: [], trustedProxies: [], sharedAddresses: ['127.0.0.1'],
+      routes: [
+        { prefix: '/admin', service: 'admin', host: '127.0.0.1', port: adminPort, local: true },
+        { prefix: '/', service: 'web', host: '127.0.0.1', port: webPort },
+      ],
+    });
+    servers.push(proxy);
+    const socket = net.connect((proxy.address() as net.AddressInfo).port, '127.0.0.1');
+    let reply = '';
+    socket.on('data', (chunk) => (reply += chunk));
+    socket.on('error', () => {});
+    await new Promise((resolve) => socket.once('connect', resolve));
+    socket.write('GET /decline HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    socket.write('GET /admin/secret HTTP/1.1\r\nHost: evil.example\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    socket.destroy();
+
+    assert.match(reply, /^HTTP\/1\.1 200/);
+    assert.equal(seen.length, 1, seen.join('\n'));
+    assert.match(seen[0]!, /^web \/decline host=localhost/);
+  });
+});
+
+describe('proxy daemon start', () => {
+  const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+  function daemon(port: number) {
+    const options = { host: '127.0.0.1', port, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 9 }], allowedHosts: [], trustedProxies: [] };
+    return spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, '__proxy', JSON.stringify(options)], {
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+  }
+
+  it('says when it listens, and exits instead when another process holds its port', async () => {
+    const holder = net.createServer();
+    const taken = await listen(holder);
+    const refused = daemon(taken);
+    await assert.rejects(proxyListening(refused), /exited before it could listen/);
+
+    const free = await new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = probe.address() as net.AddressInfo;
+        probe.close(() => resolve(port));
+      });
+    });
+    const started = daemon(free);
+    try {
+      await proxyListening(started);
+      assert.equal(started.connected, false, 'the IPC channel is closed once it listens');
+    } finally {
+      started.kill();
     }
   });
 });

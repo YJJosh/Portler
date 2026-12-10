@@ -1,7 +1,7 @@
 // Proxy process spawned by `up` as the hidden `portler __proxy <options>`, tracked and stopped like a service.
 // Its one argument is the JSON-encoded ProxyServerOptions.
 import { urlHostForm } from '../share/tailnet.ts';
-import { followAssignments, isProxyServerOptions, startProxyServer, startProxyShareServers } from './server.ts';
+import { followAssignments, isProxyServerOptions, PROXY_LISTENING, startProxyServer, startProxyShareServers } from './server.ts';
 
 function fail(message: string): never {
   process.stderr.write(`portler proxy: ${message}\n`);
@@ -35,6 +35,8 @@ export async function runProxyDaemon(rawOptions: string | undefined): Promise<vo
     };
     options.routes.forEach(printRoute);
     if (options.follow) followAssignments(options.routes, options.follow, printRoute);
+    process.send?.(PROXY_LISTENING);
+    process.disconnect?.();
   } catch (error) {
     fail((error as Error).message);
   }

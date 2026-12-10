@@ -42,7 +42,12 @@ function servicesToAllocate(config: PortlerConfig): ServiceConfig[] {
 
 // A shared port also needs the shared addresses free: the service's forwarder listens there.
 async function isFreeFor(config: PortlerConfig, service: ServiceConfig, port: number): Promise<boolean> {
-  if (!(await isPortFree(port, service.host, serviceTransport(service)))) return false;
+  // Browsers, curl and Node try `localhost` on ::1 first: a listener there would take the traffic of a service that
+  // binds only IPv4, so its `localhost` URL needs ::1 free too.
+  const transport = serviceTransport(service);
+  if (!(await isPortFree(port, service.host, transport))) return false;
+  const localhostUrl = (service.localUrlHost ?? service.urlHost) === 'localhost' && (service.host === '127.0.0.1' || service.host === '0.0.0.0');
+  if (localhostUrl && !(await isPortFree(port, 'localhost', transport))) return false;
   if (!config.share || service.localUrlHost === undefined) return true;
   for (const address of config.share.addresses) {
     if (!(await isPortFree(port, address, 'tcp'))) return false;

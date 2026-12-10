@@ -18,6 +18,9 @@ export interface ProxyTarget {
   local?: true;
 }
 
+/** The daemon's one IPC message to `up`: every listener is bound. */
+export const PROXY_LISTENING = 'listening';
+
 export interface ProxyServerOptions {
   host: string;
   port: number;
@@ -245,7 +248,10 @@ function forwardedRequestHeaders(req: IncomingMessage, options: ProxyServerOptio
   const connectionListed = connectionListedHeaders(req.headers.connection);
 
   for (const [name, value] of Object.entries(req.headers)) {
-    if (value === undefined || HOP_BY_HOP_HEADERS.has(name) || connectionListed.has(name) || isForwardingHeader(name)) continue;
+    if (value === undefined || HOP_BY_HOP_HEADERS.has(name) || isForwardingHeader(name)) continue;
+    // The body is forwarded, so its Content-Length is too, even when Connection lists it: without it the
+    // upstream would read the body as the next request.
+    if (connectionListed.has(name) && name !== 'content-length') continue;
     headers[name] = value;
   }
 
@@ -306,10 +312,32 @@ function handleRequest(options: ProxyServerOptions, shared: boolean, req: Incomi
     headers: forwardedRequestHeaders(req, options),
   });
 
+  const badGateway = (detail: string): void => {
+    res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end(`portler proxy: service "${route.service}" ${detail}\n`);
+  };
   upstream.on('response', (upstreamRes) => {
-    res.writeHead(upstreamRes.statusCode ?? 502, forwardedResponseHeaders(upstreamRes));
+    // A 1xx here is a 101 without an Upgrade header (Node passes other 1xx as 'information'): no answer to a plain request.
+    if ((upstreamRes.statusCode ?? 0) < 200) {
+      upstreamRes.destroy();
+      badGateway('switched protocols on a plain request');
+      return;
+    }
+    try {
+      res.writeHead(upstreamRes.statusCode ?? 502, forwardedResponseHeaders(upstreamRes));
+    } catch {
+      // Node throws on a status it cannot send (below 100, say); one bad answer must not end the whole proxy.
+      upstreamRes.destroy();
+      badGateway('sent a response the proxy cannot forward');
+      return;
+    }
     // pipeline, not pipe: a backend that drops mid-response must end the client's response too, not leave it waiting.
     pipeline(upstreamRes, res, () => {});
+  });
+  // A switch of protocols the client did not ask for: Node hands it over here, and without a handler the client waits forever.
+  upstream.on('upgrade', (_upstreamRes, upstreamSocket) => {
+    upstreamSocket.destroy();
+    badGateway('switched protocols on a plain request');
   });
 
   upstream.on('error', (error) => {
@@ -358,6 +386,11 @@ function handleUpgrade(options: ProxyServerOptions, shared: boolean, req: Incomi
     socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
     return;
   }
+  // A body would wait behind the switch of protocols, which a backend may wait for the body to decide.
+  if (req.headers['transfer-encoding'] !== undefined || (req.headers['content-length'] ?? '0') !== '0') {
+    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    return;
+  }
   if (shared && route.local) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
@@ -366,10 +399,9 @@ function handleUpgrade(options: ProxyServerOptions, shared: boolean, req: Incomi
   let handshakeSent = false;
   const upstream = net.connect(route.port, route.host, () => {
     handshakeSent = true;
-    upstream.write(rawUpgradeHead(req, options));
-    if (head.length > 0) upstream.write(head);
-    upstream.pipe(socket);
-    socket.pipe(upstream);
+    // latin1: Node decoded the client's header bytes as latin1, so this writes them back unchanged.
+    upstream.write(rawUpgradeHead(req, options), 'latin1');
+    relayUpgradeResponse(upstream, socket, head);
   });
 
   upstream.on('error', (error) => {
@@ -384,6 +416,101 @@ function handleUpgrade(options: ProxyServerOptions, shared: boolean, req: Incomi
 
   upstream.on('close', () => socket.destroy());
   socket.on('close', () => upstream.destroy());
+}
+
+const MAX_UPGRADE_RESPONSE_HEAD = 64 * 1024;
+
+// The client's bytes go upstream only once the backend switched protocols: a backend that answers the upgrade like a
+// plain request would read them as further requests, past the proxy's checks. Informational answers (103) pass through.
+// Until then the client's bytes are held (and read, so its close is noticed).
+function relayUpgradeResponse(upstream: net.Socket, socket: net.Socket, head: Buffer): void {
+  let received = Buffer.alloc(0);
+  let held = head;
+  const hold = (chunk: Buffer): void => {
+    held = Buffer.concat([held, chunk]);
+    if (held.length > MAX_UPGRADE_RESPONSE_HEAD) close();
+  };
+  const close = (): void => {
+    upstream.destroy();
+    socket.destroy();
+  };
+  const badGateway = (): void => {
+    upstream.destroy();
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
+  };
+  const onEnd = (): void => badGateway();
+  const onData = (chunk: Buffer): void => {
+    received = Buffer.concat([received, chunk]);
+    for (;;) {
+      const end = received.indexOf('\r\n\r\n');
+      if (end === -1 || end > MAX_UPGRADE_RESPONSE_HEAD) {
+        if (end > MAX_UPGRADE_RESPONSE_HEAD || received.length > MAX_UPGRADE_RESPONSE_HEAD) {
+          upstream.off('data', onData);
+          badGateway();
+        }
+        return;
+      }
+      const status = /^HTTP\/1\.[01] (\d{3})[ \r]/.exec(received.toString('latin1', 0, 13))?.[1];
+      if (status !== undefined && status.startsWith('1') && status !== '101') {
+        socket.write(received.subarray(0, end + 4));
+        received = received.subarray(end + 4);
+        continue;
+      }
+      upstream.off('data', onData);
+      upstream.off('end', onEnd);
+      socket.off('data', hold);
+      if (status === '101') {
+        socket.off('end', close);
+        socket.write(received);
+        if (held.length > 0) upstream.write(held);
+        socket.pipe(upstream);
+      } else {
+        // Declined: the client gets the answer on a connection that closes, since the proxy no longer reads
+        // requests from it; its later bytes are dropped.
+        socket.write(Buffer.concat([withConnectionClose(received.subarray(0, end)), received.subarray(end)]));
+        socket.on('data', () => {});
+        socket.once('end', close);
+        relayDeclinedBody(upstream, socket, received.subarray(0, end).toString('latin1'), received.length - end - 4);
+        return;
+      }
+      upstream.pipe(socket);
+      return;
+    }
+  };
+  socket.on('data', hold);
+  socket.once('end', close);
+  upstream.on('data', onData);
+  upstream.once('end', onEnd);
+}
+
+// A backend keeps its side open after a declined upgrade: the connection closes once the answer's body is through.
+// The body's end is known from its length or status; a chunked or unframed one ends when the backend closes.
+function relayDeclinedBody(upstream: net.Socket, socket: net.Socket, head: string, alreadySent: number): void {
+  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(head)?.[1]);
+  const length = /\r\ncontent-length:[ \t]*(\d+)[ \t]*(?:\r\n|$)/i.exec(head)?.[1];
+  const remaining = status === 204 || status === 304 ? 0 : length === undefined || /\r\ntransfer-encoding:/i.test(head) ? undefined : Number(length);
+  const finish = (): void => {
+    upstream.destroy();
+    socket.end();
+  };
+  if (remaining === undefined) {
+    upstream.pipe(socket);
+    return;
+  }
+  let left = remaining - alreadySent;
+  if (left <= 0) return finish();
+  upstream.on('data', (chunk: Buffer) => {
+    socket.write(chunk.subarray(0, left));
+    left -= chunk.length;
+    if (left <= 0) finish();
+  });
+  upstream.once('end', () => socket.end());
+}
+
+function withConnectionClose(head: Buffer): Buffer {
+  const lines = head.toString('latin1').split('\r\n');
+  const kept = lines.filter((line, index) => index === 0 || !/^(connection|keep-alive)\s*:/i.test(line));
+  return Buffer.from([...kept, 'Connection: close'].join('\r\n'), 'latin1');
 }
 
 // By the address the connection came in on, so a proxy on 0.0.0.0 treats its tailnet connections as shared too.

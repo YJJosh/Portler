@@ -11,7 +11,7 @@ Every service that declares a `port:` gets a port assigned when the stack starts
 3. **Its previous assignment** from the project's `.portler/state.json`.
 4. **A scan of the port range** (`51000`–`59999` by default). The scan starts at an offset derived from a hash of the project directory and service name, so each service has a stable "home" in the range and different projects spread out instead of contending for the same low ports.
 
-Freeness is verified by temporarily binding the port on each of the service's transports (TCP by default; see [UDP ports](#udp-ports)), and services that are **currently running** keep their port verbatim — their port is busy precisely because they're listening on it.
+Freeness is verified by temporarily binding the port on each of the service's transports (TCP by default; see [UDP ports](#udp-ports)). A service that binds `127.0.0.1` or `0.0.0.0` but whose URL says `localhost` (the default) also needs the port free on `::1` and the IPv6 wildcard: browsers, curl and Node try `localhost` there first, so a process listening on `[::1]:<port>` or `[::]:<port>` would get the service's requests. On Linux the wildcard check also finds a port taken on any IPv4 address, so such a port is skipped too. Services that are **currently running** keep their port verbatim — their port is busy precisely because they're listening on it.
 
 The result: ports are **sticky**. Restarting a stack normally reproduces the same ports, and a stack that's already running is never disturbed.
 

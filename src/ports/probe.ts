@@ -4,8 +4,9 @@ import net from 'node:net';
 import { transportProtocols } from './transport.ts';
 import type { PortTransport } from '../types/index.ts';
 
+// A process on the IPv6 wildcard also answers ::1, where `localhost` is tried first.
 function checkHosts(host: string): string[] {
-  if (host === 'localhost') return ['127.0.0.1', '::1'];
+  if (host === 'localhost') return ['127.0.0.1', '::1', '::'];
   return [host];
 }
 
@@ -51,7 +52,7 @@ export async function isPortFree(port: number, host = '127.0.0.1', transport: Po
   const hosts = checkHosts(host);
   for (const protocol of transportProtocols(transport)) {
     for (const checkHost of hosts) {
-      const ignoreMissingIpv6 = host === 'localhost' && checkHost === '::1';
+      const ignoreMissingIpv6 = host === 'localhost' && checkHost !== '127.0.0.1';
       const free =
         protocol === 'tcp'
           ? await isTcpPortFree(port, checkHost, ignoreMissingIpv6)
