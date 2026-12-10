@@ -1,6 +1,6 @@
 /** `portler update` and the background release check, against a local releases page with archives built by `tar`. */
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -139,6 +139,37 @@ describe('portler update', () => {
     }
   });
 
+  it('ends the staged binary\'s --version run when the update is interrupted', async () => {
+    const target = await installed();
+    const pidFile = path.join(dir, `version-pid-${Math.random().toString(36).slice(2)}`);
+    publish('0.7.0', await archive(`$$ > '${pidFile}'; exec sleep 30`));
+    const script = path.join(dir, 'interrupted-update.ts');
+    await fs.writeFile(script, `import { replaceBinary } from ${JSON.stringify(path.resolve(import.meta.dirname, '..', 'src', 'update', 'index.ts'))};\nawait replaceBinary(process.argv[2]!, '0.7.0');\n`);
+    const child = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', script, target], { env: { ...process.env, PORTLER_RELEASES_URL: releases }, stdio: 'ignore' });
+    const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+    let pid: number | undefined;
+    try {
+      const deadline = Date.now() + 20_000;
+      while (pid === undefined) {
+        assert.ok(Date.now() < deadline, 'the --version run never started');
+        pid = Number((await fs.readFile(pidFile, 'utf8').catch(() => '')).trim()) || undefined;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      child.kill('SIGINT');
+      assert.equal(await exited, 130);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.throws(() => process.kill(pid!, 0), /ESRCH/, 'the --version run is gone');
+      assert.deepEqual(await fs.readdir(path.dirname(target)), ['portler']);
+    } finally {
+      if (pid !== undefined) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+      child.kill('SIGKILL');
+    }
+  });
+
   it('removes only staging folders older than an hour next to the binary before it stages', async () => {
     const target = await installed();
     const dir = path.dirname(target);
@@ -266,6 +297,31 @@ describe('portler update', () => {
       process.env.PORTLER_GLOBAL_DIR = path.join(cache, 'not-a-folder');
       assert.equal(await stderrOf(() => noticeFromCache('binary', start)), '');
       assert.equal(started.length, 1);
+    } finally {
+      process.env.PORTLER_GLOBAL_DIR = global;
+    }
+  });
+
+  it('reads the cache only from a small regular file, so a FIFO or a huge file cannot hold up a command', async (t) => {
+    asUser(t);
+    const global = process.env.PORTLER_GLOBAL_DIR;
+    const folder = path.join(dir, 'odd-cache');
+    const cache = path.join(folder, 'update-check.json');
+    await fs.mkdir(folder);
+    process.env.PORTLER_GLOBAL_DIR = folder;
+    try {
+      const entry = { [releases]: { checkedAt: Date.now(), latest: '99.0.0', notifiedAt: 0 } };
+      const notice = () => stderrOf(() => noticeFromCache('binary', () => undefined));
+      await fs.writeFile(cache, JSON.stringify({ ...entry, padding: 'x'.repeat(70 * 1024) }));
+      assert.equal(await notice(), '');
+      const elsewhere = path.join(dir, 'cache-elsewhere.json');
+      await fs.writeFile(elsewhere, JSON.stringify(entry));
+      await fs.rm(cache);
+      await fs.symlink(elsewhere, cache);
+      assert.equal(await notice(), '');
+      await fs.rm(cache);
+      await fs.writeFile(cache, JSON.stringify(entry));
+      assert.match(await notice(), /99\.0\.0 is available/);
     } finally {
       process.env.PORTLER_GLOBAL_DIR = global;
     }

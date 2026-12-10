@@ -12,7 +12,8 @@ fail() {
 
 # curl only: BusyBox wget does not check TLS certificates, and no wget refuses a redirect from https to http.
 download() {
-  curl -fsSL --proto '=https,file' --proto-redir '=https' --tlsv1.2 -o "$2" "$1"
+  # A stalled mirror fails instead of hanging: under 1 byte/s for 60 s ends the download.
+  curl -fsSL --proto '=https,file' --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"
 }
 
 detect_target() {
@@ -62,6 +63,12 @@ is_version() {
 main() {
   command -v curl >/dev/null 2>&1 || fail "needs curl"
   releases="${PORTLER_RELEASES_URL:-https://github.com/YJJosh/Portler/releases}"
+  releases="${releases%/}"
+  # A value such as "-K" would reach curl as an option.
+  case "$releases" in
+    https://* | file://*) ;;
+    *) fail "PORTLER_RELEASES_URL must start with https:// (or file:// for a folder)" ;;
+  esac
   # sudo on macOS keeps the caller's HOME: root would own ~/.local there and run a file from a folder the user controls.
   # Only under sudo or doas: root in a CI container often has a HOME made by another user, on purpose.
   # shellcheck disable=SC3067 # -O is not in POSIX; dash, bash, ksh and BusyBox ash have it
@@ -100,17 +107,22 @@ main() {
   download "$base/$archive" "$tmp/$archive" || fail "download failed: $base/$archive"
   download "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "download failed: $base/SHA256SUMS"
 
-  expected="$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$tmp/SHA256SUMS")"
+  # Windows line ends and uppercase hex are still the same checksums.
+  expected="$(tr -d '\r' < "$tmp/SHA256SUMS" | awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' | tr 'A-F' 'a-f')"
   [ "$(printf '%s\n' "$expected" | grep -c .)" = 1 ] || fail "SHA256SUMS has no single entry for $archive"
   actual="$(sha256_of "$tmp/$archive")"
   [ "$actual" = "$expected" ] || fail "checksum mismatch for $archive: expected $expected, got $actual"
 
   mkdir "$tmp/unpacked"
   tar -xzf "$tmp/$archive" -C "$tmp/unpacked" portler
+  # cp follows a link: a link in the archive would install whatever file it points to.
+  { [ -f "$tmp/unpacked/portler" ] && ! [ -L "$tmp/unpacked/portler" ]; } || fail "the portler in $archive is not a regular file"
   # A copy belongs to this user, whoever owns the file in the archive.
   cp "$tmp/unpacked/portler" "$staged"
   chmod 755 "$staged"
   version="$("$staged" --version)" || fail "the downloaded binary does not run on this system (Linux needs glibc 2.28 or newer)"
+  # Also for "latest", and before the version is printed: anything else could carry terminal escapes.
+  is_version "$version" || fail "the downloaded binary did not print a version"
   [ "$tag" = latest ] || [ "v$version" = "$tag" ] || fail "the $tag download contains portler $version"
   # Renamed over the old binary: processes still running it keep it, and a failure before this leaves it in place.
   mv -f "$staged" "$install_dir/portler"

@@ -37,9 +37,10 @@ function sha256(file: string): string {
 
 /** Writes a release like GitHub serves it: download/v<version>/, and latest/download/ for the newest one. The same
  * shell script stands in for the binary of every target. */
-function publish(releases: string, version: string, options: { latest?: boolean; binary?: string } = {}): string[] {
+function publish(releases: string, version: string, options: { latest?: boolean; binary?: string; link?: string } = {}): string[] {
   const stage = fs.mkdtempSync(path.join(path.dirname(releases), 'stage-'));
-  fs.writeFileSync(path.join(stage, 'portler'), options.binary ?? `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  if (options.link) fs.symlinkSync(options.link, path.join(stage, 'portler'));
+  else fs.writeFileSync(path.join(stage, 'portler'), options.binary ?? `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
   const dirs = [path.join(releases, 'download', `v${version}`), ...(options.latest ? [path.join(releases, 'latest', 'download')] : [])];
   for (const dir of dirs) {
     fs.mkdirSync(dir, { recursive: true });
@@ -190,7 +191,7 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     assert.equal(result.status, 0, result.stderr);
     const calls = fs.readFileSync(log, 'utf8').trimEnd().split('\n');
     assert.equal(calls.length, 2);
-    for (const call of calls) assert.match(call, /^-fsSL --proto =https,file --proto-redir =https --tlsv1\.2 -o /);
+    for (const call of calls) assert.match(call, /^-fsSL --proto =https,file --proto-redir =https --tlsv1\.2 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o /);
 
     // BusyBox wget does not check certificates, so a machine with only wget gets an error, not a download.
     const wgetRan = path.join(box.root, 'wget-ran');
@@ -220,8 +221,35 @@ describe('install.sh', { skip: hasCurl ? false : 'needs curl for file:// downloa
     const box = sandbox();
     const result = install(box, { PORTLER_RELEASES_URL: 'http://127.0.0.1:9/releases' });
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /download failed/);
-    assert.match(result.stderr, /Protocol "?http"? .*disabled/);
+    assert.match(result.stderr, /PORTLER_RELEASES_URL must start with https:\/\//);
+    const option = install(box, { PORTLER_RELEASES_URL: '-K' });
+    assert.equal(option.status, 1);
+    assert.match(option.stderr, /PORTLER_RELEASES_URL must start with https:\/\//);
+  });
+
+  it('takes a mirror URL with a trailing slash, and SHA256SUMS with Windows line ends and uppercase hex', () => {
+    const box = sandbox();
+    const latest = publish(box.releases, '1.2.3', { latest: true }).at(-1)!;
+    rewriteSums(latest, (line) => [`${line.slice(0, 64).toUpperCase()}${line.slice(64)}\r`]);
+    const result = install(box, { PORTLER_RELEASES_URL: `file://${box.releases}/` });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(installedVersion(box), '1.2.3');
+  });
+
+  it('refuses an archive whose portler is a link, and a latest binary that prints no version', () => {
+    const box = sandbox();
+    publish(box.releases, '1.2.3', { latest: true, link: '/bin/sh' });
+    const linked = install(box);
+    assert.equal(linked.status, 1);
+    assert.match(linked.stderr, /the portler in portler-[a-z0-9-]+\.tar\.gz is not a regular file/);
+    assert.equal(fs.existsSync(path.join(box.binDir, 'portler')), false);
+
+    publish(box.releases, '1.2.4', { latest: true, binary: '#!/bin/sh\nprintf "\\033[31mFAKE\\n"\n' });
+    const fake = install(box);
+    assert.equal(fake.status, 1);
+    assert.match(fake.stderr, /did not print a version/);
+    assert.doesNotMatch(fake.stdout + fake.stderr, /\x1b|FAKE/);
+    assert.equal(fs.existsSync(path.join(box.binDir, 'portler')), false);
   });
 
   it('stops when HOME is empty and no install folder is given', () => {

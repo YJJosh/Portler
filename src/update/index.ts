@@ -4,8 +4,8 @@
  * update. The notice reads a cache; a stale cache is refreshed by a detached `__update-check` process, so no command
  * ever waits on the network for it.
  */
-import { execFile, spawn } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -119,14 +119,15 @@ export function checksumFor(sums: string, file: string): string {
   return found[0]![1]!;
 }
 
-function runVersion(binary: string): Promise<string> {
+function runVersion(binary: string, started: (child: ChildProcess) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const options = { timeout: 30_000, killSignal: 'SIGKILL' as const, env: { ...process.env, PORTLER_NO_UPDATE_CHECK: '1' } };
-    execFile(binary, ['--version'], options, (error, stdout) => {
+    const child = execFile(binary, ['--version'], options, (error, stdout) => {
       if (!error) resolve(stdout.trim());
       else if (error.killed) reject(new Error('the downloaded binary did not print its version within 30 s; nothing was installed'));
       else reject(new Error(`the downloaded binary does not run on this system${process.platform === 'linux' ? ' (Linux needs glibc 2.28 or newer)' : ''}: ${error.message}`));
     });
+    started(child);
   });
 }
 
@@ -167,8 +168,11 @@ export async function replaceBinary(target: string, version: string, say: (line:
   const base = `${releasesUrl()}/download/v${version}`;
   await removeStaleStages(path.dirname(target));
   const tmp = await fs.mkdtemp(path.join(path.dirname(target), STAGE_PREFIX));
+  // The staged binary's `--version` run: our own child, still held, so an interrupt may end it.
+  let versionRun: ChildProcess | undefined;
   // Node exits on these without running `finally`, which would leave a large download next to the binary.
   const interrupted = (signal: NodeJS.Signals): void => {
+    if (versionRun && versionRun.exitCode === null && versionRun.signalCode === null) versionRun.kill('SIGKILL');
     rmSync(tmp, { recursive: true, force: true });
     process.exit(128 + os.constants.signals[signal]);
   };
@@ -180,7 +184,7 @@ export async function replaceBinary(target: string, version: string, say: (line:
     const staged = path.join(tmp, 'portler');
     await extractFileFromTarGz(path.join(tmp, archive), 'portler', staged, MAX_BINARY_BYTES);
     await fs.chmod(staged, 0o755);
-    const reported = await runVersion(staged);
+    const reported = await runVersion(staged, (child) => (versionRun = child));
     if (reported !== version) throw new Error(`the v${version} download contains portler ${JSON.stringify(reported)}; nothing was installed`);
     // Renamed, never written in place: macOS kills a signed binary whose file changed under it.
     await fs.rename(staged, target);
@@ -217,8 +221,13 @@ export function sourceUrl(source: Source): string {
   return source === 'npm' ? NPM_LATEST_URL : releasesUrl();
 }
 
+// A FIFO would block every command and a huge file slow each one down, so only a small regular file is read.
+const MAX_CACHE_BYTES = 64 * 1024;
+
 function readCache(): Record<string, unknown> {
   try {
+    const stat = lstatSync(cachePath());
+    if (!stat.isFile() || stat.size > MAX_CACHE_BYTES) return {};
     const value = JSON.parse(readFileSync(cachePath(), 'utf8')) as unknown;
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   } catch {
