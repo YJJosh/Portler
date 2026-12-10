@@ -178,7 +178,7 @@ describe('portler update', () => {
       });
     });
     await new Promise<void>((resolve) => old.listen(0, '127.0.0.1', resolve));
-    const before = process.env.PORTLER_RELEASES_URL;
+    const previous = process.env.PORTLER_RELEASES_URL;
     process.env.PORTLER_RELEASES_URL = `http://127.0.0.1:${(old.address() as { port: number }).port}/releases`;
     try {
       assert.equal(await latestVersion('github', AbortSignal.timeout(30_000)), '0.7.1');
@@ -186,7 +186,7 @@ describe('portler update', () => {
       assert.equal(execFileSync(target, { encoding: 'utf8' }).trim(), '0.7.1');
       assert.deepEqual(await fs.readdir(path.dirname(target)), ['portler']);
     } finally {
-      process.env.PORTLER_RELEASES_URL = before;
+      process.env.PORTLER_RELEASES_URL = previous;
       old.close();
     }
   });
