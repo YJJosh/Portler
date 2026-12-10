@@ -245,31 +245,44 @@ it('prints only the last --tail lines, also when they start in an earlier read',
   assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] b\n[api] partial\n');
 });
 
-it('prints a log larger than one read and waits for a slow reader between reads', async (t) => {
+it('prints a log larger than one read and reads no further until a slow reader drains', async (t) => {
   const line = `${'x'.repeat(99)}\n`;
   await fs.writeFile(serviceLogPath(projectDir, 'api'), line.repeat(5_000));
   let output = '';
-  let drains = 0;
   const write = t.mock.method(process.stdout, 'write', (chunk: string | Buffer) => {
     output += chunk.toString();
-    // Asks to wait on every write; 'drain' follows at once.
-    setImmediate(() => process.stdout.emit('drain'));
     return false;
   });
-  const onDrain = (): void => { drains += 1; };
-  process.stdout.on('drain', onDrain);
   const oldListeners = process.stdout.rawListeners('error');
   try {
-    assert.equal(await commandLogs(parseArgs(['api'], 'logs')), 0);
+    let done = false;
+    const finished = commandLogs(parseArgs(['api'], 'logs')).finally(() => (done = true));
+    let drains = 0;
+    while (!done) {
+      const before = output.length;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // One 64 KiB read at most (printed with a 6-byte prefix per 100-byte line), then it waits.
+      assert.ok(output.length - before <= 70 * 1024, `read on without a drain: ${output.length - before} bytes`);
+      process.stdout.emit('drain');
+      drains += 1;
+    }
+    assert.equal(await finished, 0);
+    assert.ok(drains >= 7, `waited ${drains} times`);
   } finally {
     write.mock.restore();
-    process.stdout.off('drain', onDrain);
     for (const listener of process.stdout.rawListeners('error')) {
       if (!oldListeners.includes(listener)) process.stdout.removeListener('error', listener as (error: Error) => void);
     }
   }
   assert.equal(output, `[api] ${'x'.repeat(99)}\n`.repeat(5_000));
-  assert.ok(drains >= 7, `waited ${drains} times`);
+});
+
+it('counts --tail lines as they are printed: a lone carriage return ends one, an empty redraw does not', async (t) => {
+  await fs.writeFile(serviceLogPath(projectDir, 'api'), 'start\n\r10%\r50%\r\r100%\r\ndone\r\n');
+  assert.equal((await runLogs(t, ['api', '--tail', '3'])).output, '[api] 50%\n[api] 100%\n[api] done\n');
+  assert.equal((await runLogs(t, ['api', '--tail', '9'])).output, '[api] start\n[api] 10%\n[api] 50%\n[api] 100%\n[api] done\n');
+  await fs.writeFile(serviceLogPath(projectDir, 'api'), 'a\n\nb\r');
+  assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] \n[api] b\n');
 });
 
 it('fails and names the log it cannot read, instead of printing nothing', async (t) => {
@@ -280,6 +293,35 @@ it('fails and names the log it cannot read, instead of printing nothing', async 
   assert.equal(code, 1);
   assert.equal(output, '');
   assert.match(errors, /could not read the log of "api": .*EISDIR/);
+  assert.equal(process.exitCode, 1);
+  process.exitCode = undefined;
+});
+
+it('fails for a log folder it cannot read, instead of saying there are no logs', { skip: process.getuid?.() === 0 && 'root reads any folder' }, async (t) => {
+  await fs.writeFile(serviceLogPath(projectDir, 'api'), 'hidden\n');
+  const logsFolder = path.dirname(serviceLogPath(projectDir, 'api'));
+  let errors = '';
+  t.mock.method(process.stderr, 'write', (chunk: string | Buffer) => ((errors += chunk.toString()), true));
+  await fs.chmod(logsFolder, 0o000);
+  let code: number;
+  try {
+    ({ code } = await runLogs(t, ['api']));
+  } finally {
+    await fs.chmod(logsFolder, 0o700);
+  }
+  assert.equal(code, 1);
+  assert.match(errors, /could not read the log of "api": .*EACCES/);
+  process.exitCode = undefined;
+});
+
+it('ends a file follow with 1 and names the service when its log cannot be read', async (t) => {
+  await fs.mkdir(serviceLogPath(projectDir, 'api'));
+  let errors = '';
+  t.mock.method(process.stderr, 'write', (chunk: string | Buffer) => ((errors += chunk.toString()), true));
+  const { code } = await runLogs(t, ['api', '-f']);
+  assert.equal(code, 1);
+  assert.match(errors, /could not read the log of "api": .*EISDIR/);
+  process.exitCode = undefined;
 });
 
 it('starts a follow at the last --tail lines, and prints a later run from its start', async (t) => {

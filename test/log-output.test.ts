@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import { PassThrough, Writable } from 'node:stream';
 import { createLinePrinter, prefixStream } from '../src/process/logs.ts';
@@ -60,6 +61,23 @@ describe('log line printer', () => {
     assert.equal(printed(), `[long] ${piece}${piece}\n[long] end\n`);
   });
 
+  it('prints no empty line when a long line ends after its last piece', () => {
+    const { output, printed } = collector();
+    const printer = createLinePrinter('long', output);
+    const piece = 'x'.repeat(64 * 1024 + 1);
+    printer.write(piece);
+    printer.write('\r');
+    printer.write('\nnext\n');
+    assert.equal(printed(), `[long] ${piece}\n[long] next\n`);
+  });
+
+  it('keeps lines whole when they arrive one character at a time', () => {
+    const { output, printed } = collector();
+    const printer = createLinePrinter('slow', output);
+    for (const character of 'ab\r\ncd\re\n') printer.write(character);
+    assert.equal(printed(), '[slow] ab\n[slow] cd\n[slow] e\n');
+  });
+
   it('reports when the output asks the writer to wait', () => {
     const printer = createLinePrinter('slow', { write: () => false } as unknown as NodeJS.WritableStream);
     assert.equal(printer.write('partial'), true);
@@ -98,6 +116,25 @@ describe('prefixStream', () => {
     release();
     await new Promise((resolve) => setImmediate(resolve));
     assert.ok(sources.every((source) => !source.isPaused()));
+  });
+
+  it('drops output after a write error that leaves the output undestroyed, as stdout does on EPIPE', async () => {
+    const writes: string[] = [];
+    const output = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      write: (chunk: string) => (writes.push(chunk), false),
+    }) as unknown as NodeJS.WriteStream;
+    const source = new PassThrough();
+    prefixStream('api', source, output);
+    source.write('first\n');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(source.isPaused(), true);
+
+    output.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+    assert.equal(source.isPaused(), false);
+    source.end('dropped\n');
+    await new Promise((resolve) => source.once('end', resolve));
+    assert.deepEqual(writes, ['[api] first\n']);
   });
 
   it('stops waiting and drops output once the output is destroyed', async () => {

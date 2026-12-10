@@ -45,73 +45,101 @@ const MAX_PARTIAL_LINE = 64 * 1024;
  * redrawing its line) also ends a line.
  */
 export function createLinePrinter(serviceName: string, output: NodeJS.WritableStream): LinePrinter {
-  let buffer = '';
   const prefix = `[${serviceName}]`;
   // A character split across two chunks (two polls of a log file) is decoded once both halves are in.
   let decoder = new StringDecoder('utf8');
-  // A `\r` at the end of the buffer waits for the next chunk: it may be the first half of `\r\n`.
+  // Only new text is scanned; the line so far is kept in pieces.
+  let partial: string[] = [];
+  let partialLength = 0;
+  // A `\r` at the end of a chunk may be the first half of `\r\n`.
+  let pendingCr = false;
+  // Part of this line went out as a piece: its line end alone prints no empty line.
+  let continued = false;
   const lineEnd = /\r\n|\r(?!$)|\n/g;
 
   return {
     write(chunk: Buffer | string): boolean {
-      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+      const text = `${pendingCr ? '\r' : ''}${typeof chunk === 'string' ? chunk : decoder.write(chunk)}`;
+      pendingCr = false;
       let ready = true;
       let start = 0;
       lineEnd.lastIndex = 0;
-      for (let match = lineEnd.exec(buffer); match !== null; match = lineEnd.exec(buffer)) {
-        const line = buffer.slice(start, match.index);
+      for (let match = lineEnd.exec(text); match !== null; match = lineEnd.exec(text)) {
+        const line = partial.join('') + text.slice(start, match.index);
         start = lineEnd.lastIndex;
-        if (line.length > 0 || match[0] !== '\r') ready = output.write(`${prefix} ${line}\n`);
+        if (line.length > 0 || (match[0] !== '\r' && !continued)) ready = output.write(`${prefix} ${line}\n`);
+        partial = [];
+        partialLength = 0;
+        continued = false;
       }
-      buffer = buffer.slice(start);
-      if (buffer.length > MAX_PARTIAL_LINE) {
-        ready = output.write(`${prefix} ${buffer.replace(/\r$/, '')}\n`);
-        buffer = '';
+      let rest = text.slice(start);
+      if (rest.endsWith('\r')) {
+        pendingCr = true;
+        rest = rest.slice(0, -1);
+      }
+      if (rest.length > 0) {
+        partial.push(rest);
+        partialLength += rest.length;
+      }
+      if (partialLength > MAX_PARTIAL_LINE) {
+        ready = output.write(`${prefix} ${partial.join('')}\n`);
+        partial = [];
+        partialLength = 0;
+        continued = true;
       }
       return ready;
     },
     flush(): void {
-      buffer += decoder.end();
+      const line = partial.join('') + decoder.end();
       decoder = new StringDecoder('utf8');
-      buffer = buffer.replace(/\r$/, '');
-      if (buffer.length > 0) {
-        output.write(`${prefix} ${buffer}\n`);
-        buffer = '';
-      }
+      partial = [];
+      partialLength = 0;
+      pendingCr = false;
+      continued = false;
+      if (line.length > 0) output.write(`${prefix} ${line}\n`);
     },
   };
 }
 
-// Streams paused until their output drains. One listener per output, however many services share it.
+// Streams paused until their output drains. One set of listeners per output, however many services share it.
 const waitingOnDrain = new WeakMap<NodeJS.WriteStream, Set<NodeJS.ReadableStream>>();
+// Outputs whose reader is gone. Node emits no 'drain' after a write error, and stdout stays undestroyed after EPIPE.
+const closedOutputs = new WeakSet<NodeJS.WriteStream>();
 
-function resumeOnDrain(output: NodeJS.WriteStream, stream: NodeJS.ReadableStream): void {
-  let waiting = waitingOnDrain.get(output);
-  if (!waiting) {
-    const paused = new Set<NodeJS.ReadableStream>();
-    const resumeAll = (): void => {
-      for (const entry of paused) entry.resume();
-      paused.clear();
-    };
-    output.on('drain', resumeAll);
-    // Node emits no 'drain' after a write error (a reader that closed the pipe); later output is dropped.
-    output.on('close', resumeAll);
-    waitingOnDrain.set(output, paused);
-    waiting = paused;
-  }
-  stream.pause();
-  waiting.add(stream);
+function pausedOn(output: NodeJS.WriteStream): Set<NodeJS.ReadableStream> {
+  const known = waitingOnDrain.get(output);
+  if (known) return known;
+  const paused = new Set<NodeJS.ReadableStream>();
+  const resumeAll = (): void => {
+    for (const entry of paused) entry.resume();
+    paused.clear();
+  };
+  const close = (): void => {
+    closedOutputs.add(output);
+    resumeAll();
+  };
+  output.on('drain', resumeAll);
+  output.on('error', close);
+  output.on('close', close);
+  waitingOnDrain.set(output, paused);
+  return paused;
 }
 
-/** Waits for a slow reader, as an inherited pipe would, so a stalled one holds back the service, not Portler's memory. */
+/**
+ * Waits for a slow reader, as an inherited pipe would, so a stalled one holds back the service, not Portler's memory.
+ * Once the reader is gone, the rest of the stream is read and dropped.
+ */
 export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream, output: NodeJS.WriteStream): void {
   const printer = createLinePrinter(serviceName, output);
+  const paused = pausedOn(output);
+  const open = (): boolean => !output.destroyed && !closedOutputs.has(output);
 
   stream.on('data', (chunk: Buffer | string) => {
-    if (output.destroyed) return;
-    if (!printer.write(chunk)) resumeOnDrain(output, stream);
+    if (!open() || printer.write(chunk) || !open()) return;
+    stream.pause();
+    paused.add(stream);
   });
   stream.on('end', () => {
-    if (!output.destroyed) printer.flush();
+    if (open()) printer.flush();
   });
 }
