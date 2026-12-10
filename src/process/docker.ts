@@ -129,8 +129,15 @@ function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig): stri
 
   const command = args.map(shellQuote).join(' ');
   if (keys.length === 0) return command;
+  const set = (key: string) => `${key}="$${buildArgCarrier(key)}"`;
+  // `sh` may refuse or ignore an assignment to a name it sets itself (bash: `UID: readonly variable`), so `env` sets
+  // those. Its command line holds the value only until it execs docker.
+  const exported = keys.filter((key) => !SHELL_SET_NAMES.has(key));
+  const viaEnv = keys.filter((key) => SHELL_SET_NAMES.has(key));
+  const exports = exported.length > 0 ? `export ${exported.map(set).join(' ')}; ` : '';
+  const envPrefix = viaEnv.length > 0 ? `env ${viaEnv.map(set).join(' ')} ` : '';
   // A subshell, so a build arg does not replace the service env value of the same name that `docker run` reads.
-  return `( export ${keys.map((key) => `${key}="$${buildArgCarrier(key)}"`).join(' ')}; exec ${command} )`;
+  return `( ${exports}exec ${envPrefix}${command} )`;
 }
 
 function dockerRunCommand(
@@ -278,6 +285,7 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   'COMP_WORDBREAKS',
   'EPOCHREALTIME',
   'EPOCHSECONDS',
+  'EUID',
   'HISTCMD',
   'IFS',
   'LINENO',
@@ -292,6 +300,7 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   'SHELLOPTS',
   'SHLVL',
   'SRANDOM',
+  'UID',
   '_',
 ]);
 

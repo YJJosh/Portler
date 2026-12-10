@@ -456,6 +456,24 @@ services:
     } finally { process.env.PATH = previous; }
   });
 
+  it('passes a build arg named like a variable bash sets itself (UID) when sh is bash', async () => {
+    const cfg = await config(`services:
+  api:
+    image: example/api
+    build: { context: '.', args: { UID: '1234', NAME: plain } }
+`);
+    const api = cfg.services.api!;
+    const build = dockerShellCommand(cfg, api, {}, new Set(), undefined).split(' && ')[0]!;
+    const bin = path.join(cfg.projectDir, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'docker'), '#!/bin/sh\nprintf "UID=%s NAME=%s\\n" "$UID" "$NAME" > build-args\n', { mode: 0o755 });
+    execFileSync('bash', ['-c', build], {
+      cwd: cfg.projectDir,
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, ...dockerShellEnv(cfg, api, assign(cfg, {})) },
+    });
+    assert.equal(await fs.readFile(path.join(cfg.projectDir, 'build-args'), 'utf8'), 'UID=1234 NAME=plain\n');
+  });
+
   it('allows injected port_env and service names to satisfy required:true, but not prod.require', async () => {
     const cfg = await config(`services:
   api:
