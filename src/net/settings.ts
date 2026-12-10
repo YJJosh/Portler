@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { isObject } from '../util/guards.ts';
 
 export interface MirrorRule {
@@ -137,7 +137,7 @@ function expandHome(file: string, base: string): string {
 
 /** The user's config file: PORTLER_CONFIG, or config.yml in the global Portler folder. */
 export function userConfigPath(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PORTLER_CONFIG?.trim() || path.join(globalPortlerDir(), 'config.yml');
+  return env.PORTLER_CONFIG?.trim() || globalStatePath('config.yml');
 }
 
 /** Reads the user's config file; an empty result when there is none. Throws on a file Portler cannot use. */

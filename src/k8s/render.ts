@@ -4,12 +4,12 @@ import { loadBaseEnv } from '../config/index.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvKey } from '../env/index.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
-import { assertUsablePortlerDir, portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
+import { assertUsablePortlerDir, projectStatePath, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 import { checkDevVolumes, containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests, type K8sManifest } from './manifests.ts';
 import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
 export function k8sManifestDir(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'k8s');
+  return projectStatePath(projectDir, 'k8s');
 }
 
 /** Sorts first so `kubectl apply -f dir` creates the namespace before namespaced resources. */

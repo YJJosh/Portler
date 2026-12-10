@@ -15,7 +15,7 @@ import { keepFile } from './tool.ts';
 import { runtimeTool, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import { withDirLock } from '../util/lock.ts';
 import { printable } from '../util/terminal.ts';
@@ -46,7 +46,7 @@ function newest(scheme: VersionScheme, versions: readonly string[]): string | un
 }
 
 export function runtimesDir(): string {
-  return path.join(globalPortlerDir(), 'runtimes');
+  return globalStatePath('runtimes');
 }
 
 export function installDir(tool: string, version: string, target: RuntimeTarget): string {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { assertServiceCwd, resolveServiceCwd } from '../config/index.ts';
 import { composeProjectEnv, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { runShell } from '../process/shell.ts';
-import { portlerDir } from '../state/index.ts';
+import { projectStatePath } from '../state/index.ts';
 import { pathExists } from '../util/fs.ts';
 import { isObject } from '../util/guards.ts';
 import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
@@ -112,7 +112,7 @@ function plainIdentities(steps: SetupStep[], cwd: string, mode: string): (string
 /** Drops `mode` receipts of steps the whole config (unselected owners too) no longer declares, so a removed and
  * re-added step runs again. Writes only when something was dropped. Caller holds the lifecycle lock. */
 export async function pruneSetupReceipts(config: PortlerConfig, mode: string): Promise<void> {
-  const filePath = path.join(portlerDir(config.projectDir), 'setup.json');
+  const filePath = projectStatePath(config.projectDir, 'setup.json');
   const previous = await readValidatedJsonFile<SetupState>(filePath, 'Portler setup state', isSetupState);
   if (previous?.version !== 2 || previous.project !== config.projectDir) return;
   const owners: [string, SetupStep[] | undefined, string][] = [['project', config.setup, config.projectDir]];
@@ -148,7 +148,7 @@ export async function forgetVolumeSetupReceipts(config: PortlerConfig): Promise<
   // Without name:, dev and prod share volumes, so both lose their receipts; with it, only the current one.
   const productions = config.name ? [config.production === true] : [false, true];
   const modes = productions.flatMap((prod) => (['local', 'docker'] as const).map((mode) => setupModeKey(config, mode, prod)));
-  const filePath = path.join(portlerDir(config.projectDir), 'setup.json');
+  const filePath = projectStatePath(config.projectDir, 'setup.json');
   const previous = await readValidatedJsonFile<SetupState>(filePath, 'Portler setup state', isSetupState);
   if (!previous || previous.project !== config.projectDir) return false;
   let changed = false;
@@ -205,7 +205,7 @@ export async function runSetupStep(
   const steps = service ? service.setup : config.setup;
   const name = service ? `service:${service.name}` : 'project';
   const key = `${mode}:${name}`;
-  const filePath = path.join(portlerDir(config.projectDir), 'setup.json');
+  const filePath = projectStatePath(config.projectDir, 'setup.json');
   const previous = await readValidatedJsonFile<SetupState>(filePath, 'Portler setup state', isSetupState);
   if (!steps?.length) {
     // Forget its receipts, so a step that comes back later runs again.

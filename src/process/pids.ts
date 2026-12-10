@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { managedVolumeName, resolveServiceCwd } from '../config/index.ts';
-import { portlerDir } from '../state/index.ts';
+import { projectStatePath } from '../state/index.ts';
 import { withProjectLock } from '../state/lock.ts';
 import {
   isObject,
@@ -54,7 +54,7 @@ function isPidsFile(value: unknown): value is PidsFile {
 }
 
 export function pidsPath(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'pids.json');
+  return projectStatePath(projectDir, 'pids.json');
 }
 
 function belongsToProject(value: unknown, projectDir: string): value is PidsFile {

@@ -128,14 +128,13 @@ describe('symbolic links in .portler/', () => {
   });
 
   it('leaves alone commands that do not use .portler', async () => {
-    await fs.mkdir(path.join(portlerDir(projectDir), 'runtimes', 'node', 'bin'), { recursive: true });
-    await fs.symlink('../lib/npm.js', path.join(portlerDir(projectDir), 'runtimes', 'node', 'bin', 'npm'));
+    await fs.mkdir(path.join(portlerDir(projectDir), 'build', 'bin'), { recursive: true });
+    await fs.symlink('../lib/npm.js', path.join(portlerDir(projectDir), 'build', 'bin', 'npm'));
     await assert.rejects(silenced(() => main(['ports'])), /npm" is a symbolic link/);
     await silenced(() => main(['clean', '--global']));
     await silenced(() => main(['check']));
     await silenced(() => main(['compose', 'render']));
     await silenced(() => main(['k8s', 'render', '--prod']));
-
   });
 });
 
@@ -157,7 +156,6 @@ describe('a folder whose .portler is the global folder', () => {
       if (withConfig) await fs.writeFile(path.join(home, 'portler.yml'), CONFIG);
       for (const args of [['clean'], ['clean', '--force'], ['up', '-d'], ['env'], ['k8s', 'render'], ['init']]) {
         const result = portlerCli(home, env, ...args);
-        if (args[0] === 'init' && withConfig) continue;
         assert.notEqual(result.status, 0, `${args.join(' ')}: ${result.stdout}`);
         assert.match(result.stderr, /is, or holds, Portler's global folder/, args.join(' '));
       }
@@ -173,6 +171,34 @@ describe('a folder whose .portler is the global folder', () => {
     const result = portlerCli(home, other, 'clean', '--force');
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /is, or holds, Portler's global folder/);
+    assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
+
+    // Somebody's global folder, not the one this run uses: `sudo` (HOME=/root), or PORTLER_GLOBAL_DIR set elsewhere.
+    await fs.writeFile(path.join(home, 'app.yml'), CONFIG);
+    const sudo: NodeJS.ProcessEnv = { ...env, HOME: path.join(root, 'root-home') };
+    for (const [runEnv, args] of [[sudo, ['clean', '--force']], [sudo, ['up', '-d']], [env, ['clean', '-f', 'app.yml']], [other, ['clean', '-f', 'app.yml']]] as const) {
+      const refused = portlerCli(home, runEnv, ...args);
+      assert.notEqual(refused.status, 0, `${args.join(' ')}: ${refused.stdout}`);
+      assert.match(refused.stderr, /is, or holds, Portler's global folder/, args.join(' '));
+    }
+    // `down` and `ps` there leave only their `.gitignore` of `*`.
+    assert.deepEqual((await fs.readdir(path.join(home, '.portler'))).sort(), ['.gitignore', 'ports.json', 'secrets']);
+    assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
+
+    const typo = portlerCli(home, env, 'stauts');
+    assert.equal(typo.status, 2, 'a typo is a usage error there too');
+    assert.match(typo.stderr, /unknown command "stauts"/);
+
+    // A cloned project whose .portler links to ~/.portler: the link is what to remove.
+    const project = path.join(root, 'cloned');
+    await fs.mkdir(project);
+    await fs.writeFile(path.join(project, 'portler.yml'), CONFIG);
+    await fs.symlink(path.join(home, '.portler'), path.join(project, '.portler'));
+    for (const args of [['clean'], ['down']]) {
+      const linked = portlerCli(project, env, ...args);
+      assert.notEqual(linked.status, 0);
+      assert.match(linked.stderr, /\.portler" is a symbolic link/, args.join(' '));
+    }
     assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
   });
 
@@ -196,6 +222,23 @@ describe('a folder whose .portler is the global folder', () => {
     }
     process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
     await assertUsablePortlerDir(projectDir);
+  });
+});
+
+describe('portler clean', () => {
+  it("removes only Portler's own entries from .portler, and keeps the folder for anything else in it", async () => {
+    const dir = portlerDir(projectDir);
+    for (const folder of ['logs', 'k8s', 'build', 'project.lock', 'lifecycle.lock.takeover', 'notes']) await fs.mkdir(path.join(dir, folder), { recursive: true });
+    for (const file of ['state.json', 'runtime.env', 'setup.json', '.state.json.123.abc.tmp', 'notes/todo.txt', 'mine.txt']) await fs.writeFile(path.join(dir, file), 'x');
+    await silenced(() => main(['clean']));
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['mine.txt', 'notes']);
+    assert.equal(await fs.readFile(path.join(dir, 'notes', 'todo.txt'), 'utf8'), 'x');
+
+    await fs.rm(path.join(dir, 'mine.txt'));
+    await fs.rm(path.join(dir, 'notes'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'pids.json'), '{"version":1,"project":"x","services":{}}');
+    await silenced(() => main(['clean', '--force']));
+    await assert.rejects(fs.access(dir), 'with only its own entries in it, .portler goes too');
   });
 });
 

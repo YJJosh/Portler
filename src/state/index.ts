@@ -1,10 +1,9 @@
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { formatDotEnv } from '../parse/dotenv.ts';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
 import { readValidatedJsonFile, writeFileAtomic, writeJsonFile } from '../util/json-file.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { GLOBAL_ENTRIES, globalPortlerDir } from '../ports/locations.ts';
 import { isPortTransport } from '../ports/transport.ts';
 import type { Assignments, EnvMap, ServiceAssignment, StateFile } from '../types/index.ts';
 
@@ -43,12 +42,44 @@ export function portlerDir(projectDir: string): string {
   return path.join(projectDir, '.portler');
 }
 
+/** Every entry Portler writes in a project's `.portler`, so `clean` can remove them and nothing else. */
+const PROJECT_ENTRIES = [
+  '.gitignore', 'state.json', 'runtime.env', 'pids.json', 'setup.json', 'k8s-context.json', 'project.lock', 'lifecycle.lock',
+  'logs', 'k8s', 'build',
+] as const;
+
+/** The one way to name a path in a project's `.portler`: a new entry has to be added to PROJECT_ENTRIES first. */
+export function projectStatePath(projectDir: string, entry: (typeof PROJECT_ENTRIES)[number], ...rest: string[]): string {
+  return path.join(portlerDir(projectDir), entry, ...rest);
+}
+
 export function statePath(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'state.json');
+  return projectStatePath(projectDir, 'state.json');
 }
 
 export function runtimeEnvPath(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'runtime.env');
+  return projectStatePath(projectDir, 'runtime.env');
+}
+
+// Also a lock's `.takeover` and `.stale.*` folders, and a write's temporary `.<name>.<pid>.<random>.tmp`.
+function isProjectEntry(name: string): boolean {
+  return PROJECT_ENTRIES.some((entry) => name === entry || name.startsWith(`${entry}.`) || (name.startsWith(`.${entry}.`) && name.endsWith('.tmp')));
+}
+
+/**
+ * Removes Portler's own entries from the project's `.portler`, then the folder when nothing else is left in it, and
+ * returns the names it kept. Refuses a `.portler` that is, or holds, a global folder.
+ */
+export async function removeProjectState(projectDir: string): Promise<string[]> {
+  await assertNotGlobalFolder(projectDir);
+  const root = portlerDir(projectDir);
+  const kept: string[] = [];
+  for (const name of await fs.readdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : Promise.reject(error)))) {
+    if (isProjectEntry(name)) await fs.rm(path.join(root, name), { recursive: true, force: true });
+    else kept.push(name);
+  }
+  if (kept.length === 0) await fs.rmdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? undefined : Promise.reject(error)));
+  return kept;
 }
 
 export async function readState(projectDir: string): Promise<StateFile | null> {
@@ -82,49 +113,43 @@ export const PRIVATE_FILE_MODE = 0o600;
 export async function preparePortlerDir(projectDir: string): Promise<void> {
   try {
     await fs.mkdir(portlerDir(projectDir), { recursive: true, mode: PRIVATE_DIR_MODE });
-    await fs.writeFile(path.join(portlerDir(projectDir), '.gitignore'), '*\n', { flag: 'wx', mode: PRIVATE_FILE_MODE });
+    await fs.writeFile(projectStatePath(projectDir, '.gitignore'), '*\n', { flag: 'wx', mode: PRIVATE_FILE_MODE });
   } catch {
     // EEXIST: written by an earlier run, or by the user.
   }
 }
 
 /**
- * Whether this folder's `.portler` is, or holds, Portler's global folder: the active one (PORTLER_GLOBAL_DIR moves
- * it) or the default `~/.portler`, which keeps what it has when PORTLER_GLOBAL_DIR points elsewhere. Also by another
- * spelling, a link, or before either exists.
+ * Whether this folder's `.portler` is, or holds, a global folder: any one with global data in it (also another user's,
+ * under `sudo`, or the default `~/.portler` while PORTLER_GLOBAL_DIR points elsewhere), and the active one by any
+ * spelling, through a link, or before it exists. A `.portler` with only project state in it is fine, also in the home
+ * folder with PORTLER_GLOBAL_DIR elsewhere (some containers).
  */
 export async function isGlobalFolder(projectDir: string): Promise<boolean> {
   const root = portlerDir(projectDir);
-  const here = await comparablePath(root);
+  if (await holdsGlobalData(root)) return true;
   const active = globalPortlerDir();
-  const defaultDir = path.join(os.homedir(), '.portler');
-  // The default one only while it holds global data: with HOME as the project folder (some containers) and
-  // PORTLER_GLOBAL_DIR elsewhere, `.portler` there is plain project state.
-  const reserved = path.resolve(defaultDir) !== path.resolve(active) && (await holdsGlobalData(defaultDir)) ? [active, defaultDir] : [active];
-  for (const global of reserved) {
-    if (await sameFolder(root, global)) return true;
-    const there = await comparablePath(global);
-    // Inside counts too: `clean` removes all of `.portler`.
-    if (here !== undefined && there !== undefined && (there === here || there.startsWith(`${here}${path.sep}`))) return true;
-  }
-  return false;
+  if (await sameFolder(root, active)) return true;
+  const [here, there] = await Promise.all([comparablePath(root), comparablePath(active)]);
+  // Inside counts too: project state would land next to it.
+  return here !== undefined && there !== undefined && (there === here || there.startsWith(`${here}${path.sep}`));
 }
 
-const GLOBAL_ENTRIES = ['ports.json', 'ports.lock', 'secrets', 'runtimes', 'config.yml', 'copies', 'paused', 'volume-locks', 'update-check.json'];
 
 async function holdsGlobalData(dir: string): Promise<boolean> {
   const entries = await fs.readdir(dir).catch(() => [] as string[]);
-  return entries.some((entry) => GLOBAL_ENTRIES.includes(entry));
+  return entries.some((entry) => (GLOBAL_ENTRIES as readonly string[]).includes(entry));
 }
 
 /** Throws when isGlobalFolder: project state would mix with every project's, and `clean` would delete theirs. */
 export async function assertNotGlobalFolder(projectDir: string): Promise<void> {
   if (!(await isGlobalFolder(projectDir))) return;
+  const named = process.env.PORTLER_GLOBAL_DIR && !(await holdsGlobalData(portlerDir(projectDir))) ? ' (PORTLER_GLOBAL_DIR names it)' : '';
   throw new Error(
-    `${portlerDir(projectDir)} is, or holds, Portler's global folder, which keeps every project's ports, generated ` +
-      `secrets and runtimes, so ${projectDir} cannot be a Portler project: its state would mix with them, and ` +
-      '"portler clean" would delete them. Put portler.yml in a folder of its own; services still running from here ' +
-      'can be stopped here with "portler down" first.',
+    `${portlerDir(projectDir)} is, or holds, Portler's global folder${named}, which keeps every project's ports, ` +
+      `generated secrets and runtimes, so ${projectDir} cannot be a Portler project: its state would mix with them, ` +
+      'and "portler clean" would delete them. Run Portler in a project folder of its own; services still running ' +
+      'from here can be stopped here with "portler down" first.',
   );
 }
 
@@ -153,15 +178,16 @@ async function comparablePath(target: string): Promise<string | undefined> {
  * then write, chmod or delete the link's target.
  */
 export async function assertUsablePortlerDir(projectDir: string, options: { stopOnly?: boolean } = {}): Promise<void> {
+  const root = portlerDir(projectDir);
+  const stat = await fs.lstat(root).catch(ignoreGone);
+  // First: the link is what is wrong then, also when it points at the global folder.
+  if (stat?.isSymbolicLink()) {
+    throw linkError(root, ' To keep the state it points to, replace the link with that folder; otherwise remove the link.');
+  }
   // `down`, `ps` and `logs` stay usable there, so services started before the refusal can be stopped.
   if (options.stopOnly && (await isGlobalFolder(projectDir))) return;
   await assertNotGlobalFolder(projectDir);
-  const root = portlerDir(projectDir);
-  const stat = await fs.lstat(root).catch(ignoreGone);
   if (stat === undefined) return;
-  if (stat.isSymbolicLink()) {
-    throw linkError(root, ' To keep the state it points to, replace the link with that folder; otherwise remove the link.');
-  }
   if (!stat.isDirectory()) throw new Error(`${root} is not a directory. Portler keeps its runtime state there; remove it and run the command again.`);
 
   const pending = [root];

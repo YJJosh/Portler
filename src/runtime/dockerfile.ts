@@ -15,7 +15,7 @@ import { isLoopbackHost } from '../net/proxy.ts';
 import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
 import { NoDownloadError, splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
-import { portlerDir } from '../state/index.ts';
+import { projectStatePath } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 import { mirroredImage } from '../net/images.ts';
 
@@ -132,7 +132,7 @@ export function imageNetwork(runtimes: Iterable<ImageRuntime>): ImageNetwork {
 }
 
 export function generatedDockerfilePath(projectDir: string, serviceName: string): string {
-  return path.join(portlerDir(projectDir), 'build', `${serviceName}.Dockerfile`);
+  return projectStatePath(projectDir, 'build', `${serviceName}.Dockerfile`);
 }
 
 /** BuildKit reads `<Dockerfile>.dockerignore` next to the Dockerfile in place of the context's `.dockerignore`. */

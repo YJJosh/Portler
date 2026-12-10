@@ -7,7 +7,7 @@ import path from 'node:path';
 import { VOLUME_SET_SEPARATOR, volumeFullName, volumeScope } from '../config/index.ts';
 import { shellQuote } from '../process/docker.ts';
 import { PROJECT_LABEL, SERVICE_LABEL } from '../process/ownership.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { withDirLock } from '../util/lock.ts';
 import { sleep } from '../util/sleep.ts';
 import { runDocker } from './docker.ts';
@@ -110,7 +110,7 @@ export async function assertVolumesFree(config: PortlerConfig, serviceNames: rea
  */
 export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const scope = prefix.replace(/-$/, '');
-  const lockDir = path.join(globalPortlerDir(), 'volume-locks', `${scope}${volumeSet ? `${VOLUME_SET_SEPARATOR}${volumeSet}` : ''}.lock`);
+  const lockDir = globalStatePath('volume-locks', `${scope}${volumeSet ? `${VOLUME_SET_SEPARATOR}${volumeSet}` : ''}.lock`);
   return withDirLock(
     lockDir,
     { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: `volumes ${prefix}* (another checkout is starting a container on them or copying them)`, signal },

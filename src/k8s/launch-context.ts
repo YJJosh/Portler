@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { portlerDir } from '../state/index.ts';
+import { projectStatePath } from '../state/index.ts';
 import { runCommand } from '../util/exec.ts';
 import type { CommandRunner } from '../util/exec.ts';
 import { isObject, isString } from '../util/guards.ts';
@@ -28,7 +28,7 @@ interface LaunchContextFile {
 }
 
 export function launchContextPath(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'k8s-context.json');
+  return projectStatePath(projectDir, 'k8s-context.json');
 }
 
 function isLaunchContextFile(value: unknown): value is LaunchContextFile {

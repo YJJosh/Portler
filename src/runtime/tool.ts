@@ -9,7 +9,7 @@ import { fetchText, type Checksum } from './http.ts';
 import type { RuntimeTarget } from './platform.ts';
 import type { VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import type { EnvMap } from '../types/index.ts';
 
@@ -116,7 +116,7 @@ export async function keepFile(file: string, text: string): Promise<void> {
  * Dockerfile can then be written offline. Keyed by where it really comes from. */
 export async function keptText(tool: string, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<string> {
   const key = fnv1aBase36(rewriteUrl(url));
-  const file = path.join(globalPortlerDir(), 'runtimes', tool, `kept-${key}.txt`);
+  const file = globalStatePath('runtimes', tool, `kept-${key}.txt`);
   if (!refresh) {
     // Portler 0.6, which had no mirror rules, kept Node's checksum lists as `shasums-<key of the URL>.txt`.
     for (const name of [file, path.join(path.dirname(file), `shasums-${fnv1aBase36(url)}.txt`)]) {

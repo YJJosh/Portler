@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { withDirLock } from '../util/lock.ts';
-import { portlerDir, preparePortlerDir } from './index.ts';
+import { projectStatePath, preparePortlerDir } from './index.ts';
 
 // These bound how long a crashed holder blocks the next run; a live holder is never taken
 // over, whatever its age (see util/lock.ts).
@@ -13,11 +13,11 @@ const LIFECYCLE_STALE_MS = 30_000;
 const LIFECYCLE_WAIT_MS = 120_000;
 
 function projectLockDir(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'project.lock');
+  return projectStatePath(projectDir, 'project.lock');
 }
 
 function lifecycleLockDir(projectDir: string): string {
-  return path.join(portlerDir(projectDir), 'lifecycle.lock');
+  return projectStatePath(projectDir, 'lifecycle.lock');
 }
 
 /**
