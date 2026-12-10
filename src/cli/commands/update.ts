@@ -8,7 +8,7 @@ const LOOKUP_TIMEOUT_MS = 15_000;
 
 const HOW: Record<Exclude<InstallKind, 'binary'>, string> = {
   npm: 'was installed with npm',
-  project: 'is a project dependency',
+  project: 'lies in a project\'s node_modules (or a pnpm, Yarn or Bun global)',
   npx: 'runs through npx',
   source: 'runs from a source checkout',
 };
@@ -34,7 +34,7 @@ export async function commandUpdate(args: ParsedArgs): Promise<number> {
   }
   if (kind !== 'binary') {
     // npm, the project or git owns these files; replacing them here could break that install.
-    process.stderr.write(`portler: ${newer ? `${latest} is available, but this copy` : 'this copy'} ${HOW[kind]}; update with: ${updateCommandFor(kind)}\n`);
+    process.stderr.write(`[portler] ${newer ? `${latest} is available, but this copy` : 'this copy'} ${HOW[kind]}; update with: ${updateCommandFor(kind)}\n`);
     return 1;
   }
   const target = await fs.realpath(process.execPath);

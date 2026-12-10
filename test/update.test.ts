@@ -139,14 +139,23 @@ describe('portler update', () => {
     const dir = path.dirname(target);
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
     const linked = await fs.mkdtemp(path.join(dir, '..', 'linked-'));
-    for (const name of ['.portler-update-old', '.portler-update-new', 'portler-update-old', '.portler-updateX']) await fs.mkdir(path.join(dir, name));
-    await fs.writeFile(path.join(dir, '.portler-update-file'), '');
-    await fs.symlink(linked, path.join(dir, '.portler-update-link'));
-    for (const name of ['.portler-update-old', 'portler-update-old', '.portler-updateX', '.portler-update-file']) await fs.utimes(path.join(dir, name), old, old);
-    await fs.lutimes(path.join(dir, '.portler-update-link'), old, old);
+    const oldNames = ['.portler-update-old123', '.portler-update-old.bak', 'portler-update-old123', '.portler-updateX', '.portler-update-file01'];
+    for (const name of ['.portler-update-old123', '.portler-update-new123', '.portler-update-old.bak', 'portler-update-old123', '.portler-updateX']) await fs.mkdir(path.join(dir, name));
+    await fs.writeFile(path.join(dir, '.portler-update-file01'), '');
+    await fs.symlink(linked, path.join(dir, '.portler-update-link01'));
+    for (const name of oldNames) await fs.utimes(path.join(dir, name), old, old);
+    await fs.lutimes(path.join(dir, '.portler-update-link01'), old, old);
     publish('0.7.0', await archive('0.7.0'));
     await replaceBinary(target, '0.7.0');
-    assert.deepEqual((await fs.readdir(dir)).sort(), ['.portler-update-file', '.portler-update-link', '.portler-update-new', '.portler-updateX', 'portler', 'portler-update-old']);
+    assert.deepEqual((await fs.readdir(dir)).sort(), [
+      '.portler-update-file01',
+      '.portler-update-link01',
+      '.portler-update-new123',
+      '.portler-update-old.bak',
+      '.portler-updateX',
+      'portler',
+      'portler-update-old123',
+    ]);
     assert.ok((await fs.stat(linked)).isDirectory());
   });
 
@@ -172,7 +181,7 @@ describe('portler update', () => {
     routes.set('/latest', { status: 302, location: '/releases/tag/v99.0.0' });
     const newer = await cli('update');
     assert.equal(newer.code, 1);
-    assert.equal(newer.stderr, 'portler: 99.0.0 is available, but this copy runs from a source checkout; update with: git pull\n');
+    assert.equal(newer.stderr, '[portler] 99.0.0 is available, but this copy runs from a source checkout; update with: git pull\n');
     const check = await cli('update', '--check');
     assert.equal(check.code, 0);
     assert.equal(check.stdout, `portler 99.0.0 is available (you have ${VERSION}). Run: git pull\n`);
@@ -185,7 +194,7 @@ describe('portler update', () => {
     }
     const force = await cli('update', '--force');
     assert.equal(force.code, 1);
-    assert.equal(force.stderr, 'portler: this copy runs from a source checkout; update with: git pull\n');
+    assert.equal(force.stderr, '[portler] this copy runs from a source checkout; update with: git pull\n');
 
     routes.set('/latest', { status: 302, location: '/releases/tag/v0.0.1' });
     const older = await cli('update', '--force');

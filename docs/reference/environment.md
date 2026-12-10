@@ -46,7 +46,8 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_GO_MIRROR` | Where `runtime: go@…` downloads from, with the layout of `https://go.dev/dl` (the default) |
 | `PORTLER_OSV_API` | The OSV.dev API [`portler check`](/reference/cli/check) asks. Defaults to `https://api.osv.dev` |
 | `PORTLER_ENDOFLIFE_API` | The endoflife.date API `portler check` asks. Defaults to `https://endoflife.date/api/v1` |
-| `PORTLER_NO_UPDATE_CHECK` | Set to `1` to turn off the [new release notice](/reference/cli/update#new-release-notice) |
+| `PORTLER_NO_UPDATE_CHECK` | Set to `1` to turn off the [new release notice](/reference/cli/update#new-release-notice). The notice is also off in CI and as root |
+| `NO_UPDATE_NOTIFIER` | Set to any value to turn off the new release notice, as for other CLIs |
 | `PORTLER_RELEASES_URL` | Where [`portler update`](/reference/cli/update) and `install.sh` get the standalone binary. Defaults to `https://github.com/YJJosh/Portler/releases`. For `update`, `<url>/latest` must redirect to `<url>/tag/v<version>` |
 | `PORTLER_ALLOW_K8S_CONTEXT` | Allows one specific, otherwise-unrecognized kubectl context for [Kubernetes mode](/guide/kubernetes#local-clusters-only). Must name the exact context |
 | `PORTLER_ALLOW_K8S_ENDPOINT` | Allows one specific Kubernetes API server URL that is not a loopback endpoint — including a **private/LAN** one such as minikube's `https://192.168.49.2:8443`. Must name the exact URL. Separate from the context override on purpose: the [endpoint check](/guide/kubernetes#the-endpoint-is-checked-too-not-just-the-name) is an independent gate, and it does not cover an endpoint Portler cannot read at all |

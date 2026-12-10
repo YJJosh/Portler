@@ -40,7 +40,7 @@ It stages the download in a `.portler-update-*` folder next to the binary. Befor
 
 - in a folder a package manager owns (`/nix/store`, Homebrew). Update it with that package manager.
 - that belongs to root, in a folder that belongs to root. Run `sudo portler update`.
-- that belongs to another user. Run `portler update` as that user.
+- that belongs to another user, in a folder that is not yours. Run `portler update` as that user. In your own folder, `update` replaces it, even when it belongs to root.
 - as root, when the binary or its folder belongs to another user, so `sudo` cannot leave a root-owned file in your folder. Run `portler update` as that user, without `sudo`.
 - in a folder you cannot write to. Fix the folder's permissions, or use the install script with `PORTLER_INSTALL_DIR` to install into another folder.
 
