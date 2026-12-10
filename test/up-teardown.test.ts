@@ -13,8 +13,14 @@ import { loadConfig } from '../src/config/index.ts';
 import { PROXY_SERVICE_NAME } from '../src/constants.ts';
 import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
 import { isPidAlive, isPidRunning, readPids, updatePids, writePids } from '../src/process/pids.ts';
-import { readProcessStartToken } from '../src/process/identity.ts';
+import { readProcessStartToken, recordedIdentity, startIdentity } from '../src/process/identity.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../src/state/lock.ts';
+
+// Whichever form the entry recorded (macOS: startTime), so it no longer matches its process.
+function setStartToken(info: { startToken?: string; startTime?: string }, token: string): void {
+  if (info.startTime !== undefined) info.startTime = token;
+  else info.startToken = token;
+}
 import { startZombieGroup, waitFor } from './zombie-group.ts';
 
 let projectDir: string;
@@ -134,7 +140,7 @@ async function installFakeDocker(state: 'running' | 'exited' | 'unreachable'): P
 async function replaceApiWithDockerService(): Promise<void> {
   await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
     pids.services.api!.pid = 4_194_303;
-    pids.services.api!.startToken = 'another-run-start-token';
+    setStartToken(pids.services.api!, 'another-run-start-token');
     pids.services.api!.dockerContainer = 'portler-api-replacement';
   }));
 }
@@ -153,7 +159,7 @@ describe('foreground teardown ownership', () => {
       const info = replacement.services[name]!;
       childPids.add(info.pid);
       assert.notEqual(info.pid, original.services[name]!.pid);
-      assert.ok(info.startToken, 'replacement must have a verifiable real identity');
+      assert.ok(info.startToken ?? info.startTime, 'replacement must have a verifiable real identity');
     }
 
     const { signals, notices } = await teardownWatched(t, stack);
@@ -317,7 +323,7 @@ describe('foreground teardown ownership', () => {
       }
       await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
         pids.services.api!.pid = holderPid;
-        pids.services.api!.startToken = 'another-run-start-token';
+        setStartToken(pids.services.api!, 'another-run-start-token');
       }));
 
       await withLifecycleLockForTeardown(projectDir, stack.teardown);
@@ -348,7 +354,7 @@ describe('foreground teardown ownership', () => {
       '',
     ].join('\n'), ['api', 'worker']);
     const original = (await readPids(projectDir))!;
-    assert.ok(original.services.api!.startToken);
+    assert.ok(original.services.api!.startToken ?? original.services.api!.startTime);
     assert.equal(original.services.worker!.port, undefined, 'worker started portless');
     assert.ok((await readRegistry()).ports[String(original.services.api!.port)], 'api holds a reservation before the teardown');
     const workerPort = 4_399;
@@ -356,7 +362,7 @@ describe('foreground teardown ownership', () => {
       await updatePids(projectDir, (pids) => {
         for (const name of ['api', 'worker']) {
           pids.services[name]!.pid = 4_194_303;
-          pids.services[name]!.startToken = 'another-run-start-token';
+          setStartToken(pids.services[name]!, 'another-run-start-token');
         }
         pids.services.worker!.port = workerPort;
       });
@@ -448,10 +454,10 @@ describe('foreground teardown ownership', () => {
     try {
       assert.equal(await waitFor(() => isPidAlive(zombie.pgid), false), false, 'the replacement is a zombie');
       assert.ok(isPidRunning(zombie.pgid), 'kill(pid, 0) still finds it');
-      const token = await readProcessStartToken(zombie.pgid);
+      const token = await recordedIdentity((await readPids(projectDir))!.services.api!).read(zombie.pgid);
       await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
         pids.services.api!.pid = zombie.pgid;
-        pids.services.api!.startToken = token ?? 'unreadable-start-token';
+        setStartToken(pids.services.api!, token ?? 'unreadable-start-token');
       }));
 
       await withLifecycleLockForTeardown(projectDir, () => stack.teardown());
@@ -529,13 +535,15 @@ describe('foreground teardown ownership', () => {
         const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
         childPids.add(child.pid!);
         replacements[name] = child.pid!;
-        const token = await readProcessStartToken(child.pid!);
+        const identity = await startIdentity(child.pid!);
         await updatePids(projectDir, (pids) => {
           pids.services[name] = {
             ...pids.services[name]!,
             pid: child.pid!,
             startedAt: new Date().toISOString(),
-            ...(token ? { startToken: token } : {}),
+            startToken: undefined,
+          startTime: undefined,
+          ...identity,
             dependsOn: [dep],
           };
         });
@@ -575,13 +583,15 @@ describe('foreground teardown ownership', () => {
     const replace = async (dependsOn: string[]) => {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
       childPids.add(child.pid!);
-      const token = await readProcessStartToken(child.pid!);
+      const identity = await startIdentity(child.pid!);
       await withLifecycleLock(projectDir, () => updatePids(projectDir, (pids) => {
         pids.services.api = {
           ...pids.services.api!,
           pid: child.pid!,
           startedAt: new Date().toISOString(),
-          ...(token ? { startToken: token } : {}),
+          startToken: undefined,
+          startTime: undefined,
+          ...identity,
           dependsOn,
         };
       }));

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
 import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
+import { describeRecorded, recordedPidsFile } from '../../process/pids.ts';
 import { portlerDir } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
@@ -11,7 +12,7 @@ import { loadConfigOrRecord } from '../recorded-project.ts';
 import type { PidsFile } from '../../types/index.ts';
 
 // With --force a corrupt pids.json counts as empty, since `clean --force` must recover a
-// broken `.portler/`; without it, CorruptStateFileError points the user to `clean --force`.
+// broken `.portler/`; without it, CorruptStateFileError says what to do (usually `clean --force`).
 async function readPidsForClean(projectDir: string, force: boolean): Promise<PidsFile | null> {
   if (!force) return readPids(projectDir);
 
@@ -20,9 +21,14 @@ async function readPidsForClean(projectDir: string, force: boolean): Promise<Pid
   const pids = await readPidsOrNull(projectDir);
 
   if (existed && pids === null) {
+    const moved = await recordedPidsFile(projectDir);
     process.stderr.write(
-      '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
-        'Any services it tracked are still running — check with "ps" and stop them yourself.\n',
+      moved
+        ? `[portler] warning: pids.json was written for ${moved.project} (this folder is a copy, or was moved); cleaning up ` +
+            `state anyway. It listed ${describeRecorded(moved)}: if they still run, manage them from ${moved.project}, or ` +
+            'move this folder back there first.\n'
+        : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
+            'Any services it tracked are still running — check with "ps" and stop them yourself.\n',
     );
   }
 

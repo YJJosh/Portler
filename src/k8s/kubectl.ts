@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
-import { prefixStream, readProcessStartToken } from '../process/index.ts';
+import { prefixStream, startIdentity } from '../process/index.ts';
 import { selfCommand } from '../process/self.ts';
 import { shareForwardSpec } from '../share/command.ts';
 import { runCommand } from '../util/exec.ts';
@@ -648,7 +648,7 @@ export async function portForwardPidInfo(
     cwd: config.projectDir,
     port: assignment.port,
     url: assignment.url,
-    startToken: (await readProcessStartToken(child.pid)) ?? undefined,
+    ...(await startIdentity(child.pid)),
     startedAt: new Date().toISOString(),
     runMode: 'k8s',
     ...(config.share ? { share: config.share } : {}),
