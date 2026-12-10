@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,11 +22,13 @@ import {
   deleteSelector,
   ensureNamespace,
   ensureNamespaceClaimable,
+  followPodLogs,
   getNamespacePhase,
   isNamespaceNotFound,
   namespaceOwnership,
   K8S_FORWARD_COMMAND,
   parseNamespaceRead,
+  podLogRetryMs,
   portForwardPidInfo,
   readNamespace,
 } from '../src/k8s/kubectl.ts';
@@ -105,9 +108,9 @@ describe('containerEnvEntries', () => {
   });
 });
 
-function devManifests(service: Partial<ServiceConfig>, env: Record<string, string> = {}, secret: (key: string) => boolean = () => false) {
+function devManifests(service: Partial<ServiceConfig>, env: Record<string, string> = {}, secret: (key: string) => boolean = () => false, checksumKey: string | undefined = 'key-1') {
   const full = { name: 'api', dependsOn: [], env: {}, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {} }, ...service } as ServiceConfig;
-  const manifests = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries(env, new Set(Object.keys(env)), secret));
+  const manifests = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries(env, new Set(Object.keys(env)), secret), undefined, checksumKey);
   const deployment = manifests.find((manifest) => manifest.kind === 'Deployment') as any;
   return { manifests, pod: deployment.spec.template.spec, container: deployment.spec.template.spec.containers[0] };
 }
@@ -138,15 +141,29 @@ describe('development manifests and kubelet expansion', () => {
     ]);
     assert.ok(!devManifests({}, { PLAIN: 'x' }).manifests.some((manifest) => manifest.kind === 'Secret'));
     const full = { name: 'api', dependsOn: [], env: {}, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {} } } as unknown as ServiceConfig;
-    const ofRun = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries({ TOKEN: 'a' }, new Set(['TOKEN']), () => true), 'r1');
+    const ofRun = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries({ TOKEN: 'a' }, new Set(['TOKEN']), () => true), 'r1', 'key-1');
     assert.deepEqual(ofRun.map((manifest) => (manifest.metadata as any).labels['portler.dev/run']), ['r1', 'r1'], 'a foreground teardown deletes its Secret with its Deployment');
     const clash = devManifests({}, { 'odd key': 'a', 'x-6f6464206b6579': 'b' }, () => true).manifests.find((manifest) => manifest.kind === 'Secret') as any;
     assert.deepEqual(clash.stringData, { 'x-6f6464206b6579': 'a', 'x-782d3666363436343230366236353739': 'b' });
 
-    const checksum = (value: string) => (devManifests({}, { TOKEN: value }, () => true).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
+    const checksum = (value: string, key?: string) => (devManifests({}, { TOKEN: value }, () => true, key).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
       .spec.template.metadata.annotations['portler.dev/env-checksum'];
     assert.notEqual(checksum('one'), checksum('two'), 'a new secret value restarts the pods');
     assert.equal(checksum('one'), checksum('one'));
+  });
+
+  it('keys the env checksum, so it cannot be compared with a hash of guessed values', () => {
+    const annotation = (key: string | undefined) => (devManifests({}, { TOKEN: 'one' }, () => true, key).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
+      .spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.match(annotation('key-1'), /^[0-9a-f]{64}$/);
+    assert.notEqual(annotation('key-1'), annotation('key-2'));
+    assert.notEqual(annotation('key-1'), createHash('sha256').update(JSON.stringify({ TOKEN: 'one' })).digest('hex'));
+    const other = { name: 'web', dependsOn: [], env: {}, docker: { image: 'web:1', containerName: 'web', volumes: [], env: {} } } as unknown as ServiceConfig;
+    const ofWeb = (serviceManifests(makeConfig({ web: other }), other, 'web', containerEnvEntries({ TOKEN: 'one' }, new Set(['TOKEN']), () => true), undefined, 'key-1')
+      .find((manifest) => manifest.kind === 'Deployment') as any).spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.notEqual(ofWeb, annotation('key-1'), 'two services with the same values do not show it');
+    assert.throws(() => devManifests({}, { TOKEN: 'one' }, () => true, ''), /needs an env checksum key/);
+    assert.doesNotThrow(() => devManifests({}, { PLAIN: 'x' }, () => false, ''));
   });
 
   it('runs an image built from runtime: restricted as uid 10001 and other images as they are, in dev and with the render flags', () => {
@@ -522,6 +539,60 @@ describe('port-forward supervisor spec', () => {
     assert.equal(isForwardSpec({ ...spec, context: '' }), false);
     const { context: _dropped, ...withoutContext } = spec;
     assert.equal(isForwardSpec(withoutContext), false);
+  });
+});
+
+describe('followPodLogs', () => {
+  it('retries every 2 s for five quick ends, then doubles up to 16 s', () => {
+    assert.deepEqual([0, 1, 5, 6, 7, 8, 9, 50].map(podLogRetryMs), [2_000, 2_000, 2_000, 4_000, 8_000, 16_000, 16_000, 16_000]);
+  });
+
+  it('keeps --since-time when a run read nothing, backs off on quick ends and says why once', { timeout: 40_000 }, async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-k8s-logs-'));
+    const calls = path.join(dir, 'calls');
+    // Call 1 reads nothing, call 2 reads a line, later calls fail as a crash-looping pod does.
+    await fs.writeFile(path.join(dir, 'kubectl'), [
+      '#!/bin/sh',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      `n=$(wc -l < ${JSON.stringify(calls)})`,
+      '[ "$n" -eq 2 ] && { echo hello-from-pod; exit 0; }',
+      // Two writes, so the error line reaches Portler in two chunks.
+      'printf "error: container api is waiting to start: " >&2; sleep 0.05; echo CrashLoopBackOff >&2',
+      'exit 1',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const originalPath = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${originalPath}`;
+    const write = process.stdout.write.bind(process.stdout);
+    t.mock.method(process.stdout, 'write', (chunk: string, ...rest: never[]) => String(chunk).includes('hello-from-pod') || write(chunk, ...rest));
+    const logged: string[] = [];
+    t.mock.method(process.stderr, 'write', (chunk: string) => logged.push(String(chunk)) > 0);
+    const config = makeConfig({ api: { name: 'api', command: 'node server.js', port: 3000 } as ServiceConfig });
+    const stop = followPodLogs(CLUSTER, config, 'api');
+    const readCalls = async () => (await fs.readFile(calls, 'utf8').catch(() => '')).split('\n').filter(Boolean);
+    const slower = (line: string) => line.includes('[portler] api: kubectl logs keeps ending (error: container api is waiting to start: CrashLoopBackOff)');
+    try {
+      const deadline = Date.now() + 30_000;
+      while (!logged.some(slower)) {
+        assert.ok(Date.now() < deadline, 'no message about the slower retries');
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      const started = (await readCalls()).length;
+      assert.ok(started >= 6, `${started} runs before the backoff`);
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      assert.equal((await readCalls()).length, started, 'the next run waits 4 s');
+      assert.equal(logged.filter(slower).length, 1);
+
+      const sinceOf = (line: string) => /--since-time=(\S+)/.exec(line)?.[1];
+      const lines = await readCalls();
+      assert.equal(sinceOf(lines[1]!), undefined, 'a run that read nothing keeps the cursor');
+      assert.ok(sinceOf(lines[2]!), 'a run that read logs moves it');
+      assert.deepEqual(new Set(lines.slice(2).map(sinceOf)).size, 1, 'failed runs do not move it');
+    } finally {
+      stop();
+      process.env.PATH = originalPath;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

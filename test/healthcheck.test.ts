@@ -164,13 +164,13 @@ describe('waitForServiceReady', () => {
       writeFileSync(
         logFile,
         'Unable to find image locally\n' +
-          '[portler] error: container "portler-shop--db" exists but is not managed by this project; refusing to remove it. ' +
+          '[portler] error: container "portler-shop--db" exists but is not managed by this service; refusing to remove it. ' +
           'Rename it, remove it yourself, or set container_name.\n',
       );
       await assert.rejects(
         waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, logFile),
         (error: Error) => {
-          assert.match(error.message, /^service "api" exited before it became ready: container "portler-shop--db" exists but is not managed by this project/);
+          assert.match(error.message, /^service "api" exited before it became ready: container "portler-shop--db" exists but is not managed by this service/);
           assert.ok(error.message.includes(`The full output is in ${logFile} (or "portler logs api")`), error.message);
           assert.doesNotMatch(error.message, /\[portler\] error:/, 'the prefix is not repeated inside the message');
           return true;

@@ -10,6 +10,7 @@ import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
+import { writePids } from '../src/process/pids.ts';
 import type { PortlerConfig, RegistryFile, ServiceConfig, StateFile } from '../src/types/index.ts';
 
 const NO_RUNNING = new Set<string>();
@@ -297,6 +298,50 @@ describe('pruneRegistry', () => {
 
     assert.equal(registry.ports[String(port)]?.service, 'building', 'a slow build or setup must not lose its port');
     assert.equal(registry.ports[String(other)], undefined, 'an exited reserver does not keep it');
+  });
+
+  it("keeps an old reservation on a free port while its project's pids.json lists the service as running", async () => {
+    const project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-prune-')));
+    try {
+      const port = await findFreePort();
+      const other = await findFreePort(port);
+      const exited = spawnSync(process.execPath, ['-e', '0']).pid!;
+      const startedAt = new Date().toISOString();
+      const entry = { pid: process.pid, command: 'x', cwd: project, startedAt };
+      await writePids(project, { version: 1, project, startedAt, services: { web: entry, gone: { ...entry, pid: exited } } });
+      const reserver = { reservedBy: { pid: exited, host: os.hostname() }, assignedAt: staleTime() };
+      const registry = registryOf(reservation(project, 'web', port, reserver), reservation(project, 'gone', other, reserver));
+
+      await pruneRegistry(registry);
+
+      assert.equal(registry.ports[String(port)]?.service, 'web', 'a dev server restarting must not lose its port to another project');
+      assert.equal(registry.ports[String(other)], undefined, 'a service that exited does not keep it');
+
+      // A pid now held by another program is not the service.
+      await writePids(project, { version: 1, project, startedAt, services: { web: { ...entry, startToken: 'another start', startTime: 'another start' } } });
+      const reused = registryOf(reservation(project, 'web', port, reserver));
+      await pruneRegistry(reused);
+      if (process.platform === 'darwin' || process.platform === 'linux') assert.equal(reused.ports[String(port)], undefined, 'a reused pid keeps no reservation');
+      await writePids(project, { version: 1, project, startedAt, services: { web: entry, gone: { ...entry, pid: exited } } });
+
+      // A damaged pids.json does not show the service stopped.
+      const pidsFile = path.join(project, '.portler', 'pids.json');
+      const intact = await fs.readFile(pidsFile, 'utf8');
+      await fs.writeFile(pidsFile, '{ not json');
+      const damaged = registryOf(reservation(project, 'web', port, reserver));
+      await pruneRegistry(damaged);
+      assert.equal(damaged.ports[String(port)]?.service, 'web', 'an unreadable pids.json keeps the reservation');
+      await fs.writeFile(pidsFile, intact);
+
+      // The same state behind a link is not the project's state.
+      await fs.rename(path.join(project, '.portler'), path.join(project, 'elsewhere'));
+      await fs.symlink(path.join(project, 'elsewhere'), path.join(project, '.portler'));
+      const linked = registryOf(reservation(project, 'web', port, reserver));
+      await pruneRegistry(linked);
+      assert.equal(linked.ports[String(port)], undefined, 'a linked .portler/ keeps no reservation');
+    } finally {
+      await fs.rm(project, { recursive: true, force: true });
+    }
   });
 
   it('probes the recorded bind host instead of assuming every reservation is on IPv4 loopback', async () => {

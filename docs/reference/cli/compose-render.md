@@ -9,7 +9,7 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
 ## Behavior
 
 - Prints a Docker Compose YAML file to stdout without writing `.portler/` state, allocating host ports, or touching Docker.
-- Unless it renders with `--prod` for a project that sets `name:`, or from a `--release`, the output names this checkout (its absolute path in the `portler.project` label, its directory hash in volume names), so it fits this machine only.
+- Unless it renders with `--prod` for a project that sets `name:`, or from a `--release`, the output names this checkout (its absolute path in the `portler.project` label, its directory hash in volume names), so it fits this machine only. `--prod` without `name:` warns about it when the file has an `@name` volume: rendered from another folder, it names other volumes, which start empty.
 - Reads no host environment variables (including `PORTLER_VOLUME_SET`), `.env` files, or `~/.portler/secrets/`.
 - With `--release <path>`, reads a Cloudler-style `deploy.json` release manifest:
   - verifies `portler.sha256` against the embedded `portler.config` (or the raw bytes of the external `portler.yml` when no config is embedded) and fails closed on mismatch;

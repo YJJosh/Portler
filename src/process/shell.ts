@@ -92,6 +92,7 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
  * all-zombie group awaiting its reaper): a throw from a handler or timer would skip the rollback.
  */
 export function signalOwnedProcessGroup(pgid: number, signal: NodeJS.Signals): void {
+  if (!Number.isInteger(pgid) || pgid <= 1) return;
   try {
     process.kill(-pgid, signal);
   } catch (error) {

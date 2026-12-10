@@ -10,13 +10,13 @@ Only use Portler if the checkout has `portler.yml` (or `portler.yaml`); otherwis
 Portler allocates conflict-free ports per checkout (`51000–59999`) for local processes, Docker, and local Kubernetes:
 
 - **Env injection:** `$PORTLER_<SERVICE>_PORT` is the assigned host port; `port_env` (e.g. `PORT`) is the listen port (assigned port locally; declared `port:` in Docker/k8s).
-- **References & exports:** `${svc.port}`, `svc.url` (also `host`, `protocol`, `container`, `image`), exports like `${db.database_url}`, and reader-aware `${svc.address}` (`localhost:<assigned>` on host, `svc:<declared>` in containers/pods, `host.docker.internal:<assigned>` container→host; on Linux, a host process reached from a container must bind a bridge-reachable interface, e.g. `0.0.0.0`). Portler docs: `guide/services`.
+- **References & exports:** `${svc.port}`, `svc.url` (also `host`, `protocol`, `container`, `image`), exports like `${db.database_url}`, `$${a.b}` for the literal text `${a.b}`, and reader-aware `${svc.address}` (`localhost:<assigned>` on host, `svc:<declared>` in containers/pods, `host.docker.internal:<assigned>` container→host; on Linux, a host process reached from a container must bind a bridge-reachable interface, e.g. `0.0.0.0`). Portler docs: `guide/services`.
 
 ```
 portler init                              # write a starter portler.yml
 portler up [docker|k8s] [service...] -d   # allocate ports, run setup (local/Docker), start detached
 portler ps [service...]                   # status, pid, port, URL, container
-portler logs [service...] [--follow]      # detached logs, `proxy` included; pod logs for up k8s (--follow follows local logs across restarts)
+portler logs [service...] [--follow] [--tail <n>]  # detached logs, `proxy` included; pod logs for up k8s (--follow follows local logs across restarts)
 portler env [service]                     # resolved env as started (mode, --prod)
 portler run [task]                        # list/run a "tasks:" entry with its service's env; a task without a service needs --prod for the prod env
 portler run <service> -- <command>        # run any command on host with that service's env (as it was last started: mode, --prod, --image pin)
@@ -34,7 +34,7 @@ portler update [--check|--force]          # update the standalone binary (npm, n
 
 ## Working in a checkout
 
-- **Start detached:** use `portler up -d` (foreground blocks and stops the stack on exit). Ctrl-C/SIGTERM during startup rolls back only what that invocation started.
+- **Start detached:** use `portler up -d` (foreground blocks and stops the stack on exit). A foreground `up` started by an agent ends with the agent's turn; `up -d` keeps the stack running after it. Ctrl-C/SIGTERM during startup rolls back only what that invocation started.
 - **Never hardcode ports:** read them from `portler ps`, `portler env <service>`, or `PORTLER_*`. In scripts, parse `--json` (`ps`, `ports`, `env`, `check`, `update --check`), not the tables: `portler ports --json | jq -r '.services[] | select(.name=="api") | .url'`. Exit code 2 means a wrong command line; `check` exits 1 for a finding and 3 when a lookup failed; `ps` and `logs` exit 3 when the cluster `up k8s` deployed to cannot be asked (the output may be incomplete).
 - **Don't start over running services:** `up` (including `up k8s`) refuses running services, surviving process groups (`running (group)`), and dead-supervisor/unverifiable containers (`env` preserves their port assignments). Never delete PID entries or start a duplicate; use `portler restart <service>` to apply changes (for k8s, `down k8s` then `up k8s -d`).
 - **Debug failures:** check `portler ps` (`dead (stale)` = exited, `unknown (cluster unreachable)` = kubectl cannot reach the cluster), inspect `portler logs <service>`, fix, and restart (`portler restart` for local/Docker; `down k8s` + `up k8s -d` for k8s).

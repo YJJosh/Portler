@@ -2,7 +2,7 @@ import path from 'node:path';
 import { managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
 import { buildGeneratedEnv, exportEnvReader, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
-import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL } from './ownership.ts';
+import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL, SERVICE_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 import { mirroredImage, pinnedByDigest } from '../net/images.ts';
 
@@ -210,9 +210,11 @@ function mirrorPull(image: string): string | undefined {
 }
 
 // "<id> <owner label>" from one inspect, so the removed ID is the one whose label was
-// checked: a name can be re-pointed between two commands, an ID cannot.
-function containerIdentityTemplate(): string {
-  return `{{.Id}} {{if .Config.Labels}}{{index .Config.Labels "${PROJECT_LABEL}"}}{{end}}`;
+// checked: a name can be re-pointed between two commands, an ID cannot. The owner label is printed only when the
+// service label names this service: another service's container of the same name (a container_name moved in
+// portler.yml while it ran) counts as foreign, so its volumes stay. `or`: Docker prints a missing label as `<no value>`.
+function containerIdentityTemplate(serviceName: string): string {
+  return `{{.Id}} {{if .Config.Labels}}{{if eq (or (index .Config.Labels "${SERVICE_LABEL}") "") ${JSON.stringify(serviceName)}}}{{index .Config.Labels "${PROJECT_LABEL}"}}{{end}}{{end}}`;
 }
 
 // Network labels sit at the top level, not under .Config.
@@ -226,18 +228,18 @@ const SPLIT_IDENTITY = 'cid=${info%% *}; owner=${info#* }';
 // Stops, then removes a leftover container of our name by ID, only if labelled ours; a foreign one aborts
 // the start. `-v` drops its anonymous volumes, as `--rm` would. A stopped `--rm` container removes itself,
 // so the name is only free once it is gone (up to 10 s).
-function preflightRemoveContainer(config: PortlerConfig, containerName: string): string {
+function preflightRemoveContainer(config: PortlerConfig, serviceName: string, containerName: string): string {
   const name = shellQuote(containerName);
-  const project = shellQuote(config.projectDir);
-  const template = shellQuote(containerIdentityTemplate());
+  const template = shellQuote(containerIdentityTemplate(serviceName));
 
   return (
     `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
     `${SPLIT_IDENTITY}; ` +
-    `if [ "$owner" != ${project} ]; then ` +
+    `if [ "$owner" != ${shellQuote(config.projectDir)} ]; then ` +
     `printf '%s\\n' ${shellQuote(
-      `[portler] error: container "${containerName}" exists but is not managed by this project; refusing to remove it. ` +
-        'Rename it, remove it yourself, or set container_name.',
+      `[portler] error: container "${containerName}" exists but is not managed by this service; refusing to remove it. ` +
+        'If it is another service\'s of this project, stop that one with "portler down <service>"; otherwise rename it, ' +
+        'remove it yourself, or set container_name.',
     )} >&2; ` +
     'exit 1; fi; ' +
     `docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
@@ -247,15 +249,14 @@ function preflightRemoveContainer(config: PortlerConfig, containerName: string):
 }
 
 // Exit trap: stops, then removes our own container by ID, never a foreign one.
-function trapRemoveContainer(config: PortlerConfig, containerName: string): string {
+function trapRemoveContainer(config: PortlerConfig, serviceName: string, containerName: string): string {
   const name = shellQuote(containerName);
-  const project = shellQuote(config.projectDir);
-  const template = shellQuote(containerIdentityTemplate());
+  const template = shellQuote(containerIdentityTemplate(serviceName));
 
   return (
     `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
     `${SPLIT_IDENTITY}; ` +
-    `if [ "$owner" = ${project} ]; then docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    `if [ "$owner" = ${shellQuote(config.projectDir)} ]; then docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
     'docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi'
   );
 }
@@ -347,12 +348,12 @@ export function dockerShellCommand(
   const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment);
   // Each check in a subshell: `docker run` takes env values by name from this shell, so a variable a check
   // sets (`info`, `net_owner`) must not replace a service's env value of that name.
-  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), preflightRemoveContainer(config, docker.containerName)];
+  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), preflightRemoveContainer(config, service.name, docker.containerName)];
   const commands = [
     build,
     docker.build ? undefined : mirrorPull(docker.image),
     ...checks.map((check) => `( ${check} )`),
-    `trap ${shellQuote(trapRemoveContainer(config, docker.containerName))} EXIT INT TERM`,
+    `trap ${shellQuote(trapRemoveContainer(config, service.name, docker.containerName))} EXIT INT TERM`,
     run,
   ].filter((command): command is string => Boolean(command));
 

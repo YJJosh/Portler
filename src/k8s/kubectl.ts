@@ -392,25 +392,44 @@ export function podLogsArgs(cluster: ClusterInfo, config: PortlerConfig, namespa
 
 /**
  * Prints one service's pod logs while a foreground `up k8s` runs. A pod restart ends `kubectl logs -f`, so it starts
- * again from the time the last stream ended. kubectl's own errors (a pod still starting) are dropped. Returns a stop.
+ * again from the time the last stream that read logs ended. kubectl's own errors (a pod still starting) are dropped,
+ * until quick or failed ends in a row slow the retries down: then it says why, once per follow. Returns a stop.
  */
 export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, serviceName: string): () => void {
   let stopped = false;
   let child: ChildProcess | undefined;
   let retry: NodeJS.Timeout | undefined;
   let since: string | undefined;
+  let quickEnds = 0;
+  let warned = false;
   const start = (): void => {
     const args = podLogsArgs(cluster, config, config.k8sNamespace, serviceName, true);
-    const started = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const startedAt = Date.now();
+    const started = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'pipe'] });
     child = started;
+    let readLogs = false;
+    let stderrTail = '';
+    let spawnError = '';
+    started.stdout?.once('data', () => (readLogs = true));
     if (started.stdout) prefixStream(serviceName, started.stdout, process.stdout);
-    started.on('error', () => undefined);
-    // `close` also follows a failed spawn, so a missing kubectl is tried again too; only a run that read logs moves `since`.
-    started.on('close', () => {
+    started.stderr?.on('data', (chunk: Buffer) => (stderrTail = (stderrTail + chunk.toString()).slice(-1_000)));
+    started.on('error', (error) => (spawnError = error.message));
+    // `close` also follows a failed spawn, so a missing kubectl is tried again too.
+    started.on('close', (code) => {
       child = undefined;
       if (stopped) return;
-      if (started.pid !== undefined) since = new Date().toISOString();
-      retry = setTimeout(start, POD_LOG_RETRY_MS);
+      if (readLogs) since = new Date().toISOString();
+      const failed = !readLogs && code !== 0;
+      quickEnds = failed || Date.now() - startedAt < POD_LOG_STABLE_MS ? quickEnds + 1 : 0;
+      if (quickEnds > POD_LOG_FAST_RETRIES && !warned) {
+        warned = true;
+        const lastLine = stderrTail.trim().split('\n').at(-1)?.trim().slice(0, 300);
+        const reason = spawnError || lastLine || (code === 0 ? 'no container is running' : `exit ${code ?? 'by signal'}`);
+        process.stderr.write(
+          `[portler] ${serviceName}: kubectl logs keeps ending (${reason}); trying again less often, up to every ${POD_LOG_RETRY_MAX_MS / 1000}s\n`,
+        );
+      }
+      retry = setTimeout(start, podLogRetryMs(quickEnds));
     });
   };
   start();
@@ -422,6 +441,18 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
 }
 
 const POD_LOG_RETRY_MS = 2_000;
+const POD_LOG_RETRY_MAX_MS = 16_000;
+// Quick ends retried at POD_LOG_RETRY_MS before the delay doubles: a pod that is still starting gets about 10 s.
+const POD_LOG_FAST_RETRIES = 5;
+// A stream that lasted this long, unless it failed without reading logs, resets the backoff.
+const POD_LOG_STABLE_MS = 10_000;
+
+/** The wait before the next `kubectl logs -f`, after `quickEnds` streams in a row that ended quickly. */
+export function podLogRetryMs(quickEnds: number): number {
+  if (quickEnds <= POD_LOG_FAST_RETRIES) return POD_LOG_RETRY_MS;
+  return Math.min(POD_LOG_RETRY_MS * 2 ** (quickEnds - POD_LOG_FAST_RETRIES), POD_LOG_RETRY_MAX_MS);
+}
+
 const READ_TIMEOUT = '10s';
 
 /** Resource kinds a delete targets, with PVCs included only on explicit request. */

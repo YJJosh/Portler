@@ -110,10 +110,11 @@ export async function inspectResource(kind: ResourceKind, name: string, run: Com
 }
 
 export type RemovalOutcome =
-  /** `running` is the state Docker reported just before the removal, when it said. */
-  | { status: 'removed'; id: string; running?: boolean }
+  /** `running` is the state Docker reported just before the removal, when it said; `service` its service label. */
+  | { status: 'removed'; id: string; running?: boolean; service?: string }
   | { status: 'absent' }
-  | { status: 'foreign' }
+  /** `service`: this project's, but labelled as that other service's. */
+  | { status: 'foreign'; service?: string }
   /** The resource is ours but `docker rm` failed. */
   | { status: 'failed'; message: string }
   /** Could not inspect it (daemon or permission error). */
@@ -128,6 +129,7 @@ async function removeOwned(
   projectDir: string,
   removeArgs: (id: string) => string[],
   run: CommandRunner,
+  services?: readonly string[],
 ): Promise<RemovalOutcome> {
   const inspection = await inspectResource(kind, name, run);
 
@@ -135,6 +137,8 @@ async function removeOwned(
   if (inspection.status === 'error') return { status: 'error', message: inspection.message };
 
   if (ownershipVerdict(inspection.labels, projectDir) !== 'owned') return { status: 'foreign' };
+  const service = inspection.labels[SERVICE_LABEL];
+  if (services !== undefined && !services.includes(service ?? '')) return { status: 'foreign', ...(service ? { service } : {}) };
 
   // `docker rm -f` sends SIGKILL: a database gets no clean shutdown (Redis drops unsaved writes, Postgres
   // recovers on the next start). A failed stop still falls through to the removal.
@@ -144,7 +148,12 @@ async function removeOwned(
 
   // By ID: the name may already point at a different resource.
   const result = await run('docker', removeArgs(inspection.id));
-  const removed: RemovalOutcome = { status: 'removed', id: inspection.id, ...(inspection.running !== undefined ? { running: inspection.running } : {}) };
+  const removed: RemovalOutcome = {
+    status: 'removed',
+    id: inspection.id,
+    ...(inspection.running !== undefined ? { running: inspection.running } : {}),
+    ...(services !== undefined && service !== undefined ? { service } : {}),
+  };
   if (result.code === 0) return removed;
 
   // Gone since the inspect: a success. A running one this call stopped (a `--rm` container then removes
@@ -171,10 +180,16 @@ async function waitUntilGone(kind: ResourceKind, id: string, run: CommandRunner)
 
 /**
  * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
- * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
+ * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay. With `services`, only a
+ * container labelled as one of them is ours: another service's container of the same name is left alone.
  */
-export function removeOwnedContainer(name: string, projectDir: string, run: CommandRunner = runCommand): Promise<RemovalOutcome> {
-  return removeOwned('container', name, projectDir, (id) => ['rm', '-f', '-v', id], run);
+export function removeOwnedContainer(
+  name: string,
+  projectDir: string,
+  run: CommandRunner = runCommand,
+  services?: readonly string[],
+): Promise<RemovalOutcome> {
+  return removeOwned('container', name, projectDir, (id) => ['rm', '-f', '-v', id], run, services);
 }
 
 export type ContainerLiveness =
@@ -331,7 +346,11 @@ export function removeOwnedNetwork(name: string, projectDir: string, run: Comman
   return removeOwned('network', name, projectDir, (id) => ['network', 'rm', id], run);
 }
 
-export function warnForeignResource(kind: ResourceKind, name: string): void {
+export function warnForeignResource(kind: ResourceKind, name: string, service?: string): void {
+  if (service !== undefined) {
+    process.stderr.write(`[portler] warning: ${kind} "${name}" belongs to this project's service "${service}", so Portler leaves it to that service.\n`);
+    return;
+  }
   process.stderr.write(
     `[portler] warning: ${kind} "${name}" exists but its ${PROJECT_LABEL} label does not name this project (it has none, or ` +
       `another project's), so Portler will not remove it. Remove it manually if it is stale.\n`,

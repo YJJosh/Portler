@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -210,6 +210,36 @@ describe('dockerShellCommand', () => {
     // Both remove the container's anonymous volumes (an image VOLUME, as in postgres or redis)
     // too: `--rm` does that on a clean exit, a plain `docker rm -f` leaves them behind.
     for (const removal of [preflight, trap]) assert.doesNotMatch(removal, /docker rm -f "\$cid"/);
+  });
+
+  it("leaves another service's container of the same name alone, also with its volumes", () => {
+    const projectDir = '/repo/my app';
+    const service = postgres();
+    const config = { ...makeConfig({ api: service }), projectDir };
+    const [, preflight, trap] = dockerShellCommand(config, service, {}, new Set(), assignment).split(' && ') as [string, string, string];
+    // The trap as the shell sets it: it runs on the exit.
+    const trapOnExit = `${trap}; exit 0`;
+    // `inspect` answers as Docker does for a container labelled with this project and `serviceLabel`: the owner only when
+    // the template compares against that label. `rm` marks the removal.
+    function run(script: string, serviceLabel: string): { code: number; removed: boolean } {
+      const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
+      writeFileSync(
+        path.join(bin, 'docker'),
+        `#!/bin/sh\ncase "$1 $2" in\n  "inspect --type") [ -e "${bin}/removed" ] && exit 1\n    case "$5" in *'"") ${JSON.stringify(serviceLabel)}}}'*) echo "sha256:cid ${projectDir}" ;; *) echo "sha256:cid " ;; esac ;;\n  "rm -f") touch "${bin}/removed" ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      try {
+        const result = spawnSync('sh', ['-c', script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+        return { code: result.status ?? -1, removed: existsSync(path.join(bin, 'removed')) };
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    }
+    assert.deepEqual(run(preflight, 'cache'), { code: 1, removed: false }, "another service's container: refused, kept");
+    assert.deepEqual(run(trapOnExit, 'cache'), { code: 0, removed: false });
+    assert.deepEqual(run(preflight, service.name), { code: 0, removed: true }, 'its own: removed');
+    assert.deepEqual(run(trapOnExit, service.name), { code: 0, removed: true });
+    assert.deepEqual(run(preflight, `${service.name} /repo/my`), { code: 1, removed: false }, 'a label made to look like a split: kept');
   });
 
   it('forwards only composed env keys and never inherited host PORTLER controls or internal defaults', () => {

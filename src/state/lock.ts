@@ -52,7 +52,11 @@ export async function withLifecycleLock<T>(
       description: 'project lifecycle (up/down/restart)',
       signal: options.signal,
     },
-    fn,
+    // Again inside: a `clean` this command waited for removed `.gitignore`, which keeps runtime.env out of git.
+    async () => {
+      await preparePortlerDir(projectDir);
+      return fn();
+    },
   );
 }
 

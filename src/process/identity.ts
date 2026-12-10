@@ -5,7 +5,10 @@
  */
 import fs from 'node:fs/promises';
 import { runCommand } from '../util/exec.ts';
+import { darwinPsArgs, parseDarwinStartToken, parseLinuxStartToken } from './start-time.ts';
 import type { CommandRunner } from '../util/exec.ts';
+
+export { darwinPsArgs, parseDarwinStartToken, startIdentitySync } from './start-time.ts';
 
 export type IdentityVerdict =
   /** The process Portler started: safe to signal. */
@@ -34,49 +37,12 @@ export function maySignal(verdict: IdentityVerdict): boolean {
   return verdict === 'match';
 }
 
-// Linux: /proc/<pid>/stat field 22 is the start time in clock ticks since boot. comm
-// (field 2) may contain spaces and parens, so count from the last ')'.
 async function readLinuxStartToken(pid: number): Promise<string | null> {
-  let stat: string;
   try {
-    stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
+    return parseLinuxStartToken(await fs.readFile(`/proc/${pid}/stat`, 'utf8'));
   } catch {
     return null;
   }
-
-  const commEnd = stat.lastIndexOf(')');
-  if (commEnd === -1) return null;
-
-  // Fields after comm start at field 3 (state), so field 22 is index 19 here.
-  const fields = stat.slice(commEnd + 1).trim().split(/\s+/);
-  const startTime = fields[19];
-
-  return startTime && /^\d+$/.test(startTime) ? startTime : null;
-}
-
-/**
- * macOS `ps`: `lstart` is only to the second, so `pgid` is added (`sess` can read as zero). Reuse
- * within that second by another group leader still matches: a residual risk, see docs/reference.
- */
-export function darwinPsArgs(pid: number): string[] {
-  return ['-o', 'lstart=,pgid=', '-p', String(pid)];
-}
-
-export function parseDarwinStartToken(code: number, stdout: string): string | null {
-  if (code !== 0) return null;
-
-  const lines = stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-
-  // Not exactly one process: refuse rather than pick one.
-  if (lines.length !== 1) return null;
-
-  // Collapse ps's column padding so the token is stable across `ps` versions.
-  const token = lines[0]!.replace(/\s+/g, ' ');
-
-  return token === '' ? null : token;
 }
 
 async function readDarwinStartToken(pid: number, run: CommandRunner): Promise<string | null> {

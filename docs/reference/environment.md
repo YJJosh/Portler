@@ -43,7 +43,7 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_VOLUME_SET` | Fallback for `--volume-set`; selects [volume set](/guide/volumes#volume-sets) variants of managed volumes |
 | `PORTLER_SHARE` | Fallback for `up --share` ([sharing](/guide/sharing)); ignored with `--prod` |
 | `PORTLER_TAILSCALE` | Path of the Tailscale CLI that `--share tailscale` reads its status from. Defaults to `tailscale` on `PATH` (on macOS also the CLI inside `Tailscale.app`) |
-| `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry, the [runtime](/guide/runtimes#downloads-and-the-cache) cache and [generated values](/reference/configuration#generated-values)). Defaults to `~/.portler` |
+| `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry, the [runtime](/guide/runtimes#downloads-and-the-cache) cache and [generated values](/reference/configuration#generated-values)). Defaults to `~/.portler`; must be an absolute path |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | The [proxy](/guide/mirrors#proxy) Portler's downloads go through, and the hosts they reach directly. Lowercase names win, as in curl |
 | `PORTLER_CA_CERTS` | PEM files of [CAs](/guide/mirrors#company-ca) Portler's downloads trust besides Node.js's own and the system's, separated by `:`. `NODE_EXTRA_CA_CERTS` works too. Both also go into images built from `runtime:` |
 | `PORTLER_CONFIG` | The [user config](/guide/mirrors#the-user-config) with mirrors, logins, CA files and the proxy. Defaults to `config.yml` in `PORTLER_GLOBAL_DIR`; a file named here must exist |

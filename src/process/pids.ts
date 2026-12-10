@@ -22,7 +22,9 @@ import type { PidsFile, PidServiceInfo, PortlerConfig, ServiceAssignment, Servic
 function isPidServiceInfo(value: unknown): value is PidServiceInfo {
   return (
     isObject(value) &&
+    // Never 1: kill(-1) reaches every process the user owns.
     isPositiveInteger(value.pid) &&
+    value.pid > 1 &&
     isString(value.command) &&
     isString(value.cwd) &&
     isOptionalPort(value.port) &&
@@ -195,7 +197,7 @@ export function isPidAlive(pid: number): boolean {
  * (no /proc, hidepid) and EPERM count as alive. macOS launchd reaps, so the signal check decides.
  */
 export function processGroupAlive(pgid: number): boolean {
-  if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
   try {
     process.kill(-pgid, 0);
   } catch (error) {
@@ -215,7 +217,7 @@ function linuxGroupHasLiveMember(pgid: number): boolean {
  * included, so one scan is enough even on a busy host. A member still dying counts as alive.
  */
 export function processGroupAliveAfterKill(pgid: number): boolean {
-  if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
   try {
     process.kill(-pgid, 0);
   } catch (error) {

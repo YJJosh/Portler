@@ -122,7 +122,7 @@ async function installFakeDocker(state: 'running' | 'exited' | 'unreachable'): P
   const bin = path.join(projectDir, 'fake-bin');
   const log = path.join(projectDir, 'docker-calls.log');
   await fs.mkdir(bin, { recursive: true });
-  const inspected = JSON.stringify({ id: 'sha256:replacement', labels: { 'portler.project': projectDir }, running: state === 'running' });
+  const inspected = JSON.stringify({ id: 'sha256:replacement', labels: { 'portler.project': projectDir, 'portler.service': 'api' }, running: state === 'running' });
   const inspect =
     state === 'unreachable'
       ? 'echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1'
