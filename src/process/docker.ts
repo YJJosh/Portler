@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
+import { managedVolumeMount, managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
 import { buildGeneratedEnv, exportEnvReader, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
+import { IMAGE_UID } from '../constants.ts';
 import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL, SERVICE_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 import { mirroredImage, pinnedByDigest } from '../net/images.ts';
@@ -86,6 +87,38 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
   }
 
   return commands;
+}
+
+/**
+ * An image built from `runtime:` runs as IMAGE_UID. A managed volume that an image running as root filled (an earlier
+ * build of the service, or a new `nocopy` volume) belongs to root, so the service could not write to it: Portler gives
+ * its root-owned files to IMAGE_UID (files
+ * of another user, such as a database sharing the volume, keep theirs). Only `@name` volumes, whose label
+ * ensureVolumeCommands checked, and only when the volume's top folder belongs to root. The top folder changes last, so
+ * a stopped change goes on at the next start. A new volume
+ * takes the owner of its mount folder in the image, which already is IMAGE_UID. One container checks and changes
+ * the owner, so both see the same volume; it carries the project label, which the in-use check of a sibling service
+ * on the same volume accepts.
+ */
+function runtimeVolumeOwnerCommands(config: PortlerConfig, docker: DockerConfig): string[] {
+  // Not for a pinned --image, which may run as another user or lack sh, stat and find.
+  if (!docker.build?.generated) return [];
+  const labels = dockerLabelArgs(config.projectDir).map(shellQuote).join(' ');
+  const script = 'set -e; uid=$(stat -c %u "$1"); [ "$uid" != 0 ] || { printf \'%s\\n\' "$2" >&2; find "$1" -depth -xdev -uid 0 -exec chown -h "$3" {} +; }';
+  return docker.volumes.flatMap((volumeEntry) => {
+    const mount = managedVolumeMount(volumeEntry);
+    const options = volumeEntry.split(':').slice(2).join(',').split(',');
+    // A read-only mount needs no write access.
+    if (!mount || !mount.destination.startsWith('/') || options.includes('ro')) return [];
+    const fullNameValue = volumeFullName(volumeScope(config).prefix, mount.name, config.volumeSet);
+    // nocopy as in the service's mount: the check must not copy the image's files into a new volume.
+    const volume = shellQuote(`${fullNameValue}:${mount.destination}${options.includes('nocopy') ? ':nocopy' : ''}`);
+    const message = shellQuote(`[portler] volume "${fullNameValue}" belongs to root; giving it to user ${IMAGE_UID}, which the image built from runtime: runs as`);
+    return [
+      `docker run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
+        `-c ${shellQuote(script)} sh ${shellQuote(mount.destination)} ${message} ${IMAGE_UID}:${IMAGE_UID}`,
+    ];
+  });
 }
 
 function buildArgCarrier(key: string): string {
@@ -348,7 +381,7 @@ export function dockerShellCommand(
   const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment);
   // Each check in a subshell: `docker run` takes env values by name from this shell, so a variable a check
   // sets (`info`, `net_owner`) must not replace a service's env value of that name.
-  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), preflightRemoveContainer(config, service.name, docker.containerName)];
+  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), ...runtimeVolumeOwnerCommands(config, docker), preflightRemoveContainer(config, service.name, docker.containerName)];
   const commands = [
     build,
     docker.build ? undefined : mirrorPull(docker.image),

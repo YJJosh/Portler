@@ -151,13 +151,23 @@ The service then behaves like any other [Docker service](/guide/docker): `port` 
 
 The image runs as user 10001, not root, like your commands on this machine. The setup steps run as that user too, so they cannot `apt-get install`; `/app`, `HOME` (`/home/app`) and the runtimes belong to it, so `npm install -g` still works. In Kubernetes mode such a service runs with the [restricted](/reference/cli/k8s-render#security-settings) settings by default.
 
-A service with `image`, `build`, `dockerfile`, `volumes`, `type: docker` or a `docker:` block is a Docker service of its own and uses that instead: nothing is generated for it.
+A service with `image`, `build` or `dockerfile` (at the top or in a `docker:` block) is a Docker service of its own and uses that instead: nothing is generated for it. `volumes`, `env`, or a `docker:` block without an image or build (only volumes, env or a `command`) keep the generated image. A `docker:` block without an image or build of its own uses the top-level `build` or `dockerfile`, unless the service names its `image`. A service with top-level `volumes` runs in a container in plain `portler up` too, so Portler builds its image there as well.
+
+### Volumes and the image user
+
+The image creates the folder of each volume (`/data` for `@app-data:/data`) owned by user 10001, so the service can write to its volumes:
+
+- **A new Docker volume** takes the owner of the folder it is mounted on, so it starts out writable. This holds for `portler up` and for the volumes of [`compose render`](/reference/cli/compose-render).
+- **A managed `@name` volume that belongs to root** (filled by an earlier image of the service that ran as root, or a new `nocopy` volume): on `up`, Portler sees that and gives the volume's root-owned files to user 10001, with a notice. Files of another user (a database that shares the volume) keep their owner. It does that only for `@name` volumes labelled as this project's, and not for read-only (`:ro`) ones.
+- **Another named volume** (`data:/data`, or a volume from `compose render`) keeps its owner. If it belongs to root, give it to the image user once: `docker run --rm -v <volume>:/data debian:13-slim chown -R 10001:10001 /data`.
+- **A bind mount** (`./data:/data`) on Linux keeps the owner of the folder on this machine, usually your own user, which user 10001 cannot write to. Use a managed `@name` volume instead, or make the folder writable for it: `sudo chown -R 10001:10001 ./data` (your user then needs `sudo` to change it) or `chmod -R a+rwX ./data`. Docker Desktop on macOS and Windows maps file ownership, so there it works as it is.
+- **In Kubernetes** the pod gets `fsGroup: 10001`, so the cluster makes a PersistentVolumeClaim writable for the user, also one written before (on storage that supports fsGroup, as most does).
 
 ### Setup steps run in the build
 
 - The service's `setup` steps run while the image builds, not on this machine. An `if_missing` step runs when its path is not in the image.
 - Top-level `setup` steps run in the image too. `up docker` also still runs them on this machine, as before; `up k8s` runs no setup on this machine.
-- The steps get no env from `portler.yml` and cannot reach other services, so a step that needs a running database (a migration) fails there. Give that service a `docker:` block, or run the step as a [task](/reference/configuration#tasks).
+- The steps get no env from `portler.yml` and cannot reach other services, so a step that needs a running database (a migration) fails there. Give that service a `docker:` block with its own image or build, or run the step as a [task](/reference/configuration#tasks).
 - `--no-setup` does not skip them: they are part of the image. With [`--image`](/guide/docker#prebuilt-images) nothing is built, and the steps are expected to be in the pinned image.
 
 ### What is left out of the image

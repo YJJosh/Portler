@@ -20,7 +20,7 @@ import { normalizeK8sConfig } from './k8s.ts';
 import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { normalizeProduction, normalizeSetup } from './production.ts';
 import { normalizeProxyConfig } from './proxy.ts';
-import { mergeRuntime, normalizeRuntime } from './runtime.ts';
+import { mergeRuntime, normalizeRuntime, withRuntimeImage } from './runtime.ts';
 import { collectDeclaredVolumes, normalizeVolumeSet, releaseVolumeRoot, resolveLinkedCheckout } from './volumes.ts';
 import {
   isObject,
@@ -400,6 +400,8 @@ export async function loadConfigFromText(
       k8s: normalizeK8sConfig(rawService, serviceName),
       ...(exports === undefined ? {} : { exports }),
     };
+    service.docker = withRuntimeImage({ projectDir }, service, service.docker);
+    service.dockerModeOverride = withRuntimeImage({ projectDir }, service, service.dockerModeOverride);
 
     validateHealthcheckShape(service);
     config.services[serviceName] = service;

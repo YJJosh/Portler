@@ -143,7 +143,7 @@ export function normalizeDockerModeConfig(
   if (!isObject(rawDocker)) throw new Error(`services.${serviceName}.docker must be true, a string image, or an object`);
   assertKnownKeys(rawDocker, DOCKER_KEYS, `services.${serviceName}.docker.`);
 
-  return normalizeDockerConfigFromObject(
+  const docker = normalizeDockerConfigFromObject(
     rawDocker,
     serviceName,
     projectDir,
@@ -151,6 +151,10 @@ export function normalizeDockerModeConfig(
     topLevelDocker?.image,
     topLevelDocker?.imageExplicit,
   );
+  // A docker: block without its own image or build runs the top-level image, so it builds it too. Not when the
+  // top-level image is named: the block then runs that image as it always did.
+  if (!docker.build && rawDocker.image == null && topLevelDocker?.build && !topLevelDocker.imageExplicit) docker.build = topLevelDocker.build;
+  return docker;
 }
 
 /** The config for `up docker`: every service with any Docker config runs in Docker (`docker:` winning), its Docker env merged in. */

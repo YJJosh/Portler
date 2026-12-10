@@ -11,6 +11,9 @@ import { after, afterEach, before, describe, it } from 'node:test';
 import { endOfLifeWarnings, validateDockerMode } from '../src/cli/services.ts';
 import { applyImageOverrides, configForRunMode, loadConfig } from '../src/config/index.ts';
 import { applyProduction } from '../src/config/production.ts';
+import { checkLaunch } from '../src/cli/commands/up.ts';
+import { serviceManifests } from '../src/k8s/manifests.ts';
+import { dockerShellCommand } from '../src/process/docker.ts';
 import { imageRuntimeDir, type ImageRuntime } from '../src/runtime/dockerfile.ts';
 import type { Artifact } from '../src/runtime/tools.ts';
 import { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from '../src/runtime/index.ts';
@@ -590,6 +593,85 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 
     const prod = applyProduction(configForRunMode(raw, 'docker'), true);
     assert.equal(prod.services.api!.docker!.command, 'pnpm start', 'prod.command reaches the generated container');
+  });
+
+  it('keeps the runtime image when the Docker config only adds volumes, so the image user can write them in Docker and Kubernetes', async () => {
+    const dir = await project([
+      'services:',
+      '  web: { runtime: node@24, command: node x, volumes: ["@app-data:/data", "plain:/cache"] }',
+      '  side: { runtime: node@24, command: node x, docker: { volumes: ["@side:/srv/state"] } }',
+      '  pinned: { runtime: node@24, command: node x, image: example/pinned:1, volumes: ["@p:/data"] }',
+    ]);
+    const raw = await loadConfig(dir);
+    assert.equal(raw.services.web!.docker!.build?.generated, true, 'plain up builds it too, as it runs in a container');
+    for (const mode of ['docker', 'k8s'] as const) {
+      const config = configForRunMode(raw, mode);
+      for (const name of ['web', 'side']) {
+        assert.equal(config.services[name]!.docker!.fromRuntime, true, `${mode}: ${name}`);
+        assert.equal(config.services[name]!.docker!.build?.generated, true, `${mode}: ${name}`);
+        assert.equal(config.services[name]!.docker!.command, 'node x');
+      }
+      assert.equal(config.services.pinned!.docker!.fromRuntime, undefined, 'an image of its own is not built from runtime:');
+      assert.equal(config.services.pinned!.docker!.build, undefined);
+    }
+
+    const docker = configForRunMode(raw, 'docker');
+    assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/data' '\/cache' && chown 10001:10001 '\/data' '\/cache'\n/);
+    const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined);
+    const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
+    assert.match(shell, ownerFix);
+    assert.equal(shell.match(/-exec chown/g)?.length, 1, 'a volume Portler does not own keeps its owner');
+    assert.doesNotMatch(dockerShellCommand(docker, docker.services.pinned!, {}, new Set(), undefined), /chown/);
+    const pinned = applyImageOverrides(docker, { web: 'example/web:1' });
+    assert.doesNotMatch(dockerShellCommand(pinned, pinned.services.web!, {}, new Set(), undefined), /-exec chown/, 'a pinned --image may run as another user');
+
+    const k8s = configForRunMode(raw, 'k8s');
+    const deployment = serviceManifests(k8s, k8s.services.web!, 'web', []).find((manifest) => manifest.kind === 'Deployment') as any;
+    assert.deepEqual(deployment.spec.template.spec.securityContext, {
+      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
+    });
+  });
+
+  it('gives the image user only Docker volumes, keeps a top-level build and a docker: command, and checks a volume in one labelled container', async () => {
+    const dir = await project([
+      'services:',
+      '  web:',
+      '    runtime: node@24',
+      '    command: node x',
+      '    volumes: ["./config.json:/etc/app/config.json:ro", "/scratch", "@seed:/app/seed:nocopy", "@ro:/ro:ro", "/abs/host:/mnt/host"]',
+      '  cmd: { runtime: node@24, docker: { command: node y, volumes: ["@c:/data"] } }',
+      '  custom: { runtime: node@24, command: node x, dockerfile: Dockerfile.custom, docker: { volumes: ["@d:/data"] } }',
+      '  built: { runtime: node@24, command: node x, build: ., docker: { env: { MODE: docker } } }',
+      '  nullimg: { runtime: node@24, command: node x, dockerfile: Dockerfile.custom, docker: { image: ~, volumes: ["@n:/data"] } }',
+      '  nocmd: { runtime: node@24, volumes: ["@x:/data"] }',
+      '  named: { image: example/named:1, build: ., docker: { env: { MODE: docker } } }',
+      '  prodonly: { runtime: node@24, prod: { command: node z }, volumes: ["@p:/data"] }',
+    ]);
+    const raw = await loadConfig(dir);
+    const docker = configForRunMode(raw, 'docker');
+    assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/scratch' '\/app\/seed' '\/ro' && chown 10001:10001 '\/scratch' '\/app\/seed' '\/ro'\n/, 'no folder for a bind mount, whose target may be a file');
+
+    const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined);
+    assert.match(shell, / -v portler-[\w-]+-seed:\/app\/seed:nocopy /, 'the check copies no image files into a nocopy volume');
+    assert.doesNotMatch(shell, /-ro:\/ro portler-/, 'a read-only volume needs no write access');
+
+    assert.equal(docker.services.named!.docker!.build, undefined, 'a docker: block runs a named top-level image as before, unbuilt');
+    assert.equal(docker.services.cmd!.docker!.fromRuntime, true, 'a docker: command is enough to build from runtime:');
+    assert.equal(docker.services.cmd!.docker!.build?.generated, true);
+    assert.equal(docker.services.cmd!.docker!.command, 'node y');
+
+    for (const config of [raw, docker, configForRunMode(raw, 'k8s')]) {
+      assert.equal(config.services.custom!.docker!.build?.dockerfile, 'Dockerfile.custom', 'a docker: block without its own build builds the top-level Dockerfile');
+      assert.equal(config.services.custom!.docker!.fromRuntime, undefined);
+      assert.equal(config.services.built!.docker!.build?.generated, undefined, 'build: . is built, not the generated image');
+      assert.equal(config.services.built!.docker!.fromRuntime, undefined);
+      assert.equal(config.services.nullimg!.docker!.build?.dockerfile, 'Dockerfile.custom', 'image: ~ is no image');
+    }
+
+    assert.throws(() => checkLaunch(raw, 'local', ['prodonly']), /has a runtime but no command/, 'plain up runs it in the built image too, which needs a command');
+    checkLaunch(applyProduction(raw, true), 'local', ['prodonly']);
+    assert.throws(() => checkLaunch(raw, 'local', ['nocmd']), /has a runtime but no command/, 'no image, no build, nothing to run');
+    assert.throws(() => validateDockerMode(docker, ['nocmd']), /has a runtime but no command/);
   });
 
   it('refuses in Docker mode a service it cannot build an image for, and builds one whose only command is prod.command under --prod', async () => {

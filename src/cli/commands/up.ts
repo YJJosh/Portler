@@ -46,6 +46,7 @@ import {
   servicesNeedingReadiness,
   servicesWithPorts,
   validateDockerMode,
+  validateGeneratedBuilds,
   validateImageOverrideTargets,
 } from '../services.ts';
 
@@ -269,6 +270,7 @@ export function launchConfig(
  * a launch that could not start is refused while the services are still up. */
 export function checkLaunch(config: PortlerConfig, mode: RunMode, selectedNames: string[]): void {
   if (mode === 'docker') validateDockerMode(config, selectedNames);
+  else validateGeneratedBuilds(config, selectedNames);
   validateCommands(config, selectedNames);
   validateServiceDirectories(config, selectedNames);
   validateDockerContainerNames(config);
