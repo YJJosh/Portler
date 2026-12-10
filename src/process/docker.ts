@@ -132,8 +132,9 @@ function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig): stri
   const set = (key: string) => `${key}="$${buildArgCarrier(key)}"`;
   // `sh` may refuse or ignore an assignment to a name it sets itself (bash: `UID: readonly variable`), so `env` sets
   // those. Its command line holds the value only until it execs docker.
-  const exported = keys.filter((key) => !SHELL_SET_NAMES.has(key));
-  const viaEnv = keys.filter((key) => SHELL_SET_NAMES.has(key));
+  const shellOwned = (key: string) => SHELL_SET_NAMES.has(key) || SHELL_IGNORED_EXPORTS.has(key);
+  const exported = keys.filter((key) => !shellOwned(key));
+  const viaEnv = keys.filter(shellOwned);
   const exports = exported.length > 0 ? `export ${exported.map(set).join(' ')}; ` : '';
   const envPrefix = viaEnv.length > 0 ? `env ${viaEnv.map(set).join(' ')} ` : '';
   // A subshell, so a build arg does not replace the service env value of the same name that `docker run` reads.
@@ -302,6 +303,20 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   'SRANDOM',
   'UID',
   '_',
+]);
+
+/** Names bash keeps for itself on `export NAME=value`, though it passes an inherited value on. */
+const SHELL_IGNORED_EXPORTS: ReadonlySet<string> = new Set([
+  'BASH_ALIASES',
+  'BASH_ARGC',
+  'BASH_ARGV',
+  'BASH_CMDS',
+  'BASH_LINENO',
+  'BASH_SOURCE',
+  'DIRSTACK',
+  'FUNCNAME',
+  'GROUPS',
+  'SECONDS',
 ]);
 
 /** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */

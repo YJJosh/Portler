@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -456,22 +456,25 @@ services:
     } finally { process.env.PATH = previous; }
   });
 
-  it('passes a build arg named like a variable bash sets itself (UID) when sh is bash', async () => {
+  it('passes build args named like variables the shell sets or keeps itself, under bash and dash', async () => {
     const cfg = await config(`services:
   api:
     image: example/api
-    build: { context: '.', args: { UID: '1234', NAME: plain } }
+    build: { context: '.', args: { UID: '1234', OPTIND: x, SECONDS: '7', _: under, NAME: plain } }
 `);
     const api = cfg.services.api!;
     const build = dockerShellCommand(cfg, api, {}, new Set(), undefined).split(' && ')[0]!;
     const bin = path.join(cfg.projectDir, 'bin');
     await fs.mkdir(bin);
-    await fs.writeFile(path.join(bin, 'docker'), '#!/bin/sh\nprintf "UID=%s NAME=%s\\n" "$UID" "$NAME" > build-args\n', { mode: 0o755 });
-    execFileSync('bash', ['-c', build], {
-      cwd: cfg.projectDir,
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, ...dockerShellEnv(cfg, api, assign(cfg, {})) },
-    });
-    assert.equal(await fs.readFile(path.join(cfg.projectDir, 'build-args'), 'utf8'), 'UID=1234 NAME=plain\n');
+    await fs.writeFile(path.join(bin, 'docker'), '#!/usr/bin/env node\nconst e = process.env; require("fs").writeFileSync("build-args", [e.UID, e.OPTIND, e.SECONDS, e._, e.NAME].join(" "));\n', { mode: 0o755 });
+    for (const shell of ['bash', 'dash']) {
+      if (spawnSync(shell, ['-c', 'true']).error) continue;
+      execFileSync(shell, ['-c', build], {
+        cwd: cfg.projectDir,
+        env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, ...dockerShellEnv(cfg, api, assign(cfg, {})) },
+      });
+      assert.equal(await fs.readFile(path.join(cfg.projectDir, 'build-args'), 'utf8'), '1234 x 7 under plain', shell);
+    }
   });
 
   it('allows injected port_env and service names to satisfy required:true, but not prod.require', async () => {
