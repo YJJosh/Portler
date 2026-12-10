@@ -31,7 +31,7 @@ async function readPidsForClean(projectDir: string, force: boolean): Promise<Pid
 /** Removes `.portler/` and releases the project's ports (--ports: only releases; --global: prunes
  * stale registry entries). Refuses while services run unless --force, which stops them first. */
 export async function commandClean(args: ParsedArgs): Promise<number> {
-  if (args.positionals.length > 0) throw new Error('clean does not accept service names');
+  if (args.positionals.length > 0) throw new UsageError('clean does not accept service names');
   if (args.global && !args.ports && args.file !== undefined) {
     throw new UsageError('--file does not apply to "portler clean --global" unless --ports also cleans the named project');
   }

@@ -80,7 +80,7 @@ The command you give `portler run` writes to the pipe directly, so it may stop e
 
 ## JSON output
 
-With `--json`, a command prints exactly one JSON value on stdout and nothing else; notices and warnings stay on stderr, and the [new release notice](/reference/cli/update#new-release-notice) is off. Fields are camelCase, and a field that does not apply is `null` rather than missing. Each command's page describes its fields. Portler adds fields in later releases but does not rename or remove one without a note in the release notes.
+With `--json`, a command prints exactly one JSON value on stdout and nothing else; notices and warnings stay on stderr, and the [new release notice](/reference/cli/update#new-release-notice) is off. Fields are camelCase, and a field that does not apply is `null` rather than missing. Each command's page describes its fields. A command that fails prints nothing on stdout, so check the exit code before you parse. Portler adds fields in later releases but does not rename or remove one without a note in the release notes.
 
 ```bash
 portler ports --json | jq -r '.services[] | select(.name == "api") | .url'
@@ -96,7 +96,7 @@ portler env api --json | jq -r .DATABASE_URL
 | `2` | Portler could not read the command line: an unknown command, subcommand or flag, a flag the command or subcommand does not take, a missing flag value |
 | `3` | `check` only: a lookup could not be made (network, rate limit) and nothing else was found |
 
-[`portler run`](/reference/cli/run) and [`portler start`](/reference/cli/start) exit with the status of the command they run.
+[`portler run`](/reference/cli/run) and [`portler start`](/reference/cli/start) exit with the status of the command they run. A foreground `portler up` stopped with Ctrl-C exits 130, and 143 when it gets SIGTERM.
 
 ## Commands
 

@@ -59,7 +59,7 @@ function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown
     entry: audit.entry,
     version: audit.version ?? null,
     error: audit.error ?? null,
-    advisories: audit.advisories ?? null,
+    advisories: audit.advisories?.map((advisory) => ({ ...advisory, severity: advisory.severity ?? null })) ?? null,
     advisoryError: audit.advisoryError ?? null,
     securityRelease: audit.securityRelease ?? null,
     securityError: audit.securityError ?? null,
@@ -67,8 +67,8 @@ function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown
       eol === undefined
         ? null
         : 'error' in eol
-          ? { cycle: eol.cycle, error: eol.error }
-          : { cycle: eol.cycle, eolFrom: eol.eolFrom ?? null, ended: ended(eol, today) },
+          ? { cycle: eol.cycle, eolFrom: null, ended: null, error: eol.error }
+          : { cycle: eol.cycle, eolFrom: eol.eolFrom ?? null, ended: ended(eol, today), error: null },
   };
 }
 

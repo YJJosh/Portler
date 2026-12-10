@@ -809,7 +809,8 @@ describe('portler check', () => {
     const [node, go] = report.runtimes;
     assert.deepEqual([node!.entry, node!.version, node!.advisories.length, node!.securityRelease], ['node@24.1.0', '24.1.0', 12, '24.2.0']);
     assert.deepEqual(node!.advisories[0], { id: 'CVE-2026-0', severity: 'HIGH', summary: 's', fixed: [], url: 'https://osv.dev/vulnerability/CVE-2026-0' });
-    assert.deepEqual(go!.endOfLife, { cycle: '1.20', eolFrom: '2024-02-06', ended: true });
+    assert.equal(node!.advisories[1].severity, null, 'a missing severity is null');
+    assert.deepEqual(go!.endOfLife, { cycle: '1.20', eolFrom: '2024-02-06', ended: true, error: null });
     assert.equal(go!.advisoryError, null);
   });
 

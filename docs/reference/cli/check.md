@@ -40,7 +40,7 @@ The exit code is:
 - `3` when nothing was found but something could not be checked (an entry that does not resolve, or a lookup that failed);
 - `0` when every check ran and found nothing.
 
-`--json` prints the same as one JSON object: `runtimes` (per entry: `entry`, `version`, `error`, `advisories` with `id`, `severity`, `summary`, `fixed` and `url`, `advisoryError`, `securityRelease`, `securityError`, and `endOfLife` with `cycle` and either `eolFrom` and `ended`, or `error`), `services` (`name`, `use`, `endOfLife`, `ended`), and the counts `found` and `unchecked`. A lookup that could not be made has `null` in its field and the reason in the matching `…Error`.
+`--json` prints the same as one JSON object: `runtimes` (per entry: `entry`, `version`, `error`, `advisories` with `id`, `severity`, `summary`, `fixed` and `url`, `advisoryError`, `securityRelease`, `securityError`, and `endOfLife` with `cycle`, `eolFrom`, `ended` and `error`), `services` (`name`, `use`, `endOfLife`, `ended`), and the counts `found` and `unchecked`. A lookup that could not be made has `null` in its field and the reason in the matching `…Error`.
 
 Not checked: Docker images, your app's dependencies, and presets without a date. Use an image scanner (`docker scout`, `trivy`) and your package manager's audit for those.
 

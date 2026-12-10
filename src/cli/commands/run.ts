@@ -37,10 +37,10 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const modeExplicit = requested.length < named.length;
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
   if (requested.length === 0) {
-    if (args.passthrough !== undefined) throw new Error('usage: portler run <task|service> [-- <command>...]');
+    if (args.passthrough !== undefined) throw new UsageError('usage: portler run <task|service> [-- <command>...]');
     return listTasks(loadedConfig);
   }
-  if (requested.length > 1) throw new Error(`run takes one task or service name; put the command after "--": portler run ${requested[0]} -- ${requested.slice(1).join(' ')}`);
+  if (requested.length > 1) throw new UsageError(`run takes one task or service name; put the command after "--": portler run ${requested[0]} -- ${requested.slice(1).join(' ')}`);
   const name = requested[0]!;
   const task = loadedConfig.tasks?.[name];
   const serviceName = task ? task.service : name;

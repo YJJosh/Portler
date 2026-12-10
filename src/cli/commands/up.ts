@@ -805,8 +805,8 @@ export function shareDefault(args: Pick<ParsedArgs, 'prod'>): string | undefined
 export async function commandUp(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
   if (mode === 'k8s') {
-    if (args.prod || args.setup !== undefined) throw new Error('--prod, --setup and --no-setup do not apply to k8s mode; build images separately');
-    if (args.volumeSet !== undefined) throw new Error('--volume-set applies to Docker volumes, not "portler up k8s"');
+    if (args.prod || args.setup !== undefined) throw new UsageError('--prod, --setup and --no-setup do not apply to k8s mode; build images separately');
+    if (args.volumeSet !== undefined) throw new UsageError('--volume-set applies to Docker volumes, not "portler up k8s"');
     return commandUpK8s(args, requested);
   }
 
