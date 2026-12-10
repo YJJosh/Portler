@@ -57,7 +57,7 @@ function makeConfig(projectDir: string, services: ServiceConfig[]): PortlerConfi
     host: '127.0.0.1',
     urlHost: 'localhost',
     protocol: 'http',
-    portRange: { start: 52300, end: 52999 },
+    portRange: { start: 23600, end: 24299 },
     preferDeclaredPort: false,
     dockerNetwork: 'portler-net',
     volumeRoot: projectDir,
@@ -127,7 +127,7 @@ describe('allocateAssignments', () => {
 
     for (const name of ['api', 'web']) {
       const assignment = assignments[name]!;
-      assert.ok(assignment.port >= 52300 && assignment.port <= 52999, `port ${assignment.port} out of range`);
+      assert.ok(assignment.port >= 23600 && assignment.port <= 24299, `port ${assignment.port} out of range`);
       assert.equal(assignment.url, `http://localhost:${assignment.port}`);
     }
     assert.equal(assignments.worker, undefined, 'worker has no port');
@@ -164,7 +164,7 @@ describe('allocateAssignments', () => {
       const config = makeConfig('/project-a', [makeService('api')]);
       const assignments = await allocateAssignments(config, makeState('/project-a', { api: busyPort }), ['api'], NO_RUNNING);
       assert.notEqual(assignments.api!.port, busyPort);
-      assert.ok(assignments.api!.port >= 52300 && assignments.api!.port <= 52999);
+      assert.ok(assignments.api!.port >= 23600 && assignments.api!.port <= 24299);
     } finally {
       await close();
     }
@@ -245,15 +245,15 @@ describe('allocateAssignments', () => {
 describe('releasePorts', () => {
   it('removes only the given project\'s (and optionally services\') entries', async () => {
     await writeRegistry(registryOf(
-      reservation('/project-a', 'api', 52310),
-      reservation('/project-a', 'web', 52311),
-      reservation('/other', 'api', 52312),
+      reservation('/project-a', 'api', 23610),
+      reservation('/project-a', 'web', 23611),
+      reservation('/other', 'api', 23612),
     ));
 
     await releasePorts('/project-a', ['api']);
-    assert.deepEqual(Object.keys((await readRegistry()).ports).sort(), ['52311', '52312']);
+    assert.deepEqual(Object.keys((await readRegistry()).ports).sort(), ['23611', '23612']);
     await releasePorts('/project-a');
-    assert.deepEqual(Object.keys((await readRegistry()).ports), ['52312']);
+    assert.deepEqual(Object.keys((await readRegistry()).ports), ['23612']);
   });
 });
 
@@ -271,11 +271,11 @@ describe('pruneRegistry', () => {
         const registry = registryOf(
           reservation('/a', 'stale-free', freePort, { assignedAt: staleTime() }),
           reservation('/a', 'stale-busy', busyPort, { assignedAt: staleTime() }),
-          reservation('/a', 'fresh', 52350),
+          reservation('/a', 'fresh', 23650),
         );
         await pruneRegistry(registry);
         assert.equal(registry.ports[String(busyPort)]?.service, 'stale-busy');
-        assert.equal(registry.ports['52350']?.service, 'fresh');
+        assert.equal(registry.ports['23650']?.service, 'fresh');
         dropped = registry.ports[String(freePort)] === undefined;
       }
       assert.ok(dropped, 'a stale entry on a free port should be dropped');

@@ -53,7 +53,7 @@ function service(name: string, overrides: Partial<ServiceConfig> = {}): ServiceC
 function config(services: ServiceConfig[]): PortlerConfig {
   return {
     filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env: {},
-    host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', portRange: { start: 52300, end: 52999 }, preferDeclaredPort: false,
+    host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', portRange: { start: 24300, end: 24999 }, preferDeclaredPort: false,
     dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [], k8sNamespace: 'portler-test',
     services: Object.fromEntries(services.map((entry) => [entry.name, entry])),
   };

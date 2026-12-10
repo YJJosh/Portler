@@ -94,7 +94,7 @@ describe('buildGeneratedEnv', () => {
 
 function makeConfig(services: Record<string, ServiceConfig>, env: Record<string, unknown> = {}): PortlerConfig {
   return {
-    ...base, filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env, portRange: { start: 51000, end: 59999 },
+    ...base, filePath: '/project/portler.yml', projectDir: '/project', useEnv: [], env, portRange: { start: 22000, end: 22499 },
     preferDeclaredPort: false, dockerNetwork: 'portler-net', volumeRoot: '/project', volumes: [], k8sNamespace: 'portler-test', services,
   };
 }
