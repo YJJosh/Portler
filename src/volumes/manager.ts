@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
   managedVolumeName,
@@ -13,6 +14,7 @@ import {
 import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
+import { globalPortlerDir } from '../ports/locations.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { DockerCommandOptions } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
@@ -220,6 +222,12 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
   return { source, target, volumeSet: newSet };
 }
 
+/** A linked checkout's copy in progress, by target volume (seedCheckoutVolumes): one still there after the copy
+ * ended was interrupted, and its target holds part of the data. */
+export function copyRecordPath(target: string): string {
+  return path.join(globalPortlerDir(), 'copies', `${target}.json`);
+}
+
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
   if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
@@ -389,6 +397,7 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
   }
 
   await dockerOrThrow(['volume', 'rm', ...(force ? ['-f'] : []), fullName]);
+  await fs.rm(copyRecordPath(fullName), { force: true });
   return fullName;
 }
 

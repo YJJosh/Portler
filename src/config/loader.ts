@@ -212,8 +212,8 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
     volumeRoot,
     ...(release === volumeRoot ? {} : { releaseVolumeRoot: release }),
     ...(linked && !shares ? { checkoutSource: linked.source } : {}),
-    // Generated secrets stay where they were before checkouts owned their volumes (a worktree at its repository
-    // root: the main checkout's); a value only the source has is read, so a copied database keeps its password.
+    // Generated secrets live under the release volume root (a worktree at its repository root: the main checkout's),
+    // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
     ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
     ...(linked && !shares && release !== linked.source ? { secretsSource: linked.source } : {}),
   };

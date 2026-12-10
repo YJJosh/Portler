@@ -6,10 +6,9 @@ import path from 'node:path';
 import { projectVolumePrefix, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
 import { resolveVolumeRoot } from '../config/volumes.ts';
 import { ownershipVerdict, PROJECT_LABEL } from '../process/ownership.ts';
-import { globalPortlerDir } from '../ports/locations.ts';
 import { runDocker } from './docker.ts';
 import { withVolumeLock } from './in-use.ts';
-import { copyIntoNewVolume, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
+import { copyIntoNewVolume, copyRecordPath, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
 import { whilePaused } from './pause.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -19,10 +18,7 @@ interface Copy {
   to: string;
 }
 
-// A copy in progress, by target volume: one that is still here was interrupted, and its target holds part of the data.
-function pendingPath(target: string): string {
-  return path.join(globalPortlerDir(), 'copies', `${target}.json`);
-}
+const pendingPath = copyRecordPath;
 
 async function pendingAttempt(target: string): Promise<string | undefined> {
   let text: string;
@@ -122,7 +118,7 @@ async function interruptible<T>(outer: AbortSignal | undefined, fn: (signal: Abo
  */
 export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<string[]> {
   const source = config.checkoutSource;
-  if (config.production || source === undefined || (config.worktreeVolumes ?? 'fork') !== 'fork') return [];
+  if (config.production || source === undefined) return [];
   const sourcePrefix = projectVolumePrefix(source);
   const dockerNames = serviceNames.filter((name) => config.services[name]?.docker !== undefined);
   const candidates = managedVolumesFor(config, dockerNames).map((name): Copy => ({
@@ -130,6 +126,21 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
     from: volumeFullName(sourcePrefix, name, config.volumeSet),
     to: volumeFullName(volumeScope(config).prefix, name, config.volumeSet),
   }));
+  if ((config.worktreeVolumes ?? 'fork') !== 'fork') {
+    // `empty` does not copy, but must not start on part of an interrupted copy either.
+    for (const copy of candidates) {
+      if ((await pendingAttempt(copy.to)) === undefined) continue;
+      if (!(await volumeExists(copy.to))) {
+        await fs.rm(pendingPath(copy.to), { force: true });
+        continue;
+      }
+      throw new Error(
+        `${copy.to} holds part of an interrupted copy of ${source}. Remove it with "portler volumes remove ${copy.to}" to start ` +
+          'empty, or set "worktrees: { volumes: fork }" to copy it again.',
+      );
+    }
+    return [];
+  }
   const needed: Copy[] = [];
   for (const copy of candidates) {
     if (!(await volumeExists(copy.to)) || (await pendingAttempt(copy.to)) !== undefined) needed.push(copy);
@@ -172,7 +183,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       );
     }
     const paused = [...new Set(users.map((user) => user.name))];
-    if (paused.length > 0) await ensureCopyImage(signal);
+    await ensureCopyImage(signal);
     signal?.throwIfAborted();
     const names = copies.map((copy) => `@${copy.name}`).join(', ');
     process.stdout.write(`[portler] ${names}: copying the data of ${source}${paused.length > 0 ? ` (pausing ${paused.join(', ')} meanwhile)` : ''}...\n`);
@@ -188,9 +199,14 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
           await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempts[index], stop);
         }
       } catch (error) {
-        // Only a target this batch made is left to redo: not one rolled back, never made, or made by someone else.
+        // Undo the whole batch: a finished copy alone is from another point in time than the rest. Its targets are
+        // proven by this batch's attempt labels, and nothing used them: the checkout's own `up` holds its lifecycle lock.
         for (const [index, copy] of copies.entries()) {
-          const labels = await volumeLabels(copy.to).catch(() => undefined);
+          let labels = await volumeLabels(copy.to, { detached: true }).catch(() => undefined);
+          if (labels && ownershipVerdict(labels, owner) === 'owned' && labels[FORK_ATTEMPT_LABEL] === attempts[index]) {
+            if ((await runDocker(['volume', 'rm', copy.to], { detached: true })).code === 0) labels = null;
+          }
+          // A record stays only for a target of this batch that is still there, for the next `up` to redo.
           if (labels === null || (labels !== undefined && labels[FORK_ATTEMPT_LABEL] !== attempts[index])) await fs.rm(pendingPath(copy.to), { force: true });
         }
         throw error;

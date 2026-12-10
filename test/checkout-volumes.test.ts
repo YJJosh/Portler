@@ -246,13 +246,17 @@ describe('the first up of a linked checkout', () => {
     await setState({ volumes: { [data]: { 'portler.project': main.projectDir }, [wal]: { 'portler.project': main.projectDir } }, failCopyFrom: wal });
     await assert.rejects(seedCheckoutVolumes(config, ['db']), /disk full/);
     const ownData = `${projectVolumePrefix(worktree.projectDir)}data`;
-    assert.ok(ownData in (await state()).volumes, 'the first copy is done');
+    assert.equal(ownData in (await state()).volumes, false, 'the finished copy of the batch is undone too');
+    assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'copies')), []);
     assert.deepEqual(await seedCheckoutVolumes(config, ['db']), ['data', 'wal'], 'both are copied again');
     assert.deepEqual((await state()).copies.map((copy) => copy.from), [data, wal, data, wal]);
 
     // A record Portler cannot read proves no attempt: the target is left for the user.
     await write(path.join(dir, 'global', 'copies', `${ownData}.json`), '{"attempt"');
     await assert.rejects(seedCheckoutVolumes(config, ['db']), /interrupted.*portler volumes remove/);
+    // `empty` does not start on part of a copy either.
+    await write(path.join(worktree.projectDir, 'portler.yml'), `worktrees: {volumes: empty}\n${twoVolumes}`);
+    await assert.rejects(seedCheckoutVolumes(await loadConfig(worktree.projectDir), ['db']), /holds part of an interrupted copy/);
   });
 
   it('refuses to pause a container Portler did not start, and copies nothing it cannot prove is the source', async () => {

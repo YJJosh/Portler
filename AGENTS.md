@@ -146,8 +146,10 @@ path in the PR description.
   deletion is a copy (`volumes fork`, or a linked checkout's first `up`)
   rolling back the target it just created when the copy fails, again only
   while it is still ours (`copyIntoNewVolume` in `src/volumes/manager.ts`),
-  or removing on a later `up` a target an interrupted copy left, proven by the
-  attempt id recorded in `~/.portler/copies/` (`src/volumes/seed.ts`).
+  or a failed batch of a linked checkout's copies removing the targets it
+  finished (proven by their attempt labels), or removing on a later `up` a
+  target an interrupted copy left, proven by the attempt id recorded in
+  `~/.portler/copies/` (`src/volumes/seed.ts`).
 - A linked checkout's first `up` pauses (`docker pause`) the containers that
   use the source volume while it copies it, only Portler's containers of a
   checkout of the same repository, and always unpauses them. A record in
