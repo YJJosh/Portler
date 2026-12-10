@@ -116,16 +116,20 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
   const pids = await readPids(projectDir);
   const sources: LogSource[] = [];
   let k8s: { cluster: ClusterInfo; namespace: string } | undefined | null = null;
-  let deployed: string[] | undefined;
+  let deployed: string[] | undefined | null = null;
   const cluster = async (): Promise<typeof k8s> => {
-    if (k8s === null) {
-      k8s = await k8sLogTarget(config);
-      deployed = k8s && (await deployedK8sServices(k8s.cluster, { ...config, k8sNamespace: k8s.namespace }));
-      if (k8s && deployed === undefined) {
+    if (k8s === null) k8s = await k8sLogTarget(config);
+    return k8s;
+  };
+  const deployedNames = async (): Promise<string[] | undefined> => {
+    if (deployed === null) {
+      const target = await cluster();
+      deployed = target && (await deployedK8sServices(target.cluster, { ...config, k8sNamespace: target.namespace }));
+      if (target && deployed === undefined) {
         process.stderr.write('[portler] warning: could not list the Deployments "portler up k8s" started; showing local logs only\n');
       }
     }
-    return k8s;
+    return deployed ?? undefined;
   };
   const hasLaunchRecord = (await readLaunchContext(projectDir).catch(() => null)) !== null;
 
@@ -135,7 +139,7 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const filePath = serviceLogPath(projectDir, serviceName);
 
     const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
-    const inCluster = entry?.runMode === 'k8s' || (!entry && hasLaunchRecord && (await cluster()) && deployed?.includes(serviceName));
+    const inCluster = entry?.runMode === 'k8s' || (!entry && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
     if (inCluster) {
       const target = await cluster();
       if (target) sources.push({ serviceName, kind: 'k8s', args: podLogsArgs(target.cluster, config, target.namespace, serviceName, follow) });
