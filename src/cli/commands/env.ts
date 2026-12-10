@@ -85,7 +85,7 @@ export async function ensureAssignments(
 
 // Keeps `PORTLER_<SERVICE>_IMAGE` and `${service.image}` naming the running image when state.json
 // is rebuilt. Only containers running in `mode`; a stopped entry's pin only for `lastLaunch`.
-async function runningImagePins(
+export async function runningImagePins(
   loadedConfig: PortlerConfig,
   modeConfig: PortlerConfig,
   mode: RunMode,

@@ -1,16 +1,19 @@
 import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode, withReleaseVolumeRoot } from '../../config/index.ts';
+import { makeAssignment, servicesToAllocate } from '../../ports/index.ts';
+import { buildProjectEnv } from '../../setup/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
-import { assertEnvRequirements } from '../../env/index.ts';
+import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
 import { assertVolumesFree } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { readState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { sameShare } from '../../share/settings.ts';
-import type { PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
+import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
-import { checkLaunch, launchConfig, StartSetChangedError, startPhase } from './up.ts';
+import { checkLaunch, launchConfig, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
   prod: boolean;
@@ -442,11 +445,44 @@ async function prepareRestart(
     checkLaunch(runConfig, plan.mode, names);
     await assertVolumesFree(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
-    assertEnvRequirements(runConfig, names, await loadBaseEnv(runConfig, { allowMissing: plan.prod }), {
-      projectSetup: plan.setup !== false,
-    });
+    const baseEnv = await loadBaseEnv(runConfig, { allowMissing: plan.prod });
+    const projectSetup = plan.setup !== false;
+    assertEnvRequirements(runConfig, names, baseEnv, { projectSetup });
+    // Every reference resolves too, as startPhase does after the stop, and the composed envs meet their requirements:
+    // a typo such as ${missing.url} must not take the running service down.
+    const assignments = provisionalAssignments(runConfig, (await readState(runConfig.projectDir))?.services ?? {});
+    const generatedEnv = buildGeneratedEnv(assignments);
+    const envs = new Map<string, EnvMap>();
+    for (const name of names) {
+      const service = runConfig.services[name]!;
+      envs.set(name, buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments).env);
+      validateHealthcheckReferences(service, assignments, hostResolveOptions(runConfig, service, baseEnv, generatedEnv, assignments));
+      // As the image build resolves them (src/process/docker.ts).
+      const buildArgs = service.docker?.build?.args ?? {};
+      const buildOptions = {
+        config: runConfig, viewer: serviceViewer(runConfig, service), self: service.name,
+        exportEnv: exportEnvReader(runConfig, baseEnv, generatedEnv, assignments),
+      };
+      for (const [key, value] of Object.entries(buildArgs)) {
+        try {
+          resolveEnvValue(value, assignments, buildOptions);
+        } catch (error) {
+          throw new Error(`services.${name}.build.args.${key}: ${(error as Error).message}`);
+        }
+      }
+    }
+    const projectEnv = projectSetup && runConfig.setup?.length ? buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv) : {};
+    assertEnvRequirements(runConfig, names, baseEnv, { projectSetup, projectEnv, envs });
   };
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
+}
+
+// As allocateAssignments builds them from the current config, with the recorded port, else the declared one, else a
+// stand-in: the ports startPhase assigns are not known before the stop, and only references are checked here.
+function provisionalAssignments(config: PortlerConfig, recorded: Assignments): Assignments {
+  return Object.fromEntries(
+    servicesToAllocate(config).map((service) => [service.name, makeAssignment(service, recorded[service.name]?.port ?? service.port ?? 1)]),
+  );
 }
 
 /** True when this restart would plan without refusing, replay nothing the request does not say,
