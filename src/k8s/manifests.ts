@@ -80,7 +80,7 @@ export function managedPvcName(logicalKey: string): string {
   return prefix.length > 0 ? `${prefix}-${digest}` : `pvc-${digest}`;
 }
 
-/** Size of a managed volume's PVC in `up k8s` when `k8s.volume.size` does not give one. */
+/** Size of an `@name` volume's PVC in `up k8s`. */
 export const DEFAULT_DEV_PVC_SIZE = '1Gi';
 
 interface DevVolume {
@@ -89,8 +89,12 @@ interface DevVolume {
   readOnly: boolean;
 }
 
+function normalMountPath(mountPath: string): string {
+  return path.posix.normalize(mountPath).replace(/(.)\/+$/, '$1');
+}
+
 /** The service's `@name` volumes as PVCs, keyed by volume set like their Docker volumes. */
-function managedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
+function namedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
   const volumes: DevVolume[] = [];
   for (const entry of service.docker?.volumes ?? []) {
     const rawName = managedVolumeName(entry);
@@ -99,39 +103,77 @@ function managedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolum
     const parts = entry.split(':');
     volumes.push({
       pvcName: managedPvcName(config.volumeSet ? `${name}--${config.volumeSet}` : name),
-      mountPath: path.posix.normalize(parts[1]!).replace(/(.)\/+$/, '$1'),
+      mountPath: normalMountPath(parts[1]!),
       readOnly: parts.slice(2).join(':').split(',').includes('ro'),
     });
   }
   return volumes;
 }
 
+// `k8s.volume` keeps its `<service>-data` PVC, mounted whole at its path, so data an earlier run wrote stays in place.
+function legacyMountPath(service: ServiceConfig): string | undefined {
+  return service.k8s?.volume ? normalMountPath(volumeMountPath(service)) : undefined;
+}
+
+// The `@name` volumes that get their own PVC: not the one at the `k8s.volume` path.
+function ownNamedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
+  const legacy = legacyMountPath(service);
+  return namedVolumes(config, service).filter((volume) => volume.mountPath !== legacy);
+}
+
+// A PVC's `app` label names one service, and `down k8s <service> --volumes` deletes by it, so a shared one stays unmounted.
+function sharedClaims(config: PortlerConfig): Set<string> {
+  const users = new Map<string, number>();
+  for (const service of Object.values(config.services)) {
+    for (const claim of new Set(ownNamedVolumes(config, service).map((volume) => volume.pvcName))) users.set(claim, (users.get(claim) ?? 0) + 1);
+  }
+  return new Set([...users].filter(([, count]) => count > 1).map(([claim]) => claim));
+}
+
+function managedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
+  const shared = sharedClaims(config);
+  return ownNamedVolumes(config, service).filter((volume) => !shared.has(volume.pvcName));
+}
+
 /**
- * Throws when two services mount one managed volume (a ReadWriteOnce PVC belongs to one Deployment) or two claims share
- * a PVC name, and warns about volumes `up k8s` does not mount: bind mounts and plain Docker volume names.
+ * Throws when a `k8s.volume` PVC name clashes with another claim, and warns about volumes `up k8s` does not mount:
+ * bind mounts, plain Docker volume names, and `@name` volumes two services share.
  */
 export function checkDevVolumes(config: PortlerConfig, serviceNames: readonly string[], names: ReadonlyMap<string, string>): string[] {
   const owners = new Map<string, string>();
+  const legacyClaims = new Set<string>();
+  const shared = sharedClaims(config);
   const warnings: string[] = [];
   for (const serviceName of Object.keys(config.services)) {
     const service = config.services[serviceName]!;
-    const managed = managedVolumes(config, service);
-    const claims = managed.map((volume) => volume.pvcName);
-    if (managed.length === 0 && service.k8s?.volume) claims.push(`${names.get(serviceName) ?? k8sName(serviceName)}-data`);
-    for (const claim of new Set(claims)) {
+    const claims = [...new Set(managedVolumes(config, service).map((volume) => volume.pvcName))];
+    if (service.k8s?.volume) {
+      const legacy = `${names.get(serviceName) ?? k8sName(serviceName)}-data`;
+      if (claims.includes(legacy)) {
+        throw new Error(`service "${serviceName}": an "@name" volume and k8s.volume both use PVC "${legacy}"; mount it at the k8s.volume path or rename it`);
+      }
+      legacyClaims.add(legacy);
+      claims.push(legacy);
+    }
+    for (const claim of claims) {
       const owner = owners.get(claim);
-      if (owner !== undefined) {
-        throw new Error(`services "${owner}" and "${serviceName}" both use PVC "${claim}"; a ReadWriteOnce PVC belongs to one Deployment, so give each its own volume`);
+      if (owner !== undefined && legacyClaims.has(claim)) {
+        throw new Error(`services "${owner}" and "${serviceName}" both use PVC "${claim}"; give each its own volume name`);
       }
       owners.set(claim, serviceName);
     }
     if (!serviceNames.includes(serviceName)) continue;
-    const legacyPath = managed.length === 0 && service.k8s?.volume ? volumeMountPath(service) : undefined;
+    const legacyPath = legacyMountPath(service);
     for (const entry of service.docker?.volumes ?? []) {
-      if (managedVolumeName(entry) !== undefined) continue;
-      const target = entry.includes(':') ? entry.split(':')[1] : entry;
+      const managed = managedVolumeName(entry) !== undefined;
+      const target = entry.includes(':') ? normalMountPath(entry.split(':')[1]!) : entry;
       if (target === legacyPath) continue;
-      warnings.push(`service "${serviceName}": volume "${entry}" is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist`);
+      if (managed && !namedVolumes(config, service).some((volume) => volume.mountPath === target && shared.has(volume.pvcName))) continue;
+      warnings.push(
+        managed
+          ? `service "${serviceName}": volume "${entry}" is not mounted in Kubernetes mode: another service uses it too, and a PVC belongs to one`
+          : `service "${serviceName}": volume "${entry}" is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist`,
+      );
     }
   }
   return warnings;
@@ -215,20 +257,22 @@ function deploymentManifest(
   if (env.length > 0) container.env = env;
 
   const podSpec: UnknownMap = { containers: [container] };
+  const mounts: UnknownMap[] = [];
+  const volumes: UnknownMap[] = [];
+  if (volume) {
+    mounts.push({ name: 'data', mountPath: volumeMountPath(service) });
+    volumes.push({ name: 'data', persistentVolumeClaim: { claimName: `${name}-data` } });
+  }
   const managed = managedVolumes(config, service);
-  if (managed.length > 0) {
-    const claims = [...new Set(managed.map((entry) => entry.pvcName))];
-    // `subPath` keeps ext4's lost+found at the PVC root out of the mount, which Postgres 17 and older refuse to init in.
-    container.volumeMounts = managed.map((entry) => ({
-      name: `data-${claims.indexOf(entry.pvcName)}`,
-      mountPath: entry.mountPath,
-      subPath: entry.pvcName,
-      ...(entry.readOnly ? { readOnly: true } : {}),
-    }));
-    podSpec.volumes = claims.map((claimName, index) => ({ name: `data-${index}`, persistentVolumeClaim: { claimName } }));
-  } else if (volume) {
-    container.volumeMounts = [{ name: 'data', mountPath: volumeMountPath(service) }];
-    podSpec.volumes = [{ name: 'data', persistentVolumeClaim: { claimName: `${name}-data` } }];
+  const claims = [...new Set(managed.map((entry) => entry.pvcName))];
+  // `subPath` keeps ext4's lost+found at the PVC root out of the mount, which Postgres 17 and older refuse to init in.
+  for (const entry of managed) {
+    mounts.push({ name: `data-${claims.indexOf(entry.pvcName)}`, mountPath: entry.mountPath, subPath: entry.pvcName, ...(entry.readOnly ? { readOnly: true } : {}) });
+  }
+  claims.forEach((claimName, index) => volumes.push({ name: `data-${index}`, persistentVolumeClaim: { claimName } }));
+  if (mounts.length > 0) {
+    container.volumeMounts = mounts;
+    podSpec.volumes = volumes;
   }
 
   return {
@@ -237,8 +281,9 @@ function deploymentManifest(
     metadata: namespacedMetadata(config, name, name, runId),
     spec: {
       replicas: service.k8s?.replicas ?? 1,
-      // A ReadWriteOnce PVC cannot follow a rolling update to another node.
-      ...(podSpec.volumes ? { strategy: { type: 'Recreate' } } : {}),
+      // A ReadWriteOnce PVC cannot follow a rolling update to another node. A client-side `kubectl apply` keeps the
+      // server's default rollingUpdate, which Recreate forbids, unless the manifest sets it to null.
+      ...(podSpec.volumes ? { strategy: { type: 'Recreate', rollingUpdate: null } } : {}),
       selector: { matchLabels: { app: name } },
       template: {
         metadata: { labels: { ...projectLabels(config), app: name } },
@@ -268,7 +313,7 @@ function serviceManifest(config: PortlerConfig, service: ServiceConfig, name: st
   };
 }
 
-/** A PVC per `@name` volume (else for `k8s.volume`), the Deployment, and a Service when it has a port. */
+/** The `k8s.volume` PVC, a PVC per other unshared `@name` volume, the Deployment, and a Service when it has a port. */
 export function serviceManifests(
   config: PortlerConfig,
   service: ServiceConfig,
@@ -278,13 +323,9 @@ export function serviceManifests(
 ): K8sManifest[] {
   const manifests: K8sManifest[] = [];
 
-  const managed = managedVolumes(config, service);
-  if (managed.length > 0) {
-    // As in `k8s render --prod`: `k8s.volume.size` sizes the only managed volume.
-    const size = managed.length === 1 && service.k8s?.volume ? service.k8s.volume.size : DEFAULT_DEV_PVC_SIZE;
-    for (const claimName of new Set(managed.map((entry) => entry.pvcName))) manifests.push(pvcManifest(config, claimName, name, size));
-  } else if (service.k8s?.volume) {
-    manifests.push(pvcManifest(config, `${name}-data`, name, service.k8s.volume.size));
+  if (service.k8s?.volume) manifests.push(pvcManifest(config, `${name}-data`, name, service.k8s.volume.size));
+  for (const claimName of new Set(managedVolumes(config, service).map((entry) => entry.pvcName))) {
+    manifests.push(pvcManifest(config, claimName, name, DEFAULT_DEV_PVC_SIZE));
   }
   manifests.push(deploymentManifest(config, service, name, env, runId));
   if (service.port !== undefined) manifests.push(serviceManifest(config, service, name, runId));

@@ -483,7 +483,7 @@ describe('managed volumes in up k8s', () => {
     return { config, byService: (name) => serviceManifests(config, config.services[name]!, name, []) as Array<Record<string, any>> };
   }
 
-  it('gives each @name volume a PVC, sized by k8s.volume.size when it is the only one, else 1Gi', async () => {
+  it('keeps the k8s.volume PVC whole at its path, and gives each other @name volume a 1Gi PVC', async () => {
     const { byService } = await manifestsFor(
       'services:\n  db:\n    use: postgres@18\n    k8s: {volume: {size: 5Gi}}\n  files:\n    image: alpine:3.20\n    volumes: ["@uploads:/srv/uploads", "@cache:/srv/cache:ro"]\n',
     );
@@ -492,10 +492,10 @@ describe('managed volumes in up k8s', () => {
     assert.equal(pvc.metadata.name, 'db-data');
     assert.equal(pvc.spec.resources.requests.storage, '5Gi');
     const deployment = db.find((manifest) => manifest.kind === 'Deployment')!;
-    assert.equal(deployment.spec.strategy.type, 'Recreate');
+    assert.deepEqual(deployment.spec.strategy, { type: 'Recreate', rollingUpdate: null });
     const pod = deployment.spec.template.spec;
-    assert.deepEqual(pod.containers[0].volumeMounts, [{ name: 'data-0', mountPath: '/var/lib/postgresql', subPath: 'db-data' }]);
-    assert.deepEqual(pod.volumes, [{ name: 'data-0', persistentVolumeClaim: { claimName: 'db-data' } }]);
+    assert.deepEqual(pod.containers[0].volumeMounts, [{ name: 'data', mountPath: '/var/lib/postgresql' }]);
+    assert.deepEqual(pod.volumes, [{ name: 'data', persistentVolumeClaim: { claimName: 'db-data' } }]);
 
     const files = byService('files');
     assert.deepEqual(files.filter((manifest) => manifest.kind === 'PersistentVolumeClaim').map((pvc) => [pvc.metadata.name, pvc.spec.resources.requests.storage]), [['uploads', '1Gi'], ['cache', '1Gi']]);
@@ -503,7 +503,7 @@ describe('managed volumes in up k8s', () => {
     assert.deepEqual(mounts[1], { name: 'data-1', mountPath: '/srv/cache', subPath: 'cache', readOnly: true });
   });
 
-  it('suffixes PVC names with the volume set, refuses one volume in two services, and warns about volumes it does not mount', async () => {
+  it('suffixes PVC names with the volume set, and warns about volumes it does not mount, a shared one too', async () => {
     const { config } = await manifestsFor('services:\n  api:\n    image: alpine:3.20\n    volumes: ["@data:/data", "./src:/app", "named:/named"]\n');
     const names = k8sServiceNames(Object.keys(config.services));
     assert.deepEqual(checkDevVolumes(config, ['api'], names), [
@@ -515,6 +515,12 @@ describe('managed volumes in up k8s', () => {
     assert.equal(pvc.metadata.name, 'data--feature');
 
     const shared = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data:/data"]\n  b:\n    image: alpine:3.20\n    volumes: ["@data:/data"]\n');
-    assert.throws(() => checkDevVolumes(shared.config, ['a'], k8sServiceNames(['a', 'b'])), /services "a" and "b" both use PVC "data"/);
+    assert.deepEqual(checkDevVolumes(shared.config, ['a'], k8sServiceNames(['a', 'b'])), [
+      'service "a": volume "@data:/data" is not mounted in Kubernetes mode: another service uses it too, and a PVC belongs to one',
+    ]);
+    assert.deepEqual(shared.byService('a').map((manifest) => manifest.kind), ['Deployment']);
+
+    const clash = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    k8s: {volume: 1Gi}\n  b:\n    image: alpine:3.20\n    volumes: ["@a-data:/x"]\n');
+    assert.throws(() => checkDevVolumes(clash.config, ['b'], k8sServiceNames(['a', 'b'])), /services "a" and "b" both use PVC "a-data"/);
   });
 });

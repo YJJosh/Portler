@@ -160,11 +160,11 @@ services:
 | --- | --- |
 | `replicas` | Deployment replica count (default `1`); `portler logs` prefixes each line with its pod when there are several |
 | `env` | Env overrides for in-cluster consumption; layered over the service's Docker-mode env |
-| `volume` | Sizes the PVC of the service's only `@name` volume; without `@name` volumes, creates a PVC `<service>-data` of the given `size`, mounted at `mount_path` |
+| `volume` | Creates a PVC `<service>-data` of the given `size`, mounted whole at `mount_path` (default: the first Docker volume's path, else `/data`). An `@name` volume at that path uses it instead of its own PVC |
 
 - **`env`**: inside the cluster, services reach each other through Kubernetes DNS service names (`postgres:5432`), just like Docker network aliases in Docker mode. Host-facing URLs (`backend.url`, generated `PORTLER_*`) keep using the port-forwarded localhost ports. Deployment manifests include only env-file/config/generated keys Portler composed; inherited host `PORTLER_*` controls, paths, secrets, and internal package-manager defaults are not serialized.
 - **`volume`**: `mount_path` defaults to the container path of the first Docker volume, or `/data`. A plain string is shorthand for the size: `volume: 1Gi`.
-- **`@name` volumes**: each becomes a `ReadWriteOnce` PVC named like the Docker volume (`<name>`, or `<name>--<set>` with a [volume set](/guide/volumes)), 1Gi unless `k8s.volume.size` sizes the only one. It is mounted with `subPath`, and the Deployment uses the `Recreate` strategy. Two services cannot share one. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in. Bind mounts and plain Docker volume names are not mounted, with a warning.
+- **`@name` volumes**: each becomes a 1Gi `ReadWriteOnce` PVC named like the Docker volume (`<name>`, or `<name>--<set>` with a [volume set](/guide/volumes)), unless it sits at the `k8s.volume` path. It is mounted with `subPath`, and the Deployment uses the `Recreate` strategy. A volume two services share is not mounted, with a warning: a PVC belongs to one service. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in. Bind mounts and plain Docker volume names are not mounted, with a warning.
 - `k8s: true` is shorthand for the defaults (`replicas: 1`, no overrides).
 
 ## Ports and readiness
