@@ -400,6 +400,32 @@ describe('withDirLock', () => {
     await fs.rm(lockDir, { recursive: true, force: true });
   });
 
+  it('waits past waitMs for a live holder that keeps working, says what it waits for, and names it on a timeout', async () => {
+    const lockDir = path.join(dir, 'copy.lock');
+    const options = { staleMs: 30_000, waitMs: 300, heartbeatMs: 50, description: 'test' };
+    const writes: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((chunk: string) => (writes.push(String(chunk)), true)) as typeof process.stderr.write;
+    try {
+      let release!: () => void;
+      const holder = withDirLock(lockDir, { ...options, purpose: 'copying the data of /repo for /repo-wt' }, () => new Promise<void>((resolve) => (release = resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      setTimeout(() => release(), 1_500);
+      const order: string[] = [];
+      await withDirLock(lockDir, options, async () => void order.push('waiter'));
+      await holder;
+      assert.deepEqual(order, ['waiter']);
+      assert.ok(writes.some((line) => line.includes(`waiting for pid ${process.pid}, copying the data of /repo for /repo-wt`)), writes.join(''));
+
+      // A holder that stops touching the lock (hung) is waited for only waitMs more, and the timeout names its work.
+      await fs.mkdir(lockDir);
+      await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 't', purpose: 'starting db of /repo-wt' }));
+      await assert.rejects(withDirLock(lockDir, options, async () => undefined), /held by pid \d+ on this host \(since then, starting db of \/repo-wt\)/);
+    } finally {
+      process.stderr.write = write;
+    }
+  });
+
   it('times out instead of spinning when a stale lock cannot be moved out of the way', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
     // A dead owner's stale lock in a directory we may not write to: the takeover's
     // rename fails with EACCES every time.

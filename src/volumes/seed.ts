@@ -7,6 +7,7 @@ import { projectVolumePrefix, volumeFullName, volumeLabelArgs, volumeScope } fro
 import { resolveVolumeRoot } from '../config/volumes.ts';
 import { ownershipVerdict, PROJECT_LABEL } from '../process/ownership.ts';
 import { runDocker } from './docker.ts';
+import { linkedCheckoutVolumes } from './checkouts.ts';
 import { withVolumeLock } from './in-use.ts';
 import { copyBatchPath, copyIntoNewVolume, copyRecordPath, dropCopyRecord, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
 import { whilePaused } from './pause.ts';
@@ -160,6 +161,19 @@ async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly
   }
 }
 
+// Each linked checkout holds a full copy of the data; those of removed checkouts stay until pruned.
+const GONE_CHECKOUTS_HINT = 3;
+
+async function hintGoneCheckouts(config: PortlerConfig, source: string): Promise<void> {
+  const volumes = (await linkedCheckoutVolumes(config).catch(() => [])).filter((volume) => volume.status === 'gone');
+  const checkouts = new Set(volumes.map((volume) => volume.checkout)).size;
+  if (checkouts < GONE_CHECKOUTS_HINT) return;
+  process.stdout.write(
+    `[portler] ${volumes.length} volumes of ${checkouts} removed checkouts of ${source} still take disk space; ` +
+      'list them with "portler volumes prune", delete them with "portler volumes prune --yes"\n',
+  );
+}
+
 /**
  * Copies the services' missing `@` volumes (in the active set) from the source checkout, under the source's volume
  * lock, with the source's Portler containers that use them paused once for all of them, so data spread over several
@@ -199,7 +213,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
   await addInterruptedBatchmates(config, needed, sourcePrefix);
 
   const owner = volumeScope(config).owner;
-  return withVolumeLock(sourcePrefix, config.volumeSet, async () => {
+  return withVolumeLock(sourcePrefix, config.volumeSet, `copying the data of ${source} for ${config.projectDir}`, async () => {
     const copies: Copy[] = [];
     for (const copy of needed) {
       const attempt = await pendingAttempt(copy.to);
@@ -276,6 +290,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       });
     });
     process.stdout.write(`[portler] ${names}: copied in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`);
+    await hintGoneCheckouts(config, source);
     return copies.map((copy) => copy.name);
   }, signal);
 }

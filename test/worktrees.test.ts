@@ -272,6 +272,25 @@ describe('a volume another checkout uses', () => {
   });
 });
 
+describe('the volume lock held through an image pull or build', () => {
+  it('asks Docker less often the longer the container takes to run', async () => {
+    const bin = path.join(dir, 'bin');
+    const calls = path.join(dir, 'calls');
+    await write(path.join(bin, 'docker'), `#!/bin/sh\necho "$1" >> ${calls}\n[ "$1" = inspect ] && exit 1\nexit 0\n`);
+    await fs.chmod(path.join(bin, 'docker'), 0o755);
+    process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
+    const projectDir = path.join(dir, 'slow');
+    await write(path.join(projectDir, 'portler.yml'), "services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data']\n");
+    const config = await loadConfig(projectDir);
+    let done = false;
+    await startWithVolumesLocked(config, 'db', async () => {}, () => done);
+    await sleep(3_200);
+    done = true;
+    const inspects = (await fs.readFile(calls, 'utf8')).split('\n').filter((line) => line === 'inspect').length;
+    assert.ok(inspects <= 7, `${inspects} docker inspect runs in 3 s`);
+  });
+});
+
 describe('removing a volume from a linked worktree', () => {
   it('refuses with worktrees.volumes: share, even with --force, and says where to run it', async () => {
     const main = path.join(dir, 'main');

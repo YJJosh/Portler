@@ -48,6 +48,11 @@ export interface LockOptions {
   signal?: AbortSignal;
   /** Tests only. Defaults to fs.stat. */
   stat?: (target: string) => Promise<LockDirStat>;
+  /** What the holder does, for the messages of those waiting, e.g. "copying the volumes of /repo for /repo-wt". */
+  purpose?: string;
+  /** The holder touches the lock this often; a waiter then waits as long as a holder on this host is alive and
+   * touches it, not only waitMs (work that can take long, such as copying a database). */
+  heartbeatMs?: number;
 }
 
 export interface LockDirStat {
@@ -62,6 +67,7 @@ export interface LockOwner {
   at: string;
   /** Unique per acquisition: proves the lock is still the one we took. */
   token?: string;
+  purpose?: string;
 }
 
 function randomToken(): string {
@@ -79,6 +85,7 @@ export function parseOwner(text: string): LockOwner | null {
       host: owner.host,
       at: typeof owner.at === 'string' ? owner.at : '',
       token: typeof owner.token === 'string' ? owner.token : undefined,
+      ...(typeof owner.purpose === 'string' ? { purpose: owner.purpose } : {}),
     };
   } catch {
     return null;
@@ -236,13 +243,14 @@ function timeoutError(
   thisHost: string,
   takeoverError: NodeJS.ErrnoException | null = null,
 ): LockTimeoutError {
+  const doing = owner?.purpose ? `, ${owner.purpose}` : '';
   const held =
     owner === null
       ? ''
       : owner.host === thisHost
-        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}). If that is not a Portler ` +
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}). If that is not a Portler ` +
           `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`
-        : ` It is held by pid ${owner.pid} on host "${owner.host}" (since ${owner.at || 'unknown'}), which this host ` +
+        : ` It is held by pid ${owner.pid} on host "${owner.host}" (since ${owner.at || 'unknown'}${doing}), which this host ` +
           'cannot probe for liveness, so it is never taken over automatically. If that process is definitely gone, ' +
           `remove ${lockDir} by hand.`;
 
@@ -271,6 +279,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
   let seenOwner: LockOwner | null = null;
   let seenAt = startedAt;
   let takeoverError: NodeJS.ErrnoException | null = null;
+  let announced: LockOwner | null = null;
 
   for (;;) {
     options.signal?.throwIfAborted();
@@ -316,6 +325,18 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
           if (failed.code !== 'EBUSY') takeoverError = failed;
         }
 
+        // A live holder on this host that keeps touching the lock is still at work: wait for it, and say for what.
+        if (
+          options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && isProcessAlive(lastOwner.pid) &&
+          now - snapshot.mtimeMs < 3 * options.heartbeatMs
+        ) {
+          deadline = Math.max(deadline, now + options.waitMs);
+          if (now - startedAt >= 1_000 && (announced === null || !sameOwner(announced, lastOwner))) {
+            announced = lastOwner;
+            process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`}\n`);
+          }
+        }
+
         // A dead owner's lock becomes takeable once staleMs old, so wait for
         // that instead of failing every command started soon after a crash.
         if (ownerProvablyDead(lastOwner, host)) {
@@ -342,7 +363,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
       continue;
     }
 
-    const owner: LockOwner = { pid: process.pid, host, at: new Date().toISOString(), token };
+    const owner: LockOwner = { pid: process.pid, host, at: new Date().toISOString(), token, ...(options.purpose ? { purpose: options.purpose } : {}) };
     try {
       await fs.writeFile(path.join(lockDir, OWNER_FILE), JSON.stringify(owner), 'utf8');
     } catch (error) {
@@ -360,9 +381,18 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
 
 export async function withDirLock<T>(lockDir: string, options: LockOptions, fn: () => Promise<T>): Promise<T> {
   const release = await acquire(lockDir, options);
+  const heartbeat =
+    options.heartbeatMs === undefined
+      ? undefined
+      : setInterval(() => {
+          const now = new Date();
+          fs.utimes(lockDir, now, now).catch(() => {});
+        }, options.heartbeatMs);
+  heartbeat?.unref();
   try {
     return await fn();
   } finally {
+    clearInterval(heartbeat);
     await release();
   }
 }
