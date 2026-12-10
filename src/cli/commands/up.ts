@@ -527,8 +527,8 @@ export async function startPhase(
     // Before setup and before anything starts: a failed build then leaves nothing behind.
     const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated);
     if (generatedBuilds.length > 0) {
-      await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
-      await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv);
+      const networks = await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
+      await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv, networks);
     }
     // Before setup, which then runs against this checkout's copy.
     await seedCheckoutVolumes(config, selectedNames, options.signal);

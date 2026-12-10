@@ -5,6 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fetchText } from './http.ts';
+import { rewriteUrl } from '../net/mirrors.ts';
 import type { RuntimeTarget } from './platform.ts';
 import { semverOf } from './versions.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
@@ -48,7 +49,7 @@ export interface OsvPackage {
 
 export interface RuntimeTool {
   name: string;
-  /** Where the index and downloads come from: the project's own site, or a mirror from the environment. */
+  /** Where the index and downloads come from: the project's own site. Mirror rules apply when downloading (src/net/mirrors.ts). */
   source(): string;
   indexUrl(): string;
   /** A selector the tool understands, besides an exact version. */
@@ -65,10 +66,6 @@ export interface RuntimeTool {
   endOfLife(version: string): { product: string; cycle: string };
 }
 
-function mirror(variable: string, fallback: string): string {
-  const value = process.env[variable]?.trim();
-  return (value || fallback).replace(/\/+$/, '');
-}
 
 function fail(tool: string, version: string, target: RuntimeTarget): Error {
   return new Error(`${tool} ${version} has no download for ${target.os}-${target.arch}${target.libc === 'musl' ? ' (musl)' : ''}`);
@@ -80,7 +77,7 @@ const nodeChecksums = new Map<string, Promise<Map<string, string>>>();
 
 // A release's checksums never change, so the file is kept: a generated Dockerfile can then be written offline.
 async function readShasums(url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<string> {
-  const file = path.join(globalPortlerDir(), 'runtimes', 'node', `shasums-${fnv1aBase36(url)}.txt`);
+  const file = path.join(globalPortlerDir(), 'runtimes', 'node', `shasums-${fnv1aBase36(rewriteUrl(url))}.txt`);
   try {
     if (refresh) throw new Error('refresh');
     return await fs.readFile(file, 'utf8');
@@ -122,7 +119,7 @@ function nodeBuild(target: RuntimeTarget): { listed: string; file: string } {
 
 const node: RuntimeTool = {
   name: 'node',
-  source: () => mirror('PORTLER_NODE_MIRROR', 'https://nodejs.org/dist'),
+  source: () => 'https://nodejs.org/dist',
   indexUrl() {
     return `${this.source()}/index.json`;
   },
@@ -163,10 +160,13 @@ const node: RuntimeTool = {
 // ------------------------------------------------------------------------------------------------------------------ go
 
 const GO_ARCH = { x64: 'amd64', arm64: 'arm64' } as const;
+/** Where go.dev/dl sends each download. Named here, so a mirror rule for it also works in an image build, where curl
+ * follows redirects without Portler's rules. */
+const GO_DOWNLOADS = 'https://dl.google.com/go';
 
 const go: RuntimeTool = {
   name: 'go',
-  source: () => mirror('PORTLER_GO_MIRROR', 'https://go.dev/dl'),
+  source: () => 'https://go.dev/dl',
   indexUrl() {
     return `${this.source()}/?mode=json&include=all`;
   },
@@ -175,7 +175,6 @@ const go: RuntimeTool = {
   parseIndex(text) {
     const parsed: unknown = JSON.parse(text);
     if (!Array.isArray(parsed)) throw new Error('the Go index is not a list');
-    const base = this.source();
     return parsed.flatMap((entry): Release[] => {
       if (!isObject(entry) || typeof entry.version !== 'string' || !entry.version.startsWith('go') || !Array.isArray(entry.files)) return [];
       const version = entry.version.slice(2);
@@ -201,7 +200,7 @@ const go: RuntimeTool = {
           async artifact(target) {
             const file = find(target);
             if (!file) throw fail('go', version, target);
-            return { url: `${base}/${file.filename}`, sha256: file.sha256, top: 'go' };
+            return { url: `${GO_DOWNLOADS}/${file.filename}`, sha256: file.sha256, top: 'go' };
           },
         },
       ];

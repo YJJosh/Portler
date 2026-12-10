@@ -2,9 +2,15 @@
  * The image `up docker` and `up k8s` build for a service that has `runtime:` and no Docker config of its own:
  * the tools, the project, and the setup steps run inside it. See docs/guide/runtimes.md.
  */
+import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hostTarget, IMAGE_TARGETS } from './platform.ts';
+import { caBundle, extraCaFiles } from '../net/ca.ts';
+import { loginFor, netrcFile, rewriteUrl } from '../net/mirrors.ts';
+import { userConfigPath } from '../net/settings.ts';
+import { checkUrl } from './http.ts';
 import { planVersion, releaseIndex, type Plan } from './store.ts';
 import { splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
@@ -27,6 +33,39 @@ export interface ImageRuntime {
   env: ToolEnv;
 }
 
+/**
+ * What the build needs from this machine's network setup, which `docker build` hands in as BuildKit secrets
+ * (src/k8s/build.ts): the extra CA files, and the hosts the downloads need a login for, in secret-id order.
+ */
+export interface ImageNetwork {
+  caFiles: string[];
+  loginHosts: string[];
+}
+
+export const NO_IMAGE_NETWORK: ImageNetwork = { caFiles: [], loginHosts: [] };
+/** The secret ids the Dockerfile mounts. */
+export const CA_SECRET = 'portler-ca';
+export function loginSecret(index: number): string {
+  return `portler-login-${index}`;
+}
+const CA_IN_IMAGE = '/usr/local/share/ca-certificates/portler-ca.crt';
+
+function downloadHost(url: string): string {
+  return new URL(rewriteUrl(url)).hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+}
+
+/** The network setup for an image that downloads `runtimes`: the CA files, and the hosts with a login. */
+export function imageNetwork(runtimes: Iterable<ImageRuntime>): ImageNetwork {
+  const hosts = new Set<string>();
+  for (const runtime of runtimes) {
+    for (const artifact of Object.values(runtime.downloads)) {
+      const host = downloadHost(artifact.url);
+      if (loginFor(host)) hosts.add(host);
+    }
+  }
+  return { caFiles: extraCaFiles(), loginHosts: [...hosts].sort() };
+}
+
 export function generatedDockerfilePath(projectDir: string, serviceName: string): string {
   return path.join(portlerDir(projectDir), 'build', `${serviceName}.Dockerfile`);
 }
@@ -41,6 +80,15 @@ function insideProject(projectDir: string, target: string): string | undefined {
   const relative = path.relative(projectDir, path.resolve(projectDir, target));
   if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return undefined;
   return relative.split(path.sep).join('/');
+}
+
+/** Where a symlink points, so the file itself stays out too; the path as given when it cannot be resolved. */
+function realpathOrSelf(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return file;
+  }
 }
 
 // A .dockerignore line is a Go filepath.Match pattern, and a leading `!` or `#` negates or comments: a literal path escapes them.
@@ -72,12 +120,21 @@ export function imageRuntimeDir(tool: string, version: string): string {
   return `${RUNTIMES_DIR}/${tool}/${version}`;
 }
 
-/** Downloads the build for the image's architecture, checks it against the checksum this machine read, unpacks it. */
-function installStep(runtime: ImageRuntime): string {
+/** Downloads the build for the image's architecture, checks it against the checksum this machine read, unpacks it.
+ * A login comes in as a curl config from a BuildKit secret, so it never ends up in a layer; curl sends its
+ * Authorization header to that host only, not across a redirect. */
+function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
   const dir = imageRuntimeDir(runtime.tool, runtime.version);
-  const cases = Object.entries(runtime.downloads).map(
-    ([arch, artifact]) => `  ${arch}) url=${quote(artifact.url)}; sum=${artifact.sha256} ;;`,
-  );
+  const secretOf = (url: string): string | undefined => {
+    const index = network.loginHosts.indexOf(downloadHost(url));
+    return index >= 0 ? loginSecret(index) : undefined;
+  };
+  const cases = Object.entries(runtime.downloads).map(([arch, artifact]) => {
+    const secret = secretOf(artifact.url);
+    // The checks this machine makes: no login in a URL a rule made, no plain http but to localhost.
+    return `  ${arch}) url=${quote(checkUrl(rewriteUrl(artifact.url)).href)}; sum=${artifact.sha256}; login=${secret ? `/run/secrets/${secret}` : "''"} ;;`;
+  });
+  const secrets = [...new Set(Object.values(runtime.downloads).map((artifact) => secretOf(artifact.url)).filter((secret) => secret !== undefined))];
   const script = [
     'set -eu',
     'arch="$(dpkg --print-architecture)"',
@@ -85,7 +142,7 @@ function installStep(runtime: ImageRuntime): string {
     ...cases,
     `  *) echo "portler: ${runtime.tool} ${runtime.version} has no Linux download for $arch" >&2; exit 1 ;;`,
     'esac',
-    "curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \"$url\" -o /tmp/runtime.tar.gz",
+    `curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \${login:+-K "$login"} "$url" -o /tmp/runtime.tar.gz`,
     'echo "$sum  /tmp/runtime.tar.gz" | sha256sum -c -',
     `mkdir -p ${quote(dir)}`,
     `tar -xzf /tmp/runtime.tar.gz -C ${quote(dir)} --strip-components=1 --no-same-owner`,
@@ -93,7 +150,8 @@ function installStep(runtime: ImageRuntime): string {
     `chown -R ${IMAGE_USER} ${quote(dir)}`,
     'rm /tmp/runtime.tar.gz',
   ];
-  return run(script.join('\n'));
+  const mounts = secrets.map((secret) => `--mount=type=secret,id=${secret},required=true `).join('');
+  return run(script.join('\n')).replace(/^RUN /, `RUN ${mounts}`);
 }
 
 /** Writes the profile that puts `runtimes` first on PATH, in their order. */
@@ -111,7 +169,12 @@ function activateStep(runtimes: readonly ImageRuntime[]): string {
  * `runtimes` holds every entry of the top-level and the service's `runtime`, as resolveImageRuntimes returns them.
  * Top-level setup steps run with the top-level tools and the service's steps with its own, as on this machine.
  */
-export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, runtimes: ReadonlyMap<string, ImageRuntime>): string {
+export function renderDockerfile(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  runtimes: ReadonlyMap<string, ImageRuntime>,
+  network: ImageNetwork = NO_IMAGE_NETWORK,
+): string {
   const pick = (entries: readonly string[]): ImageRuntime[] =>
     entries.map((entry) => {
       const runtime = runtimes.get(entry);
@@ -133,10 +196,20 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
     `FROM ${BASE_IMAGE}`,
     // libatomic1: Node.js 25 and later link libatomic.so.1, which the slim image lacks.
     'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
+    // The company CA goes into the image for good: the downloads, the setup steps and the app all need it. A CA is
+    // no secret; the secret mount only gets the file in without a build context of its own.
+    ...(network.caFiles.length > 0
+      ? [
+          // Docker's build cache ignores what a secret holds, so the CA's hash in the step makes a new CA rebuild it.
+          `RUN --mount=type=secret,id=${CA_SECRET},required=true ${JSON.stringify(['sh', '-c', `cp /run/secrets/${CA_SECRET} ${CA_IN_IMAGE} && update-ca-certificates # sha256 ${createHash('sha256').update(caBundle(network.caFiles)).digest('hex')}`])}`,
+          // Node.js reads only its own CA list unless told otherwise.
+          'ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt',
+        ]
+      : []),
     // The setup steps and the command run as a user that is not root, as they do on the host, so a cluster that
     // requires runAsNonRoot runs the image. A passwd entry, because some tools look the user up (Node's os.userInfo).
     `RUN groupadd --gid ${IMAGE_UID} app && useradd --uid ${IMAGE_UID} --gid ${IMAGE_UID} --home-dir ${HOME_DIR} --create-home --shell /bin/sh app && install -d -o ${IMAGE_UID} -g ${IMAGE_UID} ${APP_DIR}`,
-    ...installs.map(installStep),
+    ...installs.map((runtime) => installStep(runtime, network)),
     activateStep(switchTools ? rootTools : tools),
     `ENV HOME=${HOME_DIR}`,
     `WORKDIR ${APP_DIR}`,
@@ -189,23 +262,29 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
     ...(service.setup ?? []).map((step) => step.ifMissing && insideProject(config.projectDir, path.resolve(config.projectDir, service.cwd, step.ifMissing))),
   ];
   const envFiles = config.useEnv.map((file) => insideProject(config.projectDir, file));
-  const listed = [...created, ...envFiles].filter((entry): entry is string => Boolean(entry)).map(ignoreLiteral);
+  // Logins reach the build as secrets; the files they come from stay out, should they lie in the project.
+  const loginFiles = [netrcFile(), userConfigPath()]
+    .flatMap((file) => [file, realpathOrSelf(file)])
+    .map((file) => insideProject(config.projectDir, file));
+  const listed = [...created, ...envFiles, ...loginFiles].filter((entry): entry is string => Boolean(entry)).map(ignoreLiteral);
   const lines = [
     '# Added by Portler: env files an app reads by itself stay out; the container gets its env when it starts.',
     '**/.env',
     '**/.env.*',
     '!**/.env.example',
     ...(existing === undefined ? [] : ['', existing.trimEnd(), '']),
-    '# Added by Portler: a setup step creates these inside the image, and the use_env files stay out of it.',
+    '# Added by Portler: a setup step creates these inside the image, and the use_env and login files stay out of it.',
     ...new Set(['.git', '.portler', '**/node_modules', ...listed]),
   ];
   return `${lines.join('\n')}\n`;
 }
 
-/** Writes the Dockerfile and its ignore file for every named service with a generated build. Caller holds the lifecycle lock. */
-export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<void> {
+/** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
+ * build needs from this machine's network setup. Caller holds the lifecycle lock. */
+export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
+  const networks = new Map<string, ImageNetwork>();
   const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
-  if (generated.length === 0) return;
+  if (generated.length === 0) return networks;
   // The top-level entries are only used by top-level setup steps, which the image runs too.
   const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
   const runtimes = await resolveImageRuntimes([...rootTools, ...generated.flatMap((service) => service.runtime ?? [])], signal);
@@ -218,7 +297,10 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   for (const service of generated) {
     const dockerfile = generatedDockerfilePath(config.projectDir, service.name);
     await fs.mkdir(path.dirname(dockerfile), { recursive: true, mode: 0o700 });
-    await fs.writeFile(dockerfile, renderDockerfile(config, service, runtimes));
+    const own = imageNetwork([...new Set([...rootTools, ...(service.runtime ?? [])])].map((entry) => runtimes.get(entry)).filter((runtime) => runtime !== undefined));
+    await fs.writeFile(dockerfile, renderDockerfile(config, service, runtimes, own));
     await fs.writeFile(dockerfileIgnorePath(config.projectDir, service.name), renderDockerignore(config, service, existing));
+    networks.set(service.name, own);
   }
+  return networks;
 }

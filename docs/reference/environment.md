@@ -44,8 +44,14 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_SHARE` | Fallback for `up --share` ([sharing](/guide/sharing)); ignored with `--prod` |
 | `PORTLER_TAILSCALE` | Path of the Tailscale CLI that `--share tailscale` reads its status from. Defaults to `tailscale` on `PATH` (on macOS also the CLI inside `Tailscale.app`) |
 | `PORTLER_GLOBAL_DIR` | Location of the shared state directory (the global port registry, the [runtime](/guide/runtimes#downloads-and-the-cache) cache and [generated values](/reference/configuration#generated-values)). Defaults to `~/.portler` |
-| `PORTLER_NODE_MIRROR` | Where [`runtime: node@…`](/guide/runtimes) downloads from, with the layout of `https://nodejs.org/dist` (the default) |
-| `PORTLER_GO_MIRROR` | Where `runtime: go@…` downloads from, with the layout of `https://go.dev/dl` (the default) |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | The [proxy](/guide/mirrors#proxy) Portler's downloads go through, and the hosts they reach directly. Lowercase names win, as in curl |
+| `PORTLER_CA_CERTS` | PEM files of [CAs](/guide/mirrors#company-ca) Portler's downloads trust besides Node.js's own and the system's, separated by `:`. `NODE_EXTRA_CA_CERTS` works too. Both also go into images built from `runtime:` |
+| `PORTLER_CONFIG` | The [user config](/guide/mirrors#the-user-config) with mirrors, logins, CA files and the proxy. Defaults to `config.yml` in `PORTLER_GLOBAL_DIR`; a file named here must exist |
+| `PORTLER_URL_REPLACEMENTS` | [Mirror rules](/guide/mirrors#mirrors): a JSON object that sends upstream URLs to a mirror, in the format of mise's `url_replacements` |
+| `NETRC` | The netrc file with [mirror logins](/guide/mirrors#logins). Defaults to `~/.netrc` |
+| `PORTLER_RELEASES_URL`, `PORTLER_OSV_API`, `PORTLER_ENDOFLIFE_API` | See below. Their hosts count as mirrors for netrc logins |
+| `PORTLER_NODE_MIRROR` | A mirror rule for `https://nodejs.org/dist`, the site [`runtime: node@…`](/guide/runtimes) downloads from |
+| `PORTLER_GO_MIRROR` | A mirror rule for `https://go.dev/dl` and `https://dl.google.com/go`, where `runtime: go@…` reads its release list and downloads from |
 | `PORTLER_OSV_API` | The OSV.dev API [`portler check`](/reference/cli/check) asks. Defaults to `https://api.osv.dev` |
 | `PORTLER_ENDOFLIFE_API` | The endoflife.date API `portler check` asks. Defaults to `https://endoflife.date/api/v1` |
 | `PORTLER_NPM_REGISTRY` | The npm registry the npm package asks for its newest version, in [`portler update`](/reference/cli/update) and the new release notice. Defaults to `https://registry.npmjs.org`. Use `https://` (plain `http://` only to `localhost`). It must answer without a login: Portler does not read `.npmrc`, and refuses a URL with a login in it |

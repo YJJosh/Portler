@@ -50,6 +50,7 @@ export default defineConfig({
           items: [
             { text: 'Setup & production', link: '/guide/setup-and-production' },
             { text: 'Runtimes', link: '/guide/runtimes' },
+            { text: 'Proxies & mirrors', link: '/guide/mirrors' },
             { text: 'Docker services', link: '/guide/docker' },
             { text: 'Volumes', link: '/guide/volumes' },
             { text: 'Databases & presets', link: '/guide/databases' },

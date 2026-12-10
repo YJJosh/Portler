@@ -122,6 +122,20 @@ describe('portler update', () => {
       routes.set('/latest', { status: 302, location });
       await assert.rejects(latestVersion('github', AbortSignal.timeout(5000)), /not to a release tag/);
     }
+
+    // A mirror rule for the releases page: the mirror answers with a tag of its own.
+    const mirror = releases.replace(/\/releases$/, '/mirror');
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ [`${releases}/`]: `${mirror}/` });
+    try {
+      routes.set('/mirror/latest', { status: 302, location: 'tag/v0.8.0' });
+      assert.equal(await latestVersion('github', AbortSignal.timeout(5000)), '0.8.0');
+      // A mirror below the releases page itself.
+      process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ [`${releases}/`]: `${releases}/nested/` });
+      routes.set('/nested/latest', { status: 302, location: 'tag/v0.9.0' });
+      assert.equal(await latestVersion('github', AbortSignal.timeout(5000)), '0.9.0');
+    } finally {
+      delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
   });
 
   it('replaces the binary with the verified release, says the checksum, and leaves nothing behind', async () => {

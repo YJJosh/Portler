@@ -12,7 +12,7 @@ Portler writes runtime files to `.portler/` in the project directory:
 .portler/logs/<service>.log  captured output of detached local services
 .portler/logs/proxy.log      captured output of a detached proxy
 .portler/k8s/                generated Kubernetes manifests
-.portler/build/              Dockerfiles (and their ignore files) for images built from "runtime:"
+.portler/build/              Dockerfiles for images built from "runtime:", their ignore files, and which secrets each build gets
 .portler/k8s-context.json    the kubectl context and namespace "up k8s" deployed to, used by env and "down k8s"
 ```
 
@@ -30,6 +30,7 @@ Notes:
 ## Global files: `~/.portler/`
 
 ```text
+~/.portler/config.yml        your mirrors, logins, CA files and proxy (you write it; see Proxies and mirrors)
 ~/.portler/ports.json        global port registry (all projects on this machine)
 ~/.portler/ports.lock        lock file serializing port allocation
 ~/.portler/runtimes/         Node.js and Go versions installed for "runtime:", and their release lists

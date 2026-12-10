@@ -1,5 +1,11 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
+import { caBundle } from '../net/ca.ts';
+import { authorizationHeader, loginFor } from '../net/mirrors.ts';
+import { isLoopbackHost, proxyEnv } from '../net/proxy.ts';
+import { CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
@@ -34,13 +40,78 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
   return { args, env };
 }
 
-/** Returns the images built locally: the ones to load into the cluster. `loadedBaseEnv` saves reading the use_env files again. */
+/** Docker's predefined proxy build args (docs.docker.com/build/building/variables): passed by name, so the value
+ * comes from this environment and never shows in a process list, and Docker keeps them out of the image history. */
+const PROXY_ARGS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'];
+
+/** `env` with each proxy variable in both cases: apt reads only `http_proxy`, and curl never reads `HTTP_PROXY`. */
+function withBothCases(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result = { ...env };
+  for (const name of PROXY_ARGS) {
+    const value = env[name.toLowerCase()]?.trim() || env[name.toUpperCase()]?.trim();
+    if (value) result[name] = value;
+  }
+  return result;
+}
+
+function proxyBuildArgs(env: NodeJS.ProcessEnv): string[] {
+  return PROXY_ARGS.filter((name) => env[name]?.trim()).flatMap((name) => ['--build-arg', name]);
+}
+
+/** A proxy on this machine's loopback is not reachable from inside a build container. */
+function loopbackProxy(env: NodeJS.ProcessEnv): string | undefined {
+  for (const name of PROXY_ARGS.filter((key) => !/no_proxy/i.test(key))) {
+    const value = env[name]?.trim();
+    if (!value) continue;
+    try {
+      const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`).hostname;
+      if (isLoopbackHost(host)) return name;
+    } catch {
+      // Not a URL: Docker passes it on as it is.
+    }
+  }
+  return undefined;
+}
+
+interface BuildSecrets {
+  args: string[];
+  /** The logins, each a curl config in a variable that `--secret id=…,env=…` reads: never on disk. */
+  env: Record<string, string>;
+  cleanup: () => Promise<void>;
+}
+
+const NO_SECRETS: BuildSecrets = { args: [], env: {}, cleanup: async () => {} };
+
+/** The BuildKit secrets a generated build mounts. Only the CA goes through a file, which is no secret: one an
+ * interrupted build leaves behind does no harm. */
+async function buildSecrets(network: ImageNetwork | undefined): Promise<BuildSecrets> {
+  if (!network || (network.caFiles.length === 0 && network.loginHosts.length === 0)) return NO_SECRETS;
+  const args: string[] = [];
+  const env: Record<string, string> = {};
+  // One curl config per host, holding only that host's login.
+  for (const [index, host] of network.loginHosts.entries()) {
+    const login = loginFor(host);
+    if (!login) throw new Error(`the login for ${host} is gone since the Dockerfile was written; run the command again`);
+    const variable = `PORTLER_BUILD_LOGIN_${index}`;
+    env[variable] = `header = "${`Authorization: ${authorizationHeader(login, host)}`.replace(/[\\"]/g, '\\$&')}"\n`;
+    args.push('--secret', `id=${loginSecret(index)},env=${variable}`);
+  }
+  if (network.caFiles.length === 0) return { args, env, cleanup: async () => {} };
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-build-'));
+  const file = path.join(dir, 'ca.pem');
+  await fs.writeFile(file, caBundle(network.caFiles));
+  args.unshift('--secret', `id=${CA_SECRET},src=${file}`);
+  return { args, env, cleanup: () => fs.rm(dir, { recursive: true, force: true }) };
+}
+
 export async function buildServiceImages(
   config: PortlerConfig,
   selectedNames: string[],
   assignments: Assignments,
   signal?: AbortSignal,
   loadedBaseEnv?: EnvMap,
+  /** What writeGeneratedDockerfiles returned: each generated build's CA files and login hosts. */
+  networks?: ReadonlyMap<string, ImageNetwork>,
 ): Promise<string[]> {
   const builtImages: string[] = [];
   const baseEnv = loadedBaseEnv ?? (selectedNames.some((name) => config.services[name]?.docker?.build) ? await loadBaseEnv(config) : {});
@@ -51,10 +122,26 @@ export async function buildServiceImages(
     if (!build) continue;
 
     process.stdout.write(`[portler] building image ${service.docker!.image} for ${serviceName}...\n`);
+    const generated = service.docker!.build!.generated === true;
     // A generated build keeps env files out with <Dockerfile>.dockerignore, which only BuildKit reads: without
     // BuildKit the build fails instead of copying them in.
-    const env = { ...process.env, ...build.env, ...(service.docker!.build!.generated ? { DOCKER_BUILDKIT: '1' } : {}) };
-    await runStreaming('docker', build.args, serviceName, config.projectDir, signal, env);
+    // The proxy from the user config joins the environment, so `--build-arg HTTPS_PROXY` passes it by name.
+    const secrets = generated ? await buildSecrets(networks?.get(serviceName)) : NO_SECRETS;
+    const env = generated
+      ? { ...withBothCases(proxyEnv()), ...build.env, ...secrets.env, DOCKER_BUILDKIT: '1' }
+      : { ...process.env, ...build.env };
+    const args = build.args;
+    try {
+      if (generated) {
+        const loopback = loopbackProxy(env);
+        if (loopback) process.stderr.write(`[portler] warning: ${loopback} points at this machine, which a Docker build cannot reach; use an address the build container can reach\n`);
+        // Before the context, which docker build takes last.
+        args.splice(args.length - 1, 0, ...proxyBuildArgs(env), ...secrets.args);
+      }
+      await runStreaming('docker', args, serviceName, config.projectDir, signal, env);
+    } finally {
+      await secrets.cleanup();
+    }
     builtImages.push(service.docker!.image);
   }
 

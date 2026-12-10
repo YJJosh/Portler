@@ -7,6 +7,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createGunzip } from 'node:zlib';
+import { writeAll } from '../util/write-all.ts';
 
 const BLOCK = 512;
 
@@ -202,7 +203,7 @@ export async function extractFileFromTarGz(archive: string, name: string, destin
       const handle = await fs.open(destination, 'wx', 0o755);
       try {
         for await (const piece of reader.pieces(entry.size)) {
-          for (let written = 0; written < piece.length; ) written += (await handle.write(piece, written)).bytesWritten;
+          await writeAll(handle, piece);
         }
       } finally {
         await handle.close();
@@ -298,7 +299,7 @@ async function unpack(reader: ByteReader, target: string, top: string): Promise<
       // `wx`: a second entry for a path fails instead of writing through what the first made.
       const handle = await fs.open(destination, 'wx', mode & 0o111 ? 0o755 : 0o644);
       try {
-        for await (const piece of reader.pieces(size)) await handle.write(piece);
+        for await (const piece of reader.pieces(size)) await writeAll(handle, piece);
       } finally {
         await handle.close();
       }
