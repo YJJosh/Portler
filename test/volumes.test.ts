@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { projectVolumeName } from '../src/config/naming.ts';
-import { forkVolume, listProjectVolumes, missingManagedVolumes, removeVolume } from '../src/volumes/manager.ts';
+import { forkVolume, listProjectVolumes, missingManagedVolumes, podmanVolumeSizes, removeVolume } from '../src/volumes/manager.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
 let tempDir: string;
@@ -361,5 +361,33 @@ process.exit(0);
       const survives = await fs.access(targetFile).then(() => true, () => false);
       assert.equal(survives, removed.length === 0, `${mode}: target survives`);
     }
+  });
+});
+
+describe('podmanVolumeSizes', () => {
+  it('reads the volume part of podman system df -v, which takes no --format', () => {
+    // As Podman 6.2 prints it.
+    const text = [
+      'Images space usage:',
+      '',
+      'REPOSITORY                 TAG         IMAGE ID      CREATED     SIZE        SHARED SIZE  UNIQUE SIZE  CONTAINERS',
+      'docker.io/library/busybox  1           aaef90e06523  7 months    4.691MB     0B           4.691MB      0',
+      '',
+      'Containers space usage:',
+      '',
+      'CONTAINER ID  IMAGE       COMMAND     LOCAL VOLUMES  SIZE        CREATED     STATUS      NAMES',
+      '',
+      'Local Volumes space usage:',
+      '',
+      'VOLUME NAME  LINKS       SIZE',
+      'portler-app-1a2b3c-data  0           300kB',
+      'v2           1           12B',
+      '',
+    ].join('\n');
+    assert.deepEqual([...podmanVolumeSizes(text)], [['portler-app-1a2b3c-data', '300kB'], ['v2', '12B']]);
+    assert.equal(podmanVolumeSizes('something else').size, 0);
+    const command = ['Containers space usage:', '', 'CONTAINER ID  IMAGE  COMMAND', 'abc  busybox  sh -c echo', 'Local Volumes space usage:', '', 'not a header', 'x 1 9GB', ''].join('\n');
+    assert.deepEqual([...podmanVolumeSizes(`${command}\n${text}`)], [['portler-app-1a2b3c-data', '300kB'], ['v2', '12B']], 'the last part counts, and only under its own header');
+    assert.equal(podmanVolumeSizes(command).size, 0);
   });
 });
