@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
-import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, maskSecrets } from '../env/index.ts';
+import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvKey } from '../env/index.ts';
+import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 import { containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests, type K8sManifest } from './manifests.ts';
@@ -51,8 +52,8 @@ export async function renderManifests(
     }
     const { env, explicitKeys, secrets } = environments.get(serviceName)!;
     // What `portler env` masks: secret keys and values, and passwords in URLs.
-    const shownEnv = maskSecrets(env, false, secrets);
-    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, (key) => shownEnv[key] !== env[key]));
+    const isSecret = (key: string) => (secrets.get(key) ?? isSecretEnvKey(key)) || urlCredentials(env[key]!).length > 0;
+    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, isSecret));
     files.push({ fileName: `${name}.yml`, ...texts(manifests) });
   }
 

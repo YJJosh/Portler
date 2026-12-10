@@ -23,9 +23,10 @@ function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeCo
   };
 }
 
-const CPU_QUANTITY = /^(?:\d+(?:\.\d+)?|\.\d+)m?$/;
+// Not zero: a zero request or limit is refused by Kubernetes (limit) or means nothing (request).
+const CPU_QUANTITY = /^(?=[\d.]*[1-9])(?:\d+(?:\.\d+)?|\.\d+)m?$/;
 // "m" is milli, so 256m of memory is a quarter of a byte.
-const MEMORY_QUANTITY = /^(?:\d+(?:\.\d+)?|\.\d+)(?:[kMGTPE]|[KMGTPE]i)?$/;
+const MEMORY_QUANTITY = /^(?=[\d.]*[1-9])(?:\d+(?:\.\d+)?|\.\d+)(?:[kMGTPE]|[KMGTPE]i)?$/;
 
 function normalizeResourceAmounts(raw: unknown, pathPrefix: string): K8sResourceAmounts | undefined {
   if (raw === undefined || raw === null) return undefined;
@@ -41,7 +42,7 @@ function normalizeResourceAmounts(raw: unknown, pathPrefix: string): K8sResource
     }
     amounts[key] = text;
   }
-  return amounts;
+  return Object.keys(amounts).length > 0 ? amounts : undefined;
 }
 
 function normalizeResources(raw: unknown, pathPrefix: string): K8sConfig['resources'] {
@@ -52,7 +53,7 @@ function normalizeResources(raw: unknown, pathPrefix: string): K8sConfig['resour
   }
   const requests = normalizeResourceAmounts(raw.requests, `${pathPrefix}.requests`);
   const limits = normalizeResourceAmounts(raw.limits, `${pathPrefix}.limits`);
-  return { ...(requests ? { requests } : {}), ...(limits ? { limits } : {}) };
+  return requests || limits ? { ...(requests ? { requests } : {}), ...(limits ? { limits } : {}) } : undefined;
 }
 
 /** The service's `k8s:` key, used only by `up k8s`; undefined when absent. */

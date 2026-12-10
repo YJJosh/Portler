@@ -383,7 +383,7 @@ export interface K8sDeleteResult {
 }
 
 /**
- * Delete the project's Deployments and Services by label after an ownership check; a foreign namespace is never touched.
+ * Delete the project's Deployments, Services and Secrets by label after an ownership check; a foreign namespace is never touched.
  * Namespace and PVCs stay unless `deleteVolumes`, which for a full teardown deletes the whole owned namespace.
  */
 export async function deleteK8sResources(

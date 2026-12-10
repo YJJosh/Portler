@@ -7,7 +7,7 @@ export function isRestricted(service: ServiceConfig): boolean {
 }
 
 function runAsUser(service: ServiceConfig): number | undefined {
-  return service.k8s?.runAsUser ?? (service.docker?.fromRuntime ? IMAGE_UID : undefined);
+  return service.k8s?.runAsUser ?? (service.docker?.fromRuntime && isRestricted(service) ? IMAGE_UID : undefined);
 }
 
 /**

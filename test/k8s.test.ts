@@ -160,7 +160,7 @@ describe('development manifests and kubelet expansion', () => {
     assert.deepEqual(tuned.pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
     assert.deepEqual(tuned.container.resources, { requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
     const off = devManifests({ k8s: { replicas: 1, env: {}, restricted: false }, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } });
-    assert.deepEqual(off.pod.securityContext, { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' });
+    assert.equal(off.pod.securityContext, undefined, 'the image runs as its own user');
     assert.equal(off.container.securityContext, undefined);
   });
 
@@ -171,9 +171,12 @@ describe('development manifests and kubelet expansion', () => {
       [{ resources: { limits: { gpu: 1 } } }, /limits\.gpu is not a known key \(cpu, memory\)/],
       [{ resources: { request: {} } }, /resources\.request is not a known key \(requests, limits\)/],
       [{ restricted: 'yes' }, /k8s\.restricted must be true or false/],
+      [{ resources: { limits: { cpu: '0m' } } }, /limits\.cpu must be a Kubernetes CPU amount/],
+      [{ resources: { requests: { memory: '0Mi' } } }, /requests\.memory must be a Kubernetes memory amount/],
       [{ run_as_user: 0 }, /run_as_user must be a user id from 1 to 2147483647, got 0/],
     ];
     for (const [k8s, message] of bad) assert.throws(() => normalizeK8sConfig({ k8s }, 'api'), message);
+    assert.equal(normalizeK8sConfig({ k8s: { resources: { requests: {} } } }, 'api')!.resources, undefined);
   });
 });
 

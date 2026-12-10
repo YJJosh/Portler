@@ -8,7 +8,7 @@ portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|-
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
 portler down [docker|k8s] [service...] [--volumes] [--force]
 portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
-portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
+portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
 portler ps [service...] [--json]
 portler logs [service...] [-f|--follow]
@@ -61,6 +61,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--ingress-class <class>` | `k8s render` | Ingress class name (with `--ingress-host`) |
 | `--tls-secret <name>` | `k8s render` | TLS Secret name for generated `Ingress` (with `--ingress-host`) |
 | `--image-pull-secret <name>` | `k8s render` | Existing image pull Secret name (`--prod`/`--release`, repeatable) |
+| `--network-policy` | `k8s render` | A NetworkPolicy per service (`--prod`/`--release`) |
 
 ## Run modes
 

@@ -883,7 +883,7 @@
                           "oneOf": [
                             {
                               "type": "string",
-                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)m?$"
+                              "pattern": "^(?=[\\d.]*[1-9])(?:\\d+(?:\\.\\d+)?|\\.\\d+)m?$"
                             },
                             {
                               "type": "number",
@@ -895,7 +895,7 @@
                           "oneOf": [
                             {
                               "type": "string",
-                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                              "pattern": "^(?=[\\d.]*[1-9])(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
                             },
                             {
                               "type": "number",
@@ -913,7 +913,7 @@
                           "oneOf": [
                             {
                               "type": "string",
-                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)m?$"
+                              "pattern": "^(?=[\\d.]*[1-9])(?:\\d+(?:\\.\\d+)?|\\.\\d+)m?$"
                             },
                             {
                               "type": "number",
@@ -925,7 +925,7 @@
                           "oneOf": [
                             {
                               "type": "string",
-                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                              "pattern": "^(?=[\\d.]*[1-9])(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
                             },
                             {
                               "type": "number",
