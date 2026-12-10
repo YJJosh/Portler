@@ -79,7 +79,7 @@ describe('the lifecycle lock and the project lock do not deadlock', () => {
     // one lock) this hangs.
     await withLifecycleLock(dir, async () => {
       await updatePids(dir, (pids) => {
-        pids.services.api = { pid: 1, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
+        pids.services.api = { pid: 4_194_303, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
       });
       await withProjectLock(dir, async () => undefined);
     });
@@ -571,7 +571,7 @@ describe('updatePids under the project lock', () => {
 
     await assert.rejects(
       updatePids(dir, (pids) => {
-        pids.services.api = { pid: 1, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
+        pids.services.api = { pid: 4_194_303, command: 'x', cwd: dir, startedAt: new Date().toISOString() };
       }),
       CorruptStateFileError,
     );

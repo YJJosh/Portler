@@ -120,12 +120,20 @@ function ownerProvablyDead(owner: LockOwner | null, thisHost: string): boolean {
   return owner !== null && owner.host === thisHost && !ownerAlive(owner);
 }
 
-// After a crash and a restart, the pid can belong to another program: then the holder is dead too.
+// After a crash and a restart, the pid can belong to another program: then the holder is dead too. Read once per owner
+// (on macOS it runs `ps`, and a waiter checks on every poll): a reuse while we wait only keeps us waiting, as before.
+const startMatches = new Map<string, boolean>();
 function ownerAlive(owner: LockOwner): boolean {
   if (!isProcessAlive(owner.pid)) return false;
   if (owner.started === undefined) return true;
-  const started = startIdentitySync(owner.pid);
-  return started === null || started === owner.started;
+  const key = `${owner.pid} ${owner.started}`;
+  let matches = startMatches.get(key);
+  if (matches === undefined) {
+    const started = startIdentitySync(owner.pid);
+    matches = started === null || started === owner.started;
+    startMatches.set(key, matches);
+  }
+  return matches;
 }
 
 let ownStart: string | null | undefined;
