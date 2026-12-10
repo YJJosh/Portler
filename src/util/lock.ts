@@ -279,6 +279,10 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
       await fs.mkdir(lockDir);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      // A link is never a lock: a dangling one fails mkdir and stat alike, which would retry at once forever.
+      if ((await fs.lstat(lockDir).catch(() => undefined))?.isSymbolicLink()) {
+        throw new Error(`${lockDir} is a symbolic link, not a Portler lock. Remove the link and run the command again.`);
+      }
 
       try {
         const snapshot = await readLockSnapshot(lockDir, stat);
