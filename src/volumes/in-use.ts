@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { volumeFullName, volumeScope } from '../config/index.ts';
+import { VOLUME_SET_SEPARATOR, volumeFullName, volumeScope } from '../config/index.ts';
 import { shellQuote } from '../process/docker.ts';
 import { PROJECT_LABEL, SERVICE_LABEL } from '../process/ownership.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
@@ -96,21 +96,25 @@ export function busyVolumeMessage(busy: readonly BusyVolume[]): string {
   return lines.join('\n');
 }
 
-/** Throws with busyVolumeMessage when another checkout's running container mounts one of the services' `@` volumes. */
+/** Throws with busyVolumeMessage when another checkout's running container mounts one of the services' `@` volumes.
+ * Development only: under --prod the check in the `docker run` script applies. */
 export async function assertVolumesFree(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
+  if (config.production) return;
   const busy = await volumesBusyElsewhere(config, serviceNames);
   if (busy && busy.length > 0) throw new Error(busyVolumeMessage(busy));
 }
 
+// Per volume set: checkouts on different sets never share a volume, so they need not wait for each other.
 function volumeLockDir(config: PortlerConfig): string {
-  return path.join(globalPortlerDir(), 'volume-locks', `${volumeScope(config).prefix.replace(/-$/, '')}.lock`);
+  const scope = volumeScope(config).prefix.replace(/-$/, '');
+  return path.join(globalPortlerDir(), 'volume-locks', `${scope}${config.volumeSet ? `${VOLUME_SET_SEPARATOR}${config.volumeSet}` : ''}.lock`);
 }
 
 /**
- * Starts a Docker service with `@` volumes under a lock shared by every checkout of the volume scope, so two
+ * Starts a Docker service with `@` volumes under a lock shared by every checkout of the volume scope and set, so two
  * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock, runs
  * `start`, then holds the lock until the container runs, `exited()` turns true, or two minutes pass.
- * `signal` ends the wait for the lock and for the container, never `start`.
+ * `signal` ends the wait for the lock and for the container, never `start`. Under --prod it only runs `start`.
  */
 export async function startWithVolumesLocked<T>(
   config: PortlerConfig,
@@ -120,7 +124,7 @@ export async function startWithVolumesLocked<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
-  if (!docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
+  if (config.production || !docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
   await fs.mkdir(path.dirname(volumeLockDir(config)), { recursive: true, mode: 0o700 });
   return withDirLock(
     volumeLockDir(config),

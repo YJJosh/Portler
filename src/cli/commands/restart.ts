@@ -2,6 +2,7 @@ import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedV
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements } from '../../env/index.ts';
+import { assertVolumesFree } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
@@ -436,6 +437,7 @@ async function prepareRestart(
   const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
+    await assertVolumesFree(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
     assertEnvRequirements(runConfig, names, await loadBaseEnv(runConfig, { allowMissing: plan.prod }), {
       projectSetup: plan.setup !== false,

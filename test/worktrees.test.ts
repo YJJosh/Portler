@@ -5,7 +5,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/loader.ts';
-import { normalizeVolumeSet, normalizeVolumeToken, resolveVolumeRoot } from '../src/config/volumes.ts';
+import { normalizeVolumeSet, resolveVolumeRoot } from '../src/config/volumes.ts';
+import { restartAccepts } from '../src/cli/commands/restart.ts';
 import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
 import { removeVolume } from '../src/volumes/manager.ts';
 import { sleep } from '../src/util/sleep.ts';
@@ -53,6 +54,7 @@ describe('worktree detection', () => {
     assert.equal(await resolveVolumeRoot(path.join(worktree, 'apps', 'web')), path.join(main, 'apps', 'web'));
 
     const bare = path.join(dir, 'repo.git');
+    await write(path.join(bare, 'config'), '[core]\n\tbare = true\n');
     const bareWorktree = path.join(dir, 'bare-wt');
     await linkedWorktree(bareWorktree, bare, 'bare-wt');
     assert.equal(await resolveVolumeRoot(bareWorktree), bare);
@@ -69,18 +71,24 @@ describe('worktree detection', () => {
     await write(path.join(submodule, '.git'), `gitdir: ${path.join(dir, 'super', '.git', 'modules', 'sub')}\n`);
     assert.equal(await resolveVolumeRoot(submodule), submodule);
 
+    // `git init --separate-git-dir`: git's files do not say where the main checkout is.
+    const separate = path.join(dir, 'separate.git');
+    await write(path.join(separate, 'config'), '[core]\n\tbare = false\n');
+    const separateWorktree = path.join(dir, 'separate-wt');
+    await linkedWorktree(separateWorktree, separate, 'separate-wt');
+    assert.equal(await resolveVolumeRoot(separateWorktree), separateWorktree);
+
     const broken = path.join(dir, 'broken');
     await write(path.join(broken, '.git'), 'not a gitdir line\n');
     assert.equal(await resolveVolumeRoot(broken), broken);
   });
 });
 
-describe('volume and set names', () => {
-  it('rejects a name the 40-character cut would merge with another', () => {
+describe('volume set names', () => {
+  it('rejects a set name the 40-character cut would merge with another, naming the set it was cut to', () => {
     const forty = 'a'.repeat(40);
-    assert.equal(normalizeVolumeToken(forty, 'volume name'), forty);
-    assert.throws(() => normalizeVolumeToken(`${forty}b`, 'volume name'), /volume name "a{40}b" is longer than 40 characters/);
-    assert.throws(() => normalizeVolumeSet(`feature-${'x'.repeat(40)}`), /volume set ".*" is longer than 40 characters/);
+    assert.equal(normalizeVolumeSet(forty), forty);
+    assert.throws(() => normalizeVolumeSet(`${forty}b`), new RegExp(`volume set "a{40}b" is longer than 40 characters.*in the set "${forty}"`));
   });
 });
 
@@ -131,6 +139,12 @@ describe('a volume another checkout uses', () => {
     await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /volume @data .* is in use by/);
     await assert.rejects(fs.access(path.join(dir, 'setup-ran')), 'setup did not run');
     await assert.rejects(fs.access(path.join(config.projectDir, '.portler', 'state.json')), 'no ports were taken');
+
+    // `up` offers a restart only when it would start, and restart checks the volume before it stops anything.
+    const request = { mode: 'local' as const, requested: ['db'], modeExplicit: false, prod: undefined, setup: undefined, images: undefined };
+    assert.equal(await restartAccepts(config, request, null, new Set()), false);
+    await write(docker.users, '');
+    assert.equal(await restartAccepts(config, request, null, new Set()), true);
   });
 
   it('lets only one of two checkouts starting at once through, under one lock', async () => {
@@ -167,6 +181,6 @@ describe('removing a volume from a linked worktree', () => {
       new RegExp(`shared with ${main} and all its worktrees.*run: cd ${main} && portler volumes remove data--feature`),
     );
     await fs.rm(path.join(main, 'portler.yml'));
-    await assert.rejects(removeVolume(config, 'data', true), /No checkout of it is there.*docker volume rm portler-main-/);
+    await assert.rejects(removeVolume(config, 'data', true), /no portler\.yml there.*docker volume inspect.*docker volume rm portler-main-/);
   });
 });

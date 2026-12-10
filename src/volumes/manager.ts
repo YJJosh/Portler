@@ -308,7 +308,8 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
         'from this worktree. ' +
         (mainHasConfig
           ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${shellQuote(short)}`
-          : `No checkout of it is there to delete it from (a bare repository); check that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
+          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "docker volume inspect ` +
+            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
     );
   }
   await ensureDockerRunning();

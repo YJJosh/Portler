@@ -29,20 +29,25 @@ export function normalizeVolumeToken(raw: string, what: string): string {
   if (!/[A-Za-z0-9]/.test(trimmed)) {
     throw new Error(`${what} "${raw}" must contain at least one ASCII letter or digit`);
   }
-  // A longer one would be cut, and two names that differ only after the cut would share one volume.
-  if (fullSlug(trimmed).length > SLUG_MAX_LENGTH) {
-    throw new Error(`${what} "${raw}" is longer than ${SLUG_MAX_LENGTH} characters`);
-  }
   if (value.includes(VOLUME_SET_SEPARATOR)) {
     throw new Error(`${what} "${raw}" must not contain "${VOLUME_SET_SEPARATOR}" (reserved for volume set variants)`);
   }
   return value;
 }
 
-/** Normalize the --volume-set flag / PORTLER_VOLUME_SET value (undefined when unset). */
+/** Normalize the --volume-set flag / PORTLER_VOLUME_SET value (undefined when unset). Throws on more than 40 characters. */
 export function normalizeVolumeSet(raw: string | undefined): string | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
-  return normalizeVolumeToken(raw, 'volume set');
+  const value = normalizeVolumeToken(raw, 'volume set');
+  // slug() cuts it, so two sets differing only after the cut would share data. Declared volume names that
+  // collide this way are refused by collectDeclaredVolumes.
+  if (fullSlug(raw.trim()).length > SLUG_MAX_LENGTH) {
+    throw new Error(
+      `volume set "${raw}" is longer than ${SLUG_MAX_LENGTH} characters; use a shorter name ` +
+        `(Portler used to cut it, so data of earlier runs with it is in the set "${value}")`,
+    );
+  }
+  return value;
 }
 
 /** Normalize a `--pvc-size` volume key (`@name`, `name`, or `name--set`) to match Portler's normalized managed volume keys. */
@@ -92,7 +97,7 @@ export function collectDeclaredVolumes(services: Record<string, ServiceConfig>):
 
 /**
  * The directory that scopes volume names and generated secrets. In a linked git worktree it is the same project
- * directory in the main checkout (a bare repository's directory when there is none), so worktrees share them.
+ * directory in the main checkout (a bare repository's directory), so worktrees share them.
  * Otherwise, and when git's files cannot be read, it is projectDir.
  */
 export async function resolveVolumeRoot(projectDir: string): Promise<string> {
@@ -114,7 +119,13 @@ export async function resolveVolumeRoot(projectDir: string): Promise<string> {
     if (!match) return projectDir;
     const gitDir = path.resolve(checkoutRoot, match[1]!);
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
-    const mainRoot = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
+    let mainRoot = path.dirname(commonDir);
+    if (path.basename(commonDir) !== '.git') {
+      // A main checkout made with `git init --separate-git-dir` is not named in git's files, so its worktrees cannot find it.
+      const gitConfig = await fs.readFile(path.join(commonDir, 'config'), 'utf8');
+      if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return projectDir;
+      mainRoot = commonDir;
+    }
     return path.join(mainRoot, path.relative(checkoutRoot, projectDir));
   } catch {
     return projectDir;

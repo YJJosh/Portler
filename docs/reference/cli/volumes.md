@@ -40,6 +40,6 @@ Removes a project volume. This destroys its data for good, so Portler refuses wh
 
 - a running container mounts the volume, or
 - the volume is not labelled `portler.project=<project>`, meaning Portler cannot confirm it created it, or
-- this is a linked git worktree (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (for a bare repository, which has none, the `docker volume rm` command).
+- this is a linked git worktree (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (or, when there is no `portler.yml` there, how to check and delete it with `docker`).
 
 `--force` overrides **only** the in-use protection; ownership and the worktree check are never bypassed. An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.
