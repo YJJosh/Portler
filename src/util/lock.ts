@@ -244,11 +244,15 @@ function timeoutError(
   owner: LockOwner | null,
   thisHost: string,
   takeoverError: NodeJS.ErrnoException | null = null,
+  stillWorking = false,
 ): LockTimeoutError {
   const doing = owner?.purpose ? `, ${owner.purpose}` : '';
   const held =
     owner === null
       ? ''
+      : stillWorking
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still at work. Run the ` +
+          'command again once it is done.'
       : owner.host === thisHost
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}). If that is not a Portler ` +
           `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`
@@ -340,7 +344,8 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
           now - beat.seenAt < 3 * options.heartbeatMs
         ) {
           deadline = Math.max(deadline, Math.min(now + options.waitMs, startedAt + (options.followMaxMs ?? Infinity)));
-          if (now - startedAt >= 1_000 && (announced === null || !sameOwner(announced, lastOwner))) {
+          // This process's own holder (two services of one `up`) is no news to the user.
+          if (lastOwner.pid !== process.pid && now - startedAt >= 1_000 && (announced === null || !sameOwner(announced, lastOwner))) {
             announced = lastOwner;
             process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`} (Ctrl-C stops waiting)\n`);
           }
@@ -366,7 +371,11 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
         if ((statError as NodeJS.ErrnoException).code === 'ENOENT') continue;
       }
 
-      if (Date.now() > deadline) throw timeoutError(lockDir, options, lastOwner, host, takeoverError);
+      if (Date.now() > deadline) {
+        const working = options.heartbeatMs !== undefined && beat !== null && Date.now() - beat.seenAt < 3 * options.heartbeatMs &&
+          lastOwner?.host === host && isProcessAlive(lastOwner.pid);
+        throw timeoutError(lockDir, options, lastOwner, host, takeoverError, working);
+      }
 
       await sleep(POLL_MS);
       continue;

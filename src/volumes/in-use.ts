@@ -34,8 +34,9 @@ const LOCK_WAIT_MS = 120_000;
 // up to LOCK_FOLLOW_MAX_MS in all (several checkouts copying 10 GB each, one after another, take minutes).
 const LOCK_HEARTBEAT_MS = 5_000;
 const LOCK_FOLLOW_MAX_MS = 30 * 60_000;
-// The wait can cover an image pull or build: asks soon at first, then every 2 s.
+// The wait can cover an image pull or build: every 200 ms for the first second, then less often, up to every 2 s.
 const CONTAINER_POLL_FIRST_MS = 200;
+const CONTAINER_POLL_FAST_FOR_MS = 1_000;
 const CONTAINER_POLL_MAX_MS = 2_000;
 
 function dockerServiceNames(config: PortlerConfig, serviceNames: readonly string[]): string[] {
@@ -164,7 +165,8 @@ export function startWithVolumesLocked<T>(
 }
 
 async function waitForContainerRunning(container: string, exited: () => boolean): Promise<void> {
-  for (let delay = CONTAINER_POLL_FIRST_MS; !exited(); delay = Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
+  const startedAt = Date.now();
+  for (let delay = CONTAINER_POLL_FIRST_MS; !exited(); delay = Date.now() - startedAt < CONTAINER_POLL_FAST_FOR_MS ? delay : Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
     const result = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Running}}', container]).catch(() => undefined);
     if (result?.code === 0 && result.stdout.trim() === 'true') return;
     await sleep(delay);
