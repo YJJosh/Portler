@@ -1,8 +1,10 @@
+import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
 import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
 import { registryPath } from './locations.ts';
-import { isPidAlive, readPidsOrNull } from '../process/pids.ts';
+import { isPidAlive, pidsPath, readPidsOrNull } from '../process/pids.ts';
 import { isPortFree } from './probe.ts';
 import { isPortTransport } from './transport.ts';
 import type { RegistryEntry, RegistryFile } from '../types/index.ts';
@@ -76,6 +78,11 @@ function parseAssignedAt(value: string | undefined): number {
 // dev server restarting, a port-forward backing off): its project's pids.json still lists it. A reused pid only keeps
 // the port reserved a while longer.
 async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
+  // Another project's state, never checked by this command: a link there is not its state.
+  const file = pidsPath(entry.project);
+  for (const target of [path.dirname(file), file]) {
+    if ((await fs.lstat(target).catch(() => undefined))?.isSymbolicLink() !== false) return false;
+  }
   const pids = await readPidsOrNull(entry.project).catch(() => null);
   const info = pids?.services[entry.service];
   return info !== undefined && isPidAlive(info.pid);

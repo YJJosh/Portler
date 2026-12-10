@@ -316,6 +316,13 @@ describe('pruneRegistry', () => {
 
       assert.equal(registry.ports[String(port)]?.service, 'web', 'a dev server restarting must not lose its port to another project');
       assert.equal(registry.ports[String(other)], undefined, 'a service that exited does not keep it');
+
+      // The same state behind a link is not the project's state.
+      await fs.rename(path.join(project, '.portler'), path.join(project, 'elsewhere'));
+      await fs.symlink(path.join(project, 'elsewhere'), path.join(project, '.portler'));
+      const linked = registryOf(reservation(project, 'web', port, reserver));
+      await pruneRegistry(linked);
+      assert.equal(linked.ports[String(port)], undefined, 'a linked .portler/ keeps no reservation');
     } finally {
       await fs.rm(project, { recursive: true, force: true });
     }
