@@ -2,7 +2,7 @@ import { applyProduction, productionServices } from '../../config/production.ts'
 import { configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
 import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue } from '../../env/index.ts';
 import { shellQuote } from '../../process/docker.ts';
-import { readPids } from '../../process/index.ts';
+import { readPids, serviceLiveness } from '../../process/index.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { buildProjectEnv } from '../../setup/index.ts';
@@ -11,7 +11,7 @@ import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
-import { ensureAssignments } from './env.ts';
+import { deployedInCluster, ensureAssignments } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
 
 function listTasks(config: PortlerConfig): number {
@@ -54,9 +54,16 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const { runEnv, runtime, owner, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // Like `portler env`: a service is seen as it was last started, unless a mode or --prod is typed.
     const recorded = serviceName ? (await readPids(loadedConfig.projectDir))?.services[serviceName] : undefined;
-    const recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
+    let recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
+    let recordedProd = recorded?.prod === true;
+    // As in `env`: a Kubernetes service without a port is never recorded, so unless an entry still runs, ask the cluster.
+    const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, recorded)).status !== 'dead';
+    if (serviceName && !recordRuns && !modeExplicit && (await deployedInCluster(loadedConfig, serviceName))) {
+      recordedMode = 'k8s';
+      recordedProd = false;
+    }
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
-    const prod = args.prod === true || (!modeExplicit && recorded?.prod === true);
+    const prod = args.prod === true || (!modeExplicit && recordedProd);
     if (mode === 'k8s' && prod) throw new Error('--prod does not apply to k8s mode');
     const runConfig = applyProduction(configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode), prod);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);

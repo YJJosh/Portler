@@ -1,4 +1,4 @@
-import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
+import { deployedK8sServices, K8S_FORWARD_COMMAND, launchCluster, readLaunchContext } from '../../k8s/index.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
@@ -18,8 +18,9 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
   const pids = await readPids(projectDir);
   const entries = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
+  const clusterOnly = config ? (await deployedWithoutEntry(config, pids?.services ?? {})).filter((serviceName) => !selected || selected.has(serviceName)) : [];
 
-  if (entries.length === 0) {
+  if (entries.length === 0 && clusterOnly.length === 0) {
     process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
     return 0;
   }
@@ -50,6 +51,11 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
     ];
   });
 
+  // No pid: a Kubernetes service without a port has no port-forward, only its Deployment.
+  for (const serviceName of clusterOnly) {
+    rows.push([serviceName, 'k8s', '-', 'running (cluster)', '-', '-', ...(hasShare ? ['-'] : []), ...(hasDocker ? ['-'] : []), ...(hasImage ? ['-'] : [])]);
+  }
+
   printTable(headers, rows);
   entries.forEach(([serviceName, info], index) => {
     const entry = liveness[index]!;
@@ -61,6 +67,25 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
     }
   });
   return 0;
+}
+
+// Only while `up k8s` has a launch record, so `ps` asks no cluster for a project that never used one.
+async function deployedWithoutEntry(config: PortlerConfig, recorded: Record<string, PidServiceInfo>): Promise<string[]> {
+  if ((await readLaunchContext(config.projectDir).catch(() => null)) === null) return [];
+  let deployed: string[] | undefined;
+  try {
+    const launch = await launchCluster(config.projectDir);
+    if (launch.source !== 'gone') {
+      deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
+    }
+  } catch {
+    deployed = undefined;
+  }
+  if (deployed === undefined) {
+    process.stderr.write('[portler] warning: could not ask the cluster "portler up k8s" started this project in which services run there\n');
+    return [];
+  }
+  return deployed.filter((serviceName) => !Object.hasOwn(recorded, serviceName));
 }
 
 // Asks the shared address itself, since the forwarder can be missing while the service runs (e.g. a bind it could not make).

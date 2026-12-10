@@ -2,10 +2,12 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
+import { type ClusterInfo, deployedK8sServices, launchCluster, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
 import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLogPath } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
 import { pathExists } from '../../util/fs.ts';
 import { sleep } from '../../util/sleep.ts';
+import type { PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { readerGone } from '../output.ts';
 import { selectServiceNames, selectServiceTargets } from '../services.ts';
@@ -14,7 +16,8 @@ const FOLLOW_POLL_MS = 250;
 
 type LogSource =
   | { serviceName: string; kind: 'docker'; containerName: string }
-  | { serviceName: string; kind: 'file'; filePath: string };
+  | { serviceName: string; kind: 'file'; filePath: string }
+  | { serviceName: string; kind: 'k8s'; args: string[] };
 
 async function ownedContainerId(containerName: string, projectDir: string): Promise<string | undefined> {
   const inspected = await inspectResource('container', containerName);
@@ -22,9 +25,9 @@ async function ownedContainerId(containerName: string, projectDir: string): Prom
   return ownershipVerdict(inspected.labels, projectDir) === 'owned' ? inspected.id : undefined;
 }
 
-function streamDockerLogs(serviceName: string, containerName: string, follow: boolean): Promise<void> {
+function streamCommandLogs(serviceName: string, command: string, args: string[]): Promise<void> {
   return new Promise((resolve) => {
-    const child = spawn('docker', ['logs', ...(follow ? ['--follow'] : []), containerName], {
+    const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -81,17 +84,50 @@ async function followLogFile(serviceName: string, filePath: string): Promise<voi
   }
 }
 
-// A live Docker container wins over the `.portler/logs/` file that `up --detach` writes.
-async function resolveLogSources(projectDir: string, serviceNames: string[], explicit: boolean): Promise<LogSource[]> {
+// Where `up k8s` runs this project: its pods' logs, never a `.portler/logs/` file an earlier local run left.
+// Undefined (with a warning) when the cluster cannot be asked.
+async function k8sLogTarget(config: PortlerConfig): Promise<{ cluster: ClusterInfo; namespace: string } | undefined> {
+  try {
+    const launch = await launchCluster(config.projectDir);
+    if (launch.source === 'gone') {
+      process.stderr.write(`[portler] warning: kubectl context "${launch.context}", where "portler up k8s" started this project, no longer exists\n`);
+      return undefined;
+    }
+    return { cluster: launch.cluster, namespace: launch.source === 'recorded' ? launch.namespace : config.k8sNamespace };
+  } catch (error) {
+    process.stderr.write(`[portler] warning: could not reach the cluster "portler up k8s" started this project in: ${(error as Error).message}\n`);
+    return undefined;
+  }
+}
+
+// A k8s entry reads its pods; a live Docker container wins over the `.portler/logs/` file that `up --detach` writes.
+// A port-less Kubernetes service has no entry, so while `up k8s` has a launch record the cluster says whether it runs.
+async function resolveLogSources(config: PortlerConfig, serviceNames: string[], explicit: boolean, follow: boolean): Promise<LogSource[]> {
+  const { projectDir } = config;
   const pids = await readPids(projectDir);
   const sources: LogSource[] = [];
+  let k8s: { cluster: ClusterInfo; namespace: string } | undefined | null = null;
+  let deployed: string[] | undefined;
+  const cluster = async (): Promise<typeof k8s> => {
+    if (k8s === null) {
+      k8s = await k8sLogTarget(config);
+      deployed = k8s && (await deployedK8sServices(k8s.cluster, { ...config, k8sNamespace: k8s.namespace }));
+    }
+    return k8s;
+  };
+  const hasLaunchRecord = (await readLaunchContext(projectDir).catch(() => null)) !== null;
 
   for (const serviceName of serviceNames) {
-    const containerName = pids?.services[serviceName]?.dockerContainer;
+    const entry = pids?.services[serviceName];
+    const containerName = entry?.dockerContainer;
     const filePath = serviceLogPath(projectDir, serviceName);
 
     const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
-    if (containerId) {
+    const inCluster = entry?.runMode === 'k8s' || (!containerId && hasLaunchRecord && (await cluster()) && deployed?.includes(serviceName));
+    if (inCluster) {
+      const target = await cluster();
+      if (target) sources.push({ serviceName, kind: 'k8s', args: podLogsArgs(target.cluster, config, target.namespace, serviceName, follow) });
+    } else if (containerId) {
       sources.push({ serviceName, kind: 'docker', containerName: containerId });
     } else if (await pathExists(filePath)) {
       sources.push({ serviceName, kind: 'file', filePath });
@@ -119,7 +155,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     args.positionals.length > 0
       ? selectServiceTargets(config, args.positionals)
       : [...selectServiceNames(config, []), ...(config.proxy ? [PROXY_SERVICE_NAME] : [])];
-  const sources = await resolveLogSources(config.projectDir, serviceNames, args.positionals.length > 0);
+  const sources = await resolveLogSources(config, serviceNames, args.positionals.length > 0, args.follow === true);
 
   if (sources.length === 0) {
     process.stdout.write('[portler] no logs found. Start services with "portler up -d" first.\n');
@@ -132,16 +168,17 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     // File followers never resolve; Ctrl+C ends the stream.
     await Promise.all(
       sources.map((source) => {
-        return source.kind === 'docker'
-          ? streamDockerLogs(source.serviceName, source.containerName, true)
-          : followLogFile(source.serviceName, source.filePath);
+        if (source.kind === 'docker') return streamCommandLogs(source.serviceName, 'docker', ['logs', '--follow', source.containerName]);
+        if (source.kind === 'k8s') return streamCommandLogs(source.serviceName, 'kubectl', source.args);
+        return followLogFile(source.serviceName, source.filePath);
       }),
     );
     return 0;
   }
 
   for (const source of sources) {
-    if (source.kind === 'docker') await streamDockerLogs(source.serviceName, source.containerName, false);
+    if (source.kind === 'docker') await streamCommandLogs(source.serviceName, 'docker', ['logs', source.containerName]);
+    else if (source.kind === 'k8s') await streamCommandLogs(source.serviceName, 'kubectl', source.args);
     else await printLogFile(source.serviceName, source.filePath);
   }
 

@@ -108,7 +108,7 @@ function upCommand(mode: RunMode, prod: boolean): string {
 
 // Asks the cluster `up k8s` deployed to, not the current context: `up k8s` records only port-forwards,
 // so a port-less service has no entry. Only after a render; undefined when kubectl could not be asked.
-async function deployedInCluster(config: PortlerConfig, serviceName: string): Promise<boolean | undefined> {
+export async function deployedInCluster(config: PortlerConfig, serviceName: string): Promise<boolean | undefined> {
   if (!existsSync(path.join(k8sManifestDir(config.projectDir), NAMESPACE_MANIFEST_FILE))) return false;
   try {
     k8sServiceNames(Object.keys(config.services));

@@ -31,6 +31,7 @@ export {
   namespaceOwnership,
   namespaceReadArgs,
   parseNamespaceRead,
+  podLogsArgs,
   portForwardPidInfo,
   readNamespace,
   spawnPortForward,
