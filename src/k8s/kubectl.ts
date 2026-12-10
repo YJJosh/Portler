@@ -407,14 +407,12 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
     const started = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'pipe'] });
     child = started;
     let readLogs = false;
-    let reason = '';
+    let stderrTail = '';
+    let spawnError = '';
     started.stdout?.once('data', () => (readLogs = true));
     if (started.stdout) prefixStream(serviceName, started.stdout, process.stdout);
-    started.stderr?.on('data', (chunk: Buffer) => {
-      const line = chunk.toString().trim().split('\n').at(-1)?.trim();
-      if (line) reason = line.slice(0, 300);
-    });
-    started.on('error', (error) => (reason = error.message));
+    started.stderr?.on('data', (chunk: Buffer) => (stderrTail = (stderrTail + chunk.toString()).slice(-1_000)));
+    started.on('error', (error) => (spawnError = error.message));
     // `close` also follows a failed spawn, so a missing kubectl is tried again too.
     started.on('close', (code) => {
       child = undefined;
@@ -423,6 +421,7 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
       quickEnds = Date.now() - startedAt < POD_LOG_STABLE_MS ? quickEnds + 1 : 0;
       const delay = podLogRetryMs(quickEnds);
       if (quickEnds === POD_LOG_FAST_RETRIES + 1) {
+        const reason = spawnError || stderrTail.trim().split('\n').at(-1)?.trim();
         process.stderr.write(
           `[portler] ${serviceName}: kubectl logs keeps ending (${reason || `exit ${code ?? 'by signal'}`}); ` +
             `trying again less often, up to every ${POD_LOG_RETRY_MAX_MS / 1000}s\n`,

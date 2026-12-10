@@ -541,7 +541,8 @@ describe('followPodLogs', () => {
       `echo "$*" >> ${JSON.stringify(calls)}`,
       `n=$(wc -l < ${JSON.stringify(calls)})`,
       '[ "$n" -eq 2 ] && { echo hello-from-pod; exit 0; }',
-      'echo "error: container api is waiting to start: CrashLoopBackOff" >&2',
+      // Two writes, so the error line reaches Portler in two chunks.
+      'printf "error: container api is waiting to start: " >&2; sleep 0.05; echo CrashLoopBackOff >&2',
       'exit 1',
       '',
     ].join('\n'), { mode: 0o755 });
