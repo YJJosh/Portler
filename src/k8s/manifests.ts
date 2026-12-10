@@ -12,6 +12,8 @@ export type K8sManifest = UnknownMap;
 
 export const MANAGED_BY_LABEL = 'app.kubernetes.io/managed-by';
 export const PROJECT_LABEL = 'portler.dev/project';
+/** On what one `up k8s` applied, so its teardown cannot delete what a later run applied over it. */
+export const RUN_LABEL = 'portler.dev/run';
 
 /**
  * Labels on every generated resource. The project label decides what this project may delete, so it uses the
@@ -148,11 +150,11 @@ function volumeMountPath(service: ServiceConfig): string {
   return '/data';
 }
 
-function namespacedMetadata(config: PortlerConfig, name: string, appName: string): UnknownMap {
+function namespacedMetadata(config: PortlerConfig, name: string, appName: string, runId?: string): UnknownMap {
   return {
     name,
     namespace: config.k8sNamespace,
-    labels: { ...projectLabels(config), app: appName },
+    labels: { ...projectLabels(config), app: appName, ...(runId !== undefined ? { [RUN_LABEL]: runId } : {}) },
   };
 }
 
@@ -186,6 +188,7 @@ function deploymentManifest(
   service: ServiceConfig,
   name: string,
   env: Array<{ name: string; value: string }>,
+  runId: string | undefined,
 ): K8sManifest {
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" has no container config for Kubernetes`);
@@ -231,7 +234,7 @@ function deploymentManifest(
   return {
     apiVersion: 'apps/v1',
     kind: 'Deployment',
-    metadata: namespacedMetadata(config, name, name),
+    metadata: namespacedMetadata(config, name, name, runId),
     spec: {
       replicas: service.k8s?.replicas ?? 1,
       // A ReadWriteOnce PVC cannot follow a rolling update to another node.
@@ -252,11 +255,11 @@ function servicePorts(service: ServiceConfig): UnknownMap[] {
   return protocols.map((protocol) => ({ name: protocol, port: service.port, targetPort: service.port, protocol: protocol.toUpperCase() }));
 }
 
-function serviceManifest(config: PortlerConfig, service: ServiceConfig, name: string): K8sManifest {
+function serviceManifest(config: PortlerConfig, service: ServiceConfig, name: string, runId: string | undefined): K8sManifest {
   return {
     apiVersion: 'v1',
     kind: 'Service',
-    metadata: namespacedMetadata(config, name, name),
+    metadata: namespacedMetadata(config, name, name, runId),
     spec: {
       selector: { app: name },
       // The declared port, so in-cluster DNS (postgres:5432) works like a Docker network alias.
@@ -271,6 +274,7 @@ export function serviceManifests(
   service: ServiceConfig,
   name: string,
   env: Array<{ name: string; value: string }>,
+  runId?: string,
 ): K8sManifest[] {
   const manifests: K8sManifest[] = [];
 
@@ -282,8 +286,8 @@ export function serviceManifests(
   } else if (service.k8s?.volume) {
     manifests.push(pvcManifest(config, `${name}-data`, name, service.k8s.volume.size));
   }
-  manifests.push(deploymentManifest(config, service, name, env));
-  if (service.port !== undefined) manifests.push(serviceManifest(config, service, name));
+  manifests.push(deploymentManifest(config, service, name, env, runId));
+  if (service.port !== undefined) manifests.push(serviceManifest(config, service, name, runId));
 
   return manifests;
 }

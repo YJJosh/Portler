@@ -28,6 +28,7 @@ export async function renderManifests(
   config: PortlerConfig,
   selectedNames: string[],
   assignments: Assignments,
+  runId?: string,
 ): Promise<RenderedManifests> {
   const names = k8sServiceNames(selectedNames);
   for (const warning of checkDevVolumes(config, selectedNames, k8sServiceNames(Object.keys(config.services)))) {
@@ -53,7 +54,7 @@ export async function renderManifests(
       throw new Error(`service "${serviceName}" would overwrite ${NAMESPACE_MANIFEST_FILE} in Kubernetes mode; rename the service`);
     }
     const { env, explicitKeys } = environments.get(serviceName)!;
-    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys));
+    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys), runId);
     files.push({ fileName: `${name}.yml`, text: formatYamlDocuments(manifests) });
   }
 
