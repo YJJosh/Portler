@@ -377,11 +377,11 @@ describe('volumes of removed checkouts', () => {
     await write(path.join(dir, 'main', 'worktrees', 'note'), '');
     await write(path.join(dir, 'main', 'HEAD'), '');
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === wtVolume)?.status, 'missing');
-    // A checkout whose parent folder is missing too (a disk that is not mounted) is not gone either.
-    const unmounted = path.join(dir, 'disk', 'clone');
-    const unmountedVolume = `${projectVolumePrefix(unmounted)}data`;
-    await setState({ volumes: { ...(await state()).volumes, [unmountedVolume]: label(unmounted) } });
-    assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === unmountedVolume)?.status, 'missing');
+    // One removed with its own parent folder (`worktrees/<id>/<repo>`) is gone.
+    const nested = path.join(dir, 'id', 'clone');
+    const nestedVolume = `${projectVolumePrefix(nested)}data`;
+    await setState({ volumes: { ...(await state()).volumes, [nestedVolume]: label(nested) } });
+    assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === nestedVolume)?.status, 'gone');
     const mountPoint = path.join(dir, 'mnt');
     await fs.mkdir(mountPoint);
     const onMountPoint = path.join(mountPoint, 'clone');
@@ -402,6 +402,6 @@ describe('volumes of removed checkouts', () => {
     assert.equal(await pruneCheckoutVolumes(main, false), 0);
     assert.ok(goneVolume in (await state()).volumes, 'without --yes nothing is deleted');
     assert.equal(await pruneCheckoutVolumes(main, true), 0);
-    assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, unmountedVolume, `${projectVolumePrefix(hidden)}data`, `${projectVolumePrefix(onMountPoint)}data`, 'portler-not-named-for-it-data'].sort());
+    assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, `${projectVolumePrefix(hidden)}data`, `${projectVolumePrefix(onMountPoint)}data`, 'portler-not-named-for-it-data'].sort());
   });
 });

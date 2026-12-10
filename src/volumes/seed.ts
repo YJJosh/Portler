@@ -88,16 +88,18 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
 
 // Node ends the process on these signals when nothing listens, which would skip the unpause (`up -d` listens to
 // none). While `fn` runs they abort its signal instead, which stops the copy container.
-async function interruptible<T>(outer: AbortSignal | undefined, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly string[], fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   // Like `up`: a second signal gets the default handling, so a stuck cleanup can still be interrupted; the pause
-  // and copy records let a later command finish it.
+  // and copy records let a later command finish it. The first one says so, since `up -d` prints nothing else.
   const unlisten = (): void => {
     for (const [name, handler] of handlers) process.off(name, handler);
   };
   const handlers = (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((name) => {
     const handler = (): void => {
       unlisten();
+      const left = paused.length > 0 ? `unpausing ${paused.join(', ')}` : 'cleaning up';
+      process.stderr.write(`[portler] ${name}: stopping the copy and ${left}; a second one quits now and leaves that to the next Portler command\n`);
       controller.abort(name);
     };
     process.on(name, handler);
@@ -189,7 +191,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
     process.stdout.write(`[portler] ${names}: copying the data of ${source}${paused.length > 0 ? ` (pausing ${paused.join(', ')} meanwhile)` : ''}...\n`);
     const startedAt = Date.now();
     await fs.mkdir(path.dirname(pendingPath(copies[0]!.to)), { recursive: true, mode: 0o700 });
-    await interruptible(signal, (stop) => whilePaused(paused, async () => {
+    await interruptible(signal, paused, (stop) => whilePaused(paused, async () => {
       // Every record stays until all copies are done, so a later `up` redoes the whole batch: one point in time.
       const attempts = copies.map(() => randomUUID());
       for (const [index, copy] of copies.entries()) await fs.writeFile(pendingPath(copy.to), JSON.stringify({ attempt: attempts[index] }));

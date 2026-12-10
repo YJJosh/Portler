@@ -9,8 +9,8 @@ import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
-/** `here`: this checkout. `missing`: the folder is gone, but git still lists the worktree, or its parent folder is
- * gone or empty too (a disk that is not mounted). `gone`: neither. */
+/** `here`: this checkout. `missing`: the folder is gone, but git still lists the worktree, or it may be on a disk that
+ * is not mounted (onUnmountedDisk). `gone`: neither. */
 export type CheckoutStatus = 'here' | 'exists' | 'missing' | 'gone';
 
 export interface CheckoutVolume {
@@ -65,6 +65,20 @@ async function subfolderInRepository(repoRoot: string): Promise<string> {
   return relative.startsWith('..') || path.isAbsolute(relative) ? '' : relative;
 }
 
+// Where systems mount removable and extra disks: macOS removes `/Volumes/<disk>` on unmount, udisks
+// `/media/<user>/<disk>` and `/run/media/<user>/<disk>`.
+const MOUNT_ROOTS = ['/Volumes', '/media', '/run/media', '/mnt'];
+
+/** A missing folder may be on a disk that is not mounted: its nearest existing folder is empty (a Linux mount point),
+ * cannot be read, or is a place where disks are mounted. */
+async function onUnmountedDisk(missing: string): Promise<boolean> {
+  let ancestor = path.dirname(missing);
+  while ((await pathState(ancestor)) === 'absent' && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+  const entries = await fs.readdir(ancestor).catch(() => undefined);
+  if (entries === undefined || entries.length === 0) return true;
+  return MOUNT_ROOTS.some((root) => ancestor === root || path.dirname(ancestor) === root);
+}
+
 async function checkoutStatus(
   config: PortlerConfig,
   checkout: string,
@@ -76,9 +90,7 @@ async function checkoutStatus(
   if (state === 'present') return 'exists';
   const top = subfolder !== '' && checkout.endsWith(`${path.sep}${subfolder}`) ? checkout.slice(0, -subfolder.length - 1) : checkout;
   if (state === 'unknown' || (top !== checkout && (await pathState(top)) !== 'absent')) return 'missing';
-  // An unmounted disk takes the parent with it (macOS /Volumes) or leaves it empty (a Linux mount point).
-  const siblings = await fs.readdir(path.dirname(top)).catch(() => undefined);
-  if (siblings === undefined || siblings.length === 0) return 'missing';
+  if (await onUnmountedDisk(top)) return 'missing';
   const roots = await registered();
   const known = roots === undefined || roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
   return known ? 'missing' : 'gone';

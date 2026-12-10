@@ -52,6 +52,6 @@ Lists the volumes Portler made for [linked checkouts](/guide/volumes#git-worktre
 - Only volumes labelled as made for that checkout from this repository (`portler.source`), with the name Portler gives that checkout's volumes. Never this checkout's own volumes, the main checkout's, or anything else.
 - A volume a running container uses is skipped; the output gives the `docker stop` command for that container.
 - Right before deleting, it checks the labels and that nothing uses the volume again.
-- A folder that is missing while git still lists the worktree does not count; run `git worktree prune` first if the worktree is really gone. Neither does one whose parent folder is missing or empty too, for example on a disk that is not mounted.
+- A folder that is missing while git still lists the worktree does not count; run `git worktree prune` first if the worktree is really gone. Neither does one that may be on a disk that is not mounted: the nearest folder that still exists is empty, or is where disks are mounted (`/Volumes`, `/media`, `/run/media`, `/mnt`, or a folder right in them).
 - Development only; it does not take `--prod`.
 
