@@ -71,7 +71,7 @@ Related commands:
 ```bash
 portler ports           # show this project's assigned ports
 portler clean --ports   # release this project's reservations
-portler clean --global  # prune stale entries, and every entry of a deleted project folder
+portler clean --global  # prune stale entries left by crashed/deleted projects
 ```
 
 ## UDP ports

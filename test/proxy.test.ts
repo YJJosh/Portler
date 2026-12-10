@@ -7,7 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
-import { watchProjectFolder } from '../src/proxy/daemon.ts';
+import { watchProjectRecord } from '../src/proxy/daemon.ts';
 import { proxyListening } from '../src/proxy/spawn.ts';
 import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
@@ -654,6 +654,10 @@ describe('proxy daemon start', () => {
     const started = daemon(free, project);
     try {
       await proxyListening(started);
+      // As `up -d` records it.
+      await fs.mkdir(path.join(project, '.portler'));
+      await fs.writeFile(path.join(project, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid: started.pid } } }));
+      await new Promise((resolve) => setTimeout(resolve, 6_000));
       const exited = new Promise<number | null | 'still running'>((resolve) => {
         started.once('exit', (code) => resolve(code));
         // Two checks 5 s apart, with room for a slow runner; on a regression the finally still kills it.
@@ -668,42 +672,60 @@ describe('proxy daemon start', () => {
   });
 });
 
-describe('watchProjectFolder', () => {
-  it('reports a folder replaced at the same path, and nothing once stopped', async () => {
-    const replaced = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-replaced-'));
-    const stoppedFolder = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-stopped-'));
-    let replacedCalls = 0;
-    let stoppedCalls = 0;
-    const stopReplaced = watchProjectFolder(replaced, () => replacedCalls++, 20);
-    const stopStopped = watchProjectFolder(stoppedFolder, () => stoppedCalls++, 20);
+describe('watchProjectRecord', () => {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 150));
+  async function recorded(pid: number): Promise<string> {
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-'));
+    await fs.mkdir(path.join(project, '.portler'));
+    await fs.writeFile(path.join(project, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid } } }));
+    return project;
+  }
+
+  it('reports once when the folder that listed the pid is removed or replaced, or its record drops the pid', async () => {
+    const removed = await recorded(4242);
+    const replaced = await recorded(4242);
+    const dropped = await recorded(4242);
+    const calls = { removed: 0, replaced: 0, dropped: 0 };
+    const stops = [
+      watchProjectRecord(removed, 4242, () => calls.removed++, { intervalMs: 20 }),
+      watchProjectRecord(replaced, 4242, () => calls.replaced++, { intervalMs: 20 }),
+      watchProjectRecord(dropped, 4242, () => calls.dropped++, { intervalMs: 20 }),
+    ];
     try {
-      await new Promise((resolve) => setTimeout(resolve, 60));
-      // A new folder at the path (a worktree removed and added again) is not the old proxy's.
-      const replacement = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-replacement-'));
+      await tick();
+      await fs.rm(removed, { recursive: true });
+      // A worktree removed and added again at the same path: its record does not list the old proxy.
       await fs.rm(replaced, { recursive: true });
-      await fs.rename(replacement, replaced);
-      await fs.rm(stoppedFolder, { recursive: true });
-      stopStopped();
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      assert.equal(replacedCalls, 1);
-      assert.equal(stoppedCalls, 0);
+      await fs.mkdir(replaced);
+      await fs.writeFile(path.join(dropped, '.portler', 'pids.json'), JSON.stringify({ services: { proxy: { pid: 5353 } } }));
+      await tick();
+      assert.deepEqual(calls, { removed: 1, replaced: 1, dropped: 1 });
     } finally {
-      stopReplaced();
-      await fs.rm(replaced, { recursive: true, force: true });
+      for (const stop of stops) stop();
+      for (const dir of [removed, replaced, dropped]) await fs.rm(dir, { recursive: true, force: true });
     }
   });
 
-  it('reports a removed folder once, and an existing one never', async () => {
-    const kept = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-kept-'));
-    const removed = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-gone-'));
-    let keptCalls = 0;
-    let removedCalls = 0;
-    const stops = [watchProjectFolder(kept, () => keptCalls++, 20), watchProjectFolder(removed, () => removedCalls++, 20)];
+  it('never reports a folder that still lists the pid, one that never listed it, while inactive, or once stopped', async () => {
+    const kept = await recorded(4242);
+    const never = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-never-'));
+    const inactive = await recorded(4242);
+    const stopped = await recorded(4242);
+    let calls = 0;
+    const stops = [
+      watchProjectRecord(kept, 4242, () => calls++, { intervalMs: 20 }),
+      watchProjectRecord(never, 4242, () => calls++, { intervalMs: 20 }),
+      watchProjectRecord(inactive, 4242, () => calls++, { intervalMs: 20, active: () => false }),
+    ];
+    const stopStopped = watchProjectRecord(stopped, 4242, () => calls++, { intervalMs: 20 });
     try {
-      await fs.rm(removed, { recursive: true });
-      await new Promise((resolve) => setTimeout(resolve, 200));
-      assert.equal(removedCalls, 1);
-      assert.equal(keptCalls, 0);
+      await tick();
+      await fs.rm(never, { recursive: true });
+      await fs.rm(inactive, { recursive: true });
+      await fs.rm(stopped, { recursive: true });
+      stopStopped();
+      await tick();
+      assert.equal(calls, 0);
     } finally {
       for (const stop of stops) stop();
       await fs.rm(kept, { recursive: true, force: true });

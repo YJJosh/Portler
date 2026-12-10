@@ -94,8 +94,8 @@ The proxy follows the project lifecycle:
 
 - `portler up` starts it (also with `--detach`),
 - `portler down` stops it,
-- `portler down proxy` stops just the proxy.
-- a detached proxy (`up -d`) stops by itself about 10 s after its project folder is deleted or replaced (a removed worktree), since no `down` can find it any more.
+- `portler down proxy` stops just the proxy,
+- a detached proxy (`up -d`, `restart`) stops by itself about 10 s after its project no longer records it: the folder was deleted, moved or replaced (a removed worktree), or `.portler/` was removed. No `down` could find it any more; after moving a folder back, `up -d` starts it again.
 
 It shows up as `proxy` in `portler ports` and `portler ps`. When detached, its output goes to `.portler/logs/proxy.log`; read it with `portler logs proxy`.
 

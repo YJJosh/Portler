@@ -32,7 +32,7 @@ export function reservationOwner(): { pid: number; host: string } {
 }
 
 // EPERM: the pid exists under another user. A reused pid only keeps a free port reserved longer, never more.
-export function reserverRunning(entry: RegistryEntry): boolean {
+function reserverRunning(entry: RegistryEntry): boolean {
   const owner = entry.reservedBy;
   if (owner === undefined || owner.host !== os.hostname() || owner.pid <= 0) return false;
   try {

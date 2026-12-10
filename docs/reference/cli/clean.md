@@ -21,7 +21,7 @@ Clean **refuses to run while services are running**; pass `--force` to stop them
 | Flag | Description |
 | --- | --- |
 | `--ports` | Only release this project's port reservations, keeping `.portler/` |
-| `--global` | Prune stale entries left behind by crashed or deleted projects from the global registry (entries whose port is free again, that are more than five minutes old, and whose service is not running), and every entry of a project whose folder no longer exists |
+| `--global` | Prune stale entries left behind by crashed or deleted projects from the global registry (entries whose port is free again, that are more than five minutes old, and whose service is not running) |
 | `--force` | Stop running services first. With `--global`, explicitly reset an unreadable/corrupt global registry (pending not-yet-bound reservations may be lost). |
 
 ## Examples

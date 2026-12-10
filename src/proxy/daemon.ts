@@ -2,6 +2,7 @@
 // Its one argument is the JSON-encoded ProxyServerOptions.
 import fs from 'node:fs';
 import { urlHostForm } from '../share/tailnet.ts';
+import { projectStatePath } from '../state/index.ts';
 import { followAssignments, isProxyServerOptions, PROXY_LISTENING, startProxyServer, startProxyShareServers } from './server.ts';
 
 function fail(message: string): never {
@@ -10,33 +11,49 @@ function fail(message: string): never {
 }
 
 /**
- * Calls `onGone` once `project` is gone (deleted, or a worktree removed) or replaced by another folder at that path, on
- * two checks in a row, so a brief rename or mount hiccup does not count. Only ENOENT and ENOTDIR count as gone: an
- * unreadable folder may still be there. Checks every `intervalMs`, never two at once.
+ * Calls `onGone` once this proxy's project stops recording it: its folder was deleted, moved or replaced, or its
+ * `.portler/` removed. Counts only after `pids.json` listed `pid` once (`up` records it after the start), only while
+ * `active()` holds, and only on two checks in a row, so a brief hiccup does not count. Checks every `intervalMs`, never
+ * two at once.
  */
-export function watchProjectFolder(project: string, onGone: () => void, intervalMs = 5_000): () => void {
+export function watchProjectRecord(
+  project: string,
+  pid: number,
+  onGone: () => void,
+  options: { intervalMs?: number; active?: () => boolean } = {},
+): () => void {
+  const file = projectStatePath(project, 'pids.json');
   let stopped = false;
   let timer: NodeJS.Timeout | undefined;
-  let identity: string | undefined;
+  let seen = false;
   let misses = 0;
-  const check = async (): Promise<void> => {
-    const seen = await fs.promises.stat(project).then(
-      // Linux reuses a freed inode number at once; the birth time tells a new folder apart (0 where unsupported).
-      (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeMs}`,
-      (error: NodeJS.ErrnoException) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : undefined),
-    );
-    if (stopped) return;
-    if (seen === null || (seen !== undefined && identity !== undefined && seen !== identity)) misses += 1;
-    else {
-      misses = 0;
-      identity ??= seen;
+  // undefined: cannot tell (unreadable, or caught mid-way by another writer).
+  const listed = async (): Promise<boolean | undefined> => {
+    let text: string;
+    try {
+      text = await fs.promises.readFile(file, 'utf8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR' ? false : undefined;
     }
+    try {
+      const services = (JSON.parse(text) as { services?: Record<string, { pid?: unknown } | null> }).services;
+      return Object.values(services ?? {}).some((entry) => entry?.pid === pid);
+    } catch {
+      return undefined;
+    }
+  };
+  const check = async (): Promise<void> => {
+    const now = await listed();
+    if (stopped) return;
+    if (now === true) seen = true;
+    misses = now === false && seen && (options.active?.() ?? true) ? misses + 1 : 0;
     if (misses >= 2) {
       stopped = true;
       onGone();
       return;
     }
-    timer = setTimeout(() => void check(), intervalMs);
+    timer = setTimeout(() => void check(), options.intervalMs ?? 5_000);
   };
   void check();
   return () => {
@@ -72,13 +89,15 @@ export async function runProxyDaemon(rawOptions: string | undefined): Promise<vo
     };
     options.routes.forEach(printRoute);
     if (options.follow) followAssignments(options.routes, options.follow, printRoute);
-    // Its pids.json went with the folder, so no `down` can stop it any more: it stops itself. A foreground `up` stops it.
-    if (options.follow && options.detached === true) {
+    // Once its project no longer records it, no `down` can find it any more: it stops itself. Under a foreground `up`
+    // that `up` stops it, unless it was killed and left this proxy behind (its parent changed).
+    if (options.follow) {
       const { project } = options.follow;
-      watchProjectFolder(project, () => {
-        process.stderr.write(`portler proxy: ${project} is gone; stopping\n`);
+      const parent = process.ppid;
+      watchProjectRecord(project, process.pid, () => {
+        process.stderr.write(`portler proxy: ${project} no longer records this proxy; stopping\n`);
         process.exit(0);
-      });
+      }, { active: () => options.detached === true || process.ppid !== parent });
     }
     process.send?.(PROXY_LISTENING);
     process.disconnect?.();

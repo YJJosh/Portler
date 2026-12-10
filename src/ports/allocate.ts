@@ -1,6 +1,3 @@
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { proxyServiceConfig } from '../config/index.ts';
 import { fnv1a } from '../util/hash.ts';
 import { isPort } from '../util/guards.ts';
@@ -8,7 +5,7 @@ import { CorruptStateFileError } from '../util/json-file.ts';
 import { withRegistryLock } from './lock.ts';
 import { isPortFree } from './probe.ts';
 import { serviceTransport } from './transport.ts';
-import { pruneRegistry, readRegistry, reservationOwner, reserverRunning, writeRegistry } from './registry.ts';
+import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from './registry.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, RegistryFile, ServiceAssignment, ServiceConfig, StateFile } from '../types/index.ts';
 
 function formatHostForUrl(host: string): string {
@@ -204,25 +201,9 @@ export async function pruneGlobalRegistry(force = false): Promise<number> {
 
     const before = Object.keys(registry.ports).length;
     await pruneRegistry(registry);
-    await dropGoneProjects(registry);
     await writeRegistry(registry);
     return before - Object.keys(registry.ports).length;
   });
-}
-
-// Only on `clean --global`: a project whose folder is gone can never release its ports itself. A port its orphaned
-// service still holds stays safe, since allocation probes every port before it hands one out. Kept: a reservation whose
-// `up` still runs, or was made on another host (a container sharing the folder sees other paths), and a relative path.
-async function dropGoneProjects(registry: RegistryFile): Promise<void> {
-  const gone = new Map<string, boolean>();
-  for (const [port, entry] of Object.entries(registry.ports)) {
-    if (!path.isAbsolute(entry.project) || reserverRunning(entry) || (entry.reservedBy !== undefined && entry.reservedBy.host !== os.hostname())) continue;
-    if (!gone.has(entry.project)) {
-      const missing = await fs.stat(entry.project).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR');
-      gone.set(entry.project, missing);
-    }
-    if (gone.get(entry.project)) delete registry.ports[port];
-  }
 }
 
 /** `serviceNames` undefined: all of the project's reservations, except those of the `keep` services. */
