@@ -1,5 +1,6 @@
 export { isSecretEnvKey, localUrl, resolveEnvValue, resolveShellCommand, serviceViewer, shellCommandOf } from './resolve.ts';
 export type { EnvViewer, ResolveOptions, ShellCommand } from './resolve.ts';
+export { hostOwnEnv, isHostEnvKey, withHostEnvKeys } from './host-keys.ts';
 export { buildGeneratedEnv, GENERATED_SERVICE_ENV_SUFFIXES, serviceEnvPrefix } from './generate.ts';
 export {
   assertEnvRequirements,

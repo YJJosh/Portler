@@ -23,7 +23,7 @@ import type { Assignments, PidServiceInfo, PortlerConfig } from '../src/types/in
 let dir: string;
 let oldCwd: string;
 let oldGlobal: string | undefined;
-const ENV_KEYS = ['DEPLOY_SECRET', 'DB_HOST_ONLY', 'APP_TOKEN', 'KEY'];
+const ENV_KEYS = ['DEPLOY_SECRET', 'DB_HOST_ONLY', 'APP_TOKEN', 'KEY', 'DOCKER_HOST', 'PATH'];
 let oldEnv: Array<[string, string | undefined]>;
 beforeEach(async () => {
   // Resolved path: process.cwd() resolves symlinks (macOS /var -> /private/var)
@@ -198,6 +198,38 @@ services:
 `);
     await assert.rejects(commandUp(parseArgs(['-d'], 'up')), /setup service:api: step "echo \$\{nope\.port\}"/);
     await assert.rejects(fs.access(path.join(dir, 'steps')), 'the top-level step did not run');
+    assert.deepEqual(Object.keys((await readPids(dir))?.services ?? {}), [], 'nothing started');
+  });
+
+  it('setup checks a required key of a container service against what the container gets', async () => {
+    // The step runs on this machine and keeps this machine's DOCKER_HOST (none); the container gets the one from the file.
+    await config(`services:
+  db:
+    image: img
+    env:
+      DOCKER_HOST: {value: 'tcp://inner:2375', required: true}
+    setup: 'echo "[$DOCKER_HOST]" >> steps'
+`);
+    delete process.env.DOCKER_HOST;
+    assert.equal(await commandSetup(parseArgs([], 'setup')), 0);
+    assert.deepEqual(await lines(), ['[]']);
+  });
+
+  it('up refuses a container value an env file cannot hold before any step runs or anything starts', async () => {
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$@" >> '${path.join(dir, 'docker-calls')}'\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ''}`;
+    await config(`setup: echo top >> steps
+services:
+  db:
+    image: img
+    env: {HOME: "/data\\nsecond line"}
+`);
+    await assert.rejects(commandUp(parseArgs(['-d'], 'up')), /service "db": env key HOME has a line break in its value/);
+    await assert.rejects(fs.access(path.join(dir, 'steps')), 'the top-level step did not run');
+    const calls = await fs.readFile(path.join(dir, 'docker-calls'), 'utf8').catch(() => '');
+    assert.doesNotMatch(calls, /^(run|pull|build|rm|network) /m, 'docker started, built and removed nothing');
     assert.deepEqual(Object.keys((await readPids(dir))?.services ?? {}), [], 'nothing started');
   });
 
@@ -503,6 +535,31 @@ services:
       await config(`setup: echo root >> steps\nservices:\n${app}`);
       await commandUp(parseArgs(['app', '-d'], 'up'));
       assert.deepEqual(await lines(), ['root', 'root'], 'the step added back runs again');
+    } finally {
+      await commandDown(parseArgs([], 'down'));
+    }
+  });
+
+  it('restart refuses a container value an env file cannot hold before stopping anything', async () => {
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    // No container exists, and none may be started.
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$@" >> '${path.join(dir, 'docker-calls')}'\nexit 1\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ''}`;
+    await writeServer();
+    await config(`services:\n${svc('api', 4000)}`);
+    try {
+      await commandUp(parseArgs(['api', '-d'], 'up'));
+      const pid = (await readPids(dir))?.services.api?.pid;
+      assert.ok(pid);
+      // api now needs db, a container whose HOME has two lines; the restart would start it.
+      await config(`services:\n${svc('api', 4000, { dependsOn: 'db' })}  db:\n    image: img\n    env: {HOME: "/data\\nsecond line"}\n`);
+      await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service "db": env key HOME has a line break in its value/);
+      assert.equal((await readPids(dir))?.services.api?.pid, pid, 'api was not stopped');
+      assert.doesNotThrow(() => process.kill(pid, 0), 'api is still running');
+      assert.deepEqual(await lines(), ['dev'], 'nothing was restarted');
+      const calls = await fs.readFile(path.join(dir, 'docker-calls'), 'utf8').catch(() => '');
+      assert.doesNotMatch(calls, /^(run|pull|build|rm|stop) /m, 'docker started and removed nothing');
     } finally {
       await commandDown(parseArgs([], 'down'));
     }

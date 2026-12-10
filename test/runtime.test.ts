@@ -617,13 +617,13 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 
     const docker = configForRunMode(raw, 'docker');
     assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/data' '\/cache' && chown 10001:10001 '\/data' '\/cache'\n/);
-    const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined);
+    const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
     assert.match(shell, ownerFix);
     assert.equal(shell.match(/-exec chown/g)?.length, 1, 'a volume Portler does not own keeps its owner');
-    assert.doesNotMatch(dockerShellCommand(docker, docker.services.pinned!, {}, new Set(), undefined), /chown/);
+    assert.doesNotMatch(dockerShellCommand(docker, docker.services.pinned!, {}, new Set(), undefined, {}), /chown/);
     const pinned = applyImageOverrides(docker, { web: 'example/web:1' });
-    assert.doesNotMatch(dockerShellCommand(pinned, pinned.services.web!, {}, new Set(), undefined), /-exec chown/, 'a pinned --image may run as another user');
+    assert.doesNotMatch(dockerShellCommand(pinned, pinned.services.web!, {}, new Set(), undefined, {}), /-exec chown/, 'a pinned --image may run as another user');
 
     const k8s = configForRunMode(raw, 'k8s');
     const deployment = serviceManifests(k8s, k8s.services.web!, 'web', []).find((manifest) => manifest.kind === 'Deployment') as any;
@@ -651,7 +651,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const docker = configForRunMode(raw, 'docker');
     assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/scratch' '\/app\/seed' '\/ro' && chown 10001:10001 '\/scratch' '\/app\/seed' '\/ro'\n/, 'no folder for a bind mount, whose target may be a file');
 
-    const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined);
+    const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     assert.match(shell, / -v portler-[\w-]+-seed:\/app\/seed:nocopy /, 'the check copies no image files into a nocopy volume');
     assert.doesNotMatch(shell, /-ro:\/ro portler-/, 'a read-only volume needs no write access');
 

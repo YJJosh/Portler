@@ -432,7 +432,7 @@ services:
     withProcessEnv({ REVIEW_CREDENTIAL: 'shell-value' }, () => {
       assert.deepEqual(dockerShellEnv(cfg, api, assignments), { PORTLER_BUILD_ARG_AUTH: 'shell-value' });
     });
-    const build = dockerShellCommand(cfg, api, {}, new Set(), undefined).split(' && ')[0]!;
+    const build = dockerShellCommand(cfg, api, {}, new Set(), undefined, {}).split(' && ')[0]!;
     assert.doesNotMatch(build, /value/);
 
     const bin = path.join(cfg.projectDir, 'bin');
@@ -475,7 +475,7 @@ services:
     build: { context: '.', args: { UID: '1234', OPTIND: x, SECONDS: '7', _: under, NAME: plain } }
 `);
     const api = cfg.services.api!;
-    const build = dockerShellCommand(cfg, api, {}, new Set(), undefined).split(' && ')[0]!;
+    const build = dockerShellCommand(cfg, api, {}, new Set(), undefined, {}).split(' && ')[0]!;
     const bin = path.join(cfg.projectDir, 'bin');
     await fs.mkdir(bin);
     await fs.writeFile(path.join(bin, 'docker'), '#!/usr/bin/env node\nconst e = process.env; require("fs").writeFileSync("build-args", [e.UID, e.OPTIND, e.SECONDS, e._, e.NAME].join(" "));\n', { mode: 0o755 });

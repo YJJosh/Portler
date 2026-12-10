@@ -30,11 +30,15 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     // Setup steps run on this machine, also for a container service, so they get its env as
     // seen from here: `${db.address}` is the database's port on this machine, not its alias.
     const serviceEnvs = new Map<string, EnvMap>();
+    // What each service itself gets, as `up` checks it: a container's own PATH or DOCKER_HOST is not in the env of its setup steps.
+    const requiredEnvs = new Map<string, EnvMap>();
     for (const name of names) {
-      serviceEnvs.set(name, buildServiceEnv(config, config.services[name]!, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env);
+      const service = config.services[name]!;
+      serviceEnvs.set(name, buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env);
+      requiredEnvs.set(name, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments).env : serviceEnvs.get(name)!);
     }
     // Check the resolved values too, before any setup step runs.
-    assertEnvRequirements(config, names, baseEnv, { projectEnv, envs: serviceEnvs });
+    assertEnvRequirements(config, names, baseEnv, { projectEnv, envs: requiredEnvs });
     // An image built from `runtime` runs the service's setup steps in its build, which `up` does.
     const hostNames = names.filter((name) => {
       const service = config.services[name]!;
