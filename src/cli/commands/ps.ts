@@ -20,11 +20,19 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const recorded = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
   const recordedLiveness = await Promise.all(recorded.map(([, info]) => serviceLiveness(projectDir, info)));
   const live = new Set(recorded.filter((_, index) => recordedLiveness[index]!.status !== 'dead').map(([serviceName]) => serviceName));
-  const cluster = config ? await clusterRows(config, live) : { rows: [], unreachable: false };
+  const cluster = config ? await clusterRows(config, live) : { rows: [] };
   const clusterOnly = cluster.rows.filter(({ name }) => !selected || selected.has(name));
   const clusterNames = new Set(clusterOnly.map(({ name }) => name));
   // A lookup that failed: the list may miss services, so the exit code says so (as `check` does).
-  const exitCode = cluster.unreachable ? 3 : 0;
+  // Named services that all have a live port-forward do not depend on it.
+  const inQuestion = cluster.unreachable !== undefined && (!selected || clusterOnly.some(({ status }) => status === 'unknown'));
+  if (inQuestion) {
+    process.stderr.write(
+      `[portler] warning: could not reach the cluster this project runs in (${cluster.unreachable}); ` +
+        'services without a running port-forward show as unknown\n',
+    );
+  }
+  const exitCode = inQuestion ? 3 : 0;
   // A dead local entry of a service that runs in the cluster shows as its cluster row.
   const kept = recorded.flatMap((entry, index) => (clusterNames.has(entry[0]) ? [] : [{ entry, liveness: recordedLiveness[index]! }]));
   const entries = kept.map(({ entry }) => entry);
@@ -117,29 +125,26 @@ interface ClusterRow {
 }
 
 // Only while `up k8s` has a launch record, so `ps` asks no cluster for a project that never used one.
-// When that cluster cannot be asked, the services the record names are listed as unknown.
-async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable: boolean }> {
+// When that cluster cannot be asked, the services the record names are listed as unknown, and
+// `unreachable` says which cluster and why.
+async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable?: string }> {
   const context = await readLaunchContext(config.projectDir).catch(() => null);
-  if (context === null) return { rows: [], unreachable: false };
+  if (context === null) return { rows: [] };
   let deployed: string[] | undefined;
+  let reason = 'kubectl could not list its Deployments';
   try {
     const launch = await launchCluster(config.projectDir);
-    if (launch.source !== 'gone') {
-      deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
-    }
-  } catch {
-    deployed = undefined;
+    if (launch.source === 'gone') reason = 'the context is no longer in the kubeconfig';
+    else deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
+  } catch (error) {
+    reason = (error as Error).message;
   }
   if (deployed !== undefined) {
-    return { rows: deployed.filter((name) => !live.has(name)).map((name) => ({ name, status: 'running' })), unreachable: false };
+    return { rows: deployed.filter((name) => !live.has(name)).map((name) => ({ name, status: 'running' })) };
   }
-  process.stderr.write(
-    `[portler] warning: could not reach the cluster this project runs in (kubectl context "${context}"); ` +
-      'services without a running port-forward show as unknown\n',
-  );
   const recorded = (await launchedServices(config.projectDir).catch(() => undefined)) ?? [];
   const rows = recorded.filter((name) => !live.has(name) && config.services[name]).map((name): ClusterRow => ({ name, status: 'unknown' }));
-  return { rows, unreachable: true };
+  return { rows, unreachable: `kubectl context "${context}": ${reason}` };
 }
 
 // Asks the shared address itself, since the forwarder can be missing while the service runs (e.g. a bind it could not make).

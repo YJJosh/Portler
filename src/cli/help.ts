@@ -151,6 +151,8 @@ from it for a service without Docker config; its setup steps then run in that bu
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed.
+"ps" and "logs" also exit 3 when the cluster "up k8s" deployed to cannot be asked: "ps"
+then lists the services it deployed there as "unknown (cluster unreachable)".
 
 A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
 was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").

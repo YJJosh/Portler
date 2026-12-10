@@ -204,10 +204,11 @@ export async function recordLaunchContext(
     namespace: config.k8sNamespace,
     kubeconfig: kubeconfigInUse(),
     recordedAt: new Date().toISOString(),
-    services: [],
   };
   const sameTarget = record !== null && record.context === cluster.context && record.namespace === config.k8sNamespace;
-  file.services = [...new Set([...(sameTarget ? (record.services ?? []) : []), ...serviceNames])];
+  // An older Portler's record does not say what it deployed: a list started now would miss those services.
+  const previous = sameTarget ? record.services : [];
+  if (previous !== undefined) file.services = [...new Set([...previous, ...serviceNames])];
   await writeJsonFile(launchContextPath(config.projectDir), file);
 
   if (sameTarget) return async () => {};

@@ -109,13 +109,14 @@ async function k8sLogTarget(config: PortlerConfig): Promise<{ cluster: ClusterIn
   }
 }
 
-// A k8s entry reads its pods; a live Docker container wins over the `.portler/logs/` file that `up --detach` writes.
-// A port-less Kubernetes service has no entry, so while `up k8s` has a launch record the cluster says whether it runs.
 interface ResolvedLogs {
   sources: LogSource[];
   /** Services `up k8s` deployed to a cluster that could not be asked; their logs are not shown. */
   unreachable: string[];
 }
+
+// A k8s entry reads its pods; a live Docker container wins over the `.portler/logs/` file that `up --detach` writes.
+// A port-less Kubernetes service has no entry, so while `up k8s` has a launch record the cluster says whether it runs.
 
 async function resolveLogSources(config: PortlerConfig, serviceNames: string[], explicit: boolean, follow: boolean): Promise<ResolvedLogs> {
   const { projectDir } = config;
@@ -198,7 +199,8 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     process.stdout.write('[portler] no logs found. Start services with "portler up -d" first.\n');
     return args.positionals.length > 0 ? 1 : 0;
   }
-  // Only now: an error before this point keeps its exit code 1.
+  // Only now: an error before this point keeps its exit code 1. A closed reader ends `logs` with the code set here.
+  if (lookupFailed) process.exitCode = lookupFailed;
   exitOnClosedOutput();
 
   if (args.follow) {

@@ -152,6 +152,10 @@ function foregroundUp(args: string[]) {
   return { child, exited, waitFor, kill, output: () => output };
 }
 
+async function launchRecord(): Promise<{ services?: string[] } & Record<string, unknown>> {
+  return JSON.parse(await fs.readFile(path.join(projectDir, '.portler', 'k8s-context.json'), 'utf8'));
+}
+
 async function deletes(): Promise<string[][]> {
   const log = await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8').catch(() => '');
   return log.split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).filter((call) => call.includes('delete'));
@@ -285,6 +289,7 @@ describe('a foreground up k8s of a service without a port', () => {
     }
     assert.deepEqual(await deployed(), ['worker']);
     assert.ok(existsSync(path.join(projectDir, '.portler', 'k8s-context.json')), 'the launch record of the later run is kept');
+    assert.deepEqual((await launchRecord()).services, ['worker'], 'the later run\'s worker stays recorded');
   });
 });
 
@@ -319,7 +324,7 @@ describe('a Kubernetes stack whose cluster cannot be reached', () => {
     const up = portler(['up', 'k8s', 'api', 'worker', '-d']);
     assert.equal(up.status, 0, up.stdout + up.stderr);
     const unreachable = { FAKE_KUBECTL_FAIL_GET: '1' };
-    const warning = /could not reach the cluster this project runs in \(kubectl context "docker-desktop"\)/;
+    const warning = /could not reach the cluster this project runs in \(kubectl context "docker-desktop": kubectl could not list its Deployments\)/;
 
     const ps = portler(['ps'], unreachable);
     assert.equal(ps.status, 3, ps.stdout + ps.stderr);
@@ -349,5 +354,66 @@ describe('a Kubernetes stack whose cluster cannot be reached', () => {
     const after = portler(['ps'], unreachable);
     assert.equal(after.status, 3, after.stderr);
     assert.doesNotMatch(after.stdout, /worker/);
+  });
+
+  it('ps with names that all have a running port-forward does not depend on the cluster', async () => {
+    const up = portler(['up', 'k8s', 'api', 'worker', '-d']);
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const ps = portler(['ps', 'api'], { FAKE_KUBECTL_FAIL_GET: '1' });
+    assert.equal(ps.status, 0, ps.stdout + ps.stderr);
+    assert.doesNotMatch(ps.stderr, /could not reach/);
+    assert.match(ps.stdout, /api\s+k8s\s+\d+\s+running\s/);
+  });
+
+  it('keeps a record from an older Portler without a service list, so logs still falls back to local logs', async () => {
+    const first = portler(['up', 'k8s', 'worker', '-d']);
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    const { services, ...older } = await launchRecord();
+    assert.deepEqual(services, ['worker']);
+    await fs.writeFile(path.join(projectDir, '.portler', 'k8s-context.json'), JSON.stringify(older));
+    const second = portler(['up', 'k8s', 'api', '-d']);
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.equal((await launchRecord()).services, undefined, 'a list started now would miss worker');
+
+    await fs.mkdir(path.join(projectDir, '.portler', 'logs'), { recursive: true });
+    await fs.writeFile(path.join(projectDir, '.portler', 'logs', 'worker.log'), 'local line\n');
+    const logs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
+    assert.match(logs.stderr, /could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only/);
+    assert.match(logs.stdout, /local line/);
+  });
+
+  it('a foreground run that leaves a Deployment keeps a service another run re-applied in the record', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `${CONFIG}  jobs:\n    image: example/jobs:latest\n    command: ./jobs\n`);
+    env = { ...env, FAKE_KUBECTL_UNLABELLED: 'jobs' };
+    const foreground = foregroundUp(['worker', 'jobs']);
+    try {
+      await foreground.waitFor('press Ctrl+C');
+      assert.equal(portler(['down', 'k8s', 'worker']).status, 0);
+      const again = portler(['up', 'k8s', 'worker', '-d']);
+      assert.equal(again.status, 0, again.stdout + again.stderr);
+      foreground.child.kill('SIGINT');
+      assert.equal(await foreground.exited, 130, foreground.output());
+      assert.match(foreground.output(), /left jobs in the cluster/);
+    } finally {
+      foreground.kill();
+    }
+    assert.ok((await deployed()).includes('worker'));
+    assert.ok((await launchRecord()).services?.includes('worker'), 'the worker the later run started stays recorded');
+  });
+
+  it('a foreground run stopped with Ctrl-C takes its own service out of the record an earlier run wrote', async () => {
+    const earlier = portler(['up', 'k8s', 'api', '-d']);
+    assert.equal(earlier.status, 0, earlier.stdout + earlier.stderr);
+    const foreground = foregroundUp(['worker']);
+    try {
+      await foreground.waitFor('press Ctrl+C');
+      assert.deepEqual((await launchRecord()).services, ['api', 'worker']);
+      foreground.child.kill('SIGINT');
+      assert.equal(await foreground.exited, 130, foreground.output());
+    } finally {
+      foreground.kill();
+    }
+    assert.deepEqual(await deployed(), ['api']);
+    assert.deepEqual((await launchRecord()).services, ['api']);
   });
 });
