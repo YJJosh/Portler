@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
-const PORT_SERVICE = `${JSON.stringify(process.execPath)} -e "require('node:net').createServer().listen(process.env.PORT)"`;
+const PORT_SERVICE = `${JSON.stringify(process.execPath)} -e "require('node:net').createServer((s) => s.on('error', () => {})).listen(process.env.PORT)"`;
 
 async function project(yml: string): Promise<string> {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-closed-output-')));

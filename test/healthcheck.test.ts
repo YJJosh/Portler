@@ -232,7 +232,7 @@ describe('waitForServiceReady', () => {
 
   it('lets an exit during the probe win over a late "ready"', async () => {
     // Docker's proxy keeps accepting after the process behind the port dies.
-    await withServer(net.createServer(() => {}), async (port) => {
+    await withServer(silentServer(), async (port) => {
       let exited = false;
       setTimeout(() => {
         exited = true;

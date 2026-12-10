@@ -344,6 +344,7 @@ describe('proxy body framing and broken upstreams', () => {
 
   it('ends the client response when the upstream drops mid-response', async () => {
     const upstream = net.createServer((socket) => {
+      socket.on('error', () => {});
       socket.once('data', () => {
         socket.write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial');
         setTimeout(() => socket.destroy(), 50);
