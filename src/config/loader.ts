@@ -215,6 +215,8 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
   // A Workler clone never writes to its source, so it cannot share the source's volumes.
   const shares = linked?.kind === 'worktree' && worktreeVolumes === 'share';
   const volumeRoot = shares ? linked.source : projectDir;
+  // The source's own secrets folder: a git worktree source keeps them under its main checkout.
+  const sourceSecrets = linked && !shares ? await releaseVolumeRoot(linked.source) : undefined;
   return {
     volumeRoot,
     ...(release === volumeRoot ? {} : { releaseVolumeRoot: release }),
@@ -222,7 +224,7 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
     // Generated secrets live under the release volume root (a worktree at its repository root: the main checkout's),
     // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
     ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
-    ...(linked && !shares && release !== linked.source ? { secretsSource: linked.source } : {}),
+    ...(sourceSecrets !== undefined && release !== sourceSecrets ? { secretsSource: sourceSecrets } : {}),
   };
 }
 

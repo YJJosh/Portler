@@ -397,6 +397,19 @@ describe('generated secrets of a Workler clone', () => {
     assert.equal(await fs.readFile(generatedSecretFile(source, 'OTHER'), 'utf8').catch(() => 'absent'), 'absent', 'nothing is written to the source');
     assert.equal(generatedSecret(clone, 'OTHER', source), own, 'a key the source lacks is generated once for the clone');
   });
+
+  it('reads the value a git worktree source keeps under its main checkout', async () => {
+    const { main, worktree } = await mainAndWorktree();
+    assert.equal(worktree.secretsRoot, main.projectDir);
+    const clone = path.join(worktree.projectDir, '.workspaces', 'ws');
+    await write(path.join(clone, '.git', 'config'), `[workler]\n\troot = ${worktree.projectDir}\n`);
+    await write(path.join(clone, 'portler.yml'), YML);
+    const sourceValue = generatedSecret(worktree.secretsRoot!, 'KEY', worktree.secretsSource);
+
+    const config = await loadConfig(clone);
+    assert.deepEqual([config.checkoutSource, config.secretsSource], [worktree.projectDir, main.projectDir]);
+    assert.equal(generatedSecret(config.secretsRoot ?? config.volumeRoot, 'KEY', config.secretsSource), sourceValue);
+  });
 });
 
 describe('volumes of removed checkouts', () => {
