@@ -2,7 +2,7 @@ name: binaries
 
 # Builds the standalone binary for every target (scripts/build-binary.ts) and runs it where Node.js is not
 # installed: in a slim Debian container on Linux, and with Node off PATH on macOS. CI and prepare-release call it;
-# each archive is uploaded as the artifact portler-<target>.
+# each archive and its SBOM are uploaded as the artifact portler-<target>.
 on:
   workflow_call:
 
@@ -65,5 +65,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: portler-${{ matrix.target }}
-          path: dist-bin/portler-${{ matrix.target }}.tar.gz
+          path: |
+            dist-bin/portler-${{ matrix.target }}.tar.gz
+            dist-bin/portler-${{ matrix.target }}.cdx.json
           retention-days: 7

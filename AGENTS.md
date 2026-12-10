@@ -22,7 +22,8 @@ user documentation lives in [`docs/`](docs/).
 - One test file: `node --experimental-strip-types --test test/stop.test.ts`.
 - The standalone binary (Node 24 single executable, pinned in
   `scripts/binary-node.json`): `npm run build:binary` writes
-  `dist-bin/portler-<os>-<cpu>.tar.gz` for this machine, and
+  `dist-bin/portler-<os>-<cpu>.tar.gz` and its SBOM `.cdx.json` for this
+  machine (the same commit gives the same bytes), and
   `scripts/smoke-binary.sh <binary> <version>` runs a lifecycle with it. It
   refuses to run where `node` is on `PATH`; on macOS run it under
   `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin`, for Linux in a

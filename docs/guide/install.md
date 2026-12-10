@@ -51,6 +51,10 @@ grep ' portler-linux-x64.tar.gz$' SHA256SUMS | sha256sum --check && tar -xzf por
 
 The archive holds `portler`, its `LICENSE`, and `LICENSE.node` for the built-in Node.js.
 
+Next to each archive is `portler-<os>-<cpu>.cdx.json`, a [CycloneDX](https://cyclonedx.org) SBOM. It lists the three files with their SHA-256, the official Node.js release the binary is built on (with the checksum of its download), and the libraries inside that Node.js, such as OpenSSL, V8 and libuv. `SHA256SUMS` and the signed build record cover the SBOMs too.
+
+The Linux archives are reproducible: the same commit gives the same bytes. Every file carries the time of the commit (or `SOURCE_DATE_EPOCH`), root as owner, and a fixed order, and the pinned Node.js does the compression. To check a release, check out its tag and run `npm ci && npm run build:binary -- linux-x64` with Node.js 24 and GNU tar; `dist-bin/portler-linux-x64.tar.gz` should then match the release's `SHA256SUMS`. macOS archives are built and signed on macOS.
+
 `SHA256SUMS` comes from the same place as the archive, so it catches a broken download, not a replaced file. For that, the release workflow signs a record of where each file was built. With the GitHub CLI you can check that a file, `install.sh` and `SHA256SUMS` included, was built by this repository's release workflow on `main`:
 
 ```bash

@@ -10,7 +10,10 @@ import { afterEach, describe, it } from 'node:test';
 
 const script = path.resolve(import.meta.dirname, '..', 'scripts', 'verify-release-assets.sh');
 const commit = '0123456789abcdef0123456789abcdef01234567';
-const files = ['install.sh', 'portler-darwin-arm64.tar.gz', 'portler-darwin-x64.tar.gz', 'portler-linux-arm64.tar.gz', 'portler-linux-x64.tar.gz'];
+const files = [
+  'install.sh',
+  ...['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'].flatMap((target) => [`portler-${target}.cdx.json`, `portler-${target}.tar.gz`]),
+];
 
 const cleanup: string[] = [];
 afterEach(() => {
