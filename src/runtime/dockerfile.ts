@@ -172,6 +172,26 @@ function quote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
+// The container paths of the service's Docker volumes. They exist in the image, owned by the user: a new volume
+// takes the owner of the folder it is mounted on, so the service can write to it. Not bind mounts: their target
+// may be a file, and the host decides their owner.
+function volumeMountPaths(service: ServiceConfig): string[] {
+  const paths = (service.docker?.volumes ?? []).flatMap((volume) => {
+    const parts = volume.split(':');
+    if (parts.length > 1 && /^[/.~]/.test(parts[0]!)) return [];
+    const target = parts.length > 1 ? parts[1]! : parts[0]!;
+    return target.startsWith('/') && !/[\r\n]/.test(target) ? [target] : [];
+  });
+  return [...new Set(paths)];
+}
+
+// After the runtime installs, so a changed volume does not download them again. mkdir and chown, not install -d,
+// which would also reset the mode of a folder the base image has (/tmp is 1777).
+function volumeFolders(service: ServiceConfig): string[] {
+  const paths = volumeMountPaths(service).map(quote).join(' ');
+  return paths ? [`RUN mkdir -p ${paths} && chown ${IMAGE_UID}:${IMAGE_UID} ${paths}`] : [];
+}
+
 // Exec form with JSON: the script reaches the shell as written, whatever quotes or line breaks it has.
 function run(script: string, login = false): string {
   return `RUN ${JSON.stringify(['sh', login ? '-lc' : '-c', script])}`;
@@ -330,6 +350,7 @@ export function renderDockerfile(
     `RUN groupadd --gid ${IMAGE_UID} app && useradd --uid ${IMAGE_UID} --gid ${IMAGE_UID} --home-dir ${HOME_DIR} --create-home --shell /bin/sh app && install -d -o ${IMAGE_UID} -g ${IMAGE_UID} ${APP_DIR}`,
     ...installs.map((runtime) => installStep(runtime, network)),
     activateStep(switchTools ? rootTools : tools),
+    ...volumeFolders(service),
     `ENV HOME=${HOME_DIR}`,
     `WORKDIR ${APP_DIR}`,
     `COPY --chown=${IMAGE_USER} . .`,

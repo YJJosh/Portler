@@ -39,7 +39,7 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     const hostNames = names.filter((name) => {
       const service = config.services[name]!;
       if (!service.docker?.fromRuntime) return true;
-      if (service.setup?.length) process.stdout.write(`[portler] setup service:${name}: runs in the image build of "portler up ${mode}"\n`);
+      if (service.setup?.length) process.stdout.write(`[portler] setup service:${name}: runs in the image build of "portler up${mode === 'local' ? '' : ` ${mode}`}"\n`);
       return false;
     });
     const references = (name: string | null): SetupReferences => ({

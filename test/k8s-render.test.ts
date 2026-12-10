@@ -540,6 +540,17 @@ services:
     assert.ok(!parseDocuments((await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`)).stdout).some((doc) => doc.kind === 'NetworkPolicy'));
   });
 
+  it('keeps fsGroup and the restricted settings for a runtime: service with a volume', async () => {
+    await writeConfig('services:\n  web:\n    runtime: node@24\n    command: node server.js\n    port: 3000\n    volumes: ["@web-data:/data"]\n');
+    const result = await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--pvc-size', 'web-data=1Gi');
+    assert.equal(result.code, 0, result.stderr);
+    const docs = parseDocuments(result.stdout);
+    assert.deepEqual(podSpec(resource(docs, 'Deployment', 'web')).securityContext, {
+      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
+    });
+    assert.deepEqual(containerOf(docs, 'web').securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
+  });
+
   it('masks Secret values on stdout but writes them to .portler/k8s', async () => {
     await writeConfig('services:\n  api:\n    image: example/api:1\n    env: { API_TOKEN: { value: real-token, secret: true }, MODE: dev }\n');
     const result = await render();

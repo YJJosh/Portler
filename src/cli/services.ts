@@ -69,6 +69,10 @@ export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: st
     const service = config.services[serviceName]!;
     // Only `prod.command` is set, and this is not a --prod run.
     if (service.docker?.fromRuntime && !service.docker.command) throw new Error(noCommandForImage(serviceName));
+    // Volumes or a docker: block, but no image, no build and nothing to run: the image is never built.
+    if (service.runtime?.length && service.docker && !service.docker.imageExplicit && !service.docker.build && !service.docker.command) {
+      throw new Error(noCommandForImage(serviceName));
+    }
     if (service.docker?.build?.generated && containerWorkdir(config, service) === undefined) {
       throw new Error(
         `service "${serviceName}": cwd "${service.cwd}" is outside the project, so Portler cannot build its image from runtime:. ` +

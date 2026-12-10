@@ -44,14 +44,37 @@ export function mergeRuntime(root: string[] | undefined, own: string[] | undefin
 }
 
 /**
- * The container for a service with `runtime:` and a `command` but no Docker config, in Docker and Kubernetes mode:
- * an image Portler builds from the runtime, the project and the setup steps (src/runtime/dockerfile.ts), running the command.
+ * `docker` for a service with `runtime:`: Docker config that names no image and no build (only `volumes`, `env`,
+ * a container name or a command) still runs the image Portler builds from the runtime.
  */
-export function generatedDockerConfig(config: PortlerConfig, service: ServiceConfig): DockerConfig | undefined {
-  if (!service.runtime?.length || (!service.command && !service.prod?.command)) return undefined;
+export function withRuntimeImage(config: Pick<PortlerConfig, 'projectDir'>, service: ServiceConfig, docker: DockerConfig | undefined): DockerConfig | undefined {
+  if (!docker || docker.imageExplicit || docker.build || !service.runtime?.length) return docker;
+  if (!service.command && !service.prod?.command && !docker.command) return docker;
+  const generated = runtimeImage(config, service);
+  return {
+    ...docker,
+    image: generated.image,
+    build: generated.build,
+    ...(docker.command === undefined ? { ...(service.command === undefined ? {} : { command: service.command }), commandFromService: true as const } : {}),
+    fromRuntime: true,
+  };
+}
+
+function runtimeImage(config: Pick<PortlerConfig, 'projectDir'>, service: ServiceConfig): Pick<DockerConfig, 'image' | 'build'> {
   return {
     image: defaultDockerImage(config.projectDir, service.name),
     build: { context: '.', dockerfile: generatedDockerfilePath(config.projectDir, service.name), args: {}, generated: true },
+  };
+}
+
+/**
+ * The container for a service with `runtime:` and a `command` but no Docker config, in Docker and Kubernetes mode:
+ * an image Portler builds from the runtime, the project and the setup steps (src/runtime/dockerfile.ts), running the command.
+ */
+export function generatedDockerConfig(config: Pick<PortlerConfig, 'projectDir'>, service: ServiceConfig): DockerConfig | undefined {
+  if (!service.runtime?.length || (!service.command && !service.prod?.command)) return undefined;
+  return {
+    ...runtimeImage(config, service),
     containerName: defaultDockerContainer(config.projectDir, service.name),
     volumes: [],
     env: {},
