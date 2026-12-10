@@ -142,7 +142,7 @@ describe('Kubernetes services already in the cluster', () => {
 });
 
 describe('a foreground up k8s of a service without a port', () => {
-  it('stays until Ctrl-C, while ps, run and logs see the service in the cluster', async () => {
+  it('stays until Ctrl-C and shows the pod logs, while ps, run and logs see the service in the cluster', async () => {
     const foreground = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', 'k8s', 'worker'], { cwd: projectDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
     foreground.stdout.on('data', (chunk) => (output += chunk));
@@ -155,7 +155,10 @@ describe('a foreground up k8s of a service without a port', () => {
         assert.ok(Date.now() < deadline, `foreground run never became ready:\n${output}`);
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      while (!output.includes('[worker] pod says hello')) {
+        assert.ok(Date.now() < deadline, `foreground run never showed the pod's logs:\n${output}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
       assert.equal(foreground.exitCode, null, `foreground run exited without Ctrl-C:\n${output}`);
       assert.match(await fs.readFile(path.join(projectDir, '.portler', 'k8s', 'worker.yml'), 'utf8'), /args:\n\s+- sh\n\s+- '-lc'\n\s+- '\.\/work'/);
 

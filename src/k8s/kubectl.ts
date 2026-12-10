@@ -385,6 +385,37 @@ export function podLogsArgs(cluster: ClusterInfo, config: PortlerConfig, namespa
   ]);
 }
 
+/**
+ * Prints one service's pod logs while a foreground `up k8s` runs. A pod restart ends `kubectl logs -f`, so it starts
+ * again from the time the last stream ended. kubectl's own errors (a pod still starting) are dropped. Returns a stop.
+ */
+export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, serviceName: string): () => void {
+  let stopped = false;
+  let child: ChildProcess | undefined;
+  let retry: NodeJS.Timeout | undefined;
+  let since: string | undefined;
+  const start = (): void => {
+    const args = podLogsArgs(cluster, config, config.k8sNamespace, serviceName, true);
+    child = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
+    child.on('error', () => undefined);
+    child.on('exit', () => {
+      child = undefined;
+      if (stopped) return;
+      since = new Date().toISOString();
+      retry = setTimeout(start, POD_LOG_RETRY_MS);
+    });
+  };
+  start();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    child?.kill('SIGTERM');
+  };
+}
+
+const POD_LOG_RETRY_MS = 2_000;
+
 /** Resource kinds a delete targets, with PVCs included only on explicit request. */
 export function deleteResourceKinds(deleteVolumes: boolean): string {
   return deleteVolumes ? 'deployment,service,persistentvolumeclaim' : 'deployment,service';

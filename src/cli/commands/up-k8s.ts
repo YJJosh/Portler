@@ -13,6 +13,7 @@ import {
   detectCluster,
   ensureNamespace,
   ensureNamespaceClaimable,
+  followPodLogs,
   getNamespacePhase,
   loadImageIntoCluster,
   k8sServiceNames,
@@ -250,7 +251,10 @@ async function startK8sPhase(
   // Rollback never deletes volumes: a PVC with a database's data must survive a startup crash-loop. A
   // failed delete must not abort it: ports still need releasing, and a throw would hide the startup error.
   const stopNames = startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames;
+  // Kubectl children this process holds; stopping them stops only their own streams.
+  const logStreams: Array<() => void> = [];
   const teardown = async (): Promise<void> => {
+    for (const stop of logStreams.splice(0)) stop();
     const result = await stopServices(config.projectDir, stopNames);
     const incomplete = reportIncompleteTeardown(result);
     let resourceCleanupError: Error | undefined;
@@ -337,6 +341,8 @@ async function startK8sPhase(
           await waitForStablePods(cluster, config, serviceName, name, signal);
         }),
       );
+      // In the foreground the pods' output shows here, as a local service's does.
+      if (!args.detach) for (const serviceName of level) logStreams.push(followPodLogs(cluster, config, serviceName));
       signal?.throwIfAborted();
 
       // Probes start only once every forward has a pid entry: an abort during a sibling's write would

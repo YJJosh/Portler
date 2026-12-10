@@ -68,11 +68,11 @@ An endpoint Portler **cannot read** (kubectl reports no server, or an unparseabl
 
 1. **Builds Docker images** for services with a `build` config (same resolution as `up docker`: the service's `docker:` key wins over top-level `image`/`build`).
 2. **Resolves and validates the cluster** from the active kubectl context and [records it](#later-commands-use-the-context-up-k8s-deployed-to), then loads locally built images into it (`kind load docker-image` / `k3d image import` / `minikube image load`; Docker Desktop, Rancher Desktop, OrbStack and colima share the host Docker daemon). No registry push is needed. Registry images like `postgres:16-alpine` are pulled by the cluster itself.
-3. **Generates manifests** into `.portler/k8s/`: a Namespace, plus a Deployment, a Service (when the service has a `port`), and a PersistentVolumeClaim (when `k8s.volume` is set) per service.
+3. **Generates manifests** into `.portler/k8s/`: a Namespace, plus per service a Deployment, a Service (when the service has a `port`), and a PersistentVolumeClaim for each [`@name` volume](/guide/volumes) (or one for `k8s.volume`). A preset database such as `use: postgres@18` keeps its data across pod restarts and `down k8s`.
 4. **Applies one dependency level at a time**: a service's manifests are not applied until every dependency's pods have rolled out, stayed stable (ready with no new restarts for a few seconds), and answered through their port-forward — mirroring local and Docker startup ordering.
 5. **Port-forwards each in-cluster Service** to its Portler-assigned localhost port, so generated URLs and env values keep working exactly like local and Docker modes. The supervisor re-establishes the forward when a pod restart kills it (capped backoff, a few retries) and keeps running after `up k8s -d` exits. Before reporting the stack up, Portler re-probes every forwarded port over TCP and fails loudly if one refuses connections.
 
-A foreground `up k8s` stays until Ctrl+C, also when no selected service has a port, and then deletes what this run deployed. A service is already running when its port-forward runs, or, for a service without a port, when its Deployment exists; `up k8s` refuses it like `up` refuses a running local service. A Deployment that existed before the run (a service whose port-forward was gone) is applied again but never deleted by this run, not even when startup fails.
+A foreground `up k8s` shows each pod's output, prefixed with its service, like a local foreground `up`, and stays until Ctrl+C, also when no selected service has a port. Then it deletes what this run deployed. A service is already running when its port-forward runs, or, for a service without a port, when its Deployment exists; `up k8s` refuses it like `up` refuses a running local service. A Deployment that existed before the run (a service whose port-forward was gone) is applied again but never deleted by this run, not even when startup fails.
 
 ### Services without a port
 
@@ -160,10 +160,11 @@ services:
 | --- | --- |
 | `replicas` | Deployment replica count (default `1`); `portler logs` prefixes each line with its pod when there are several |
 | `env` | Env overrides for in-cluster consumption; layered over the service's Docker-mode env |
-| `volume` | Creates a PersistentVolumeClaim of the given `size`, mounted at `mount_path` |
+| `volume` | Sizes the PVC of the service's only `@name` volume; without `@name` volumes, creates a PVC `<service>-data` of the given `size`, mounted at `mount_path` |
 
 - **`env`**: inside the cluster, services reach each other through Kubernetes DNS service names (`postgres:5432`), just like Docker network aliases in Docker mode. Host-facing URLs (`backend.url`, generated `PORTLER_*`) keep using the port-forwarded localhost ports. Deployment manifests include only env-file/config/generated keys Portler composed; inherited host `PORTLER_*` controls, paths, secrets, and internal package-manager defaults are not serialized.
 - **`volume`**: `mount_path` defaults to the container path of the first Docker volume, or `/data`. A plain string is shorthand for the size: `volume: 1Gi`.
+- **`@name` volumes**: each becomes a `ReadWriteOnce` PVC named like the Docker volume (`<name>`, or `<name>--<set>` with a [volume set](/guide/volumes)), 1Gi unless `k8s.volume.size` sizes the only one. It is mounted with `subPath`, and the Deployment uses the `Recreate` strategy. Two services cannot share one. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in. Bind mounts and plain Docker volume names are not mounted, with a warning.
 - `k8s: true` is shorthand for the defaults (`replicas: 1`, no overrides).
 
 ## Ports and readiness

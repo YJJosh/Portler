@@ -23,6 +23,7 @@ export {
   deployedK8sServices,
   ensureNamespace,
   ensureNamespaceClaimable,
+  followPodLogs,
   getNamespacePhase,
   isAlreadyExistsError,
   isNamespaceNotFound,
