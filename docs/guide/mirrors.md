@@ -101,9 +101,19 @@ For each upstream site, create a **generic remote repository** whose URL is that
 | --- | --- | --- |
 | Node.js | `https://nodejs.org/dist/` | `"https://nodejs.org/dist/": "https://<artifactory>/artifactory/nodejs-dist/"` |
 | Go downloads | `https://dl.google.com/` | `"https://dl.google.com/go/": "https://<artifactory>/artifactory/google-dl/go/"` |
+| GitHub release files (Python, Bun, Deno, Ruby, Erlang on macOS, some Java vendors) | `https://github.com/` | `"regex:^https://github\\.com/(.+)/releases/download/": "https://<artifactory>/artifactory/github/$1/releases/download/"` |
+| mise's version lists (Python, Rust, Bun, Deno, .NET) | `https://mise-versions.jdx.dev/` | `"https://mise-versions.jdx.dev/": "https://<artifactory>/artifactory/mise-versions/"` |
+| Java's list | `https://mise-java.jdx.dev/` | `"https://mise-java.jdx.dev/": "https://<artifactory>/artifactory/mise-java/"` |
+| Rust | `https://static.rust-lang.org/` | `"https://static.rust-lang.org/": "https://<artifactory>/artifactory/rust-static/"` |
+| Erlang and Elixir | `https://builds.hex.pm/` | `"https://builds.hex.pm/": "https://<artifactory>/artifactory/hex-builds/"` |
+| .NET | `https://builds.dotnet.microsoft.com/` | `"https://builds.dotnet.microsoft.com/": "https://<artifactory>/artifactory/dotnet/"` |
+| Zig | `https://ziglang.org/` | `"https://ziglang.org/": "https://<artifactory>/artifactory/zig/"` |
+
+[Runtimes](/guide/runtimes#downloads-and-the-cache) lists where each tool's list and checksums come from. A Java JDK comes from its vendor's own site (`corretto.aws`, `cdn.azul.com`, …): give each vendor you use a remote repository and a rule.
 
 - Go's release list, `https://go.dev/dl/?mode=json&include=all`, cannot come from a generic remote repository: Artifactory answers a URL that ends in `/` with its own folder listing, and the list stays on go.dev. Let Portler reach go.dev through the proxy for it. The downloads themselves come from Artifactory.
-- A generic remote repository does not follow redirects to another host. GitHub sends release assets to `release-assets.githubusercontent.com`: give that host a remote repository and a rule of its own.
+- The Ruby list, and on macOS the Erlang one, are git tag lists (`https://github.com/jdx/ruby.git/info/refs`), which Artifactory refuses to serve from a generic remote repository. That is why the GitHub rule above only takes release files: the lists stay on github.com, through the proxy.
+- go.dev's redirect to dl.google.com is not followed by a generic remote repository, which is why Go's downloads get a remote of their own. GitHub's redirect of release files to `release-assets.githubusercontent.com` is followed.
 - A release list changes over time: give the remote repository a short metadata cache period, or it serves an old list.
 
 ## Logins
@@ -124,7 +134,7 @@ machine artifactory.corp.example login ci-user password <token or password>
 
 The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) service downloads its tools inside Docker, so the build gets the same setup:
 
-- **Mirrors:** the Dockerfile downloads from the URLs the rules give. curl follows a redirect without the rules, so a rule for a host a download only reaches by redirect works on this machine but not in the image. Portler's own download URLs need no redirect.
+- **Mirrors:** the Dockerfile downloads from the URLs the rules give. curl follows a redirect without the rules, so a rule for a host a download only reaches by redirect works on this machine but not in the image. Write rules for the URLs Portler names: a GitHub release file redirects to `release-assets.githubusercontent.com`, but with a rule for `github.com` the mirror fetches it, and the build never sees that redirect.
 - **Proxy:** `docker build` gets `--build-arg HTTPS_PROXY` (and the others that are set, in both upper and lower case, as apt reads only `http_proxy`) by name, so the value comes from your environment or user config and never shows in a process list; Docker keeps these out of the image's history. A proxy on `localhost` cannot be reached from inside a build: Portler warns, and you need an address the build container can reach. Proxies in Docker's own `~/.docker/config.json` apply as well.
 - **Company CA:** the CA files from `PORTLER_CA_CERTS`, `NODE_EXTRA_CA_CERTS` and `ca_certs` go into the image's CA store (a CA only in this machine's system store does not: name its file), and the image sets `NODE_EXTRA_CA_CERTS` to that store, so the downloads, the setup steps and the app all trust it.
 - **Logins:** each download step gets the login of its own host as a BuildKit secret, which Docker reads from a variable Portler sets for `docker build` only. It is never in the Dockerfile, in a layer, in a file, or in a process list.
@@ -137,6 +147,7 @@ Docker pulls the base image (`debian:13-slim`) itself, with its own proxy, CA an
 | --- | --- | --- |
 | `runtime:` release lists, checksums and archives | Yes | Yes |
 | `portler check`: OSV.dev and endoflife.date | Yes | Yes; `PORTLER_OSV_API` and `PORTLER_ENDOFLIFE_API` also replace them |
+| `portler check`: a release's commit (`github.com/<owner>/<repo>.git/git-upload-pack`) | Yes | Yes. An Artifactory generic remote cannot serve it: keep your GitHub rule to `/releases/download/` paths |
 | `portler update` and its new release notice | Yes | Yes; `PORTLER_RELEASES_URL` also replaces the releases page |
 | `install.sh` | curl's own `HTTPS_PROXY` and CA store | `PORTLER_RELEASES_URL` |
 | Readiness checks (`ready: http://…`) | No: they ask your own services directly | No |

@@ -25,6 +25,7 @@ import { assertNoLinksInPortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
+import { printable } from '../util/terminal.ts';
 
 // `down` needs POSIX process groups and OS process start times; Windows has neither,
 // so `down` would leak processes. See "Supported platforms" in README.
@@ -229,7 +230,7 @@ export async function runCli(): Promise<void> {
     const exitCode = await main();
     process.exitCode = exitCode;
   } catch (error) {
-    process.stderr.write(`[portler] error: ${(error as Error).message}\n`);
+    process.stderr.write(`[portler] error: ${printable((error as Error).message)}\n`);
     process.exitCode = error instanceof UsageError ? 2 : 1;
   }
   // The work is done, but its output is incomplete.

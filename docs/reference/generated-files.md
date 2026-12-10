@@ -33,7 +33,7 @@ Notes:
 ~/.portler/config.yml        your mirrors, logins, CA files and proxy (you write it; see Proxies and mirrors)
 ~/.portler/ports.json        global port registry (all projects on this machine)
 ~/.portler/ports.lock        lock file serializing port allocation
-~/.portler/runtimes/         Node.js and Go versions installed for "runtime:", and their release lists
+~/.portler/runtimes/         Language versions installed for "runtime:", and their release lists
 ~/.portler/secrets/          values of generate: true env entries, one directory per project
 ```
 

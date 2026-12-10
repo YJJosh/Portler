@@ -2,11 +2,12 @@
  * `portler check` for `runtime:` entries: the version an entry resolves to, its advisories on OSV.dev, a newer
  * security release in its index, and its end of life on endoflife.date. Every lookup is a plain HTTPS request.
  */
+import { tagCommit } from './git.ts';
 import { fetchText } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { planVersion, releaseIndex, type Plan } from './store.ts';
 import { splitEntry, type OsvPackage } from './tools.ts';
-import { compareVersions, isStable } from './versions.ts';
+import { compareVersions, NUMERIC } from './versions.ts';
 import { isObject } from '../util/guards.ts';
 
 export interface RuntimeAdvisory {
@@ -24,13 +25,17 @@ export interface RuntimeAudit {
   /** The version the entry resolves to here; undefined when that failed (`error`). */
   version?: string;
   error?: string;
-  /** Undefined when the lookup failed (`advisoryError`). */
+  /** Undefined when the lookup failed (`advisoryError`) or OSV.dev has nothing for the tool (`advisoriesNotCovered`). */
   advisories?: RuntimeAdvisory[];
   advisoryError?: string;
+  advisoriesNotCovered?: true;
+  /** Why the advisories filed by the release's commit could not be looked up; those by version are still listed. */
+  commitError?: string;
   /** A newer release of the same line that its project calls a security release. */
   securityRelease?: string;
   /** Why the release list could not be checked for one. */
   securityError?: string;
+  /** Undefined when endoflife.date has no entry for the tool. */
   endOfLife?: EndOfLife;
 }
 
@@ -60,11 +65,22 @@ function toAdvisory(value: unknown, pkg: OsvPackage): RuntimeAdvisory | undefine
   };
 }
 
-async function queryOsv(pkg: OsvPackage, signal?: AbortSignal): Promise<RuntimeAdvisory[]> {
+/** Far more pages than OSV.dev has for any runtime (a page holds up to 1,000 advisories). */
+const MAX_OSV_PAGES = 20;
+
+/** The advisories for `pkg`'s version, or for `commit` when given. */
+async function queryOsv(pkg: OsvPackage, signal?: AbortSignal, commit?: string): Promise<RuntimeAdvisory[]> {
   const found: RuntimeAdvisory[] = [];
+  const tokens = new Set<string>();
   let pageToken: string | undefined;
   do {
-    const body = { version: pkg.version, package: { ecosystem: pkg.ecosystem, name: pkg.name }, ...(pageToken ? { page_token: pageToken } : {}) };
+    if (pageToken !== undefined) {
+      // A server that keeps sending pages, or the same one, would keep this loop going.
+      if (tokens.has(pageToken) || tokens.size >= MAX_OSV_PAGES) throw new Error(`OSV.dev sent more than ${MAX_OSV_PAGES} pages, or one twice`);
+      tokens.add(pageToken);
+    }
+    const query = commit === undefined ? { version: pkg.version, package: { ecosystem: pkg.ecosystem, name: pkg.name } } : { commit };
+    const body = { ...query, ...(pageToken ? { page_token: pageToken } : {}) };
     const parsed: unknown = JSON.parse(await fetchText(`${api('PORTLER_OSV_API', 'https://api.osv.dev')}/v1/query`, signal, body));
     // `{}` means none; anything besides these two keys is an error envelope, not an answer.
     const answer = isObject(parsed) && Object.keys(parsed).every((key) => key === 'vulns' || key === 'next_page_token');
@@ -79,12 +95,23 @@ async function queryOsv(pkg: OsvPackage, signal?: AbortSignal): Promise<RuntimeA
   return found;
 }
 
-async function advisories(plan: Plan, signal?: AbortSignal): Promise<RuntimeAdvisory[]> {
-  const packages = plan.tool.osv(plan.version);
+async function advisories(plan: Plan, audit: RuntimeAudit, signal?: AbortSignal): Promise<RuntimeAdvisory[]> {
+  const packages = plan.tool.osv!(plan.version);
   if (packages.length === 0) throw new Error(`OSV.dev has no version scheme for ${plan.tool.name} ${plan.version}`);
   const byId = new Map<string, RuntimeAdvisory>();
   for (const pkg of packages) {
-    for (const advisory of await queryOsv(pkg, signal)) if (!byId.has(advisory.id)) byId.set(advisory.id, advisory);
+    const found = await queryOsv(pkg, signal);
+    if (pkg.tag !== undefined) {
+      let commit: string | undefined;
+      try {
+        commit = await tagCommit(pkg.name, pkg.tag, signal);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        audit.commitError = (error as Error).message;
+      }
+      if (commit !== undefined) found.push(...(await queryOsv(pkg, signal, commit)));
+    }
+    for (const advisory of found) if (!byId.has(advisory.id)) byId.set(advisory.id, advisory);
   }
   return [...byId.values()];
 }
@@ -93,22 +120,23 @@ const refreshedIndexes = new Set<string>();
 
 /** The newest later release of the same major line that the index marks as a security release. */
 async function securityRelease(plan: Plan, signal?: AbortSignal): Promise<string | undefined> {
+  const scheme = plan.tool.versions ?? NUMERIC;
   const line = plan.version.split('.')[0];
   // Never the day-old cached list `up` uses: a security release from the last hours is the one `check` must report.
-  const refresh = !refreshedIndexes.has(plan.tool.indexUrl());
-  const { releases, stale } = await releaseIndex(plan.tool, signal, refresh);
-  refreshedIndexes.add(plan.tool.indexUrl());
+  const url = plan.tool.indexUrl(hostTarget());
+  const refresh = !refreshedIndexes.has(url);
+  const { releases, stale } = await releaseIndex(plan.tool, hostTarget(), signal, refresh);
+  refreshedIndexes.add(url);
   // An old list can miss the release that matters.
   if (stale) throw new Error(`could not refresh the ${plan.tool.name} release list: ${stale}`);
   return releases
-    .filter((release) => release.security && isStable(release.version) && release.version.split('.')[0] === line && compareVersions(release.version, plan.version) > 0)
+    .filter((release) => release.security && scheme.isStable(release.version) && release.version.split('.')[0] === line && scheme.compare(release.version, plan.version) > 0)
     .map((release) => release.version)
-    .sort(compareVersions)
+    .sort((a, b) => scheme.compare(a, b))
     .at(-1);
 }
 
-async function endOfLife(plan: Plan, signal?: AbortSignal): Promise<EndOfLife> {
-  const { product, cycle } = plan.tool.endOfLife(plan.version);
+async function endOfLife({ product, cycle }: { product: string; cycle: string }, signal?: AbortSignal): Promise<EndOfLife> {
   try {
     const url = `${api('PORTLER_ENDOFLIFE_API', 'https://endoflife.date/api/v1')}/products/${product}/releases/${encodeURIComponent(cycle)}`;
     const parsed: unknown = JSON.parse(await fetchText(url, signal));
@@ -131,11 +159,15 @@ export async function auditRuntime(entry: string, signal?: AbortSignal): Promise
     return { entry, error: (error as Error).message };
   }
   const audit: RuntimeAudit = { entry, version: plan.version };
-  try {
-    audit.advisories = await advisories(plan, signal);
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    audit.advisoryError = (error as Error).message;
+  if (!plan.tool.osv) {
+    audit.advisoriesNotCovered = true;
+  } else {
+    try {
+      audit.advisories = await advisories(plan, audit, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      audit.advisoryError = (error as Error).message;
+    }
   }
   // OSV.dev misses some runtime advisories; the release index says which later releases fixed some.
   if (plan.tool.marksSecurityReleases) {
@@ -147,6 +179,7 @@ export async function auditRuntime(entry: string, signal?: AbortSignal): Promise
       audit.securityError = (error as Error).message;
     }
   }
-  audit.endOfLife = await endOfLife(plan, signal);
+  const lifecycle = plan.tool.endOfLife?.(plan.version);
+  if (lifecycle) audit.endOfLife = await endOfLife(lifecycle, signal);
   return audit;
 }

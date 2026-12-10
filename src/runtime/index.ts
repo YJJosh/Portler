@@ -1,7 +1,7 @@
 /**
  * `runtime:` installs a service's tools itself: each tool's versions and checksums come from its own project
- * (nodejs.org, go.dev; see tools.ts), the download is checked against them, and it is unpacked into a cache all
- * projects share (store.ts). No other program is needed or run.
+ * (nodejs.org, go.dev; see tools.ts), the download is checked against them, and it is unpacked (archive.ts) into a
+ * cache all projects share (store.ts). No other program is needed or run.
  */
 import path from 'node:path';
 import { UnreachableError } from './http.ts';
@@ -38,7 +38,7 @@ async function ensureInstalled(entry: string, signal?: AbortSignal): Promise<Pla
     const reason = `could not install ${plan.tool.name} ${plan.version} for ${entry}: ${(error as Error).message}`;
     // Offline with an index from earlier today, an older install that matches still runs; a download that failed
     // its checks does not quietly turn into an older version.
-    const older = error instanceof UnreachableError ? await installedMatch(plan.tool.name, selector, target) : undefined;
+    const older = error instanceof UnreachableError ? await installedMatch(plan.tool, selector, target) : undefined;
     if (older === undefined) throw new Error(reason);
     log(`${reason}; using the installed ${plan.tool.name} ${older}`);
     return { ...plan, version: older, dir: installDir(plan.tool.name, older, target), installed: true };
@@ -49,7 +49,7 @@ async function resolve(entries: readonly string[], signal?: AbortSignal): Promis
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
   for (const entry of entries) {
     const plan = await ensureInstalled(entry, signal);
-    const env = plan.tool.env(plan.dir);
+    const env = plan.tool.env(plan.tool.home?.(plan.dir) ?? plan.dir);
     result.paths.push(...env.paths);
     Object.assign(result.env, env.env);
     Object.assign(result.defaults!, env.defaults);

@@ -1,32 +1,55 @@
-/**
- * Unpacks a runtime's .tar.gz with Node alone. Only what a runtime archive holds is accepted: files, folders, symlinks
- * and hardlinks under one top folder, which is left out. A path or link that would land outside the target, or a
- * write through a symlink the archive made, fails the whole unpack.
- */
+/** Reads tar archives (gzip or xz compressed) with Node alone, as entries for the unpacker in archive.ts. */
 import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { createGunzip } from 'node:zlib';
+import type { ArchiveEntry } from './archive.ts';
+import { xzChunks } from './xz.ts';
 import { writeAll } from '../util/write-all.ts';
 
 const BLOCK = 512;
+/** A long name, long link or pax record set, which Portler reads into memory; real ones are a few hundred bytes. */
+const MAX_HEADER_ENTRY_BYTES = 1024 ** 2;
+const MAX_HEADERS_IN_A_ROW = 16;
+/** The decompressed size of a runtime archive: several times the largest (a .NET SDK unpacks to under 1 GiB). */
+export const MAX_TAR_BYTES = 8 * 1024 ** 3;
 
-/** Reads exact byte counts from a stream of chunks. */
+/** Reads exact byte counts from a stream of chunks, up to `limit` bytes in all. */
 class ByteReader {
   private buffer: Buffer = Buffer.alloc(0);
   private ended = false;
+  private received = 0;
   private readonly source: AsyncIterator<Buffer>;
+  private readonly limit: number;
 
-  constructor(source: AsyncIterable<Buffer>) {
+  constructor(source: AsyncIterable<Buffer>, limit: number) {
     this.source = source[Symbol.asyncIterator]();
+    this.limit = limit;
   }
 
-  private async fill(bytes: number): Promise<void> {
-    while (this.buffer.length < bytes && !this.ended) {
-      const next = await this.source.next();
-      if (next.done) this.ended = true;
-      else this.buffer = this.buffer.length === 0 ? next.value : Buffer.concat([this.buffer, next.value]);
+  private async next(): Promise<Buffer | undefined> {
+    const next = await this.source.next();
+    if (next.done) {
+      this.ended = true;
+      return undefined;
     }
+    this.received += next.value.length;
+    if (this.received > this.limit) throw new Error(`the archive unpacks to more than ${this.limit} bytes`);
+    return next.value;
+  }
+
+  // The chunks are joined once, so a large read costs its size, not its size times the chunk count.
+  private async fill(bytes: number): Promise<void> {
+    if (this.buffer.length >= bytes || this.ended) return;
+    const chunks = [this.buffer];
+    let length = this.buffer.length;
+    while (length < bytes && !this.ended) {
+      const chunk = await this.next();
+      if (chunk) {
+        chunks.push(chunk);
+        length += chunk.length;
+      }
+    }
+    this.buffer = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, length);
   }
 
   /** Exactly `bytes`, or null at a clean end of the stream. */
@@ -54,6 +77,12 @@ class ByteReader {
 
   async skip(bytes: number): Promise<void> {
     for await (const piece of this.pieces(bytes)) void piece;
+  }
+
+  /** Reads the stream to its end, so the decompressor checks its trailer (CRC, xz index) after the tar's end marker. */
+  async drain(): Promise<void> {
+    this.buffer = Buffer.alloc(0);
+    while (!this.ended) await this.next();
   }
 
   /** Closes the file behind the stream, also when unpacking stops early. */
@@ -103,14 +132,6 @@ function padding(size: number): number {
   return (BLOCK - (size % BLOCK)) % BLOCK;
 }
 
-/** The entry's path below the top folder, with `/` separators; '' for the top folder; throws for anything outside it. */
-function innerPath(name: string, top: string): string {
-  const parts = name.split('/').filter((part) => part !== '' && part !== '.');
-  if (name.startsWith('/') || parts.includes('..')) throw new Error(`the archive has an entry outside its folder: ${name}`);
-  if (parts[0] !== top) throw new Error(`the archive has an entry outside "${top}/": ${name}`);
-  return parts.slice(1).join('/');
-}
-
 async function readAll(reader: ByteReader, size: number): Promise<Buffer> {
   const data = await reader.take(size);
   if (data === null) throw new Error('the archive ends in the middle of an entry');
@@ -126,12 +147,16 @@ interface Entry {
   mode: number;
 }
 
+const KINDS: Record<string, ArchiveEntry['type']> = { '0': 'file', '\0': 'file', '7': 'file', '5': 'dir', '2': 'symlink', '1': 'hardlink' };
+
 /** The archive's entries, with long names and pax records applied. The caller reads or skips each entry's data and
  * padding before asking for the next. */
 async function* entries(reader: ByteReader): AsyncGenerator<Entry> {
   let longName: string | undefined;
   let longLink: string | undefined;
   let pax = new Map<string, string>();
+  // Header entries in a row, each up to MAX_HEADER_ENTRY_BYTES: no archive needs more than a few before an entry.
+  let described = 0;
 
   for (;;) {
     const header = await reader.take(BLOCK);
@@ -145,6 +170,9 @@ async function* entries(reader: ByteReader): AsyncGenerator<Entry> {
 
     // Entries that describe the next one.
     if (describesNext) {
+      described += 1;
+      if (described > MAX_HEADERS_IN_A_ROW) throw new Error(`the archive has more than ${MAX_HEADERS_IN_A_ROW} header entries in a row`);
+      if (size > MAX_HEADER_ENTRY_BYTES) throw new Error(`the archive has a header entry larger than ${MAX_HEADER_ENTRY_BYTES} bytes`);
       const data = await readAll(reader, size);
       if (type === 'L') longName = text(data, 0, data.length);
       else if (type === 'K') longLink = text(data, 0, data.length);
@@ -161,34 +189,72 @@ async function* entries(reader: ByteReader): AsyncGenerator<Entry> {
     longName = undefined;
     longLink = undefined;
     pax = new Map();
+    described = 0;
     yield { type, size, name, link, mode };
   }
 }
 
-/** Unpacks `archive` (.tar.gz) into `target`, an empty folder, leaving out the top folder `top` every entry is under. */
-export async function extractTarGz(archive: string, target: string, top: string): Promise<void> {
-  await withArchive(archive, (reader) => unpack(reader, target, top));
-}
+export type TarCompression = 'gzip' | 'xz';
 
-/** Opens `archive` (.tar.gz) for reading, and closes it whatever `use` does. */
-async function withArchive<T>(archive: string, use: (reader: ByteReader) => Promise<T>): Promise<T> {
+/** The decompressed bytes of `archive`, and how to close it early. */
+function open(archive: string, compression: TarCompression): { source: AsyncIterable<Buffer>; close: () => void } {
+  if (compression === 'xz') return { source: xzChunks(archive), close: () => {} };
   const file = createReadStream(archive);
   const gunzip = createGunzip();
   // pipe() passes on neither a read error nor the end of reading.
   file.on('error', (error) => gunzip.destroy(error));
-  const reader = new ByteReader(file.pipe(gunzip));
+  return {
+    source: file.pipe(gunzip),
+    close: () => {
+      file.destroy();
+      gunzip.destroy();
+    },
+  };
+}
+
+/** Opens `archive` for reading, and closes it whatever `use` does. */
+async function withArchive<T>(archive: string, compression: TarCompression, limit: number, use: (reader: ByteReader) => Promise<T>): Promise<T> {
+  const { source, close } = open(archive, compression);
+  const reader = new ByteReader(source, limit);
   try {
     return await use(reader);
   } finally {
     await reader.close();
-    file.destroy();
+    close();
+  }
+}
+
+/** The archive's entries for the unpacker; each entry's content must be read, or left, before asking for the next. */
+export async function* tarEntries(archive: string, compression: TarCompression): AsyncGenerator<ArchiveEntry> {
+  const { source, close } = open(archive, compression);
+  const reader = new ByteReader(source, MAX_TAR_BYTES);
+  try {
+    for await (const entry of entries(reader)) {
+      const type = KINDS[entry.type];
+      if (type === undefined) throw new Error(`the archive has an entry of a kind a runtime does not need (type ${JSON.stringify(entry.type)}): ${entry.name}`);
+      let left = type === 'file' ? entry.size : 0;
+      const content = async function* (): AsyncGenerator<Buffer> {
+        for await (const piece of reader.pieces(left)) {
+          left -= piece.length;
+          yield piece;
+        }
+      };
+      yield { type, name: entry.name, link: entry.link, mode: entry.mode, size: type === 'file' ? entry.size : 0, content };
+      // Whatever the unpacker did not read, and the padding.
+      await reader.skip(left + (type === 'file' ? 0 : entry.size) + padding(entry.size));
+    }
+    await reader.drain();
+  } finally {
+    await reader.close();
+    close();
   }
 }
 
 /** Writes the one regular file at the archive's top level called `name` to `destination`, a new file, as an
  * executable. Fails when there is no such entry, more than one, or one larger than `maxBytes`. */
 export async function extractFileFromTarGz(archive: string, name: string, destination: string, maxBytes: number): Promise<void> {
-  await withArchive(archive, async (reader) => {
+  // Room for the file and the little a release archive has beside it.
+  await withArchive(archive, 'gzip', maxBytes + 64 * 1024 ** 2, async (reader) => {
     let found = false;
     for await (const entry of entries(reader)) {
       if (entry.name !== name && entry.name !== `./${name}`) {
@@ -202,9 +268,7 @@ export async function extractFileFromTarGz(archive: string, name: string, destin
       // `wx`: never writes through a file or link already at `destination`.
       const handle = await fs.open(destination, 'wx', 0o755);
       try {
-        for await (const piece of reader.pieces(entry.size)) {
-          await writeAll(handle, piece);
-        }
+        for await (const piece of reader.pieces(entry.size)) await writeAll(handle, piece);
       } finally {
         await handle.close();
       }
@@ -212,121 +276,4 @@ export async function extractFileFromTarGz(archive: string, name: string, destin
     }
     if (!found) throw new Error(`the archive has no "${name}"`);
   });
-}
-
-// macOS disks ignore case and Unicode normalization by default, so `E/x` there goes through a link named `e`. An archive
-// with two spellings of one folded path is refused, so on a disk that keeps them apart folding changes no lookup.
-// Upper then lower case also joins ς/σ, ſ/s and ϐ/β, as Unicode case folding does; folding too much only refuses more.
-// Repeated until stable: ẞ folds to ß, which folds on to ss.
-function fold(inner: string): string {
-  let folded = inner;
-  for (let previous = ''; previous !== folded; ) {
-    previous = folded;
-    folded = folded.normalize('NFC').toUpperCase().toLowerCase();
-  }
-  return folded;
-}
-
-/** Whether following the link at `linkPath`, and every archive link it leads through, stays below the target.
- * `links` maps folded paths to link targets. */
-function staysInside(links: ReadonlyMap<string, string>, linkPath: string): boolean {
-  const resolved: string[] = [];
-  let pending = [...linkPath.split('/').slice(0, -1), ...links.get(fold(linkPath))!.split('/')];
-  let hops = 0;
-  while (pending.length > 0) {
-    const part = pending.shift()!;
-    if (part === '' || part === '.') continue;
-    if (part === '..') {
-      if (resolved.length === 0) return false;
-      resolved.pop();
-      continue;
-    }
-    resolved.push(part);
-    const link = links.get(fold(resolved.join('/')));
-    if (link === undefined) continue;
-    // A loop never stays anywhere; the OS gives up after a similar count.
-    if ((hops += 1) > 40) return false;
-    resolved.pop();
-    pending = [...link.split('/'), ...pending];
-  }
-  return true;
-}
-
-async function unpack(reader: ByteReader, target: string, top: string): Promise<void> {
-  const realTarget = await fs.realpath(target);
-  const madeDirs = new Set<string>();
-  // The disk has the last word: whatever the name checks miss, a folder is only made below a real path inside the target.
-  const makeDir = async (dir: string): Promise<void> => {
-    if (madeDirs.has(dir)) return;
-    let existing = dir;
-    while (!(await fs.lstat(existing).then(() => true, () => false))) existing = path.dirname(existing);
-    const real = await fs.realpath(existing).catch(() => '');
-    if (real !== realTarget && !real.startsWith(`${realTarget}${path.sep}`)) throw new Error(`the archive writes through a link it made: ${path.relative(target, dir)}`);
-    await fs.mkdir(dir, { recursive: true, mode: 0o755 });
-    madeDirs.add(dir);
-  };
-  const symlinks = new Map<string, string>();
-  const linkNames: string[] = [];
-  const spellings = new Map<string, string>();
-  const checkSpelling = (inner: string): void => {
-    const parts = inner.split('/');
-    for (let i = 1; i <= parts.length; i += 1) {
-      const exact = parts.slice(0, i).join('/');
-      const seen = spellings.get(fold(exact));
-      if (seen === undefined) spellings.set(fold(exact), exact);
-      else if (seen !== exact) throw new Error(`the archive has paths that differ only in case or Unicode form: ${seen} and ${exact}`);
-    }
-  };
-  const throughSymlink = (inner: string): boolean => {
-    const parts = fold(inner).split('/');
-    return parts.some((_, i) => symlinks.has(parts.slice(0, i + 1).join('/')));
-  };
-  for await (const { type, size, name, link, mode } of entries(reader)) {
-    const inner = innerPath(name, top);
-    if (inner === '') {
-      await reader.skip(size + padding(size));
-      continue;
-    }
-    checkSpelling(inner);
-    if (throughSymlink(inner)) throw new Error(`the archive writes through a link it made: ${name}`);
-    const destination = path.join(target, ...inner.split('/'));
-
-    if (type === '5') {
-      await makeDir(destination);
-      await reader.skip(size + padding(size));
-    } else if (type === '0' || type === '\0' || type === '7') {
-      await makeDir(path.dirname(destination));
-      // `wx`: a second entry for a path fails instead of writing through what the first made.
-      const handle = await fs.open(destination, 'wx', mode & 0o111 ? 0o755 : 0o644);
-      try {
-        for await (const piece of reader.pieces(size)) await writeAll(handle, piece);
-      } finally {
-        await handle.close();
-      }
-      await reader.skip(padding(size));
-    } else if (type === '2') {
-      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(inner), link));
-      if (link === '' || link.startsWith('/') || resolved === '..' || resolved.startsWith('../')) {
-        throw new Error(`the archive has a link pointing outside its folder: ${name} -> ${link}`);
-      }
-      await makeDir(path.dirname(destination));
-      await fs.symlink(link, destination);
-      symlinks.set(fold(inner), link);
-      linkNames.push(inner);
-      await reader.skip(size + padding(size));
-    } else if (type === '1') {
-      const source = innerPath(link, top);
-      if (source === '' || throughSymlink(source)) throw new Error(`the archive has a hard link it cannot unpack: ${name} -> ${link}`);
-      await makeDir(path.dirname(destination));
-      await makeDir(path.dirname(path.join(target, ...source.split('/'))));
-      await fs.link(path.join(target, ...source.split('/')), destination);
-      await reader.skip(size + padding(size));
-    } else {
-      throw new Error(`the archive has an entry of a kind a runtime does not need (type ${JSON.stringify(type)}): ${name}`);
-    }
-  }
-  // Each link was checked alone; together, one can lead through another out of the target.
-  for (const linkPath of linkNames) {
-    if (!staysInside(symlinks, linkPath)) throw new Error(`the archive has a link leading outside its folder: ${linkPath} -> ${symlinks.get(fold(linkPath))}`);
-  }
 }

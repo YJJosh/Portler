@@ -145,7 +145,7 @@ context switch; a full "down k8s" clears it. "up k8s" refuses another context
 while the project still has Deployments there, or that cluster cannot be asked.
 A recorded launch also requires the original KUBECONFIG; names can collide across files.
 
-"runtime:" (node@24, go@1.27, or a list) is downloaded, checked against its published
+"runtime:" (node@24, python@3.13, java@21, or a list) is downloaded, checked against its published
 checksum and put first on PATH for a service's command, setup steps and tasks. "up docker" and "up k8s" build an image
 from it for a service without Docker config; its setup steps then run in that build.
 
@@ -156,7 +156,9 @@ portler.yml: it is about the machine's network. Image builds get the same proxy,
 logins (as build secrets).
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
-"end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed.
+"end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed. A
+source with nothing for a tool (OSV.dev for java, rust, dotnet, elixir, zig) says "not
+covered" and does not fail it.
 "ps" and "logs" also exit 3 when the cluster "up k8s" deployed to cannot be asked: "ps"
 then lists the services it deployed there as "unknown (cluster unreachable)".
 

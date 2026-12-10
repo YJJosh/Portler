@@ -3,18 +3,22 @@
  * marker file is in it), the tool's release list next to them, and `.staging/` for downloads in progress. An install
  * is renamed into place under a per-version lock, so a half-done one never shows. Layout: docs/guide/runtimes.md.
  */
+import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { displayUrl, downloadVerified, fetchText } from './http.ts';
+import { promisify } from 'node:util';
+import { displayUrl, downloadVerified, fetchBytes } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
-import { extractTarGz } from './tar.ts';
+import { extractArchive, unpackState } from './archive.ts';
+import { keepFile } from './tool.ts';
 import { runtimeTool, type Release, type RuntimeTool } from './tools.ts';
-import { compareVersions, isExact, isStable, matchesSelector, newest } from './versions.ts';
+import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import { withDirLock } from '../util/lock.ts';
+import { printable } from '../util/terminal.ts';
 
 const MARKER = '.portler-runtime.json';
 const INDEX_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -29,8 +33,16 @@ interface Marker {
   version: string;
   target: string;
   lts: boolean;
-  url: string;
-  sha256: string;
+  /** Where each file came from, and its checksum. */
+  artifacts: Array<{ url: string; algorithm: string; checksum: string }>;
+}
+
+function versionsOf(tool: RuntimeTool): VersionScheme {
+  return tool.versions ?? NUMERIC;
+}
+
+function newest(scheme: VersionScheme, versions: readonly string[]): string | undefined {
+  return [...versions].sort((a, b) => scheme.compare(a, b)).at(-1);
 }
 
 export function runtimesDir(): string {
@@ -43,7 +55,7 @@ export function installDir(tool: string, version: string, target: RuntimeTarget)
 
 export function log(message: string): void {
   // stderr: `portler run` leaves stdout to the task.
-  process.stderr.write(`[portler] runtime: ${message}\n`);
+  process.stderr.write(`[portler] runtime: ${printable(message)}\n`);
 }
 
 async function readMarker(dir: string): Promise<Marker | undefined> {
@@ -71,11 +83,13 @@ export async function installedReleases(tool: string, target: RuntimeTarget): Pr
 }
 
 /** The newest install of `tool` for `target` that `selector` matches. */
-export async function installedMatch(tool: string, selector: string, target: RuntimeTarget): Promise<string | undefined> {
-  const installed = await installedReleases(tool, target);
+export async function installedMatch(tool: RuntimeTool, selector: string, target: RuntimeTarget): Promise<string | undefined> {
+  const scheme = versionsOf(tool);
+  const installed = await installedReleases(tool.name, target);
   return newest(
+    scheme,
     installed
-      .filter((marker) => (selector === 'lts' ? marker.lts && isStable(marker.version) : matchesSelector(marker.version, selector)))
+      .filter((marker) => (selector === 'lts' ? marker.lts && scheme.isStable(marker.version) : scheme.matches(marker.version, selector)))
       .map((marker) => marker.version),
   );
 }
@@ -92,8 +106,7 @@ export interface IndexRead {
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
-async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
-  const url = tool.indexUrl();
+async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
   const file = path.join(runtimesDir(), tool.name, `index-${fnv1aBase36(rewriteUrl(url))}.json`);
   let cached: { releases: Release[]; age: number } | undefined;
@@ -107,13 +120,9 @@ async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, ref
   if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: cached.releases, cached: true };
 
   try {
-    const text = await fetchText(url, signal);
+    const text = (await fetchBytes(url, signal)).toString('utf8');
     const releases = tool.parseIndex(text);
-    // Owner-only, like the rest of the global dir this may be the first to create.
-    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-    await fs.writeFile(temp, text);
-    await fs.rename(temp, file);
+    await keepFile(file, text);
     return { releases };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -122,13 +131,13 @@ async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, ref
   }
 }
 
-/** The tool's releases: the cached index while under a day old (unless `refresh`), else a fresh one, else the old
- * copy. Once per process. */
-export function releaseIndex(tool: RuntimeTool, signal?: AbortSignal, refresh = false): Promise<IndexRead> {
-  const key = tool.indexUrl();
+/** The tool's releases for `target`: the cached index while under a day old (unless `refresh`), else a fresh one,
+ * else the old copy. Once per process and list. */
+export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false): Promise<IndexRead> {
+  const key = tool.indexUrl(target);
   let pending = refresh ? undefined : indexes.get(key);
   if (!pending) {
-    pending = readIndex(tool, signal, refresh);
+    pending = readIndex(tool, key, signal, refresh);
     indexes.set(key, pending);
     pending.catch(() => indexes.delete(key));
   }
@@ -156,6 +165,7 @@ function selectorLabel(tool: string, selector: string): string {
  */
 export async function planVersion(toolName: string, selector: string, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const tool = runtimeTool(toolName);
+  const scheme = versionsOf(tool);
   const installed = await installedReleases(tool.name, target);
   const plan = (version: string, release?: Release): Plan => ({
     tool,
@@ -164,15 +174,15 @@ export async function planVersion(toolName: string, selector: string, target: Ru
     ...(release ? { release } : {}),
     installed: installed.some((marker) => marker.version === version),
   });
-  const pinned = isExact(selector) ? installed.find((marker) => matchesSelector(marker.version, selector)) : undefined;
-  if (pinned) return plan(pinned.version);
+  const pinned = scheme.isExact(selector) ? newest(scheme, installed.filter((marker) => scheme.matches(marker.version, selector)).map((marker) => marker.version)) : undefined;
+  if (pinned !== undefined) return plan(pinned);
 
   let index: IndexRead;
   try {
-    index = await releaseIndex(tool, signal);
+    index = await releaseIndex(tool, target, signal);
   } catch (error) {
     if (signal?.aborted) throw error;
-    const fallback = await installedMatch(tool.name, selector, target);
+    const fallback = await installedMatch(tool, selector, target);
     if (fallback === undefined) throw new Error(`${(error as Error).message}. No installed version matches ${selectorLabel(tool.name, selector)} either.`);
     log(`${(error as Error).message}; using the installed ${tool.name} ${fallback}`);
     return plan(fallback);
@@ -181,28 +191,28 @@ export async function planVersion(toolName: string, selector: string, target: Ru
 
   const pick = (releases: readonly Release[]): { matching: Release[]; best?: Release } => {
     const named = tool.named?.(selector, releases);
-    const matching = (named ?? releases.filter((release) => matchesSelector(release.version, selector))).filter(
-      (release) => named === undefined || isStable(release.version),
+    const matching = (named ?? releases.filter((release) => scheme.matches(release.version, selector))).filter(
+      (release) => named === undefined || scheme.isStable(release.version),
     );
-    return { matching, best: matching.filter((release) => release.has(target)).sort((a, b) => compareVersions(a.version, b.version)).at(-1) };
+    return { matching, best: matching.filter((release) => release.has(target)).sort((a, b) => scheme.compare(a.version, b.version)).at(-1) };
   };
   let { matching, best } = pick(index.releases);
   // A release published since the list was kept: ask once more.
   if (!best && index.cached) {
     try {
-      index = await releaseIndex(tool, signal, true);
+      index = await releaseIndex(tool, target, signal, true);
       ({ matching, best } = pick(index.releases));
     } catch (error) {
       if (signal?.aborted) throw error;
     }
   }
-  const fallback = await installedMatch(tool.name, selector, target);
+  const fallback = await installedMatch(tool, selector, target);
   // An old list may not know a release installed since.
-  if (best && !(index.stale && fallback !== undefined && compareVersions(fallback, best.version) > 0)) return plan(best.version, best);
+  if (best && !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0)) return plan(best.version, best);
 
   if (fallback !== undefined) return plan(fallback);
   if (matching.length > 0) {
-    const latest = newest(matching.map((release) => release.version))!;
+    const latest = newest(scheme, matching.map((release) => release.version))!;
     throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}`);
   }
   throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}; ${tool.name} versions are ${tool.selectorHelp}`);
@@ -228,11 +238,16 @@ async function removeOldStaging(staging: string): Promise<void> {
   }
 }
 
+async function isRunnable(file: string): Promise<boolean> {
+  const stat = await fs.stat(file).catch(() => undefined);
+  return stat !== undefined && stat.isFile() && (await fs.access(file, fsConstants.X_OK).then(() => true, () => false));
+}
+
 /** Downloads, checks and unpacks `release` unless it is installed already, and returns its folder. */
 export async function installRelease(tool: RuntimeTool, release: Release, target: RuntimeTarget, signal?: AbortSignal): Promise<string> {
   const dir = installDir(tool.name, release.version, target);
   if (await readMarker(dir)) return dir;
-  const artifact = await release.artifact(target, signal);
+  const artifacts = await release.artifacts(target, signal);
   await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
 
   const lock = `${dir}.lock`;
@@ -246,23 +261,43 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
       const stagingRoot = path.join(runtimesDir(), '.staging');
       await removeOldStaging(stagingRoot);
       const staging = path.join(stagingRoot, `${tool.name}-${release.version}-${targetName(target)}-${process.pid}-${Date.now().toString(36)}`);
-      await fs.mkdir(staging, { recursive: true });
+      await fs.mkdir(staging, { recursive: true, mode: 0o700 });
       try {
-        const archive = path.join(staging, 'download.tar.gz');
         const unpacked = path.join(staging, 'unpacked');
-        await downloadVerified(artifact.url, archive, artifact.sha256, signal, (bytes, from) =>
-          log(`downloading ${tool.name} ${release.version} (${targetName(target)}${megabytes(bytes)}) from ${displayUrl(from)}`),
-        );
-        signal?.throwIfAborted();
-        await fs.mkdir(unpacked);
-        await extractTarGz(archive, unpacked, artifact.top);
-        // A checksum only says the file is the published one, not that it holds the tool.
-        const binary = path.join(unpacked, 'bin', tool.name);
-        if (!(await fs.stat(binary).then((stat) => stat.isFile(), () => false)) || !(await fs.access(binary, fsConstants.X_OK).then(() => true, () => false))) {
-          throw new Error(`${artifact.url} has no bin/${tool.name}; nothing was installed`);
+        // Explicit modes: what the umask allows is not what a shared install should be.
+        await fs.mkdir(unpacked, { mode: 0o755 });
+        const shared = unpackState();
+        for (const [index, artifact] of artifacts.entries()) {
+          const archive = path.join(staging, `download-${index}.${artifact.format}`);
+          await downloadVerified(artifact.url, archive, artifact.checksum, signal, (bytes, from) =>
+            log(`downloading ${tool.name} ${release.version} (${targetName(target)}${megabytes(bytes)}) from ${displayUrl(from)}`),
+          );
+          await artifact.verify?.(archive, signal);
+          signal?.throwIfAborted();
+          await extractArchive(archive, artifact.format, unpacked, { root: artifact.root, shared, ...(artifact.skip ? { skip: artifact.skip } : {}) });
+          await fs.rm(archive);
         }
-        const marker: Marker = { tool: tool.name, version: release.version, target: targetName(target), lts: release.lts, url: artifact.url, sha256: artifact.sha256 };
-        await fs.writeFile(path.join(unpacked, MARKER), `${JSON.stringify(marker, null, 2)}\n`);
+        const home = tool.home?.(unpacked) ?? unpacked;
+        for (const [link, target] of Object.entries(tool.links ?? {})) await fs.symlink(target, path.join(home, ...link.split('/')));
+        const setup = tool.setup?.(target);
+        if (setup) {
+          await promisify(execFile)(path.join(home, ...setup[0]!.split('/')), setup.slice(1).map((arg) => (arg === '{dir}' ? (tool.home?.(dir) ?? dir) : arg)), {
+            cwd: home,
+            signal,
+          });
+        }
+        // A checksum only says the file is the published one, not that it holds the tool.
+        for (const bin of tool.bins) {
+          if (!(await isRunnable(path.join(home, ...bin.split('/'))))) throw new Error(`${artifacts[0]!.url} has no ${bin}; nothing was installed`);
+        }
+        const marker: Marker = {
+          tool: tool.name,
+          version: release.version,
+          target: targetName(target),
+          lts: release.lts,
+          artifacts: artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex })),
+        };
+        await fs.writeFile(path.join(unpacked, MARKER), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o644 });
         // A folder without the marker is a leftover from before the marker was written; it is not in use.
         await fs.rm(dir, { recursive: true, force: true });
         await fs.rename(unpacked, dir);

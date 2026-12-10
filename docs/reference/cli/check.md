@@ -38,9 +38,11 @@ The exit code is:
 
 - `1` when an entry has an advisory or a newer security release, or a date has passed;
 - `3` when nothing was found but something could not be checked (an entry that does not resolve, or a lookup that failed);
-- `0` when every check ran and found nothing.
+- `0` when every check that covers the entry ran and found nothing.
 
-`--json` prints the same as one JSON object: `runtimes` (per entry: `entry`, `version`, `error`, `advisories` with `id`, `severity`, `summary`, `fixed` and `url`, `advisoryError`, `securityRelease`, `securityError`, and `endOfLife` with `cycle`, `eolFrom`, `ended` and `error`), `services` (`name`, `use`, `endOfLife`, `ended`), and the counts `found` and `unchecked`. A lookup that could not be made has `null` in its field and the reason in the matching `…Error`.
+A source that has nothing for a tool says "not covered" and does not change the exit code: OSV.dev for Java, Rust, .NET, Elixir and Zig, endoflife.date for Zig and some Java vendors. So `0` for a Zig entry means only that it resolved. The [coverage table](/guide/runtimes#checking-versions) lists each tool.
+
+`--json` prints the same as one JSON object: `runtimes` (per entry: `entry`, `version`, `error`, `advisories` with `id`, `severity`, `summary`, `fixed` and `url`, `advisoryError`, `commitError` (the lookup by the release's commit), `securityRelease`, `securityError`, `endOfLife` with `cycle`, `eolFrom`, `ended` and `error`, and `notCovered`, which lists `advisories` or `endOfLife` when a source has nothing for the tool), `services` (`name`, `use`, `endOfLife`, `ended`), and the counts `found` and `unchecked`. A lookup that could not be made has `null` in its field and the reason in the matching `…Error`.
 
 Not checked: Docker images, your app's dependencies, and presets without a date. Use an image scanner (`docker scout`, `trivy`) and your package manager's audit for those.
 

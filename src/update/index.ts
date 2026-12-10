@@ -189,7 +189,7 @@ export async function replaceBinary(target: string, version: string, say: (line:
   for (const signal of INTERRUPTS) process.on(signal, interrupted);
   try {
     const sha256 = checksumFor(await fetchText(`${base}/SHA256SUMS`), archive);
-    await downloadVerified(`${base}/${archive}`, path.join(tmp, archive), sha256);
+    await downloadVerified(`${base}/${archive}`, path.join(tmp, archive), { algorithm: 'sha256', hex: sha256 });
     say(`Verified sha256 ${sha256}`);
     const staged = path.join(tmp, 'portler');
     await extractFileFromTarGz(path.join(tmp, archive), 'portler', staged, MAX_BINARY_BYTES);
