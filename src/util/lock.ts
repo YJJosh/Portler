@@ -51,8 +51,10 @@ export interface LockOptions {
   /** What the holder does, for the messages of those waiting, e.g. "copying the volumes of /repo for /repo-wt". */
   purpose?: string;
   /** The holder touches the lock this often; a waiter then waits as long as a holder on this host is alive and
-   * touches it, not only waitMs (work that can take long, such as copying a database). */
+   * touches it, not only waitMs (work that can take long, such as copying a database), up to followMaxMs. */
   heartbeatMs?: number;
+  /** With heartbeatMs: the longest a waiter waits for live holders in all (a holder stuck at work still touches it). */
+  followMaxMs?: number;
 }
 
 export interface LockDirStat {
@@ -263,7 +265,7 @@ function timeoutError(
   return new LockTimeoutError(`timed out waiting for the ${options.description} lock: ${lockDir}.${held}${stuck}`, lockDir);
 }
 
-async function acquire(lockDir: string, options: LockOptions): Promise<() => Promise<void>> {
+async function acquire(lockDir: string, options: LockOptions): Promise<{ release: () => Promise<void>; token: string }> {
   await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const host = os.hostname();
@@ -280,6 +282,8 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
   let seenAt = startedAt;
   let takeoverError: NodeJS.ErrnoException | null = null;
   let announced: LockOwner | null = null;
+  // When this waiter last saw the lock's mtime change, by its own clock: a mtime in the future is no heartbeat.
+  let beat: { mtimeMs: number; seenAt: number } | null = null;
 
   for (;;) {
     options.signal?.throwIfAborted();
@@ -326,11 +330,15 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
         }
 
         // A live holder on this host that keeps touching the lock is still at work: wait for it, and say for what.
+        if (beat === null || beat.mtimeMs !== snapshot.mtimeMs) {
+          const young: boolean = beat !== null || (snapshot.mtimeMs <= now && now - snapshot.mtimeMs < 3 * (options.heartbeatMs ?? 0));
+          beat = { mtimeMs: snapshot.mtimeMs, seenAt: young ? now : -Infinity };
+        }
         if (
           options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && isProcessAlive(lastOwner.pid) &&
-          now - snapshot.mtimeMs < 3 * options.heartbeatMs
+          now - beat.seenAt < 3 * options.heartbeatMs
         ) {
-          deadline = Math.max(deadline, now + options.waitMs);
+          deadline = Math.max(deadline, Math.min(now + options.waitMs, startedAt + (options.followMaxMs ?? Infinity)));
           if (now - startedAt >= 1_000 && (announced === null || !sameOwner(announced, lastOwner))) {
             announced = lastOwner;
             process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`}\n`);
@@ -373,21 +381,19 @@ async function acquire(lockDir: string, options: LockOptions): Promise<() => Pro
       throw error;
     }
 
-    return async () => {
-      await releaseIfOurs(lockDir, token, options.description);
-    };
+    return { release: () => releaseIfOurs(lockDir, token, options.description), token };
   }
 }
 
 export async function withDirLock<T>(lockDir: string, options: LockOptions, fn: () => Promise<T>): Promise<T> {
-  const release = await acquire(lockDir, options);
-  const heartbeat =
-    options.heartbeatMs === undefined
-      ? undefined
-      : setInterval(() => {
-          const now = new Date();
-          fs.utimes(lockDir, now, now).catch(() => {});
-        }, options.heartbeatMs);
+  const { release, token } = await acquire(lockDir, options);
+  // Only while the lock is still the one taken: a path can name a replacement by then.
+  const touch = async () => {
+    if ((await readOwner(lockDir))?.token !== token) return;
+    const now = new Date();
+    await fs.utimes(lockDir, now, now);
+  };
+  const heartbeat = options.heartbeatMs === undefined ? undefined : setInterval(() => void touch().catch(() => {}), options.heartbeatMs);
   heartbeat?.unref();
   try {
     return await fn();

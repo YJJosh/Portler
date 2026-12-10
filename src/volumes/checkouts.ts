@@ -125,7 +125,8 @@ async function volumeLabels(fullName: string): Promise<Record<string, string> | 
 }
 
 /** Volumes Portler made for other checkouts of this repository (labelled SOURCE_LABEL with repositoryRoot). */
-export async function linkedCheckoutVolumes(config: PortlerConfig): Promise<CheckoutVolume[]> {
+/** `users: false` skips the containers that use each volume (usedBy stays empty), for a count. */
+export async function linkedCheckoutVolumes(config: PortlerConfig, options: { users?: boolean } = {}): Promise<CheckoutVolume[]> {
   if (config.production) return [];
   const root = repositoryRoot(config);
   const names = (await dockerOrThrow(['volume', 'ls', '--filter', `label=${SOURCE_LABEL}=${root}`, '--format', '{{.Name}}']))
@@ -150,7 +151,7 @@ export async function linkedCheckoutVolumes(config: PortlerConfig): Promise<Chec
       ...(separator === -1 ? {} : { volumeSet: rest.slice(separator + VOLUME_SET_SEPARATOR.length) }),
       checkout,
       status: await checkoutStatus(config, checkout, subfolder, () => (registered ??= registeredWorktrees(root))),
-      usedBy: await usersOf(fullName),
+      usedBy: options.users === false ? [] : await usersOf(fullName),
     });
   }
   return volumes.sort((left, right) => left.checkout.localeCompare(right.checkout) || left.fullName.localeCompare(right.fullName));

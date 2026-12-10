@@ -30,8 +30,10 @@ export interface BusyVolume {
 // Held from the last in-use check until the container runs, which can include an image pull, or during a copy.
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 120_000;
-// A holder touches the lock this often, so a copy or image pull that takes longer than LOCK_WAIT_MS is waited for.
+// A holder touches the lock this often, so a copy or image pull that takes longer than LOCK_WAIT_MS is waited for,
+// up to LOCK_FOLLOW_MAX_MS in all (several checkouts copying 10 GB each, one after another, take minutes).
 const LOCK_HEARTBEAT_MS = 5_000;
+const LOCK_FOLLOW_MAX_MS = 30 * 60_000;
 // The wait can cover an image pull or build: asks soon at first, then every 2 s.
 const CONTAINER_POLL_FIRST_MS = 200;
 const CONTAINER_POLL_MAX_MS = 2_000;
@@ -121,6 +123,7 @@ export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined,
       staleMs: LOCK_STALE_MS,
       waitMs: LOCK_WAIT_MS,
       heartbeatMs: LOCK_HEARTBEAT_MS,
+      followMaxMs: LOCK_FOLLOW_MAX_MS,
       description: `volumes ${prefix}* (another checkout is starting a container on them or copying them)`,
       purpose,
       signal,

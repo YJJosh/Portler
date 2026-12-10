@@ -165,7 +165,7 @@ async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly
 const GONE_CHECKOUTS_HINT = 3;
 
 async function hintGoneCheckouts(config: PortlerConfig, source: string): Promise<void> {
-  const volumes = (await linkedCheckoutVolumes(config).catch(() => [])).filter((volume) => volume.status === 'gone');
+  const volumes = (await linkedCheckoutVolumes(config, { users: false }).catch(() => [])).filter((volume) => volume.status === 'gone');
   const checkouts = new Set(volumes.map((volume) => volume.checkout)).size;
   if (checkouts < GONE_CHECKOUTS_HINT) return;
   process.stdout.write(
@@ -213,7 +213,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
   await addInterruptedBatchmates(config, needed, sourcePrefix);
 
   const owner = volumeScope(config).owner;
-  return withVolumeLock(sourcePrefix, config.volumeSet, `copying the data of ${source} for ${config.projectDir}`, async () => {
+  const copied = await withVolumeLock(sourcePrefix, config.volumeSet, `copying the data of ${source} for ${config.projectDir}`, async () => {
     const copies: Copy[] = [];
     for (const copy of needed) {
       const attempt = await pendingAttempt(copy.to);
@@ -290,7 +290,9 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
       });
     });
     process.stdout.write(`[portler] ${names}: copied in ${((Date.now() - startedAt) / 1000).toFixed(1)}s\n`);
-    await hintGoneCheckouts(config, source);
     return copies.map((copy) => copy.name);
   }, signal);
+  // Outside the lock: the next checkout's copy need not wait for this count.
+  if (copied.length > 0) await hintGoneCheckouts(config, source);
+  return copied;
 }

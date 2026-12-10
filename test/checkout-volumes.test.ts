@@ -411,11 +411,20 @@ describe('a copy in progress, seen from a shell with another time zone', () => {
       await setState({ containers: [{ name: 'main-db', id: 'aaaaaaaaaaaa1', volumes: [] }] });
       process.env.TZ = 'Asia/Tokyo';
       const seen = await whilePaused(['main-db'], async () => {
+        const [file] = await fs.readdir(path.join(dir, 'global', 'paused'));
+        const record = JSON.parse(await fs.readFile(path.join(dir, 'global', 'paused', file!), 'utf8')) as Record<string, unknown>;
+        assert.equal(record.startToken, null, 'Portler before startTime never unpauses under it');
+        assert.equal(typeof record.startTime, 'string');
         process.env.TZ = 'America/New_York';
         process.env.LC_ALL = 'C';
         return unpauseLeftovers();
       });
       assert.deepEqual(seen, [], 'nothing is unpaused while the copier runs');
+
+      // A record from before startTime holds a token in its writer's time zone: a live pid keeps the pause.
+      await setState({ containers: [{ name: 'old-db', id: 'bbbbbbbbbbbb2', volumes: [], paused: true }] });
+      await write(path.join(dir, 'global', 'paused', 'bbbbbbbbbbbb2.json'), JSON.stringify({ container: 'old-db', id: 'bbbbbbbbbbbb2', pid: process.pid, host: os.hostname(), startToken: 'Thu Dec 10 01:02:03 2026 1' }));
+      assert.deepEqual(await unpauseLeftovers(), []);
       assert.equal((await state()).calls.filter((call) => call.startsWith('unpause')).length, 1, 'only the copier itself unpauses, once done');
     } finally {
       Object.defineProperty(process, 'platform', platform);

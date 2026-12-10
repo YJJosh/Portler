@@ -426,6 +426,56 @@ describe('withDirLock', () => {
     }
   });
 
+  it('follows a live holder no longer than followMaxMs, and takes no future mtime for a heartbeat', async () => {
+    const options = { staleMs: 30_000, waitMs: 200, heartbeatMs: 30, description: 'test' };
+    const write = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      const held = path.join(dir, 'held.lock');
+      let release!: () => void;
+      const holder = withDirLock(held, options, () => new Promise<void>((resolve) => (release = resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      let started = Date.now();
+      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 500 }, async () => undefined), LockTimeoutError);
+      assert.ok(Date.now() - started < 1_500, 'a holder still at work is followed up to followMaxMs');
+      release();
+      await holder;
+
+      const future = path.join(dir, 'future.lock');
+      await fs.mkdir(future);
+      await fs.writeFile(path.join(future, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 'f' }));
+      const later = new Date(Date.now() + 3_600_000);
+      await fs.utimes(future, later, later);
+      started = Date.now();
+      await assert.rejects(withDirLock(future, options, async () => undefined), LockTimeoutError);
+      assert.ok(Date.now() - started < 1_000, 'an mtime that never changes is no heartbeat');
+    } finally {
+      process.stderr.write = write;
+    }
+  });
+
+  it('touches only the lock it took, not a replacement at the same path', async () => {
+    const lockDir = path.join(dir, 'moved.lock');
+    const write = process.stderr.write;
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    try {
+      let release!: () => void;
+      const holder = withDirLock(lockDir, { staleMs: 30_000, waitMs: 200, heartbeatMs: 20, description: 'test' }, () => new Promise<void>((resolve) => (release = resolve)));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await fs.rename(lockDir, `${lockDir}.old`);
+      await fs.mkdir(lockDir);
+      await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: 'then', token: 'other' }));
+      const old = new Date(Date.now() - 60_000);
+      await fs.utimes(lockDir, old, old);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      assert.equal((await fs.stat(lockDir)).mtimeMs, old.getTime());
+      release();
+      await holder;
+    } finally {
+      process.stderr.write = write;
+    }
+  });
+
   it('times out instead of spinning when a stale lock cannot be moved out of the way', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
     // A dead owner's stale lock in a directory we may not write to: the takeover's
     // rename fails with EACCES every time.
