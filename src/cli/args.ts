@@ -19,6 +19,8 @@ export interface ParsedArgs {
   ingressClass?: string;
   /** `k8s render --prod/--release`: optional TLS Secret name for Ingress. */
   tlsSecret?: string;
+  /** `k8s render --prod/--release`: a NetworkPolicy per service. */
+  networkPolicy?: boolean;
   /** `k8s render --prod/--release`: existing imagePullSecret name(s). */
   imagePullSecrets?: string[];
   setup?: boolean;
@@ -78,6 +80,7 @@ const KNOWN_FLAGS = [
   '--ingress-class',
   '--tls-secret',
   '--image-pull-secret',
+  '--network-policy',
 ];
 
 // The longest delay a Node timer accepts.
@@ -166,6 +169,11 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     if (arg === '--prod') {
       parsed.prod = true;
+      continue;
+    }
+
+    if (arg === '--network-policy') {
+      parsed.networkPolicy = true;
       continue;
     }
 

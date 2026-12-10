@@ -94,6 +94,8 @@ Portler resolves each entry on this machine first, so the image gets the same ve
 
 The service then behaves like any other [Docker service](/guide/docker): `port` is the port inside the container, references such as `${db.address}` resolve to the in-network address, and the app has to listen on `0.0.0.0`.
 
+The image runs as user 10001, not root, like your commands on this machine. The setup steps run as that user too, so they cannot `apt-get install`; `/app`, `HOME` (`/home/app`) and the runtimes belong to it, so `npm install -g` still works. In Kubernetes mode such a service runs with the [restricted](/reference/configuration#k8s) settings by default.
+
 A service with `image`, `build`, `dockerfile`, `volumes`, `type: docker` or a `docker:` block is a Docker service of its own and uses that instead: nothing is generated for it.
 
 ### Setup steps run in the build

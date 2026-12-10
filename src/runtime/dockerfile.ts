@@ -134,8 +134,8 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
     // libatomic1: Node.js 25 and later link libatomic.so.1, which the slim image lacks.
     'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
     // The setup steps and the command run as a user that is not root, as they do on the host, so a cluster that
-    // requires runAsNonRoot runs the image. `install` exists in Debian and busybox alike, unlike `useradd`.
-    `RUN install -d -o ${IMAGE_UID} -g ${IMAGE_UID} ${APP_DIR} ${HOME_DIR}`,
+    // requires runAsNonRoot runs the image. A passwd entry, because some tools look the user up (Node's os.userInfo).
+    `RUN groupadd --gid ${IMAGE_UID} app && useradd --uid ${IMAGE_UID} --gid ${IMAGE_UID} --home-dir ${HOME_DIR} --create-home --shell /bin/sh app && install -d -o ${IMAGE_UID} -g ${IMAGE_UID} ${APP_DIR}`,
     ...installs.map(installStep),
     activateStep(switchTools ? rootTools : tools),
     `ENV HOME=${HOME_DIR}`,

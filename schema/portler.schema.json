@@ -871,6 +871,67 @@
                       }
                     }
                   ]
+                },
+                "resources": {
+                  "type": "object",
+                  "description": "Container requests and limits.",
+                  "properties": {
+                    "requests": {
+                      "type": "object",
+                      "properties": {
+                        "cpu": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)m?$"
+                            },
+                            {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          ]
+                        },
+                        "memory": {
+                          "type": "string",
+                          "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "limits": {
+                      "type": "object",
+                      "properties": {
+                        "cpu": {
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)m?$"
+                            },
+                            {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          ]
+                        },
+                        "memory": {
+                          "type": "string",
+                          "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "restricted": {
+                  "type": "boolean",
+                  "description": "Pod Security restricted settings. Default: true for an image built from runtime:."
+                },
+                "run_as_user": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647,
+                  "description": "runAsUser, runAsGroup and fsGroup of the pod."
                 }
               },
               "additionalProperties": false,

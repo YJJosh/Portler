@@ -574,7 +574,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.deepEqual(lines.slice(2, 5), [
       'FROM debian:13-slim',
       'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
-      'RUN install -d -o 10001 -g 10001 /app /home/app',
+      'RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --home-dir /home/app --create-home --shell /bin/sh app && install -d -o 10001 -g 10001 /app',
     ]);
     assert.match(lines[5]!, installLine('node', '24.2.0'));
     assert.match(lines[6]!, installLine('go', '1.27.1'));

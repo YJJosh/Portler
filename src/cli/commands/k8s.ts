@@ -21,6 +21,7 @@ function prodOnlyFlagsUsed(args: ParsedArgs): string[] {
     ...(args.imagePullSecrets !== undefined ? ['--image-pull-secret'] : []),
     ...(args.images !== undefined ? ['--image'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
+    ...(args.networkPolicy ? ['--network-policy'] : []),
   ];
 }
 
@@ -73,6 +74,7 @@ async function renderProdK8s(args: ParsedArgs, requested: string[]): Promise<num
     ingressClass: args.ingressClass,
     tlsSecret: args.tlsSecret,
     imagePullSecrets: args.imagePullSecrets,
+    networkPolicy: args.networkPolicy === true,
   });
 
   for (const warning of [...input.warnings, ...endOfLifeWarnings(finalConfig, selectedNames), ...rendered.warnings]) {

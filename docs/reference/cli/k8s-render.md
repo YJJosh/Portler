@@ -6,7 +6,7 @@ Generate Kubernetes manifests without applying anything.
 portler k8s render [service...] [--file <path>]
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] \
   [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] \
-  [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>]
+  [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy]
 ```
 
 ## Local development mode (default)
@@ -16,7 +16,7 @@ Without `--prod` or `--release`, `portler k8s render` generates the same manifes
 - Nothing is applied to the cluster and no images are built or loaded.
 - With service names, renders only those services (plus their dependencies).
 - `transport: udp` renders UDP container and Service ports; `tcp+udp` renders both protocols with named ports. Unlike `up k8s`, rendering permits UDP-only services because it starts no TCP-only port-forwards.
-- Env values are written into the Deployments as plain values, including this machine's [generated values](/reference/configuration#generated-values), so a local-dev manifest is for this machine only.
+- Env values are written into the Deployments as plain values. Secret ones (`secret: true`, [generated values](/reference/configuration#generated-values), secret-looking names, URLs with a password) go into a `Secret` named `<service>-env`, which the Deployment reads with `secretKeyRef`. The files in `.portler/k8s/` hold the real values, so a local-dev manifest is for this machine only; the printed copy shows `***` for them.
 
 ## Production & release mode (`--prod` / `--release`)
 
@@ -42,6 +42,7 @@ With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, 
 | `--ingress-class <class>` | Optional `spec.ingressClassName` on the generated Ingress (requires `--ingress-host`) |
 | `--tls-secret <name>` | Optional TLS Secret name on the generated Ingress (requires `--ingress-host`) |
 | `--image-pull-secret <name>` | Existing same-namespace Secret name added to `spec.imagePullSecrets` (repeatable) |
+| `--network-policy` | Emit a `NetworkPolicy` per service: only pods of the same `app.kubernetes.io/instance` reach its port; a service the Ingress routes to takes connections from anywhere on its port (the ingress controller's pods have no common label); a service without a port takes none. Outgoing traffic is not limited. Needs a network plugin that enforces NetworkPolicy |
 
 ### Mapping (`--prod` / `--release`)
 
@@ -55,6 +56,7 @@ With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, 
 | Plain named volumes / bind mounts | Plain named volumes reference an existing PVC (`claimName`, validated without rewriting and warned on stderr); bind mounts fail closed (no `hostPath`) |
 | `healthcheck` | `readinessProbe` only (no `livenessProbe`, `failureThreshold: 3`): native `httpGet`, `tcpSocket`, and `exec` (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)` / `$$` escaped) |
 | `proxy:` routes | `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host` is given |
+| `k8s.resources`, `k8s.restricted`, `k8s.run_as_user` | Container `resources`, pod and container `securityContext` (see [k8s](/reference/configuration#k8s)); an image built from `runtime:` runs restricted as user 10001 |
 | `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr |
 
 See [Rendering production & release manifests](/guide/kubernetes#rendering-production-release-manifests) for examples and deployment notes.

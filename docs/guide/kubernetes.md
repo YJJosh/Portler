@@ -68,7 +68,7 @@ An endpoint Portler **cannot read** (kubectl reports no server, or an unparseabl
 
 1. **Builds Docker images** for services with a `build` config (same resolution as `up docker`: the service's `docker:` key wins over top-level `image`/`build`).
 2. **Resolves and validates the cluster** from the active kubectl context and [records it](#later-commands-use-the-context-up-k8s-deployed-to), then loads locally built images into it (`kind load docker-image` / `k3d image import` / `minikube image load`; Docker Desktop, Rancher Desktop, OrbStack and colima share the host Docker daemon). No registry push is needed. Registry images like `postgres:16-alpine` are pulled by the cluster itself.
-3. **Generates manifests** into `.portler/k8s/`: a Namespace, plus a Deployment, a Service (when the service has a `port`), and a PersistentVolumeClaim (when `k8s.volume` is set) per service.
+3. **Generates manifests** into `.portler/k8s/`: a Namespace, plus a Deployment, a Service (when the service has a `port`), a PersistentVolumeClaim (when `k8s.volume` is set) and a Secret `<service>-env` (when an env value is secret) per service. Pods mount no service account token and get no service link variables. `down k8s` deletes the Secret with the rest.
 4. **Applies one dependency level at a time**: a service's manifests are not applied until every dependency's pods have rolled out, stayed stable (ready with no new restarts for a few seconds), and answered through their port-forward — mirroring local and Docker startup ordering.
 5. **Port-forwards each in-cluster Service** to its Portler-assigned localhost port, so generated URLs and env values keep working exactly like local and Docker modes. The supervisor re-establishes the forward when a pod restart kills it (capped backoff, a few retries) and keeps running after `up k8s -d` exits. Before reporting the stack up, Portler re-probes every forwarded port over TCP and fails loudly if one refuses connections.
 
@@ -151,9 +151,13 @@ services:
 | `replicas` | Deployment replica count (default `1`) |
 | `env` | Env overrides for in-cluster consumption; layered over the service's Docker-mode env |
 | `volume` | Creates a PersistentVolumeClaim of the given `size`, mounted at `mount_path` |
+| `resources` | Container `requests` and `limits` for `cpu` and `memory` |
+| `restricted` | The Pod Security "restricted" settings (default: on for an image built from `runtime:`) |
+| `run_as_user` | The pod's user, group and fsGroup |
 
 - **`env`**: inside the cluster, services reach each other through Kubernetes DNS service names (`postgres:5432`), just like Docker network aliases in Docker mode. Host-facing URLs (`backend.url`, generated `PORTLER_*`) keep using the port-forwarded localhost ports. Deployment manifests include only env-file/config/generated keys Portler composed; inherited host `PORTLER_*` controls, paths, secrets, and internal package-manager defaults are not serialized.
 - **`volume`**: `mount_path` defaults to the container path of the first Docker volume, or `/data`. A plain string is shorthand for the size: `volume: 1Gi`.
+- **`restricted`**: not root, no privilege escalation, no capabilities, default seccomp. Most official database images start as root, so it is off for them unless you turn it on. See [k8s](/reference/configuration#k8s).
 - `k8s: true` is shorthand for the defaults (`replicas: 1`, no overrides).
 
 ## Ports and readiness

@@ -101,6 +101,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
       '--ingress-class',
       '--tls-secret',
       '--image-pull-secret',
+      '--network-policy',
     ]),
     check: new Set(['--file', '--json']),
     init: new Set(),

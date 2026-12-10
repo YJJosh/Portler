@@ -11,6 +11,7 @@ import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { escapeK8sExpansion, k8sServiceNames, type K8sManifest } from './manifests.ts';
+import { applyPodSettings } from './security.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -42,6 +43,8 @@ export interface RenderK8sProdOptions {
   tlsSecret?: string;
   /** Existing same-namespace image pull Secret names (`spec.imagePullSecrets`). */
   imagePullSecrets?: readonly string[];
+  /** A NetworkPolicy per service that lets in only this instance's pods, and anyone to a service the Ingress routes to. */
+  networkPolicy?: boolean;
 }
 
 export interface RenderedK8sProd {
@@ -870,6 +873,37 @@ function renderIngress(
  * Renders a production/release `PortlerConfig` into a plain, deterministic multi-document Kubernetes YAML stream.
  * Reads no host env, `.env` files, or `~/.portler/secrets/`, writes no `.portler/` state, and emits no Namespace or Secret objects.
  */
+/**
+ * Ingress only: from this instance's pods to the service's port, from anywhere when the Ingress routes to it (the
+ * controller's pods have no common label), and none without a port. Egress stays open.
+ */
+function networkPolicyManifest(
+  service: ServiceConfig,
+  name: string,
+  instanceName: string,
+  options: RenderK8sProdOptions,
+  routed: boolean,
+): K8sManifest {
+  const ports = service.port === undefined
+    ? []
+    : transportProtocols(serviceTransport(service)).map((protocol) => ({ protocol: protocol.toUpperCase(), port: service.port }));
+  const from = routed ? {} : { from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': instanceName } } }] };
+  return {
+    apiVersion: 'networking.k8s.io/v1',
+    kind: 'NetworkPolicy',
+    metadata: {
+      name,
+      ...(options.namespace ? { namespace: options.namespace } : {}),
+      labels: { app: name, 'app.kubernetes.io/name': name, 'app.kubernetes.io/instance': instanceName, 'app.kubernetes.io/part-of': instanceName },
+    },
+    spec: {
+      podSelector: { matchLabels: { app: name, 'app.kubernetes.io/instance': instanceName } },
+      policyTypes: ['Ingress'],
+      ingress: ports.length === 0 ? [] : [{ ...from, ports }],
+    },
+  };
+}
+
 export function renderK8sProd(
   config: PortlerConfig,
   selectedNames: readonly string[],
@@ -987,6 +1021,7 @@ export function renderK8sProd(
       containers: [container],
       ...(storage.volumes.length > 0 ? { volumes: storage.volumes } : {}),
     };
+    applyPodSettings(service, podSpec, container);
 
     const labels = {
       app: serviceK8sName,
@@ -1061,6 +1096,12 @@ export function renderK8sProd(
 
   const ingress = renderIngress(config, selectedNames, names, instanceName, options, warnings);
   if (ingress) documents.push(ingress);
+  if (options.networkPolicy) {
+    const routed = new Set(ingress ? config.proxy!.routes.map((route) => route.service) : []);
+    for (const serviceName of selectedNames) {
+      documents.push(networkPolicyManifest(config.services[serviceName]!, names.get(serviceName)!, instanceName, options, routed.has(serviceName)));
+    }
+  }
 
   return {
     yaml: formatYamlDocuments(documents),
