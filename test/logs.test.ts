@@ -297,6 +297,10 @@ it('fails and names the log it cannot read, instead of printing nothing', async 
   assert.match(errors, /could not read the log of "api": .*EISDIR/);
   assert.equal(process.exitCode, 1);
   process.exitCode = undefined;
+  errors = '';
+  assert.equal((await runLogs(t, ['api', '--tail', '0'])).code, 1);
+  assert.match(errors, /could not read the log of "api": .*EISDIR/);
+  process.exitCode = undefined;
 });
 
 it('fails for a log folder it cannot read, instead of saying there are no logs', { skip: process.getuid?.() === 0 && 'root reads any folder' }, async (t) => {
@@ -320,7 +324,7 @@ it('ends a file follow with 1 and names the service when its log cannot be read'
   await fs.mkdir(serviceLogPath(projectDir, 'api'));
   let errors = '';
   t.mock.method(process.stderr, 'write', (chunk: string | Buffer) => ((errors += chunk.toString()), true));
-  const { code } = await runLogs(t, ['api', '-f']);
+  const { code } = await runLogs(t, ['api', '-f', '--tail', '0']);
   assert.equal(code, 1);
   assert.match(errors, /could not read the log of "api": .*EISDIR/);
   process.exitCode = undefined;

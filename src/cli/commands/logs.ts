@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import type { Stats } from 'node:fs';
 import fs, { type FileHandle } from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
@@ -110,6 +111,13 @@ async function printRange(handle: FileHandle, buffer: Buffer, printer: LinePrint
   return position;
 }
 
+// A read finds this too, but --tail 0 reads nothing.
+async function logStats(handle: FileHandle, filePath: string): Promise<Stats> {
+  const stats = await handle.stat();
+  if (stats.isDirectory()) throw Object.assign(new Error(`EISDIR: ${filePath} is a directory`), { code: 'EISDIR' });
+  return stats;
+}
+
 // Fails at once, so a reader that closes the pipe later still sees exit code 1.
 function readFailed(serviceName: string, error: unknown): 1 {
   process.exitCode = 1;
@@ -124,7 +132,7 @@ async function printLogFile(serviceName: string, filePath: string, tail: number 
   try {
     const handle = await fs.open(filePath, 'r');
     try {
-      const { size } = await handle.stat();
+      const { size } = await logStats(handle, filePath);
       await printRange(handle, buffer, printer, tail === undefined ? 0 : await tailStart(handle, buffer, size, tail), size);
     } finally {
       await handle.close();
@@ -157,7 +165,7 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
       });
       if (handle) {
         try {
-          const stats = await handle.stat();
+          const stats = await logStats(handle, filePath);
           const currentGeneration = `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
           if (currentGeneration !== generation || stats.size < position) {
             // Do not merge an old run's trailing partial line into the new run.

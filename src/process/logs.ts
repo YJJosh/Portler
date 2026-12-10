@@ -145,5 +145,8 @@ export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream,
   stream.on('end', () => {
     if (open()) printer.flush();
   });
-  signal?.addEventListener('abort', () => stream.resume(), { once: true });
+  signal?.addEventListener('abort', () => {
+    paused.delete(stream);
+    stream.resume();
+  }, { once: true });
 }
