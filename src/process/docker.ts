@@ -238,7 +238,8 @@ function preflightRemoveContainer(config: PortlerConfig, serviceName: string, co
     `if [ "$owner" != ${shellQuote(config.projectDir)} ]; then ` +
     `printf '%s\\n' ${shellQuote(
       `[portler] error: container "${containerName}" exists but is not managed by this service; refusing to remove it. ` +
-        'Rename it, remove it yourself, or set container_name.',
+        'If it is another service\'s of this project, stop that one with "portler down <service>"; otherwise rename it, ' +
+        'remove it yourself, or set container_name.',
     )} >&2; ` +
     'exit 1; fi; ' +
     `docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
