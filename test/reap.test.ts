@@ -8,7 +8,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { readWatchedRun, startWatcher } from '../src/cli/reap.ts';
+import { readWatchedRun, runReaper, startWatcher } from '../src/cli/reap.ts';
 import { startIdentity } from '../src/process/identity.ts';
 import { isPidAlive, readPids } from '../src/process/pids.ts';
 import { stopOwnChildren } from '../src/process/supervise.ts';
@@ -84,6 +84,30 @@ describe('stopOwnChildren', () => {
       assert.deepEqual(await stopOwnChildren(children, 500), [], 'nothing left to stop');
     } finally {
       for (const child of [polite, stubborn]) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  });
+});
+
+describe('runReaper', () => {
+  it('touches nothing through a .portler that became a link', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-reap-link-')));
+    const previous = process.env.PORTLER_GLOBAL_DIR;
+    process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
+    try {
+      const dir = path.join(root, 'project');
+      const target = path.join(root, 'elsewhere');
+      await fs.mkdir(dir);
+      await fs.mkdir(target);
+      await fs.symlink(target, path.join(dir, '.portler'));
+      const input = new PassThrough();
+      const reaping = runReaper(dir, input);
+      input.end(`{"record":{"name":"web","info":${JSON.stringify(info(4242))}}}\n`);
+      await reaping;
+      assert.deepEqual(await fs.readdir(target), [], 'no lock or state written through the link');
+    } finally {
+      if (previous === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+      else process.env.PORTLER_GLOBAL_DIR = previous;
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });

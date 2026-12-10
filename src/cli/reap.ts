@@ -7,7 +7,7 @@ import fs from 'node:fs/promises';
 import type { Readable, Writable } from 'node:stream';
 import { isPidServiceInfo } from '../process/pids.ts';
 import { selfCommand } from '../process/self.ts';
-import { portlerDir } from '../state/index.ts';
+import { assertUsablePortlerDir, portlerDir } from '../state/index.ts';
 import { isObject } from '../util/guards.ts';
 import type { PidServiceInfo } from '../types/index.ts';
 
@@ -90,6 +90,13 @@ export async function runReaper(projectDir: string | undefined, input: Readable 
   // The pipe closed: whatever happens next, this process ends.
   setTimeout(() => process.exit(1), REAP_LIMIT_MS).unref();
   if (await portlerDirGone(projectDir)) return;
+  // As every command checks before it touches `.portler`: a link there (made while `up` ran) would have the lock and the
+  // teardown write through it. Then nothing is stopped.
+  try {
+    await assertUsablePortlerDir(projectDir, { stopOnly: true });
+  } catch {
+    return;
+  }
   const { teardownRun } = await import('./commands/up.ts');
   const { withLifecycleLockForTeardown } = await import('../state/lock.ts');
   const ours = [...run.started.keys()];
