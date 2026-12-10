@@ -166,7 +166,8 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
     const prod = args.prod === true || recordedProd;
     if (mode === 'k8s' && prod) {
-      throw new Error(`--prod does not apply to k8s mode${modeExplicit ? '' : `, and ${serviceName} was started with "portler up k8s"`}`);
+      if (modeExplicit) throw new UsageError('--prod does not apply to k8s mode');
+      throw new Error(`--prod does not apply to k8s mode, and ${serviceName} was started with "portler up k8s"`);
     }
     if (recordedMode) {
       const started = upCommand(recordedMode, recordedProd);

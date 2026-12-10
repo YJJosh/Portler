@@ -61,12 +61,12 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
   switch (subcommand) {
     case 'list':
     case 'ls':
-      if (rest.length > 0) throw new Error('usage: portler volumes [list]');
+      if (rest.length > 0) throw new UsageError('usage: portler volumes [list]');
       return listVolumes(config, args.json);
 
     case 'fork': {
       const [volumeArg, newSet, extra] = rest;
-      if (!volumeArg || !newSet || extra !== undefined) throw new Error('usage: portler volumes fork <volume> <new-set> [--force]');
+      if (!volumeArg || !newSet || extra !== undefined) throw new UsageError('usage: portler volumes fork <volume> <new-set> [--force]');
       const fork = await forkVolume(config, volumeArg, newSet, args.force);
       process.stdout.write(`[portler] forked ${fork.source}\n[portler]     -> ${fork.target}\n`);
       process.stdout.write(`[portler] run against it with "${forkUpCommand(fork.volumeSet, args)}" (or PORTLER_VOLUME_SET=${fork.volumeSet} instead of --volume-set)\n`);
@@ -76,7 +76,7 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
     case 'remove':
     case 'rm': {
       const [volumeArg, extra] = rest;
-      if (!volumeArg || extra !== undefined) throw new Error('usage: portler volumes remove <volume> [--force]');
+      if (!volumeArg || extra !== undefined) throw new UsageError('usage: portler volumes remove <volume> [--force]');
       const removed = await removeVolume(config, volumeArg, args.force);
       process.stdout.write(`[portler] removed volume ${removed}\n`);
       return 0;
