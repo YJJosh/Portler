@@ -151,13 +151,13 @@ async function worklerClone(checkoutRoot: string, projectDir: string): Promise<L
 export async function gitRepository(dir: string): Promise<{ commonDir: string; top: string } | undefined> {
   for (let current = dir; ; current = path.dirname(current)) {
     const dotGit = path.join(current, '.git');
-    const stat = await fs.stat(dotGit).catch(() => undefined);
+    const stat = await fs.stat(dotGit).catch(absentOnly);
     if (stat?.isDirectory()) return { commonDir: dotGit, top: current };
     if (stat?.isFile()) {
       const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(dotGit, 'utf8'));
       if (!match) throw new Error(`${dotGit} names no gitdir`);
       const gitDir = path.resolve(current, match[1]!);
-      const common = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => undefined);
+      const common = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(absentOnly);
       return { commonDir: common === undefined ? gitDir : path.resolve(gitDir, common.trim()), top: current };
     }
     if (await isBareRepository(current)) return { commonDir: current, top: current };
@@ -165,9 +165,15 @@ export async function gitRepository(dir: string): Promise<{ commonDir: string; t
   }
 }
 
+// Only a missing file means "not here": a file that cannot be read stops the walk, so it never finds an outer repository.
+function absentOnly(error: NodeJS.ErrnoException): undefined {
+  if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return undefined;
+  throw error;
+}
+
 // git takes a folder as a repository when it has HEAD, objects/ and refs/; `bare = true` makes it a bare one.
 async function isBareRepository(dir: string): Promise<boolean> {
-  const gitConfig = await fs.readFile(path.join(dir, 'config'), 'utf8').catch(() => '');
+  const gitConfig = (await fs.readFile(path.join(dir, 'config'), 'utf8').catch(absentOnly)) ?? '';
   if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return false;
   const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map((name) => fs.stat(path.join(dir, name)).catch(() => undefined)));
   return head?.isFile() === true && objects?.isDirectory() === true && refs?.isDirectory() === true;

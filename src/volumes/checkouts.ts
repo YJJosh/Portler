@@ -65,22 +65,22 @@ async function subfolderInRepository(repoRoot: string): Promise<string> {
   return relative.startsWith('..') || path.isAbsolute(relative) ? '' : relative;
 }
 
-// Where systems mount removable and extra disks: macOS removes `/Volumes/<disk>` on unmount, udisks
-// `/media/<user>/<disk>` and `/run/media/<user>/<disk>`.
-const MOUNT_ROOTS = ['/Volumes', '/media', '/run/media', '/mnt'];
+// Where systems mount removable and extra disks, with the folders between root and disk: macOS removes
+// `/Volumes/<disk>` on unmount, udisks `/media/<user>/<disk>` and `/run/media/<user>/<disk>`.
+const MOUNT_ROOTS: ReadonlyArray<[root: string, depth: number]> = [['/Volumes', 0], ['/mnt', 0], ['/media', 1], ['/run/media', 1]];
 
 /** A missing folder may be on a disk that is not mounted: its nearest existing folder is empty (a Linux mount point),
- * cannot be read, or is (or is right in, or above) a place where disks are mounted. */
+ * cannot be read, or is where a disk would be mounted (MOUNT_ROOTS) or above it. */
 async function onUnmountedDisk(missing: string): Promise<boolean> {
   let ancestor = path.dirname(missing);
   while ((await pathState(ancestor)) === 'absent' && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
   const entries = await fs.readdir(ancestor).catch(() => undefined);
   if (entries === undefined || entries.length === 0) return true;
-  // Under a mount root, a disk's folder is at most one level below it (`/media/<user>/<disk>`); the root itself may be gone.
-  return MOUNT_ROOTS.some((root) => {
+  // The disk's own folder is gone when the nearest existing one is at or above where it would be; the root may be gone too.
+  return MOUNT_ROOTS.some(([root, depth]) => {
     if (!missing.startsWith(`${root}${path.sep}`)) return false;
     const below = path.relative(root, ancestor);
-    return below === '' || below.startsWith('..') || !below.includes(path.sep);
+    return below === '' || below.startsWith('..') || below.split(path.sep).length <= depth;
   });
 }
 
