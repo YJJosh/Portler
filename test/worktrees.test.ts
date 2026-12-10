@@ -166,6 +166,9 @@ describe('worktree detection', () => {
     const member = path.join(dir, '.workspaces', 'feat', 'victim');
     await write(path.join(member, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tgroup = ${dir}\n\tgroupProject = victim\n`);
     await write(path.join(member, 'portler.yml'), 'services: {web: {command: x}}\n');
+    // A group counts only when its own .workler lists the project.
+    assert.equal((await loadConfig(member)).checkoutSource, undefined);
+    await write(path.join(dir, '.workler'), 'project other\nproject victim  # the source\n');
     assert.equal((await loadConfig(member)).checkoutSource, victim);
     // A group of the folder's own, with a symlink standing in for the source, is not one.
     const fakeGroup = path.join(dir, 'fake-group');

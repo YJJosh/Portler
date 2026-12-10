@@ -200,15 +200,26 @@ async function worklerClone(checkoutRoot: string, projectDir: string, onUntruste
   return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
 }
 
+/** Whether a Workler project group's .workler has a `project <path>` line for `project`. */
+async function groupListsProject(group: string, project: string): Promise<boolean> {
+  const text = await fs.readFile(path.join(group, '.workler'), 'utf8').catch(() => '');
+  return text.split(/\r?\n/).some((line) => {
+    const match = /^\s*project\s+(?:"([^"]+)"|'([^']+)'|([^\s#]+))\s*(?:#.*)?$/.exec(line);
+    const listed = match?.[1] ?? match?.[2] ?? match?.[3];
+    return listed !== undefined && path.normalize(listed) === path.normalize(project);
+  });
+}
+
 async function sourceListsClone(root: string, checkoutRoot: string, workler: string): Promise<boolean> {
   const parent = path.dirname(checkoutRoot);
   if ((await samePath(parent, path.join(root, '.workspaces'))) || (await samePath(parent, path.join(root, '.worktrees')))) return true;
 
   // The group and project come from the clone's own config, so only real folders count: the source must really sit at
-  // `<group>/<project>` and the clone at `<group>/.workspaces/<workspace>/<project>`, with no symlink standing in.
+  // `<group>/<project>` and the clone at `<group>/.workspaces/<workspace>/<project>`, with no symlink standing in, and
+  // the group's own .workler must list the project.
   const group = configValue(workler, 'group');
   const project = configValue(workler, 'groupProject');
-  if (group !== undefined && project !== undefined && path.isAbsolute(group)) {
+  if (group !== undefined && project !== undefined && path.isAbsolute(group) && !path.isAbsolute(project) && !project.split(/[\\/]/).includes('..') && (await groupListsProject(group, project))) {
     const [realGroup, realRoot, realCheckout] = await Promise.all([group, root, checkoutRoot].map((dir) => fs.realpath(dir).catch(() => undefined)));
     if (realGroup !== undefined && realRoot !== undefined && realCheckout !== undefined && path.relative(realGroup, realRoot) === path.normalize(project)) {
       const inWorkspace = path.relative(realGroup, realCheckout).split(path.sep);
