@@ -6,12 +6,12 @@ Every host Portler itself contacts, which command contacts it, and how to point 
 
 ## Hosts Portler contacts
 
-All of these use HTTPS (plain HTTP only to `localhost`, for a local mirror). Portler's own requests do not use `HTTPS_PROXY`: behind a proxy that requires it, point the variables below at a mirror.
+All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, for a local mirror; `install.sh` and image builds take HTTPS only. Portler's own requests do not use `HTTPS_PROXY`: behind a proxy that requires it, point the variables below at a mirror.
 
 | Host | When | What is sent | Change or turn off |
 | --- | --- | --- | --- |
-| `nodejs.org` | A command needs a [`runtime: node@…`](/guide/runtimes) version: `up`, `restart`, `setup`, `run`, `start`, `up k8s`, `check`. The release list is fetched at most once a day, except by `check`, which fetches it every time; a download only when the version is not installed | Nothing beyond the request for the release list, `SHASUMS256.txt` and the archive | `PORTLER_NODE_MIRROR`; an installed exact version needs [no network](/guide/runtimes) |
-| `go.dev` (downloads redirect to `dl.google.com`) | The same, for `runtime: go@…` | The same | `PORTLER_GO_MIRROR` |
+| `nodejs.org` | A command needs a [`runtime: node@…`](/guide/runtimes) version: `up`, `restart`, `setup`, `run`, `start`, `up k8s`, `check`. The release list is fetched at most once a day, except by `check`, which fetches it every time; a download only when the version is not installed | Nothing beyond the request for the release list, `SHASUMS256.txt` and the archive | `PORTLER_NODE_MIRROR`; an installed exact version needs [no network](/guide/runtimes) on this machine; an image build still reads the release list |
+| `go.dev` (downloads redirect to `dl.google.com`) | The same, for `runtime: go@…` | Nothing beyond the request for the release list, which holds the checksums, and the archive | `PORTLER_GO_MIRROR` |
 | `api.osv.dev` | [`portler check`](/reference/cli/check) only | The tool name and version of each runtime | `PORTLER_OSV_API`; don't run `check` |
 | `endoflife.date` | `portler check` only | The product and release line (`nodejs` and `24`, `go` and `1.27`) | `PORTLER_ENDOFLIFE_API`; don't run `check` |
 | `github.com` (downloads redirect to GitHub's asset host, `release-assets.githubusercontent.com`) | The standalone binary: [`portler update`](/reference/cli/update), and the [new release notice](/reference/cli/update#new-release-notice) at most once a day; `install.sh` | Nothing beyond the request for the latest release and its files | `PORTLER_RELEASES_URL`; `PORTLER_NO_UPDATE_CHECK=1` turns the notice off |

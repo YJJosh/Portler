@@ -16,4 +16,4 @@ Only the newest release gets fixes, security fixes included. Update with [`portl
 - [Install](https://yjjosh.github.io/Portler/guide/install#manual-download): how to check that a release was built by this repository's release workflow.
 - [Generated files](https://yjjosh.github.io/Portler/reference/generated-files): what Portler writes, and which files hold secrets.
 
-`portler up` runs the commands in the project's `portler.yml` (`setup`, services, tasks, healthchecks) as your user, the way `npm run` or `make` runs a project's scripts. Only run it in projects you trust.
+Portler runs the commands in the project's `portler.yml` (`setup`, services, tasks, healthchecks) as your user, the way `npm run` or `make` runs a project's scripts. Only run it in projects you trust.

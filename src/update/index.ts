@@ -95,7 +95,7 @@ export function releasesUrl(): string {
 
 /** The `latest` entry of portler on the npm registry, or on the registry mirror in PORTLER_NPM_REGISTRY. */
 export function npmLatestUrl(): string {
-  return `${(process.env.PORTLER_NPM_REGISTRY || 'https://registry.npmjs.org').replace(/\/+$/, '')}/portler/latest`;
+  return `${(process.env.PORTLER_NPM_REGISTRY?.trim() || 'https://registry.npmjs.org').replace(/\/+$/, '')}/portler/latest`;
 }
 
 /** The newest release: from the `/latest` redirect of the releases page (no API rate limit), or npm's `latest` tag. */

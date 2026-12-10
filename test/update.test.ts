@@ -105,12 +105,17 @@ describe('portler update', () => {
 
     routes.set('/latest', { status: 302, location: '/releases/tag/v0.7.0' });
     assert.equal(await latestVersion('github', AbortSignal.timeout(5000)), '0.7.0');
-    process.env.PORTLER_NPM_REGISTRY = `${releases}/npm/`;
-    routes.set('/npm/portler/latest', { body: JSON.stringify({ version: '0.8.0' }) });
-    assert.equal(await latestVersion('npm', AbortSignal.timeout(5000)), '0.8.0');
-    process.env.PORTLER_NPM_REGISTRY = 'https://user:token@mirror.test/npm';
-    assert.equal(sourceUrl('npm'), 'https://mirror.test/npm/portler/latest', 'the cache key keeps no login');
-    delete process.env.PORTLER_NPM_REGISTRY;
+    try {
+      process.env.PORTLER_NPM_REGISTRY = `${releases}/npm/`;
+      routes.set('/npm/portler/latest', { body: JSON.stringify({ version: '0.8.0' }) });
+      assert.equal(await latestVersion('npm', AbortSignal.timeout(5000)), '0.8.0');
+      process.env.PORTLER_NPM_REGISTRY = 'https://user:token@mirror.test/npm';
+      assert.equal(sourceUrl('npm'), 'https://mirror.test/npm/portler/latest', 'the cache key keeps no login');
+      process.env.PORTLER_NPM_REGISTRY = '  ';
+      assert.equal(sourceUrl('npm'), 'https://registry.npmjs.org/portler/latest');
+    } finally {
+      delete process.env.PORTLER_NPM_REGISTRY;
+    }
     for (const location of ['/other/releases/tag/v0.7.0', '/releases/tag/v0.7.0%1b[31m', '/releases/tag/v0.7']) {
       routes.set('/latest', { status: 302, location });
       await assert.rejects(latestVersion('github', AbortSignal.timeout(5000)), /not to a release tag/);
