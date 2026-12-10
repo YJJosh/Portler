@@ -17,7 +17,7 @@ All volume commands need the Docker daemon; when it is not running they fail wit
 
 Lists this project's volumes with their volume set, declaring services, size, the containers using them, and their checkout. In a checkout that [linked checkouts](/guide/volumes#git-worktrees-and-clones) were made from (and in those checkouts, for their siblings), it also lists their volumes, marking a checkout whose folder is gone (`gone`) or only missing while git still lists the worktree.
 
-`--json` prints the same as JSON for other tools: `prefix` (the Docker name prefix), `owner` (the `portler.project` label value a tool must put on volumes it creates for this project, so Portler mounts them), the active `volumeSet`, and one entry per volume (`name`, `fullName`, `volumeSet`, `services`, `exists`, `size`, `usedBy`). `source` is the checkout this one was made from (or `null`), and `checkouts` lists the linked checkouts' volumes (`name`, `fullName`, `volumeSet`, `checkout`, `status`: `exists`, `missing` or `gone`, `usedBy`).
+`--json` prints the same as JSON for other tools: `prefix` (the volume name prefix), `owner` (the `portler.project` label value a tool must put on volumes it creates for this project, so Portler mounts them), the active `volumeSet`, and one entry per volume (`name`, `fullName`, `volumeSet`, `services`, `exists`, `size`, `usedBy`). `source` is the checkout this one was made from (or `null`), and `checkouts` lists the linked checkouts' volumes (`name`, `fullName`, `volumeSet`, `checkout`, `status`: `exists`, `missing` or `gone`, `usedBy`).
 
 ## `volumes fork <volume> <new-set>`
 

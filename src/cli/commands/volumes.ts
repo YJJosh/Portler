@@ -56,7 +56,7 @@ async function listVolumes(config: PortlerConfig, json: boolean): Promise<number
     ],
   );
 
-  process.stdout.write(`\n[portler] Docker name prefix: ${volumeScope(config).prefix}\n`);
+  process.stdout.write(`\n[portler] volume name prefix: ${volumeScope(config).prefix}\n`);
   if (config.checkoutSource) process.stdout.write(`[portler] made from: ${config.checkoutSource} (worktrees.volumes: ${config.worktreeVolumes ?? 'fork'})\n`);
   if (linked.some((volume) => volume.status === 'gone')) {
     process.stdout.write('[portler] some checkouts are gone; "portler volumes prune" lists what it would delete\n');
