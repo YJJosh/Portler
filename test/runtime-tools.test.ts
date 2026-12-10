@@ -18,7 +18,8 @@ import { installRelease, planVersion } from '../src/runtime/store.ts';
 import { keptText, keptUsable, parseSums } from '../src/runtime/tool.ts';
 import { printable } from '../src/util/terminal.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
-import { NoDownloadError, RUNTIME_TOOLS, type Release, type RuntimeTool } from '../src/runtime/tools.ts';
+import { findTool, NoDownloadError, RUNTIME_TOOLS, runtimeTool, type Release, type RuntimeTool } from '../src/runtime/tools.ts';
+import { fileFormat, pickFile, programName, tagVersion } from '../src/runtime/tools/forge.ts';
 import { JAVA_VERSIONS } from '../src/runtime/tools/java.ts';
 import { parseRustManifest } from '../src/runtime/tools/rust.ts';
 import { checkSignedName } from '../src/runtime/tools/zig.ts';
@@ -561,5 +562,237 @@ describe('runtime tools: images', () => {
     assert.equal(java.version, 'temurin-21.0.9+10');
     assert.deepEqual(Object.keys(java.downloads).sort(), ['amd64', 'arm64']);
     assert.equal(java.downloads.arm64![0]!.url, 'https://example.test/jdk-21.0.9+10-aarch64.tar.gz');
+  });
+});
+
+describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
+  const sha = (body: Buffer | string) => createHash('sha256').update(body).digest('hex');
+
+  it('picks the file for each machine by its name, and says when two fit', () => {
+    const names = [
+      'tool_1.2.3_checksums.txt',
+      'tool-1.2.3-x86_64-unknown-linux-gnu.tar.gz',
+      'tool-1.2.3-x86_64-unknown-linux-musl.tar.gz',
+      'tool-1.2.3-aarch64-unknown-linux-gnu.tar.gz',
+      'tool-1.2.3-armv7-unknown-linux-gnueabihf.tar.gz',
+      'tool-1.2.3-x86_64-apple-darwin.tar.gz',
+      'tool-1.2.3-aarch64-apple-darwin.tar.gz',
+      'tool-1.2.3-x86_64-pc-windows-msvc.zip',
+      'tool-1.2.3-x86_64-unknown-linux-gnu.tar.gz.sha256',
+      'tool_1.2.3_amd64.deb',
+    ];
+    const files = names.map((name) => ({ name, url: `https://example.test/${name}` }));
+    const pick = (target: RuntimeTarget) => pickFile(files, target)?.name;
+    assert.equal(pick(LINUX_X64), 'tool-1.2.3-x86_64-unknown-linux-gnu.tar.gz');
+    assert.equal(pick(MUSL_X64), 'tool-1.2.3-x86_64-unknown-linux-musl.tar.gz');
+    assert.equal(pick(LINUX_ARM64), 'tool-1.2.3-aarch64-unknown-linux-gnu.tar.gz');
+    assert.equal(pick(MAC_ARM64), 'tool-1.2.3-aarch64-apple-darwin.tar.gz');
+    assert.equal(pick({ os: 'linux', arch: 'arm64', libc: 'musl' }), undefined, 'a glibc build does not run on musl');
+    // A bare program, and a macOS build for both machines.
+    const bare = ['jq-linux-amd64', 'jq-linux64', 'jq-linux-arm64', 'jq-macos-universal', 'jq-linux-i386'].map((name) => ({ name, url: `https://example.test/${name}` }));
+    assert.equal(pickFile(bare, LINUX_X64)?.name, 'jq-linux-amd64');
+    assert.equal(pickFile(bare, MAC_X64)?.name, 'jq-macos-universal');
+    assert.equal(fileFormat('jq-linux-amd64'), 'file');
+    assert.equal(programName('forgejo-runner-13.3.0-linux-amd64', 'runner'), 'forgejo-runner');
+    assert.equal(programName('jq-linux-amd64', 'jq'), 'jq');
+    assert.equal(programName('linux-amd64', 'tool'), 'tool');
+    assert.equal(fileFormat('tool-1.2.3-linux-amd64'), 'file');
+    for (const name of ['tool.tar.bz2', 'tool-linux-amd64.7z', 'tool-linux-amd64.minisig', 'tool-linux-amd64.sig']) assert.equal(fileFormat(name), undefined, name);
+    // Names are read by their parts: the machine has to be named, and a name for another system is not this one's.
+    const parts = (names: string[], target: RuntimeTarget, project = '') => pickFile(names.map((name) => ({ name, url: `https://example.test/${name}` })), target, project)?.name;
+    assert.equal(parts(['tool-darwin.tar.gz'], MAC_ARM64), undefined, 'a Mac build without a machine may be Intel only');
+    assert.equal(parts(['tool-macos-intel.tar.gz', 'tool-macos-apple-silicon.tar.gz'], MAC_X64), 'tool-macos-intel.tar.gz');
+    assert.equal(parts(['tool-macos-intel.tar.gz', 'tool-macos-apple-silicon.tar.gz'], MAC_ARM64), 'tool-macos-apple-silicon.tar.gz');
+    assert.equal(parts(['linuxkit-darwin-arm64.tar.gz'], LINUX_ARM64), undefined, 'linuxkit is no Linux build');
+    assert.equal(parts(['linuxkit-darwin-arm64.tar.gz'], MAC_ARM64), 'linuxkit-darwin-arm64.tar.gz');
+    assert.equal(parts(['tool-linux-armv7.tar.gz', 'tool-linux-arm.tar.gz', 'tool-x86-linux.tar.gz'], LINUX_X64), undefined);
+    assert.equal(parts(['tool-linux-amd64.tar.gz', 'tool-linux-amd64-static.tar.gz'], MUSL_X64), 'tool-linux-amd64-static.tar.gz');
+    assert.equal(parts(['tool-linux-amd64.tar.gz'], MUSL_X64), 'tool-linux-amd64.tar.gz', 'most unnamed builds are static Go programs');
+    const same = ['jq-macos-amd64', 'jq-osx-amd64'].map((name) => ({ name, url: `https://example.test/${name}`, digest: `sha256:${sum('a')}` }));
+    assert.equal(pickFile(same, MAC_X64)?.name, 'jq-macos-amd64', 'the same file under two names');
+    assert.throws(() => pickFile([same[0]!, { ...same[1]!, digest: `sha256:${sum('b')}` }], MAC_X64), /more than one file/);
+    assert.equal(parts(['yq_linux_amd64.tar.gz', 'yq_linux_amd64', 'yq_linux_arm64.tar.gz'], LINUX_X64), 'yq_linux_amd64', 'the same program bare is named, packed not');
+    assert.equal(parts(['sops-v3.9.0.linux.amd64', 'sops-v3.9.0.linux.arm64', 'sops-v3.9.0.darwin.amd64'], LINUX_ARM64), 'sops-v3.9.0.linux.arm64');
+    assert.equal(programName('sops-v3.9.0.linux.amd64', 'sops'), 'sops');
+    assert.equal(parts(['t-linux-x86_64', 't-linux-x86_64_v3', 't-linux-amd64-debug'], LINUX_X64, 't'), 't-linux-x86_64', 'the fewest extra words');
+    const mise = ['mise-v1-linux-x64.tar.xz', 'mise-v1-linux-x64.zip', 'mise-v1-linux-x64.tar.gz', 'tool-1.0.0-linux-x64-fips.tar.gz'];
+    assert.equal(pickFile(mise.map((name) => ({ name, url: `https://example.test/${name}` })), LINUX_X64, 'mise')?.name, 'mise-v1-linux-x64.tar.gz', 'tar.gz before tar.xz before zip, the extension is no extra word');
+    assert.throws(() => parts(['a-linux-amd64.tar.gz', 'a-tools-linux-amd64.tar.gz'], LINUX_X64), /more than one file/, 'other programs than the project\'s stay a tie');
+    // DuckDB: the CLI, not a library; `static` starting a name is not a static build.
+    const duck = ['libduckdb-linux-amd64.zip', 'static-libs-linux-amd64.zip', 'duckdb_cli-linux-amd64.zip', 'duckdb_cli-linux-amd64-musl.zip'];
+    const duckOn = (target: RuntimeTarget) => pickFile(duck.map((name) => ({ name, url: `https://example.test/${name}` })), target, 'duckdb')?.name;
+    assert.equal(duckOn(LINUX_X64), 'duckdb_cli-linux-amd64.zip');
+    assert.equal(duckOn(MUSL_X64), 'duckdb_cli-linux-amd64-musl.zip');
+    assert.equal(parts(['duckdb-cli-linux-amd64.tar.gz', 'duckdb-static-libs-linux-amd64.tar.gz'], MUSL_X64, 'duckdb'), 'duckdb-cli-linux-amd64.tar.gz', 'static libraries are no static build');
+    const duck14 = ['duckdb_cli-osx-universal.zip', 'static-libs-osx-amd64.zip', 'static-libs-osx-arm64.zip', 'libduckdb-osx-universal.zip'];
+    assert.equal(parts(duck14, MAC_X64, 'duckdb'), 'duckdb_cli-osx-universal.zip', 'a library never, even for the named machine');
+    assert.equal(parts(duck14, MAC_ARM64, 'duckdb'), 'duckdb_cli-osx-universal.zip');
+    assert.throws(() => parts(['a-linux-amd64.zip', 'b-linux-amd64.tar.gz'], LINUX_X64, 'test'), /more than one file/, 'the format does not choose between programs');
+    assert.equal(parts(['sticky-linux-x86_64-glibc2.17', 'sticky-linux-x86_64-musl'], MUSL_X64, 'sticky'), 'sticky-linux-x86_64-musl');
+    assert.equal(parts(['sticky-linux-x86_64-glibc2.17'], MUSL_X64, 'sticky'), undefined, 'a versioned glibc is glibc');
+    assert.equal(parts(['serve-static-linux-amd64.tar.gz', 'serve-static-linux-amd64-musl.tar.xz'], MUSL_X64, 'serve-static'), 'serve-static-linux-amd64-musl.tar.xz');
+    assert.equal(parts(['example-aarch64-apple-tvos.tar.gz', 'example-macos-universal.tar.gz'], MAC_ARM64, 'example'), 'example-macos-universal.tar.gz');
+    assert.equal(parts(['universaltool-macos.zip'], MAC_ARM64, 'universaltool'), undefined, 'universal in the name is no machine');
+    // Musl builds that do not say linux.
+    const wasm = ['wasmtime-v48.0.11-x86_64-linux.tar.xz', 'wasmtime-v48.0.11-x86_64-musl.tar.xz', 'wasmtime-v48.0.11-x86_64-macos.tar.xz'];
+    assert.equal(parts(wasm, MUSL_X64, 'wasmtime'), wasm[1]);
+    assert.equal(parts(wasm, LINUX_X64, 'wasmtime'), wasm[0]);
+    assert.equal(parts(wasm, MAC_X64, 'wasmtime'), wasm[2]);
+    assert.equal(parts(['pkl-linux-amd64', 'pkl-alpine-linux-amd64'], MUSL_X64, 'pkl'), 'pkl-alpine-linux-amd64');
+    assert.equal(parts(['pnpm-linux-x64', 'pnpm-linuxstatic-x64'], MUSL_X64, 'pnpm'), 'pnpm-linuxstatic-x64');
+    assert.equal(programName('pnpm-linuxstatic-x64', 'x'), 'pnpm');
+    assert.equal(parts(['tilt.0.38.0.linux.x86_64.tar.gz', 'tilt.0.38.0.linux-alpine.x86_64.tar.gz'], LINUX_X64, 'tilt'), 'tilt.0.38.0.linux.x86_64.tar.gz');
+    assert.equal(parts(['tool-x86_64-unknown-linux-gnu2.17.tar.gz'], MUSL_X64, 'tool'), undefined);
+    assert.equal(parts(['formatfirst-linux-amd64', 'formatfirst-plugins-linux-amd64.tar.gz'], LINUX_X64, 'formatfirst'), 'formatfirst-linux-amd64', 'its own program before an archive');
+    assert.equal(programName('websocat.x86_64-unknown-linux-musl', 'x'), 'websocat');
+    assert.equal(parts(['tilt.0.38.0.mac.arm64.tar.gz', 'tilt.0.38.0.linux.arm64.tar.gz'], MAC_ARM64, 'tilt'), 'tilt.0.38.0.mac.arm64.tar.gz');
+    assert.equal(parts(['t_Darwin_all.tar.gz', 't_Linux_x86_64.tar.gz'], MAC_X64, 't'), 't_Darwin_all.tar.gz');
+    assert.equal(parts(['t-macos-universal2.tar.gz'], MAC_ARM64, 't'), 't-macos-universal2.tar.gz');
+    assert.equal(parts(['alpine-tool-darwin-arm64.tar.gz', 'alpine-tool-linux-arm64.tar.gz'], MAC_ARM64, 'alpine-tool'), 'alpine-tool-darwin-arm64.tar.gz', 'a project named alpine is no Linux build');
+    assert.equal(parts(['alpine-tool-linux-arm64.tar.gz', 'alpine-tool-linux-arm64-musl.tar.gz'], LINUX_ARM64, 'alpine-tool'), 'alpine-tool-linux-arm64.tar.gz');
+    assert.equal(parts(['websocat.aarch64-unknown-linux-musl', 'websocat_max.aarch64-unknown-linux-musl'], LINUX_ARM64, 'websocat'), 'websocat.aarch64-unknown-linux-musl');
+    for (const name of ['t-aarch64-unknown-linux-ohos.tar.gz', 't-x86_64-unknown-linux-gnux32.tar.gz', 't-x86_64-unknown-linux-uclibc.tar.gz', 't-mips64-unknown-linux-muslabi64.tar.gz']) {
+      assert.equal(parts([name], { os: 'linux', arch: name.includes('aarch64') ? 'arm64' : 'x64', libc: 'musl' }), undefined, name);
+    }
+    assert.equal(pickFile(['mytool-linux-amd64.tar.gz', 'helper-linux-amd64.tar.gz'].map((name) => ({ name, url: `https://example.test/${name}` })), LINUX_X64, 'MyTool')?.name, 'mytool-linux-amd64.tar.gz');
+    assert.equal(parts(['helios-linux-amd64.tar.gz'], LINUX_X64), 'helios-linux-amd64.tar.gz', 'not iOS');
+    const sws = ['static-web-server-v2-x86_64-unknown-linux-gnu.tar.gz', 'static-web-server-v2-x86_64-unknown-linux-musl.tar.gz'];
+    assert.equal(parts(sws, LINUX_X64), sws[0], '"static" in the project name is not a static build');
+    assert.equal(parts(sws, MUSL_X64), sws[1]);
+    const fips = [...sws, 'static-web-server-v2-x86_64-unknown-linux-gnu-fips.tar.gz', 'static-web-server-v2-x86_64-unknown-linux-musl-fips.tar.gz'];
+    assert.equal(parts(fips, LINUX_X64, 'static-web-server'), sws[0], 'its own program, without the extra fips word');
+    assert.equal(parts(fips, MUSL_X64, 'static-web-server'), sws[1]);
+    // The project's own program, then the fewest extra words.
+    const own = (names: string[], project: string) => pickFile(names.map((name) => ({ name, url: `https://example.test/${name}` })), LINUX_X64, project)?.name;
+    assert.equal(own(['denort-x86_64-unknown-linux-gnu.zip', 'deno-x86_64-unknown-linux-gnu.zip', 'libdenort-x86_64-unknown-linux-gnu.zip'], 'deno'), 'deno-x86_64-unknown-linux-gnu.zip');
+    assert.equal(own(['cosign-linux-pivkey-pkcs11key-amd64', 'cosign-linux-amd64'], 'cosign'), 'cosign-linux-amd64');
+    const two = ['a-linux-amd64.tar.gz', 'b-linux-amd64.tar.gz'].map((name) => ({ name, url: `https://example.test/${name}` }));
+    assert.throws(() => pickFile(two, LINUX_X64), /more than one file fits this machine: a-linux-amd64\.tar\.gz, b-linux-amd64\.tar\.gz/);
+    assert.equal(tagVersion('v1.2.3'), '1.2.3');
+    assert.equal(tagVersion('jq-1.7.1'), '1.7.1');
+    assert.equal(tagVersion('nightly'), undefined);
+    assert.equal(tagVersion('v1.2.3+build.4'), '1.2.3', 'build metadata says nothing about order');
+    for (const [tag, version] of [['sqlite3-3.45.0', '3.45.0'], ['k9s-v0.32.5', '0.32.5'], ['oauth2-proxy-v7.6.0', '7.6.0'], ['v1.2.3-4', '1.2.3-4'], ['pkg@1.2.3', '1.2.3'], ['v1.2.3-rc-1', '1.2.3-rc-1'], ['cli/v1.2.3', '1.2.3'], ['v2ray-1.2.3', '1.2.3']]) {
+      assert.equal(tagVersion(tag!), version, tag);
+    }
+    for (const tag of ['2024-01-15', 'nightly-2024-05-01', '1.2.3_1', 'v25.05.1-0-1', 'RELEASE.2025-04-22T22-12-26Z']) assert.equal(tagVersion(tag), undefined, tag);
+    assert.equal(tagVersion('v1.2.3-1.beta-2'), '1.2.3-1.beta-2', 'not 2');
+    assert.equal(programName('acme-build.linux.amd64', 'x'), 'acme-build');
+    assert.equal(programName('my_tool_linux_amd64', 'x'), 'my_tool', 'its own separators');
+  });
+
+  it('installs a GitHub release checked by GitHub\'s digest: its only folder is the install, bin and top on PATH', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-forge-'));
+    try {
+      await fs.mkdir(path.join(dir, 'tool-1.2.3', 'bin'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'tool-1.2.3', 'bin', 'tool'), '#!/bin/sh\necho tool\n', { mode: 0o755 });
+      execFileSync('tar', ['-cf', path.join(dir, 'a.tar'), '-C', dir, 'tool-1.2.3']);
+      const archive = gzipSync(await fs.readFile(path.join(dir, 'a.tar')));
+      const asset = 'https://github.com/acme/tool/releases/download/v1.2.3/tool-1.2.3-linux-amd64.tar.gz';
+      serve(asset, archive);
+      const list = JSON.stringify([
+        { tag_name: 'v1.3.0-rc.1', prerelease: true, assets: [] },
+        { tag_name: 'v1.2.3', assets: [{ name: 'tool-1.2.3-linux-amd64.tar.gz', browser_download_url: asset, digest: `sha256:${sha(archive)}` }] },
+        { tag_name: 'v1.1.0', draft: true, assets: [] },
+      ]);
+      serve('https://api.github.com/repos/acme/tool/releases?per_page=100', list);
+      const forge = runtimeTool('github:acme/tool');
+      assert.equal(forge.indexUrl(LINUX_X64), 'https://api.github.com/repos/acme/tool/releases?per_page=100');
+      assert.deepEqual(forge.parseIndex(list).map((entry) => entry.version), ['1.2.3'], 'no drafts or prereleases');
+      const plan = await planVersion('github:acme/tool', '1', LINUX_X64);
+      assert.equal(plan.version, '1.2.3');
+      const installed = await installRelease(forge, plan.release!, LINUX_X64);
+      assert.equal(installed, path.join(globalDir, 'runtimes', 'github', 'acme', 'tool', '1.2.3-linux-x64'), 'no ":" in the folder, which goes on PATH');
+      assert.equal(execFileSync(path.join(installed, 'bin', 'tool'), { encoding: 'utf8' }), 'tool\n');
+      assert.deepEqual(forge.env(installed).paths, [`${installed}/bin`, installed]);
+      assert.deepEqual(forge.osv?.('1.2.3'), [{ ecosystem: 'GIT', name: 'https://github.com/acme/tool', version: '1.2.3', tag: 'v1.2.3' }]);
+      assert.equal(forge.endOfLife, undefined, 'endoflife.date: not covered');
+      assert.equal((await planVersion('github:acme/tool', '1.2.3', LINUX_X64)).release, undefined, 'an installed exact version needs no list');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('installs a bare program from Codeberg checked by the release\'s checksum list, and refuses a file without one', async () => {
+    const program = Buffer.from('#!/bin/sh\necho hi\n');
+    const base = 'https://codeberg.org/acme/hi/releases/download/2.0.0';
+    serve(`${base}/hi-linux-amd64`, program);
+    serve(`${base}/SHA256SUMS`, `${sha(program)}  hi-linux-amd64\n`);
+    const list = JSON.stringify([
+      {
+        tag_name: '2.0.0',
+        assets: [
+          { name: 'hi-linux-amd64', browser_download_url: `${base}/hi-linux-amd64` },
+          { name: 'hi-linux-arm64', browser_download_url: `${base}/hi-linux-arm64` },
+          { name: 'SHA256SUMS', browser_download_url: `${base}/SHA256SUMS` },
+        ],
+      },
+    ]);
+    const forge = runtimeTool('forgejo:acme/hi');
+    assert.equal(forge.indexUrl(LINUX_X64), 'https://codeberg.org/api/v1/repos/acme/hi/releases?limit=50');
+    const [release] = forge.parseIndex(list);
+    const installed = await installRelease(forge, release!, LINUX_X64);
+    assert.equal(execFileSync(path.join(installed, 'hi'), { encoding: 'utf8' }), 'hi\n', 'named as the file, without its system and machine');
+    await assert.rejects(release!.artifacts(LINUX_ARM64), /hi-linux-arm64 has no checksum/);
+  });
+
+  it('takes a checksum only from a line naming the file, or from a file\'s own .sha256 that holds nothing else', async () => {
+    const base = 'https://codeberg.org/acme/sums/releases/download/1.0.0';
+    const asset = (name: string) => ({ name, browser_download_url: `${base}/${name}` });
+    serve(`${base}/a-linux-amd64.tar.gz.sha256`, `${sum('1')}  other-linux-amd64.tar.gz\n`);
+    serve(`${base}/b-linux-amd64.tar.gz.sha256`, `${sum('2')}\n`);
+    serve(`${base}/checksums.sha256`, `${sum('3')}  c-linux-amd64.tar.gz\n`);
+    const forge = runtimeTool('forgejo:acme/sums');
+    const files = (name: string, ...lists: string[]) =>
+      forge.parseIndex(JSON.stringify([{ tag_name: '1.0.0', assets: [asset(name), ...lists.map(asset)] }]))[0]!.artifacts(LINUX_X64);
+    await assert.rejects(files('a-linux-amd64.tar.gz', 'a-linux-amd64.tar.gz.sha256'), /has no checksum/, 'a line for another file');
+    assert.equal((await files('b-linux-amd64.tar.gz', 'b-linux-amd64.tar.gz.sha256'))[0]!.checksum.hex, sum('2'));
+    assert.equal((await files('c-linux-amd64.tar.gz', 'checksums.sha256'))[0]!.checksum.hex, sum('3'), 'a list in .sha256 form');
+    serve(`${base}/sha256.txt`, `${sum('4')}  ./d-linux-amd64.tar.gz\n`);
+    assert.equal((await files('d-linux-amd64.tar.gz', 'sha256.txt'))[0]!.checksum.hex, sum('4'), 'a name with ./ in front');
+    serve(`${base}/SHA256SUMS`, `${sum('5')}  e-linux-amd64.tar.gz\n`);
+    // e-darwin-arm64.tar.gz.sha256 and f-darwin-arm64.sha256 are not served: they belong to other files (even one not
+    // in the release) and are not read.
+    assert.equal((await files('e-linux-amd64.tar.gz', 'e-darwin-arm64.tar.gz', 'e-darwin-arm64.tar.gz.sha256', 'f-darwin-arm64.sha256', 'SHA256SUMS'))[0]!.checksum.hex, sum('5'));
+  });
+
+  it('unpacks the one folder of an archive as the install, and checks its links where they end up', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-forge-'));
+    try {
+      await fs.mkdir(path.join(dir, 'tool-2.0.0', 'bin'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'tool-2.0.0', 'bin', 'tool'), 'x', { mode: 0o755 });
+      // Inside the archive's folder, but outside the install once that folder is the install.
+      await fs.symlink('../tool-2.0.0/bin/tool', path.join(dir, 'tool-2.0.0', 'tool'));
+      execFileSync('tar', ['-cf', path.join(dir, 'a.tar'), '-C', dir, 'tool-2.0.0']);
+      const archive = gzipSync(await fs.readFile(path.join(dir, 'a.tar')));
+      const url = 'https://github.com/acme/links/releases/download/v2.0.0/tool-2.0.0-linux-amd64.tar.gz';
+      serve(url, archive);
+      const list = JSON.stringify([{ tag_name: 'v2.0.0', assets: [{ name: 'tool-2.0.0-linux-amd64.tar.gz', browser_download_url: url, digest: `sha256:${sha(archive)}` }] }]);
+      const forge = runtimeTool('github:acme/links');
+      await assert.rejects(installRelease(forge, forge.parseIndex(list)[0]!, LINUX_X64), /link pointing outside its folder/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads GitLab\'s releases and a forge on its own host, and only takes names it understands', async () => {
+    const gitlab = runtimeTool('gitlab:group/sub/tool');
+    assert.equal(gitlab.indexUrl(LINUX_X64), 'https://gitlab.com/api/v4/projects/group%2Fsub%2Ftool/releases?per_page=100');
+    const list = JSON.stringify([
+      { tag_name: 'v3.0.0', upcoming_release: true, assets: { links: [] } },
+      {
+        tag_name: 'v2.1.0',
+        assets: { links: [{ name: 'Linux (64 bit)', url: 'https://gitlab.com/x', direct_asset_url: 'https://gitlab.com/group/sub/tool/-/releases/v2.1.0/downloads/tool-linux-x86_64.tar.gz' }] },
+      },
+    ]);
+    const releases = gitlab.parseIndex(list);
+    assert.deepEqual(releases.map((entry) => entry.version), ['2.1.0']);
+    assert.equal(releases[0]!.has(LINUX_X64), true, 'a link is named by the end of its URL, not its free-text name');
+    assert.equal(runtimeTool('forgejo:git.example.com/acme/tool').indexUrl(LINUX_X64), 'https://git.example.com/api/v1/repos/acme/tool/releases?limit=50');
+    assert.equal(runtimeTool('gitlab:my.group/project').indexUrl(LINUX_X64), 'https://gitlab.com/api/v4/projects/my.group%2Fproject/releases?per_page=100');
+    assert.equal(runtimeTool('forgejo:git.example.com/tool').indexUrl(LINUX_X64), 'https://codeberg.org/api/v1/repos/git.example.com/tool/releases?limit=50', 'a host needs a project after it');
+    for (const name of ['github:acme', 'github:a/b/c', 'github:../b', 'gitlab:', 'npm:left-pad', 'forgejo:git.example.com/../tool', 'gitlab:a/./b', 'forgejo:-x.y/a/b/c', 'forgejo:../a/b', 'forgejo:a..b/x/y']) {
+      assert.equal(findTool(name), undefined, name);
+    }
   });
 });

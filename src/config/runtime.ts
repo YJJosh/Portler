@@ -1,5 +1,5 @@
 import { generatedDockerfilePath } from '../runtime/dockerfile.ts';
-import { RUNTIME_TOOLS } from '../runtime/tools.ts';
+import { findTool, SUPPORTED_TOOLS } from '../runtime/tools.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
@@ -11,20 +11,19 @@ export function runtimeToolName(entry: string): string {
   return entry.slice(0, entry.lastIndexOf('@'));
 }
 
-/** `runtime` is `tool@version` or a list of them, for the tools in RUNTIME_TOOLS. */
+/** `runtime` is `tool@version` or a list of them, for the tools Portler installs (findTool). */
 export function normalizeRuntime(value: unknown, name: string): string[] | undefined {
   if (value === undefined || value === null) return undefined;
   const list = typeof value === 'string' ? [value] : value;
   if (!Array.isArray(list) || !list.every((entry) => typeof entry === 'string')) {
     throw new Error(`${name} must be a tool with its version, such as node@24, or a list of them`);
   }
-  const supported = Object.keys(RUNTIME_TOOLS).join(', ');
   const seen = new Set<string>();
   for (const entry of list as string[]) {
     const at = entry.lastIndexOf('@');
     const toolName = at <= 0 ? entry : entry.slice(0, at);
-    const tool = Object.hasOwn(RUNTIME_TOOLS, toolName) ? RUNTIME_TOOLS[toolName] : undefined;
-    if (!tool) throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${supported}. Install other tools in a setup step.`);
+    const tool = findTool(toolName);
+    if (!tool) throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${SUPPORTED_TOOLS}. Install other tools in a setup step.`);
     if (at <= 0) throw new Error(`${name}: "${entry}" needs a version: ${tool.selectorHelp}. Portler does not pick one.`);
     const version = entry.slice(at + 1);
     if ((!VERSION.test(version) || version.includes('..')) && !tool.validSelector(version)) {

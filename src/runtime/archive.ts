@@ -214,7 +214,24 @@ export async function unpackEntries(entries: AsyncIterable<ArchiveEntry>, target
 }
 
 /** Unpacks `archive` into `target`, an existing folder. */
+function entriesOf(archive: string, format: ArchiveFormat): AsyncIterable<ArchiveEntry> {
+  return format === 'zip' ? zipEntries(archive) : tarEntries(archive, format === 'tar.gz' ? 'gzip' : 'xz');
+}
+
 export async function extractArchive(archive: string, format: ArchiveFormat, target: string, layout: ArchiveLayout): Promise<void> {
-  const entries = format === 'zip' ? zipEntries(archive) : tarEntries(archive, format === 'tar.gz' ? 'gzip' : 'xz');
-  await unpackEntries(entries, target, layout);
+  await unpackEntries(entriesOf(archive, format), target, layout);
+}
+
+/** The folder every entry of the archive is in, or '' when its top holds more than one thing. Reads the archive once. */
+export async function singleTopFolder(archive: string, format: ArchiveFormat): Promise<string> {
+  let top: string | undefined;
+  let seen = 0;
+  for await (const entry of entriesOf(archive, format)) {
+    if ((seen += 1) > MAX_ENTRIES) throw new Error(`the archive has more than ${MAX_ENTRIES} entries`);
+    const [first, ...rest] = parts(entry.name);
+    if (first === undefined) continue;
+    if ((rest.length === 0 && entry.type !== 'dir') || (top !== undefined && top !== first)) return '';
+    top = first;
+  }
+  return top ?? '';
 }

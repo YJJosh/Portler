@@ -12,6 +12,7 @@ import { endOfLifeWarnings, validateDockerMode } from '../src/cli/services.ts';
 import { applyImageOverrides, configForRunMode, loadConfig } from '../src/config/index.ts';
 import { applyProduction } from '../src/config/production.ts';
 import { imageRuntimeDir, type ImageRuntime } from '../src/runtime/dockerfile.ts';
+import type { Artifact } from '../src/runtime/tools.ts';
 import { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from '../src/runtime/index.ts';
 import { hostTarget, IMAGE_TARGETS, targetName } from '../src/runtime/platform.ts';
 import { installRelease } from '../src/runtime/store.ts';
@@ -881,6 +882,43 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const wrong = render('0'.repeat(128));
     assert.throws(() => runInstall(runScript(wrong.find((line) => line.includes('get() {'))!)), /Command failed/, 'a file that fails its checksum stops the build');
     await assert.rejects(fs.access(path.join(install, 'tool')));
+  });
+
+  it('runs the install step of a forge release: an archive\'s only folder is the install, a bare program is named', async () => {
+    const dir = await project(['services:', '  api:', '    runtime: [github:acme/a@1, github:acme/b@1]', '    command: a']);
+    const fixtures = path.join(dir, 'fixtures');
+    await fs.mkdir(path.join(fixtures, 'a-1.0.0', 'bin'), { recursive: true });
+    await fs.writeFile(path.join(fixtures, 'a-1.0.0', 'bin', 'a'), '#!/bin/sh\necho a\n', { mode: 0o755 });
+    execFileSync('tar', ['-czf', path.join(fixtures, 'a-linux-amd64.tar.gz'), '-C', fixtures, 'a-1.0.0']);
+    await fs.writeFile(path.join(fixtures, 'b-linux-amd64'), '#!/bin/sh\necho b\n');
+    const sum = async (file: string) => createHash('sha256').update(await fs.readFile(path.join(fixtures, file))).digest('hex');
+    const runtime = (name: string, artifact: Artifact): ImageRuntime => ({
+      tool: name,
+      version: '1.0.0',
+      downloads: { amd64: [artifact] },
+      bins: [],
+      links: {},
+      setup: [],
+      aptPackages: [],
+      env: { paths: [], env: {}, defaults: {} },
+    });
+    const runtimes = new Map([
+      ['github:acme/a@1', runtime('github:acme/a', { url: 'https://example.test/a-linux-amd64.tar.gz', checksum: { algorithm: 'sha256', hex: await sum('a-linux-amd64.tar.gz') }, format: 'tar.gz', root: '', hoist: true })],
+      ['github:acme/b@1', runtime('github:acme/b', { url: 'https://example.test/b-linux-amd64', checksum: { algorithm: 'sha256', hex: await sum('b-linux-amd64') }, format: 'file', root: 'b' })],
+    ]);
+    const config = configForRunMode(await loadConfig(dir), 'docker');
+    const scripts = renderDockerfile(config, config.services.api!, runtimes).split('\n').filter((line) => line.includes('get() {')).map(runScript);
+    assert.ok(scripts[0]!.includes(`dir='/opt/portler/runtimes/github/acme/a/1.0.0'`), 'no ":" in the folder, which goes on PATH');
+    const stubs = path.join(dir, 'stubs');
+    await fs.mkdir(stubs);
+    await fs.writeFile(path.join(stubs, 'dpkg'), '#!/bin/sh\necho amd64\n', { mode: 0o755 });
+    await fs.writeFile(path.join(stubs, 'curl'), `#!/bin/sh\nout=\nurl=\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift ;; https://*) url=$1 ;; esac; shift; done\ncp "${fixtures}/\${url##*/}" "$out"\n`, { mode: 0o755 });
+    for (const [name, script] of [['a', scripts[0]!], ['b', scripts[1]!]] as const) {
+      const local = script.replace(/^dir='[^']*'$/m, `dir='${path.join(dir, name)}'`).replaceAll('/tmp/runtime.', `${dir}/runtime.`).replace(/\nchown -R 10001:10001 "\$dir"/, '');
+      execFileSync('sh', ['-c', local], { env: { ...process.env, PATH: `${stubs}:${process.env.PATH}` }, stdio: 'pipe' });
+    }
+    assert.equal(execFileSync(path.join(dir, 'a', 'bin', 'a'), { encoding: 'utf8' }), 'a\n');
+    assert.equal(execFileSync(path.join(dir, 'b', 'b'), { encoding: 'utf8' }), 'b\n');
   });
 
   it('still marks a pinned image as built from runtime, and writes no Dockerfile for it', async () => {
