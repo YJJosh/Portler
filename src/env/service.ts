@@ -1,5 +1,5 @@
 import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
-import { maskUrlCredentials } from '../util/url-credentials.ts';
+import { maskUrlCredentials, urlCredentials } from '../util/url-credentials.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -105,7 +105,10 @@ export function exportEnvReader(config: PortlerConfig, baseEnv: EnvMap, generate
       deploymentPrecedence: options.deploymentPrecedence, platformEnv: options.platformEnv, only: key, exports: false,
     });
     if (!Object.hasOwn(built.env, key)) return undefined;
-    return { value: built.env[key]!, secret: built.secrets.get(key) ?? isSecretEnvKey(key) };
+    const value = built.env[key]!;
+    // A URL password counts as secret wherever the value came from (a use_env file, the shell), unless the entry says secret: false.
+    const passwordInUrl = envEntrySecret(mergeEnvMaps(config.env, target.env)[key]) !== false && urlCredentials(value).length > 0;
+    return { value, secret: (built.secrets.get(key) ?? isSecretEnvKey(key)) || passwordInUrl };
   };
 }
 
@@ -241,7 +244,8 @@ export function buildPrintableEnv(
     const source = envEntrySource(entry);
     if ((source === undefined || source === 'default') && Object.hasOwn(supplied, key)) {
       yielded[key] = supplied[key]!;
-      secrets?.set(key, isSecretEnvKey(key, entry));
+      // A deployment's DATABASE_URL carries its password whatever the key is called.
+      secrets?.set(key, isSecretEnvKey(key, entry) || (envEntrySecret(entry) !== false && urlCredentials(supplied[key]!).length > 0));
     }
   }
   const output: EnvMap = { ...layers.defaults, ...yielded, ...layers.values, ...generatedEnv };

@@ -283,7 +283,7 @@ services:
 
     await fs.writeFile(path.join(tempDir, 'evil.yml'), 'image: attacker/pwn:latest\n', 'utf8');
     await writeRelease('k8s_namespace: kube-system\nservices:\n  db:\n    use: ./evil.yml\n', {});
-    await renderFails(['--prod', '--release', manifestPath], /file preset "\.\/evil\.yml" is not allowed inside an embedded release manifest/);
+    await renderFails(['--prod', '--release', manifestPath], /file preset "\.\/evil\.yml" is not allowed in a hash-verified release/);
 
     await writeRelease('k8s_namespace: kube-system\nservices:\n  api:\n    image: example/api:1\n    port: 80\n', {
       api: { repository: 'docker.io/traefik/whoami', digest: API_DIGEST, ref: `docker.io/traefik/whoami@${API_DIGEST}` },

@@ -533,7 +533,7 @@ describe('portler compose render --release round trip & determinism', () => {
 
     await fs.writeFile(path.join(tempDir, 'evil.yml'), 'image: attacker/pwn:latest\n', 'utf8');
     manifestPath = await writeManifest({ images: {} }, 'services:\n  db:\n    use: ./evil.yml\n');
-    await assert.rejects(main(['compose', 'render', '--release', manifestPath]), /file preset "\.\/evil\.yml" is not allowed inside an embedded release manifest/);
+    await assert.rejects(main(['compose', 'render', '--release', manifestPath]), /file preset "\.\/evil\.yml" is not allowed in a hash-verified release/);
 
     manifestPath = await writeManifest({ images: {} }, 'services:\n  api:\n    build: .\n    port: 4000\n');
     await assert.rejects(
@@ -545,6 +545,56 @@ describe('portler compose render --release round trip & determinism', () => {
     const builtIn = await captureMain(['compose', 'render', '--release', manifestPath]);
     assert.equal(builtIn.code, 0);
     assert.match(builtIn.stdout, /image: postgres:18-alpine/);
+  });
+
+  it('refuses file presets in a hash-verified external portler.yml, and never reads portler.path from outside the folder', async () => {
+    await fs.writeFile(path.join(tempDir, 'preset.yml'), 'image: alpine:3.21\n', 'utf8');
+    const external = 'services:\n  api:\n    use: ./preset.yml\n';
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), external, 'utf8');
+    let manifestPath = await writeManifest({ portler: { path: 'portler.yml', sha256: sha256(external) } });
+    await assert.rejects(main(['compose', 'render', '--release', manifestPath]), /file preset "\.\/preset\.yml" is not allowed in a hash-verified release/);
+
+    const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-compose-outside-')));
+    try {
+      await fs.writeFile(path.join(outside, 'portler.yml'), 'services:\n  api:\n    image: example/from-outside:1\n', 'utf8');
+      await fs.writeFile(path.join(tempDir, 'portler.yml'), 'services:\n  api:\n    image: example/local:1\n', 'utf8');
+      await fs.symlink(path.join(outside, 'portler.yml'), path.join(tempDir, 'linked.yml'));
+      await fs.mkdir(path.join(tempDir, 'adir'));
+      for (const portlerPath of [path.relative(tempDir, path.join(outside, 'portler.yml')), 'linked.yml', 'adir', 'missing.yml']) {
+        const result = await captureMain(['compose', 'render', '--release', await writeManifest({ images: {}, portler: { path: portlerPath } })]);
+        assert.equal(result.code, 0, result.stderr);
+        assert.equal(composeServices(result.stdout).api!.image, 'example/local:1', portlerPath);
+      }
+      await fs.writeFile(path.join(tempDir, '..stack.yml'), 'services:\n  api:\n    image: example/dotdot:1\n', 'utf8');
+      const dotted = await captureMain(['compose', 'render', '--release', await writeManifest({ images: {}, portler: { path: '..stack.yml' } })]);
+      assert.equal(dotted.code, 0, dotted.stderr);
+      assert.equal(composeServices(dotted.stdout).api!.image, 'example/dotdot:1', 'a name that starts with two dots is inside the folder');
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('withholds secret-looking names and URL passwords from a release render without --prod, as k8s render does', async () => {
+    const config =
+      'env:\n  API_KEY: dev-hardcoded-key\n  PUBLIC_DB_URL: postgres://devuser:devpass@localhost:5432/devdb\nservices:\n  api:\n    image: alpine:3.21\n    port: 3000\n';
+    const result = await captureMain(['compose', 'render', '--release', await writeManifest({}, config)]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(!result.stdout.includes('dev-hardcoded-key'), result.stdout);
+    assert.ok(!result.stdout.includes('devpass'), result.stdout);
+    assert.match(result.stdout, /API_KEY: '\$\{API_KEY:\?required\}'/);
+
+    const withHealthcheck =
+      'services:\n  api:\n    image: alpine:3.21\n    port: 3000\n    env:\n      API_TOKEN: abc123secret\n    exports:\n      token: ${env.API_TOKEN}\n' +
+      '    healthcheck:\n      command: "test -n ${self.token}"\n    build:\n      context: .\n      args:\n        TOKEN: ${self.token}\n';
+    const rendered = await captureMain(['compose', 'render', '--release', await writeManifest({}, withHealthcheck)]);
+    assert.equal(rendered.code, 0, rendered.stderr);
+    assert.ok(!rendered.stdout.includes('abc123secret'), rendered.stdout);
+
+    // An unpinned build keeps its args, which the release render withholds too.
+    const unpinned = configForRunMode(await loadConfigFromText(withHealthcheck, path.join(tempDir, 'portler.yml'), tempDir), 'docker');
+    const built = renderCompose(unpinned, ['api'], { releaseName: 'hello' });
+    const args = ((built.document.services as Record<string, UnknownMap>).api!.build as UnknownMap).args as Record<string, string>;
+    assert.equal(args.TOKEN, '${API_TOKEN:?required}');
   });
 
   it('supports older release manifests without embedded portler.config, uses portler.path, verifies raw bytes, and warns when sha256 is absent', async () => {

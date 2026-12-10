@@ -2,6 +2,9 @@
 # env and exports merge key by key.
 image: redis:${version}-alpine
 port: 6379
+# Redis has no password in development, so it stays on this machine under
+# up --share; set share: true on the service to share it anyway.
+share: false
 volumes:
   - '@${self.name}-data:/data'
 versions:
