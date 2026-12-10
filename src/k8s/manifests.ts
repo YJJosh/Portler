@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import path from 'node:path';
 import { k8sName } from '../config/index.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
@@ -258,6 +258,13 @@ function secretData(env: readonly ContainerEnvEntry[]): Record<string, string> {
   return Object.fromEntries(env.filter((entry) => entry.secret).map((entry) => [secretKey(entry.name), entry.value]));
 }
 
+// Keyed: whoever may read Deployments but not Secrets (the built-in `view` role) cannot test guesses of the values
+// against a plain hash of them. Per name, so two services with the same values do not show it.
+function envChecksum(name: string, env: readonly ContainerEnvEntry[], key: string | undefined): string {
+  if (!key) throw new Error('a Deployment with secret env values needs an env checksum key');
+  return createHmac('sha256', key).update(JSON.stringify([name, secretData(env)])).digest('hex');
+}
+
 function secretManifest(config: PortlerConfig, name: string, env: readonly ContainerEnvEntry[], runId: string | undefined): K8sManifest {
   return {
     apiVersion: 'v1',
@@ -274,6 +281,7 @@ function deploymentManifest(
   name: string,
   env: readonly ContainerEnvEntry[],
   runId: string | undefined,
+  envChecksumKey: string | undefined,
 ): K8sManifest {
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" has no container config for Kubernetes`);
@@ -342,9 +350,7 @@ function deploymentManifest(
         metadata: {
           labels: { ...projectLabels(config), app: name },
           // Pods read a Secret's values only when they start, so a change to them has to change the template.
-          ...(env.some((entry) => entry.secret)
-            ? { annotations: { 'portler.dev/env-checksum': createHash('sha256').update(JSON.stringify(secretData(env))).digest('hex') } }
-            : {}),
+          ...(env.some((entry) => entry.secret) ? { annotations: { 'portler.dev/env-checksum': envChecksum(name, env, envChecksumKey) } } : {}),
         },
         spec: podSpec,
       },
@@ -372,13 +378,17 @@ function serviceManifest(config: PortlerConfig, service: ServiceConfig, name: st
   };
 }
 
-/** The `k8s.volume` PVC, a PVC per other unshared `@name` volume, a Secret when an env value is secret, the Deployment, and a Service when it has a port. */
+/**
+ * The `k8s.volume` PVC, a PVC per other unshared `@name` volume, a Secret when an env value is secret, the Deployment, and a Service when it has a port.
+ * Throws when an env value is secret and `envChecksumKey` is missing: a secret only this deployer has, the same on every render.
+ */
 export function serviceManifests(
   config: PortlerConfig,
   service: ServiceConfig,
   name: string,
   env: readonly ContainerEnvEntry[],
   runId?: string,
+  envChecksumKey?: string,
 ): K8sManifest[] {
   const manifests: K8sManifest[] = [];
 
@@ -387,7 +397,7 @@ export function serviceManifests(
     manifests.push(pvcManifest(config, claimName, name, DEFAULT_DEV_PVC_SIZE));
   }
   if (env.some((entry) => entry.secret)) manifests.push(secretManifest(config, name, env, runId));
-  manifests.push(deploymentManifest(config, service, name, env, runId));
+  manifests.push(deploymentManifest(config, service, name, env, runId, envChecksumKey));
   if (service.port !== undefined) manifests.push(serviceManifest(config, service, name, runId));
 
   return manifests;

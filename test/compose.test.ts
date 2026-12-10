@@ -387,6 +387,25 @@ services:
     });
   });
 
+  it('warns when --prod names managed volumes after the folder because portler.yml has no name', async () => {
+    const warnings = async (yaml: string, prod: boolean, releaseName?: string) => {
+      const loaded = await loadConfigFromText(yaml, path.join(tempDir, 'portler.yml'), tempDir);
+      return renderCompose(applyProduction(configForRunMode(loaded, 'docker'), prod), ['db'], releaseName === undefined ? {} : { releaseName }).warnings;
+    };
+    const withVolume = 'services:\n  db:\n    image: example/db:1\n    volumes: ["@data:/data"]\n';
+
+    const unnamed = await warnings(withVolume, true);
+    assert.equal(unnamed.length, 1);
+    assert.match(unnamed[0]!, /no top-level "name" in portler\.yml; the managed volumes are named and labelled after this folder's path \("portler-[^"]+\.\.\." for /);
+    assert.ok(unnamed[0]!.includes(tempDir));
+    assert.match(unnamed[0]!, /Set "name:" in portler\.yml .* that renames them too, so move the data of an existing deployment first\.$/);
+
+    assert.deepEqual(await warnings(`name: shop\n${withVolume}`, true), []);
+    assert.deepEqual(await warnings(withVolume, true, 'shop-release'), [], 'a release names them');
+    assert.deepEqual(await warnings(withVolume, false), [], 'a development render is for this checkout');
+    assert.deepEqual(await warnings('services:\n  db:\n    image: example/db:1\n    volumes: ["plain:/data", "./local:/local"]\n', true), [], 'no managed volume, no path in the file');
+  });
+
   it('suppresses setup warnings when prod.setup is empty and warns on host-only docker exec healthchecks', async () => {
     const loaded = await loadConfigFromText(
       `setup: [npm ci]

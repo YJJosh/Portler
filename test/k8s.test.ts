@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,9 +108,9 @@ describe('containerEnvEntries', () => {
   });
 });
 
-function devManifests(service: Partial<ServiceConfig>, env: Record<string, string> = {}, secret: (key: string) => boolean = () => false) {
+function devManifests(service: Partial<ServiceConfig>, env: Record<string, string> = {}, secret: (key: string) => boolean = () => false, checksumKey: string | undefined = 'key-1') {
   const full = { name: 'api', dependsOn: [], env: {}, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {} }, ...service } as ServiceConfig;
-  const manifests = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries(env, new Set(Object.keys(env)), secret));
+  const manifests = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries(env, new Set(Object.keys(env)), secret), undefined, checksumKey);
   const deployment = manifests.find((manifest) => manifest.kind === 'Deployment') as any;
   return { manifests, pod: deployment.spec.template.spec, container: deployment.spec.template.spec.containers[0] };
 }
@@ -140,15 +141,29 @@ describe('development manifests and kubelet expansion', () => {
     ]);
     assert.ok(!devManifests({}, { PLAIN: 'x' }).manifests.some((manifest) => manifest.kind === 'Secret'));
     const full = { name: 'api', dependsOn: [], env: {}, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {} } } as unknown as ServiceConfig;
-    const ofRun = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries({ TOKEN: 'a' }, new Set(['TOKEN']), () => true), 'r1');
+    const ofRun = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries({ TOKEN: 'a' }, new Set(['TOKEN']), () => true), 'r1', 'key-1');
     assert.deepEqual(ofRun.map((manifest) => (manifest.metadata as any).labels['portler.dev/run']), ['r1', 'r1'], 'a foreground teardown deletes its Secret with its Deployment');
     const clash = devManifests({}, { 'odd key': 'a', 'x-6f6464206b6579': 'b' }, () => true).manifests.find((manifest) => manifest.kind === 'Secret') as any;
     assert.deepEqual(clash.stringData, { 'x-6f6464206b6579': 'a', 'x-782d3666363436343230366236353739': 'b' });
 
-    const checksum = (value: string) => (devManifests({}, { TOKEN: value }, () => true).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
+    const checksum = (value: string, key?: string) => (devManifests({}, { TOKEN: value }, () => true, key).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
       .spec.template.metadata.annotations['portler.dev/env-checksum'];
     assert.notEqual(checksum('one'), checksum('two'), 'a new secret value restarts the pods');
     assert.equal(checksum('one'), checksum('one'));
+  });
+
+  it('keys the env checksum, so it cannot be compared with a hash of guessed values', () => {
+    const annotation = (key: string | undefined) => (devManifests({}, { TOKEN: 'one' }, () => true, key).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
+      .spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.match(annotation('key-1'), /^[0-9a-f]{64}$/);
+    assert.notEqual(annotation('key-1'), annotation('key-2'));
+    assert.notEqual(annotation('key-1'), createHash('sha256').update(JSON.stringify({ TOKEN: 'one' })).digest('hex'));
+    const other = { name: 'web', dependsOn: [], env: {}, docker: { image: 'web:1', containerName: 'web', volumes: [], env: {} } } as unknown as ServiceConfig;
+    const ofWeb = (serviceManifests(makeConfig({ web: other }), other, 'web', containerEnvEntries({ TOKEN: 'one' }, new Set(['TOKEN']), () => true), undefined, 'key-1')
+      .find((manifest) => manifest.kind === 'Deployment') as any).spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.notEqual(ofWeb, annotation('key-1'), 'two services with the same values do not show it');
+    assert.throws(() => devManifests({}, { TOKEN: 'one' }, () => true, ''), /needs an env checksum key/);
+    assert.doesNotThrow(() => devManifests({}, { PLAIN: 'x' }, () => false, ''));
   });
 
   it('runs an image built from runtime: restricted as uid 10001 and other images as they are, in dev and with the render flags', () => {

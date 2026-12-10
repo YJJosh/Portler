@@ -10,7 +10,7 @@ Only use Portler if the checkout has `portler.yml` (or `portler.yaml`); otherwis
 Portler allocates conflict-free ports per checkout (`51000–59999`) for local processes, Docker, and local Kubernetes:
 
 - **Env injection:** `$PORTLER_<SERVICE>_PORT` is the assigned host port; `port_env` (e.g. `PORT`) is the listen port (assigned port locally; declared `port:` in Docker/k8s).
-- **References & exports:** `${svc.port}`, `svc.url` (also `host`, `protocol`, `container`, `image`), exports like `${db.database_url}`, and reader-aware `${svc.address}` (`localhost:<assigned>` on host, `svc:<declared>` in containers/pods, `host.docker.internal:<assigned>` container→host; on Linux, a host process reached from a container must bind a bridge-reachable interface, e.g. `0.0.0.0`). Portler docs: `guide/services`.
+- **References & exports:** `${svc.port}`, `svc.url` (also `host`, `protocol`, `container`, `image`), exports like `${db.database_url}`, `$${a.b}` for the literal text `${a.b}`, and reader-aware `${svc.address}` (`localhost:<assigned>` on host, `svc:<declared>` in containers/pods, `host.docker.internal:<assigned>` container→host; on Linux, a host process reached from a container must bind a bridge-reachable interface, e.g. `0.0.0.0`). Portler docs: `guide/services`.
 
 ```
 portler init                              # write a starter portler.yml

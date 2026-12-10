@@ -552,6 +552,29 @@ services:
     assert.match(written, /name: MODE\n\s+value: dev/);
   });
 
+  it('keys the env checksum with a value kept on this machine: the same on every render, another one with another key', async () => {
+    await writeConfig('services:\n  api:\n    image: example/api:1\n    env: { API_TOKEN: abc }\n');
+    const checksum = async () => {
+      assert.equal((await render()).code, 0);
+      return /portler\.dev\/env-checksum: '?([0-9a-f]{64})'?/.exec(await fs.readFile(path.join(tempDir, '.portler', 'k8s', 'api.yml'), 'utf8'))?.[1];
+    };
+    const first = await checksum();
+    assert.ok(first);
+    assert.equal(await checksum(), first);
+    assert.notEqual(first, createHash('sha256').update(JSON.stringify({ API_TOKEN: 'abc' })).digest('hex'));
+
+    const [project] = await fs.readdir(path.join(globalDir, 'secrets'));
+    const keyFile = path.join(globalDir, 'secrets', project!, 'env-checksum.key');
+    assert.equal((await fs.stat(keyFile)).mode & 0o777, 0o600);
+    await fs.rm(keyFile);
+    assert.notEqual(await checksum(), first);
+
+    await fs.rm(path.join(globalDir, 'secrets'), { recursive: true });
+    await writeConfig('services:\n  api:\n    image: example/api:1\n    env: { MODE: dev }\n');
+    assert.equal((await render()).code, 0);
+    assert.equal(await pathExists(path.join(globalDir, 'secrets')), false, 'no key without a secret value');
+  });
+
   it('keeps bare `portler k8s render` writing local-dev manifests, and refuses required env missing in any service', async () => {
     await writeConfig('services:\n  a: { image: node, env: { PORTLER_TEST_FIRST: { required: true } } }\n  b: { image: node, env: { PORTLER_TEST_SECOND: { required: true } } }\n');
     await assert.rejects(main(['k8s', 'render']), (error: Error) => /PORTLER_TEST_FIRST/.test(error.message) && /PORTLER_TEST_SECOND/.test(error.message));

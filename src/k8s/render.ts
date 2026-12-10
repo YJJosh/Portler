@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvKey } from '../env/index.ts';
+import { envChecksumKey } from '../env/generated-secrets.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { assertUsablePortlerDir, projectStatePath, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
@@ -24,7 +25,7 @@ export interface RenderedManifests {
   baseEnv: EnvMap;
 }
 
-/** `config` is a k8s-mode config. Writes nothing (see writeManifestFiles); throws on missing required env. */
+/** `config` is a k8s-mode config. Writes no manifest (see writeManifestFiles), but stores the env checksum key on first use; throws on missing required env. */
 export async function renderManifests(
   config: PortlerConfig,
   selectedNames: string[],
@@ -48,6 +49,7 @@ export async function renderManifests(
     { fileName: NAMESPACE_MANIFEST_FILE, ...texts([namespaceManifest(config)]) },
   ];
 
+  let checksumKey: string | undefined;
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
     const name = names.get(serviceName)!;
@@ -57,7 +59,10 @@ export async function renderManifests(
     const { env, explicitKeys, secrets } = environments.get(serviceName)!;
     // What `portler env` masks: secret keys and values, and passwords in URLs.
     const isSecret = (key: string) => (secrets.get(key) ?? isSecretEnvKey(key)) || urlCredentials(env[key]!).length > 0;
-    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, isSecret), runId);
+    const entries = containerEnvEntries(env, explicitKeys, isSecret);
+    // Made on first use and kept with the project's generated values, so a re-render of unchanged values changes nothing.
+    if (entries.some((entry) => entry.secret)) checksumKey ??= envChecksumKey(config.secretsRoot ?? config.volumeRoot);
+    const manifests = serviceManifests(config, service, name, entries, runId, checksumKey);
     files.push({ fileName: `${name}.yml`, ...texts(manifests) });
   }
 

@@ -1,5 +1,6 @@
 import { envEntrySecret, envEntryValue, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName } from '../config/naming.ts';
+import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
@@ -27,6 +28,9 @@ export interface ResolveOptions {
 }
 
 export class MissingExportValueError extends Error {}
+
+/** Text that reads as a reference but names nothing known: it may be meant as the text itself. */
+class UnknownReferenceError extends Error {}
 
 type ReferenceProperty =
   | 'url'
@@ -135,8 +139,10 @@ function parseReference(reference: string): { serviceName: string; property: str
   return { serviceName, property };
 }
 
-function missingAssignment(reference: string, serviceName: string, assignments: Assignments): Error {
-  return new Error(
+function missingAssignment(reference: string, serviceName: string, assignments: Assignments, config: PortlerConfig | undefined): Error {
+  // A service of this config, or its proxy, is meant as one: its reference is no text to keep.
+  const known = serviceOf(config, serviceName) !== undefined || (serviceName === PROXY_SERVICE_NAME && config?.proxy !== undefined);
+  return new (known ? Error : UnknownReferenceError)(
     `cannot resolve "${reference}": service "${serviceName}" has no assigned port` +
       `${didYouMean(serviceName, Object.keys(assignments))}. ` +
       'Check that the service exists in portler.yml and declares a "port".',
@@ -157,14 +163,14 @@ function addressOf(reference: string, serviceName: string, assignments: Assignme
   const viewer = config ? options.viewer ?? 'host' : 'host';
   const service = serviceOf(config, serviceName);
   if (viewer === 'cluster' || (viewer === 'container' && service?.docker)) {
-    if (!service) throw missingAssignment(reference, serviceName, assignments);
+    if (!service) throw missingAssignment(reference, serviceName, assignments, options.config);
     if (service.port === undefined) {
       throw new Error(`cannot resolve "${reference}": service "${serviceName}" declares no port, so nothing can reach it`);
     }
     return { host: viewer === 'cluster' ? k8sName(serviceName) : serviceName, port: service.port };
   }
   const assignment = assignmentOf(assignments, serviceName);
-  if (!assignment) throw missingAssignment(reference, serviceName, assignments);
+  if (!assignment) throw missingAssignment(reference, serviceName, assignments, options.config);
   return { host: viewer === 'container' ? 'host.docker.internal' : (assignment.localUrlHost ?? assignment.urlHost), port: assignment.port };
 }
 
@@ -178,7 +184,7 @@ function propertyValue(reference: string, serviceName: string, property: Referen
   // A service's name needs no port.
   if (property === 'name' && serviceOf(options.config, serviceName)) return serviceName;
   const assignment = assignmentOf(assignments, serviceName);
-  if (!assignment) throw missingAssignment(reference, serviceName, assignments);
+  if (!assignment) throw missingAssignment(reference, serviceName, assignments, options.config);
   return assignmentValue(assignment, property);
 }
 
@@ -200,7 +206,7 @@ function configEnvValue(config: PortlerConfig, serviceName: string, key: string,
 
 function exportEnvValue(reference: string, key: string, assignments: Assignments, options: ResolveOptions): string {
   if (options.exportOf === undefined) {
-    throw new Error(`"${reference}" only works inside a service's exports, where it reads that service's own env`);
+    throw new UnknownReferenceError(`"${reference}" only works inside a service's exports, where it reads that service's own env`);
   }
   const exporter = options.exportOf.split('.', 1)[0]!;
   const found = options.exportEnv
@@ -241,7 +247,7 @@ function resolveReference(reference: string, assignments: Assignments, options: 
   }
 
   const exportNames = exports ? Object.keys(exports) : [];
-  throw new Error(
+  throw new UnknownReferenceError(
     `unknown property "${property}" in service reference "${reference}"${didYouMean(property, [...REFERENCE_PROPERTIES, ...exportNames])}. ` +
       `Valid properties: ${PROPERTY_LIST}${exportNames.length > 0 ? `; exports of ${serviceName}: ${exportNames.join(', ')}` : ''}.`,
   );
@@ -265,12 +271,27 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   const exactReference = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/.exec(value);
   if (exactReference) {
     const { serviceName, property } = parseReference(value);
-    if (isBareReference(serviceName, property, assignments, options)) return resolveReference(value, assignments, options);
+    if (isBareReference(serviceName, property, assignments, options)) {
+      return orSayHowToKeepText(() => resolveReference(value, assignments, options),
+        ` A value that is exactly "${value}" is read as a reference; portler.yml cannot hold it as text (an env value can come from a use_env file or your shell instead).`);
+    }
   }
 
-  return value.replaceAll(/\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (_full, reference: string) => {
-    return resolveReference(reference, assignments, options);
+  return value.replaceAll(/(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (full, escape: string, reference: string) => {
+    // `$${a.b}` is the text `${a.b}`.
+    if (escape) return full.slice(1);
+    return orSayHowToKeepText(() => resolveReference(reference, assignments, options), ` If you mean the text "\${${reference}}" itself, write "$\${${reference}}".`);
   });
+}
+
+// Only where the error starts: an export's own text is resolved by a nested call, which gives its own hint.
+function orSayHowToKeepText(resolve: () => string, hint: string): string {
+  try {
+    return resolve();
+  } catch (error) {
+    if (error instanceof UnknownReferenceError) throw new Error(`${error.message}${hint}`);
+    throw error;
+  }
 }
 
 /** A shell command with its references resolved, and the env it needs on top of its own. */
