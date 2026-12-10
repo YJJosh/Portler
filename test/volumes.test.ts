@@ -386,5 +386,8 @@ describe('podmanVolumeSizes', () => {
     ].join('\n');
     assert.deepEqual([...podmanVolumeSizes(text)], [['portler-app-1a2b3c-data', '300kB'], ['v2', '12B']]);
     assert.equal(podmanVolumeSizes('something else').size, 0);
+    const command = ['Containers space usage:', '', 'CONTAINER ID  IMAGE  COMMAND', 'abc  busybox  sh -c echo', 'Local Volumes space usage:', '', 'not a header', 'x 1 9GB', ''].join('\n');
+    assert.deepEqual([...podmanVolumeSizes(`${command}\n${text}`)], [['portler-app-1a2b3c-data', '300kB'], ['v2', '12B']], 'the last part counts, and only under its own header');
+    assert.equal(podmanVolumeSizes(command).size, 0);
   });
 });

@@ -23,7 +23,6 @@ What is different:
 - **Ignore files.** For an image built from `runtime:`, Portler reads the project's `.containerignore`, or `.dockerignore` when there is none, as Podman does.
 - **Health checks.** A command check that starts with `docker exec`, as the presets' checks do, runs with `podman exec`.
 - **Your own commands** in tasks, setup steps or a check that does more than `docker exec` still run `docker`. Install `podman-docker` (which provides a `docker` command) or write `podman` there.
-- **`portler volumes`** shows no sizes: Podman's `system df` answers in another format.
 - **Kubernetes mode** is not supported with Podman yet: Portler loads images it builds into kind, k3d or minikube with their Docker commands.
 - **`volumes remove --force`** still refuses a volume a container uses: Podman's own force would remove those containers too.
 

@@ -95,10 +95,11 @@ function declaredServicesFor(config: PortlerConfig, volumeName: string): string[
 /** The sizes in the "Local Volumes" part of `podman system df -v`, which takes no --format with -v. */
 export function podmanVolumeSizes(text: string): Map<string, string> {
   const sizes = new Map<string, string>();
-  const lines = text.split('\n');
-  const start = lines.findIndex((line) => line.trim() === 'Local Volumes space usage:');
-  if (start < 0) return sizes;
-  // A header line (VOLUME NAME, LINKS, SIZE), then one line per volume up to a blank line.
+  const lines = text.split(/\r?\n/);
+  // The last part: a container's command, printed earlier, may hold the same words.
+  const start = lines.findLastIndex((line) => line.trim() === 'Local Volumes space usage:');
+  if (start < 0 || lines[start + 2]?.trim().split(/\s{2,}/).join('|') !== 'VOLUME NAME|LINKS|SIZE') return sizes;
+  // One line per volume up to a blank line.
   for (const line of lines.slice(start + 3)) {
     const fields = line.trim().split(/\s+/);
     if (fields.length !== 3) break;
