@@ -102,13 +102,14 @@ export interface LinkedCheckout {
   source: string;
 }
 
-/** Reads git's files, never runs git. Undefined for a main checkout, outside git, and when the files cannot be read. */
-export async function resolveLinkedCheckout(projectDir: string): Promise<LinkedCheckout | undefined> {
+/** Reads git's files, never runs git. Undefined for a main checkout, outside git, and when the files cannot be read.
+ * `onUntrusted` gets one line when a link names another checkout that does not confirm it. */
+export async function resolveLinkedCheckout(projectDir: string, onUntrusted?: (message: string) => void): Promise<LinkedCheckout | undefined> {
   try {
     let checkoutRoot = projectDir;
     for (;;) {
       const stat = await fs.stat(path.join(checkoutRoot, '.git')).catch(() => undefined);
-      if (stat?.isDirectory()) return await worklerClone(checkoutRoot, projectDir);
+      if (stat?.isDirectory()) return await worklerClone(checkoutRoot, projectDir, onUntrusted);
       if (stat?.isFile()) break;
       const parent = path.dirname(checkoutRoot);
       if (parent === checkoutRoot) return undefined;
@@ -122,7 +123,13 @@ export async function resolveLinkedCheckout(projectDir: string): Promise<LinkedC
     const gitDir = path.resolve(checkoutRoot, match[1]!);
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
     // The back-pointer counts only inside the common dir's own `worktrees/`: a folder could ship its own git dir.
-    if (!(await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'))) || !(await gitDirPointsBack(gitDir, checkoutRoot))) return undefined;
+    if (!(await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'))) || !(await gitDirPointsBack(gitDir, checkoutRoot))) {
+      onUntrusted?.(
+        `${checkoutRoot} is not confirmed as a git worktree of ${commonDir} (git's entry there does not point back to it), so it ` +
+          `gets its own volumes and secrets. If it is a worktree that was moved, run: git -C ${checkoutRoot} worktree repair`,
+      );
+      return undefined;
+    }
     let mainRoot = path.dirname(commonDir);
     if (path.basename(commonDir) !== '.git') {
       // A main checkout made with `git init --separate-git-dir` is not named in git's files, so its worktrees cannot find it.
@@ -169,18 +176,43 @@ function configValue(section: string, key: string): string | undefined {
   return raw === undefined ? undefined : raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
 }
 
-// Workler writes `[workler] root = <source checkout>` into a clone's `.git/config`, and
-// `[workler-workspace "<name>"] path = <clone>` into the source's.
-async function worklerClone(checkoutRoot: string, projectDir: string): Promise<LinkedCheckout | undefined> {
+// Workler writes `[workler] root = <source checkout>` into a clone's `.git/config`. The source confirms it the way
+// Workler does: a clone sits in its `.workspaces/<name>` (`.worktrees/` up to Workler 0.4), a `--target` clone is
+// listed as `[workler-workspace "<name>"] path` in its config (Workler 0.5+), and a project group's member sits at
+// `<group>/.workspaces/<workspace>/<project>` with `<group>/<project>` as its source.
+async function worklerClone(checkoutRoot: string, projectDir: string, onUntrusted?: (message: string) => void): Promise<LinkedCheckout | undefined> {
   const gitConfig = await fs.readFile(path.join(checkoutRoot, '.git', 'config'), 'utf8').catch(() => '');
-  const root = configSection(gitConfig, /^\s*\[workler\]\s*$/i).map((section) => configValue(section, 'root')).find(Boolean);
+  const workler = configSection(gitConfig, /^\s*\[workler\]\s*$/i).join('');
+  const root = configValue(workler, 'root');
   if (root === undefined || !path.isAbsolute(root) || path.resolve(root) === checkoutRoot) return undefined;
-  const repository = await gitRepository(path.resolve(root)).catch(() => undefined);
+  if (!(await sourceListsClone(path.resolve(root), checkoutRoot, workler))) {
+    const name = configValue(workler, 'name') ?? path.basename(checkoutRoot);
+    onUntrusted?.(
+      `${checkoutRoot} names ${root} as its Workler source (workler.root), but ${root} does not list it as a workspace, so it gets ` +
+        `its own volumes and secrets. If it is a Workler workspace made with --target, run: ` +
+        `git -C ${root} config workler-workspace.${name}.path ${checkoutRoot}`,
+    );
+    return undefined;
+  }
+  return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
+}
+
+async function sourceListsClone(root: string, checkoutRoot: string, workler: string): Promise<boolean> {
+  const parent = path.dirname(checkoutRoot);
+  if ((await samePath(parent, path.join(root, '.workspaces'))) || (await samePath(parent, path.join(root, '.worktrees')))) return true;
+
+  const group = configValue(workler, 'group');
+  const project = configValue(workler, 'groupProject');
+  if (group !== undefined && project !== undefined && path.isAbsolute(group) && (await samePath(path.join(group, project), root))) {
+    const inWorkspace = path.relative(group, checkoutRoot).split(path.sep);
+    const projectParts = path.normalize(project).split(path.sep);
+    if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === projectParts.join(path.sep)) return true;
+  }
+
+  const repository = await gitRepository(root).catch(() => undefined);
   const sourceConfig = repository ? await fs.readFile(path.join(repository.commonDir, 'config'), 'utf8').catch(() => '') : '';
   const clones = configSection(sourceConfig, /^\s*\[workler-workspace\s+"[^"]*"\]\s*$/i).map((section) => configValue(section, 'path'));
-  const known = await Promise.all(clones.map((clone) => clone !== undefined && samePath(clone, checkoutRoot)));
-  if (!known.includes(true)) return undefined;
-  return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
+  return (await Promise.all(clones.map((clone) => clone !== undefined && samePath(clone, checkoutRoot)))).includes(true);
 }
 
 /** The git repository holding `dir`: its common dir (`.git`, a linked worktree's shared one, or a bare repository)

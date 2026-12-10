@@ -133,10 +133,30 @@ describe('worktree detection', () => {
     assert.equal(await resolveVolumeRoot(path.join(dir, 'real-wt')), victim);
     assert.equal(await resolveVolumeRoot(path.join(dir, 'copied-wt')), path.join(dir, 'copied-wt'));
 
-    // A `[workler] root` the source does not list as its workspace is not a clone.
+    // A `[workler] root` the source does not list as its workspace is not a clone, and says so once.
     await fs.rm(path.join(attacker, '.git'));
-    await write(path.join(attacker, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tpath = ${attacker}\n`);
-    assert.equal((await loadConfig(attacker)).checkoutSource, undefined);
+    await write(path.join(attacker, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tname = a\n\tpath = ${attacker}\n`);
+    const warnings: string[] = [];
+    const write0 = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string) => (warnings.push(String(chunk)), true)) as typeof process.stderr.write;
+    try {
+      assert.equal((await loadConfig(attacker)).checkoutSource, undefined);
+    } finally {
+      process.stderr.write = write0;
+    }
+    assert.ok(warnings.some((line) => line.includes(`does not list it as a workspace`) && line.includes(`git -C ${victim} config workler-workspace.a.path ${attacker}`)), warnings.join(''));
+
+    // Workler's own clones: in the source's .workspaces/ (or .worktrees/ up to 0.4), and a project group's member.
+    for (const folder of ['.workspaces', '.worktrees']) {
+      const clone = path.join(victim, folder, 'ws');
+      await write(path.join(clone, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tname = ws\n`);
+      await write(path.join(clone, 'portler.yml'), 'services: {web: {command: x}}\n');
+      assert.equal((await loadConfig(clone)).checkoutSource, victim, folder);
+    }
+    const member = path.join(dir, '.workspaces', 'feat', 'victim');
+    await write(path.join(member, '.git', 'config'), `[workler]\n\troot = ${victim}\n\tgroup = ${dir}\n\tgroupProject = victim\n`);
+    await write(path.join(member, 'portler.yml'), 'services: {web: {command: x}}\n');
+    assert.equal((await loadConfig(member)).checkoutSource, victim);
     await write(path.join(victim, '.git', 'config'), `[workler-workspace "a"]\n\tpath = ${attacker}\n`);
     assert.equal((await loadConfig(attacker)).checkoutSource, victim);
   });

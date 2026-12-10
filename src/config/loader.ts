@@ -202,9 +202,16 @@ function normalizeWorktrees(value: unknown): WorktreeVolumes | undefined {
 }
 
 /** Which volumes and generated secrets a checkout uses; see docs/guide/volumes.md ("Git worktrees and clones"). */
+const warned = new Set<string>();
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  process.stderr.write(`[portler] warning: ${message}\n`);
+}
+
 async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolumes = 'fork'): Promise<Pick<PortlerConfig,
   'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource'>> {
-  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir), releaseVolumeRoot(projectDir)]);
+  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, warnOnce), releaseVolumeRoot(projectDir)]);
   // A Workler clone never writes to its source, so it cannot share the source's volumes.
   const shares = linked?.kind === 'worktree' && worktreeVolumes === 'share';
   const volumeRoot = shares ? linked.source : projectDir;

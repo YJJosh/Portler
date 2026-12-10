@@ -30,7 +30,12 @@ A *linked checkout* is a checkout made from another one:
 - a linked git worktree (`git worktree add`), made from the main checkout. A worktree of a bare repository is made from the bare repository, and a `portler.yml` in a subfolder from the same subfolder there.
 - a [Workler](https://github.com/YJJosh/Workler) clone, made from the checkout that `workler.root` in its `.git/config` names.
 
-Portler trusts such a link only when the other side names this checkout too, as git does: the main repository's entry for the worktree (`.git/worktrees/<name>/gitdir`) points back to this folder, and for a Workler clone the source's `.git/config` lists it as a `workler-workspace` (Workler writes both sides). A folder with a `.git` file or `workler.root` that the other side does not confirm, such as a downloaded project or a plain copy (`cp -r`) of a worktree folder, is a project of its own: its own volumes, starting empty, and its own generated secrets. So a folder cannot claim another project's data or secrets by naming it. For `--prod` and renders, a worktree folder copied to a machine where its main checkout does not exist (a server) keeps the main checkout's volume names, as before.
+Portler trusts such a link only when the other side confirms this checkout, as git and Workler do:
+
+- a git worktree: the main repository's entry for it (`.git/worktrees/<name>/gitdir`) points back to this folder. After moving a worktree, `git worktree repair` fixes it.
+- a Workler clone: it sits in the source's `.workspaces/<name>` (`.worktrees/<name>` up to Workler 0.4), or, made with `--target` (Workler 0.5+), the source's `.git/config` lists it as `workler-workspace.<name>.path`, or it is a project group's member at `<group>/.workspaces/<workspace>/<project>`. Every Workler version writes one of these, so existing workspaces keep their link; a clone moved by hand loses it, as it does for Workler itself.
+
+A folder with a `.git` file or `workler.root` that the other side does not confirm, such as a downloaded project or a plain copy (`cp -r`) of a worktree folder, is a project of its own: its own volumes, starting empty, and its own generated secrets. Portler prints one warning line naming the folder, why it is not trusted, and the command that fixes it when it really is a worktree or workspace. So a folder cannot claim another project's data or secrets by naming it. For `--prod` and renders, a worktree folder copied to a machine where its main checkout does not exist (a server) keeps the main checkout's volume names, as before.
 
 Containers, networks and ports are always per checkout. For `@` volumes, the top-level `worktrees.volumes` setting decides, in development:
 
