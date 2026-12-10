@@ -127,13 +127,15 @@ await fs.writeFile(
     execArgv: ['--disable-sigusr1'],
   }),
 );
-execFileSync(builder, ['--experimental-sea-config', seaConfig], { cwd: workDir, stdio: 'inherit' });
+// NODE_OPTIONS is meant for the Node that runs this script; the pinned one may not take it.
+const builderEnv = { ...process.env, NODE_OPTIONS: undefined };
+execFileSync(builder, ['--experimental-sea-config', seaConfig], { cwd: workDir, stdio: 'inherit', env: builderEnv });
 const blobData = await fs.readFile(blob);
 
 // Libraries built into Node.js, as the pinned Node reports them. ABI levels, data and entries without a version are
 // left out.
 const notLibraries = new Set(['node', 'modules', 'napi', 'unicode', 'cldr', 'tz']);
-const nodeVersions = JSON.parse(output(builder, ['-p', 'JSON.stringify(process.versions)']).toString()) as Record<string, string>;
+const nodeVersions = JSON.parse(execFileSync(builder, ['-p', 'JSON.stringify(process.versions)'], { env: builderEnv }).toString()) as Record<string, string>;
 const nodeLibraries = Object.entries(nodeVersions)
   .filter(([name, version]) => version !== '' && !notLibraries.has(name))
   .sort(([a], [b]) => (a < b ? -1 : 1));
@@ -233,7 +235,7 @@ for (const target of wanted) {
   // The pinned Node compresses, so the bytes do not depend on the Node that runs this script. Its zlib writes no file
   // name and a zero time into the gzip header.
   const gzip = 'process.stdout.write(require("node:zlib").gzipSync(require("node:fs").readFileSync(0), { level: 9 }))';
-  await fs.writeFile(archive, execFileSync(builder, ['-e', gzip], { input: tarData, maxBuffer: 1024 ** 3 }));
+  await fs.writeFile(archive, execFileSync(builder, ['-e', gzip], { input: tarData, maxBuffer: 1024 ** 3, env: builderEnv }));
   const files = await Promise.all(names.map(async (name) => ({ name, data: await fs.readFile(path.join(stage, name)) })));
   const sbomFile = path.join(outDir, `portler-${target}.cdx.json`);
   await fs.writeFile(sbomFile, sbom(target, files));

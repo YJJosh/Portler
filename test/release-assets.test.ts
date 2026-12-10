@@ -85,7 +85,7 @@ describe('verify-release-assets.sh', () => {
       'a file that SHA256SUMS does not list': (assets) => sums(assets, files.slice(1)),
       'a name that differs where a regex dot would match': (assets) => {
         fs.renameSync(path.join(assets, 'portler-linux-x64.tar.gz'), path.join(assets, 'portler-linux-x64_tar.gz'));
-        sums(assets, [...files.slice(0, 4), 'portler-linux-x64_tar.gz']);
+        sums(assets, [...files.slice(0, -1), 'portler-linux-x64_tar.gz']);
       },
       'a file listed twice': (assets) => fs.appendFileSync(path.join(assets, 'SHA256SUMS'), fs.readFileSync(path.join(assets, 'SHA256SUMS'), 'utf8').split('\n')[0] + '\n'),
       'no SHA256SUMS': (assets) => fs.rmSync(path.join(assets, 'SHA256SUMS')),
