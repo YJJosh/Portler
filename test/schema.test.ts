@@ -42,6 +42,7 @@ describe('portler.yml JSON schema', () => {
     const { PROXY_KEYS } = await import('../src/config/proxy.ts');
     const { SETUP_STEP_KEYS } = await import('../src/config/production.ts');
     const { SPEC_KEYS } = await import('../src/config/env-spec.ts');
+    const { TASK_KEYS } = await import('../src/config/loader.ts');
     const service = schema.$defs!.service!.properties!;
     const docker = service.docker!.oneOf![2]!;
     const k8s = service.k8s!.oneOf![1]!;
@@ -60,6 +61,7 @@ describe('portler.yml JSON schema', () => {
       ['services.<name>.prod', service.prod!, ['setup', 'env', 'command', 'require'], false],
       ['setup step', schema.$defs!.setupStep!.oneOf![1]!, SETUP_STEP_KEYS, false],
       ['env spec', schema.$defs!.envSpec!, SPEC_KEYS, false],
+      ['tasks.<name>', (schema.properties!.tasks!.additionalProperties as SchemaNode).oneOf![1]!, TASK_KEYS, false],
     ];
     for (const [name, node, keys, notes] of blocks) {
       assert.deepEqual(Object.keys(node.properties!).sort(), [...keys].sort(), name);

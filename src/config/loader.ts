@@ -144,7 +144,7 @@ function normalizeEndOfLife(value: unknown, serviceName: string): string | undef
 }
 
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
-const TASK_KEYS = ['run', 'service', 'description'];
+export const TASK_KEYS = ['run', 'service', 'description'];
 
 function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>): Record<string, TaskConfig> | undefined {
   if (value === undefined || value === null) return undefined;

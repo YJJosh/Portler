@@ -358,7 +358,13 @@ services:
       load('image: acme/db:${version}\nversions:\n  "1": {port: 1}\n  "2": {imagee: x}\n', './db.yml@1'),
       /unknown key "versions\.2\.imagee" in preset \.\/db\.yml \(services\.db\.use\) \(did you mean "image"\?\)/,
     );
-    await assert.rejects(load('image: acme/db\nhealthcheck: {intervall_ms: 5}\n'), /unknown key "services\.db\.healthcheck\.intervall_ms" \(did you mean "interval_ms"\?\)/);
+    await assert.rejects(load('image: acme/db\nhealthcheck: {intervall_ms: 5}\n'), /unknown key "healthcheck\.intervall_ms" in preset \.\/db\.yml \(services\.db\.use\) \(did you mean "interval_ms"\?\)/);
+    await assert.rejects(
+      load('image: acme/db\nversions:\n  "1": {port: 1}\n  "2": {docker: {imagee: x}, env: {A: {defualt: b}}}\n', './db.yml@1'),
+      /unknown key "versions\.2\.docker\.imagee" in preset \.\/db\.yml/,
+    );
+    await assert.rejects(load('image: acme/db\nversions:\n  "1": {env: {A: {defualt: b}}}\n', './db.yml@1'), /unknown key "versions\.1\.env\.A\.defualt" in preset/);
+    await assert.rejects(load('image: acme/db\nsetup: [{rn: x}]\n'), /unknown key "setup\[0\]\.rn" in preset/);
     const config = await load('image: acme/db:${version}\nx-note: n\nversions:\n  "1": {port: 1, x-note: n}\n', './db.yml@1');
     assert.equal(config.services.db!.port, 1);
   });

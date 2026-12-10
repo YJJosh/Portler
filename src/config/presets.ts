@@ -6,8 +6,12 @@ import { parseYaml } from '../parse/yaml.ts';
 import { standalone } from '../standalone.ts';
 import { isObject } from '../util/guards.ts';
 import { didYouMean } from '../util/suggest.ts';
-import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
+import { BUILD_KEYS, DOCKER_KEYS } from './docker.ts';
+import { mergeEnvMaps, normalizeEnvSpecs, SPEC_KEYS } from './env-spec.ts';
+import { HEALTHCHECK_KEYS } from './healthcheck.ts';
+import { K8S_KEYS, K8S_VOLUME_KEYS } from './k8s.ts';
 import { assertKnownKeys, SERVICE_KEYS } from './keys.ts';
+import { SERVICE_PROD_KEYS, SETUP_STEP_KEYS } from './production.ts';
 import { normalizeEnvObject } from './scalars.ts';
 import type { UnknownMap } from '../types/index.ts';
 
@@ -130,9 +134,12 @@ async function readPreset(
   if (!isObject(preset)) throw new Error(`${field}: preset ${filePath} must be a mapping of service keys`);
   const source = ` in preset ${use} (${field})`;
   assertKnownKeys(preset, [...SERVICE_KEYS, 'versions'], '', { source });
+  assertNestedKeys(preset, '', source);
   const { keys, override, values } = applyPresetVersion(preset, use, version, field);
   for (const [name, keysOfVersion] of Object.entries(isObject(preset.versions) ? preset.versions : {})) {
-    if (isObject(keysOfVersion)) assertKnownKeys(keysOfVersion, SERVICE_KEYS, `versions.${name}.`, { source });
+    if (!isObject(keysOfVersion)) continue;
+    assertKnownKeys(keysOfVersion, SERVICE_KEYS, `versions.${name}.`, { source });
+    assertNestedKeys(keysOfVersion, `versions.${name}.`, source);
   }
   if (keys.use !== undefined || override.use !== undefined) throw new Error(`${field}: preset ${filePath} sets "use", but a preset cannot use another preset`);
   const placeholders = { ...values, 'self.name': serviceName };
@@ -140,6 +147,39 @@ async function readPreset(
     keys: substitutePresetValues(keys, placeholders) as UnknownMap,
     override: substitutePresetValues(override, placeholders) as UnknownMap,
   };
+}
+
+// Every layer, also a version not in use or a block the service replaces, so a typo names the preset file.
+function assertNestedKeys(layer: UnknownMap, field: string, source: string): void {
+  const block = (value: unknown, allowed: readonly string[], name: string, notes = true): void => {
+    if (isObject(value)) assertKnownKeys(value, allowed, `${field}${name}.`, { notes, source });
+  };
+  const entries = (value: unknown, name: string): void => {
+    if (isObject(value)) for (const [key, entry] of Object.entries(value)) block(entry, SPEC_KEYS, `${name}.${key}`, false);
+  };
+  const steps = (value: unknown, name: string): void => {
+    if (Array.isArray(value)) value.forEach((step, index) => block(step, SETUP_STEP_KEYS, `${name}[${index}]`, false));
+  };
+  block(layer.healthcheck, HEALTHCHECK_KEYS, 'healthcheck');
+  block(layer.ready, HEALTHCHECK_KEYS, 'ready');
+  for (const [build, name] of [[layer.build, 'build'], [isObject(layer.docker) ? layer.docker.build : undefined, 'docker.build']] as const) {
+    block(build, BUILD_KEYS, name);
+    if (isObject(build)) entries(build.args, `${name}.args`);
+  }
+  block(layer.docker, DOCKER_KEYS, 'docker');
+  block(layer.k8s, K8S_KEYS, 'k8s');
+  for (const [owner, name] of [[layer, ''], [layer.docker, 'docker.'], [layer.k8s, 'k8s.']] as const) {
+    if (isObject(owner)) entries(owner.env ?? owner.environment, `${name}env`);
+  }
+  if (isObject(layer.k8s)) block(layer.k8s.volume, K8S_VOLUME_KEYS, 'k8s.volume');
+  const dependencies = layer.depends_on ?? layer.dependsOn;
+  if (isObject(dependencies)) for (const [name, dependency] of Object.entries(dependencies)) block(dependency, ['condition'], `depends_on.${name}`);
+  steps(layer.setup, 'setup');
+  block(layer.prod, SERVICE_PROD_KEYS, 'prod', false);
+  if (isObject(layer.prod)) {
+    steps(layer.prod.setup, 'prod.setup');
+    entries(layer.prod.env, 'prod.env');
+  }
 }
 
 function readEnvLayer(keys: UnknownMap, label: string): UnknownMap {

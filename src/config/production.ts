@@ -5,6 +5,7 @@ import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
 
 export const SETUP_STEP_KEYS = ['run', 'if_missing', 'always', 'watch'];
+export const SERVICE_PROD_KEYS = ['setup', 'env', 'command', 'require'];
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** `setup` is a command, a `{run, if_missing | always | watch}` step, or a list of either. */
@@ -62,7 +63,7 @@ function normalizeRequire(value: unknown, name: string): string[] {
 export function normalizeProduction(value: unknown, name: string, service: boolean): ProductionConfig | undefined {
   if (value === undefined) return undefined;
   if (!isObject(value)) throw new Error(`${name} must be an object`);
-  const allowed = service ? ['setup', 'env', 'command', 'require'] : ['setup', 'env', 'require', 'services'];
+  const allowed = service ? SERVICE_PROD_KEYS : ['setup', 'env', 'require', 'services'];
   assertKnownKeys(value, allowed, `${name}.`, { notes: false });
   const production: ProductionConfig = {
     setup: normalizeSetup(value.setup, `${name}.setup`),
