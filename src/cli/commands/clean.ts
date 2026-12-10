@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
 import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
 import { portlerDir } from '../../state/index.ts';
@@ -82,7 +83,15 @@ async function cleanProject(projectDir: string, args: ParsedArgs): Promise<numbe
   process.stdout.write("[portler] released this project's ports from the global registry\n");
 
   if (!args.ports) {
+    // The record is the only way `down k8s` finds the cluster; forgetting it is how a cluster gone for good is dropped.
+    const k8sContext = await readLaunchContext(projectDir).catch(() => null);
     await fs.rm(portlerDir(projectDir), { recursive: true, force: true });
+    if (k8sContext !== null) {
+      process.stderr.write(
+        `[portler] warning: forgot kubectl context "${k8sContext}", where "portler up k8s" started this project; what it deployed ` +
+          'stays in that cluster. Delete it there yourself, or next time run "portler down k8s" before "portler clean".\n',
+      );
+    }
     process.stdout.write('[portler] removed .portler/ runtime files\n');
   }
 

@@ -1,6 +1,6 @@
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
-import { type ClusterInfo, deleteK8sResources, deployedK8sServices, forgetLaunchContext, type K8sDeleteResult, launchCluster } from '../../k8s/index.ts';
+import { type ClusterInfo, deleteK8sResources, deployedK8sServices, forgetLaunchContext, type K8sDeleteResult, launchCluster, readLaunchContext } from '../../k8s/index.ts';
 import { releasePorts } from '../../ports/index.ts';
 import type { RunMode } from '../../config/index.ts';
 import { shellQuote } from '../../process/docker.ts';
@@ -284,6 +284,14 @@ async function downFromRecord(projectDir: string, args: ParsedArgs): Promise<num
   });
 }
 
+// Plain `down` stops only port-forwards. A port-less Kubernetes service has no entry, so a whole-project
+// `down` also warns while `up k8s` has a launch record.
+async function leftInCluster(projectDir: string, recorded: PidsFile | null, selectedNames: string[] | undefined): Promise<boolean> {
+  const entries = Object.entries(recorded?.services ?? {}).filter(([name]) => !selectedNames || selectedNames.includes(name));
+  if (entries.some(([, info]) => info.runMode === 'k8s')) return true;
+  return selectedNames === undefined && (await readLaunchContext(projectDir)) !== null;
+}
+
 export async function commandDown(args: ParsedArgs): Promise<number> {
   const loaded = await loadConfigOrRecord(args.file, 'down', args.positionals.length === 0 && !args.volumes);
   if (loaded.config === null) return downFromRecord(loaded.projectDir, args);
@@ -300,8 +308,12 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
   return withLifecycleLock(config.projectDir, async () => {
     // Local processes stop first, so kubectl problems cannot keep port-forwards running; reservations
     // stay until the cluster delete succeeds. Entries are read before they go with the services.
-    const before = selectedNames ? await readPids(config.projectDir) : null;
+    const recorded = await readPids(config.projectDir);
+    const before = selectedNames ? recorded : null;
     const result = await stopServices(config.projectDir, selectedNames, { force: args.force });
+    if (mode !== 'k8s' && (await leftInCluster(config.projectDir, recorded, selectedNames))) {
+      process.stderr.write(`[portler] warning: what "portler up k8s" deployed stays in the cluster; "portler down k8s${selectedNames ? ` ${selectedNames.join(' ')}` : ''}" deletes it\n`);
+    }
 
     // Cluster deletes need a recognized local context: the one `up k8s` recorded, not the active one,
     // pinned on every kubectl call. PVCs and the namespace survive unless --volumes. On failure keep
