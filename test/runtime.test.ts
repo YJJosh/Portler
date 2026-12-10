@@ -625,6 +625,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(node.startsWith(`set -eu\ndir='/opt/portler/runtimes/node/24.2.0'\nget() {\n`), node);
     assert.ok(node.includes(getLine('amd64', 'https://example.test/node-24.2.0-amd64.tar.gz', 'a'.repeat(64), 'node')), node);
     assert.ok(node.includes(`\ntest -x "$dir"/'bin/node' || `), 'the image checks the tool is there, as this machine does');
+    assert.ok(node.includes("curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 "), 'a stalled mirror fails the build instead of hanging it');
     assert.ok(node.endsWith('\nchown -R 10001:10001 "$dir"'), 'the image user owns the install');
     const go = runScript(lines[6]!);
     assert.ok(go.includes(`  arm64) get 'https://example.test/go-1.27.1-arm64.tar.gz' sha256 '${'b'.repeat(64)}' tar.gz 'go' '' ;;\n  *) echo "portler: go 1.27.1 has no Linux download for $(dpkg --print-architecture)" >&2; exit 1 ;;`), go);

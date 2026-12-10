@@ -183,6 +183,19 @@ describe('apt mirrors in the generated image', () => {
     assert.deepEqual(aptMirrors().apt, [{ from: 'http://deb.debian.org/debian', to: 'https://apt.example.com/debian' }], 'as parsed: lowercase scheme and host');
   });
 
+  it('warns that a mirror on this machine is out of reach of the build', async () => {
+    await userConfig(['mirrors:', '  urls:', '    "http://deb.debian.org/debian/": "http://127.0.0.1:8081/debian/"']);
+    const written: string[] = [];
+    const write = process.stderr.write;
+    process.stderr.write = ((chunk: string) => written.push(String(chunk)) > 0) as typeof process.stderr.write;
+    try {
+      assert.deepEqual(aptMirrors().apt, [{ from: 'http://deb.debian.org/debian', to: 'http://127.0.0.1:8081/debian' }]);
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.match(written.join(''), /warning: the mirror 127\.0\.0\.1:8081 is on this machine, which an image build cannot reach/);
+  });
+
   it('refuses a login apt would send unencrypted, a token, or one with a space', async () => {
     const withLogin = async (url: string, login: string[]) => {
       resetNetworkSettings();

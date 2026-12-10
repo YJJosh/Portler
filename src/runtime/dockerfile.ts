@@ -11,6 +11,7 @@ import { caBundle, extraCaFiles } from '../net/ca.ts';
 import { loginFor, netrcFile, rewriteUrl } from '../net/mirrors.ts';
 import { userConfigPath } from '../net/settings.ts';
 import { checkUrl, displayUrl } from './http.ts';
+import { isLoopbackHost } from '../net/proxy.ts';
 import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
 import { NoDownloadError, splitEntry, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
@@ -78,6 +79,7 @@ export function aptMirrors(): { apt: AptMirror[]; aptLoginHosts: string[] } {
     // As for every download: a login in the URL would end up in the Dockerfile and in messages.
     if (url.username !== '' || url.password !== '') throw new Error(`${displayUrl(rewritten)}: the apt mirror's URL cannot carry a login; put it in ~/.portler/config.yml or ~/.netrc`);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error(`the mirror rule for ${from}/ leads to ${rewritten}, which apt cannot read; use an https or http URL`);
+    reachableFromBuild(url);
     const host = url.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
     const login = loginFor(host);
     if (login) {
@@ -94,6 +96,18 @@ export function aptMirrors(): { apt: AptMirror[]; aptLoginHosts: string[] } {
   }
   return { apt, aptLoginHosts: [...hosts].sort() };
 }
+const warnedLoopback = new Set<string>();
+
+/** Inside a build, `localhost` is the build container: a mirror on this machine is not there. A warning, as for a
+ * proxy on this machine, so the build's own error comes with the reason. */
+function reachableFromBuild(url: URL): URL {
+  if (isLoopbackHost(url.hostname) && !warnedLoopback.has(url.host)) {
+    warnedLoopback.add(url.host);
+    process.stderr.write(`[portler] warning: the mirror ${url.host} is on this machine, which an image build cannot reach (it runs in its own container); give the mirror an address the build can reach\n`);
+  }
+  return url;
+}
+
 /** The secret ids the Dockerfile mounts. */
 export const CA_SECRET = 'portler-ca';
 export function loginSecret(index: number): string {
@@ -185,7 +199,7 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     const secret = secretOf(artifact.url);
     const { algorithm, hex } = artifact.checksum;
     // The checks this machine makes: no login in a URL a rule made, no plain http but to localhost.
-    const url = checkUrl(rewriteUrl(artifact.url)).href;
+    const url = reachableFromBuild(checkUrl(rewriteUrl(artifact.url))).href;
     const skip = (artifact.skip ?? []).map((name) => ` ${quote(name)}`).join('');
     return `get ${quote(url)} ${algorithm} ${quote(hex)} ${artifact.format} ${quote(artifact.root)} ${secret ? `/run/secrets/${secret}` : "''"}${skip}`;
   };
@@ -196,7 +210,8 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     `dir=${quote(dir)}`,
     // url, checksum algorithm, checksum, format, folder in the archive, curl config with the login, files to leave out
     'get() {',
-    `  curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download`,
+    // A stalled mirror fails the build instead of hanging it: no connection in 30 s, or under 1 byte/s for 60 s.
+    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download`,
     '  echo "$3  /tmp/runtime.download" | "$2sum" -c -',
     '  rm -rf /tmp/runtime.unpacked && mkdir /tmp/runtime.unpacked',
     '  case "$4" in',
