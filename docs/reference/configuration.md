@@ -336,6 +336,8 @@ k8s:
     mount_path: /var/lib/postgresql/data   # default: first Docker volume's container path, or /data
 ```
 
+Resources, the pod's user and the Pod Security settings are not keys here: they differ between a laptop and each cluster, so whoever deploys passes them to [`k8s render`](/reference/cli/k8s-render#why-these-are-flags) as flags. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs restricted as user 10001 without any of them, in `up k8s` too; see [Security settings](/reference/cli/k8s-render#security-settings).
+
 See [Kubernetes mode](/guide/kubernetes).
 
 ## proxy

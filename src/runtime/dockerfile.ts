@@ -7,11 +7,14 @@ import path from 'node:path';
 import { hostTarget, IMAGE_TARGETS } from './platform.ts';
 import { planVersion, releaseIndex, type Plan } from './store.ts';
 import { splitEntry, type Artifact, type ToolEnv } from './tools.ts';
+import { IMAGE_UID } from '../constants.ts';
 import { portlerDir } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 
 const BASE_IMAGE = 'debian:13-slim';
 const APP_DIR = '/app';
+const HOME_DIR = '/home/app';
+const IMAGE_USER = `${IMAGE_UID}:${IMAGE_UID}`;
 const RUNTIMES_DIR = '/opt/portler/runtimes';
 /** A login shell (`sh -l`, which `docker run` also gets) reads this file, so steps and the command see the tools. */
 const PROFILE = '/etc/profile.d/portler-runtime.sh';
@@ -86,6 +89,8 @@ function installStep(runtime: ImageRuntime): string {
     'echo "$sum  /tmp/runtime.tar.gz" | sha256sum -c -',
     `mkdir -p ${quote(dir)}`,
     `tar -xzf /tmp/runtime.tar.gz -C ${quote(dir)} --strip-components=1 --no-same-owner`,
+    // Owned by the image user, so a setup step such as `npm install -g pnpm` can write into it, as it can on the host.
+    `chown -R ${IMAGE_USER} ${quote(dir)}`,
     'rm /tmp/runtime.tar.gz',
   ];
   return run(script.join('\n'));
@@ -128,12 +133,17 @@ export function renderDockerfile(config: PortlerConfig, service: ServiceConfig, 
     `FROM ${BASE_IMAGE}`,
     // libatomic1: Node.js 25 and later link libatomic.so.1, which the slim image lacks.
     'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
+    // The setup steps and the command run as a user that is not root, as they do on the host, so a cluster that
+    // requires runAsNonRoot runs the image. A passwd entry, because some tools look the user up (Node's os.userInfo).
+    `RUN groupadd --gid ${IMAGE_UID} app && useradd --uid ${IMAGE_UID} --gid ${IMAGE_UID} --home-dir ${HOME_DIR} --create-home --shell /bin/sh app && install -d -o ${IMAGE_UID} -g ${IMAGE_UID} ${APP_DIR}`,
     ...installs.map(installStep),
     activateStep(switchTools ? rootTools : tools),
+    `ENV HOME=${HOME_DIR}`,
     `WORKDIR ${APP_DIR}`,
-    'COPY . .',
+    `COPY --chown=${IMAGE_USER} . .`,
+    `USER ${IMAGE_USER}`,
     ...rootSteps.map(runStep),
-    ...(switchTools ? [activateStep(tools)] : []),
+    ...(switchTools ? ['USER root', activateStep(tools), `USER ${IMAGE_USER}`] : []),
     // WORKDIR expands `$` variables and reads quotes, and has no exec form: a backslash keeps the path as written.
     ...(workdir === APP_DIR ? [] : [`WORKDIR ${workdir.replace(/[\\$'"]/g, '\\$&')}`]),
     ...(service.setup ?? []).map(runStep),

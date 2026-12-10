@@ -476,6 +476,82 @@ services:
     assert.match(fallback.stderr, /no top-level "name" in portler\.yml; using directory name/);
   });
 
+  it('runs a runtime: image restricted as uid 10001, takes resources and security from flags, and with --network-policy lets in only the instance and the Ingress', async () => {
+    await writeConfig(`name: shop
+proxy:
+  routes:
+    /: web
+    /play: game
+services:
+  game:
+    image: example/game:1
+    port: 7777
+    transport: tcp+udp
+  web:
+    runtime: node@24
+    command: node server.js
+    port: 3000
+  db:
+    image: postgres:17.6
+    port: 5432
+  worker:
+    image: example/worker:1
+    command: work
+`);
+    await renderFails(['--network-policy'], /--network-policy only applies to "portler k8s render" with --prod or --release/);
+    await renderFails(['--requests', 'web=cpu=1'], /--requests only applies to "portler k8s render" with --prod or --release/);
+    await renderFails(['--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--limits', 'nope=cpu=1'], /name service "nope", which this render has no Deployment for/);
+    await renderFails(['--prod', '--restricted', 'db', '--no-restricted', 'db'], /--restricted or --no-restricted given twice for service "db"/);
+    await assert.rejects(main(['up', '--run-as-user', 'web=1000']), /--run-as-user does not apply to "portler up"/);
+    const result = await render(
+      '--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--ingress-host', 'shop.example.com', '--network-policy',
+      '--requests', 'web=cpu=250m,memory=128Mi', '--limits=web=memory=512Mi', '--restricted', 'worker', '--run-as-user', 'worker=1000',
+    );
+    assert.equal(result.code, 0);
+    const docs = parseDocuments(result.stdout);
+
+    assert.deepEqual(podSpec(resource(docs, 'Deployment', 'web')).securityContext, {
+      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
+    });
+    assert.deepEqual(containerOf(docs, 'web').securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
+    assert.deepEqual(containerOf(docs, 'web').resources, { requests: { cpu: '250m', memory: '128Mi' }, limits: { memory: '512Mi' } });
+    assert.equal(podSpec(resource(docs, 'Deployment', 'db')).securityContext, undefined, 'an image Portler did not build may need root');
+    assert.equal(containerOf(docs, 'db').resources, undefined);
+    assert.deepEqual(podSpec(resource(docs, 'Deployment', 'worker')).securityContext, {
+      runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
+    });
+    const unrestricted = parseDocuments((await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--no-restricted', 'web')).stdout);
+    assert.deepEqual(podSpec(resource(unrestricted, 'Deployment', 'web')).securityContext, { fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' });
+    assert.equal(containerOf(unrestricted, 'web').securityContext, undefined);
+
+    const ingress = (name: string) => (resource(docs, 'NetworkPolicy', name).spec as UnknownMap).ingress;
+    assert.deepEqual((resource(docs, 'NetworkPolicy', 'web').spec as UnknownMap).podSelector, { matchLabels: { app: 'web', 'app.kubernetes.io/instance': 'shop' } });
+    assert.deepEqual(ingress('web'), [{ ports: [{ protocol: 'TCP', port: 3000 }] }]);
+    assert.deepEqual(ingress('db'), [{ from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': 'shop' } } }], ports: [{ protocol: 'TCP', port: 5432 }] }]);
+    assert.deepEqual(ingress('worker'), []);
+    assert.deepEqual(ingress('game'), [
+      { ports: [{ protocol: 'TCP', port: 7777 }] },
+      { from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': 'shop' } } }], ports: [{ protocol: 'UDP', port: 7777 }] },
+    ], 'the Ingress carries HTTP, so UDP stays inside the instance');
+    await assert.rejects(main(['ports', '--network-policy']), /--network-policy does not apply to "portler ports"/);
+
+    const withoutIngress = parseDocuments((await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--network-policy')).stdout);
+    assert.ok(((resource(withoutIngress, 'NetworkPolicy', 'web').spec as UnknownMap).ingress as UnknownMap[])[0]!.from, 'no Ingress, so no way in from outside');
+    assert.ok(!parseDocuments((await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`)).stdout).some((doc) => doc.kind === 'NetworkPolicy'));
+  });
+
+  it('masks Secret values on stdout but writes them to .portler/k8s', async () => {
+    await writeConfig('services:\n  api:\n    image: example/api:1\n    env: { API_TOKEN: { value: real-token, secret: true }, MODE: dev }\n');
+    const result = await render();
+    assert.equal(result.code, 0);
+    assert.match(result.stdout, /kind: Secret/);
+    assert.doesNotMatch(result.stdout, /real-token/);
+    assert.match(result.stderr, /they hold the secret values this output masks/);
+    const written = await fs.readFile(path.join(tempDir, '.portler', 'k8s', 'api.yml'), 'utf8');
+    assert.match(written, /API_TOKEN: real-token/);
+    assert.match(written, /name: MODE\n\s+value: dev/);
+  });
+
   it('keeps bare `portler k8s render` writing local-dev manifests, and refuses required env missing in any service', async () => {
     await writeConfig('services:\n  a: { image: node, env: { PORTLER_TEST_FIRST: { required: true } } }\n  b: { image: node, env: { PORTLER_TEST_SECOND: { required: true } } }\n');
     await assert.rejects(main(['k8s', 'render']), (error: Error) => /PORTLER_TEST_FIRST/.test(error.message) && /PORTLER_TEST_SECOND/.test(error.message));

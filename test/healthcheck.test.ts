@@ -386,3 +386,46 @@ describe('healthcheck accept', () => {
     }
   });
 });
+
+describe('http readiness on a port that fetch refuses', () => {
+  it('passes for a service on port 10080, which browsers and fetch block', async (t) => {
+    const server = http.createServer((_request, response) => response.end('ok'));
+    const bound = await new Promise<boolean>((resolve) => {
+      server.once('error', () => resolve(false));
+      server.listen(10080, '127.0.0.1', () => resolve(true));
+    });
+    if (!bound) return t.skip('port 10080 is in use on this machine');
+    try {
+      const service = makeService({ port: 10080, healthcheck: { type: 'http', timeoutMs: 2_000, intervalMs: 25 } });
+      await waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(10080), () => false);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('http readiness against a backend that switches protocols', () => {
+  it('fails within its timeout instead of waiting forever', async () => {
+    const server = net.createServer((socket) => socket.once('data', () => socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n')));
+    await withServer(server, async (port) => {
+      const startedAt = Date.now();
+      const service = makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs: 300, intervalMs: 25 } });
+      await assert.rejects(waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => false), /was not ready after/);
+      assert.ok(Date.now() - startedAt < 3_000);
+    });
+  });
+});
+
+describe('http readiness request', () => {
+  it('sends Accept and User-Agent, which some dev servers answer by', async () => {
+    const server = http.createServer((request, response) => {
+      response.statusCode = request.headers.accept && request.headers['user-agent'] ? 200 : 404;
+      response.end();
+    });
+    await withServer(server, async (port) => {
+      const service = makeService({ port: 4000, healthcheck: { type: 'http', timeoutMs: 2_000, intervalMs: 25 } });
+      await waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => false);
+    });
+  });
+});
