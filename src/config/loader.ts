@@ -168,7 +168,7 @@ const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 /** Throws when `min_portler_version` names a later release than this Portler, or is not an x.y.z version. */
 export function assertMinPortlerVersion(value: unknown, fileName: string, current = VERSION): void {
-  if (value === undefined || value === null) return;
+  if (value === undefined) return;
   if (typeof value !== 'string' || !RELEASE_VERSION.test(value)) {
     throw new Error(`min_portler_version must be a release version such as 0.7.0, got ${JSON.stringify(value)}`);
   }

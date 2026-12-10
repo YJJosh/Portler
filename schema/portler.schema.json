@@ -371,6 +371,27 @@
         }
       ]
     },
+    "buildArgs": {
+      "description": "Docker build args: KEY: value pairs, or a list of KEY=value strings. Keys are variable names other than PATH, HOME and DOCKER_*, which the docker command reads itself.",
+      "oneOf": [
+        {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(?!(PATH|HOME|DOCKER_\\w*)$)[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/envValue"
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?!(PATH|HOME|DOCKER_\\w*)=)[A-Za-z_][A-Za-z0-9_]*=.*$"
+          }
+        }
+      ]
+    },
     "setupStep": {
       "oneOf": [
         {
@@ -714,7 +735,7 @@
                   "type": "string"
                 },
                 "args": {
-                  "$ref": "#/$defs/env"
+                  "$ref": "#/$defs/buildArgs"
                 }
               },
               "additionalProperties": false,
@@ -782,7 +803,7 @@
                           "type": "string"
                         },
                         "args": {
-                          "$ref": "#/$defs/env"
+                          "$ref": "#/$defs/buildArgs"
                         }
                       },
                       "additionalProperties": false,

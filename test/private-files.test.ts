@@ -55,11 +55,14 @@ describe('files under .portler/ that hold secrets are owner-only', () => {
 });
 
 describe('.portler/.gitignore', () => {
-  it('is written when a lock creates the folder, and a user edit is kept', async () => {
+  it('is written whenever a lock creates the folder, and a user edit is kept', async () => {
     const gitignore = path.join(portlerDir(projectDir), '.gitignore');
     await withProjectLock(projectDir, async () => undefined);
     assert.equal(await fs.readFile(gitignore, 'utf8'), '*\n');
     assert.equal(await mode(portlerDir(projectDir)), 0o700);
+    await fs.rm(portlerDir(projectDir), { recursive: true });
+    await withProjectLock(projectDir, async () => undefined);
+    assert.equal(await fs.readFile(gitignore, 'utf8'), '*\n', 'again after .portler/ was removed');
 
     const other = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-private-')));
     try {

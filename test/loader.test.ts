@@ -262,7 +262,7 @@ describe('min_portler_version', () => {
     assert.equal((await load('min_portler_version: 0.1.0\nservices:\n  api: {command: x}\n')).services.api!.command, 'x');
     assert.doesNotThrow(() => assertMinPortlerVersion('0.7.0', 'portler.yml', '0.7.0'));
     assert.throws(() => assertMinPortlerVersion('0.10.0', 'portler.yml', '0.9.3'), /needs Portler 0\.10\.0 or newer/);
-    for (const value of [0.7, '0.7', 'v0.7.0', '>=0.7.0', '0.7.0-rc.1']) {
+    for (const value of [null, 0.7, '0.7', 'v0.7.0', '>=0.7.0', '0.7.0-rc.1']) {
       assert.throws(() => assertMinPortlerVersion(value, 'portler.yml', '0.7.0'), /must be a release version such as 0\.7\.0/);
     }
   });

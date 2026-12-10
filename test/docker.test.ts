@@ -44,6 +44,9 @@ describe('normalizeTopLevelDockerConfig', () => {
     for (const args of [{ 'A-B': 'x' }, ['1A=x'], { 'A B': 'x' }]) {
       assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /services\.api\.build\.args: ".+" must be a variable name/);
     }
+    for (const args of [{ PATH: '/x' }, ['HOME=/x'], { DOCKER_HOST: 'tcp://x' }]) {
+      assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /cannot be a build arg: the docker command reads it itself/);
+    }
   });
 });
 

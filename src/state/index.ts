@@ -73,21 +73,17 @@ export async function writeState(projectDir: string, assignments: Assignments): 
 export const PRIVATE_DIR_MODE = 0o700;
 export const PRIVATE_FILE_MODE = 0o600;
 
-const gitIgnored = new Set<string>();
-
 /**
  * Creates `.portler/` owner-only with a `.gitignore` of `*`, so git never offers to commit the secrets it holds, also in
  * a project that does not list `.portler/` itself. Never fails: the files that need the directory report their own errors.
  */
 export async function preparePortlerDir(projectDir: string): Promise<void> {
-  if (gitIgnored.has(projectDir)) return;
   try {
     await fs.mkdir(portlerDir(projectDir), { recursive: true, mode: PRIVATE_DIR_MODE });
     await fs.writeFile(path.join(portlerDir(projectDir), '.gitignore'), '*\n', { flag: 'wx', mode: PRIVATE_FILE_MODE });
   } catch {
     // EEXIST: written by an earlier run, or by the user.
   }
-  gitIgnored.add(projectDir);
 }
 
 export async function writeRuntimeEnv(projectDir: string, env: EnvMap): Promise<void> {
