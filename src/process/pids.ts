@@ -1,5 +1,5 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { managedVolumeName, resolveServiceCwd } from '../config/index.ts';
@@ -14,9 +14,9 @@ import {
   isPositiveInteger,
   isString,
 } from '../util/guards.ts';
-import { readValidatedJsonFile, readValidatedJsonFileOrNull, writeJsonFile } from '../util/json-file.ts';
+import { CorruptStateFileError, readValidatedJsonFile, readValidatedJsonFileOrNull, writeJsonFile } from '../util/json-file.ts';
 import { isShareSettings } from '../share/settings.ts';
-import { readProcessStartToken } from './identity.ts';
+import { startIdentity } from './identity.ts';
 import type { PidsFile, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
 function isPidServiceInfo(value: unknown): value is PidServiceInfo {
@@ -36,6 +36,7 @@ function isPidServiceInfo(value: unknown): value is PidServiceInfo {
     isOptionalString(value.volumeSet) &&
     (value.share === undefined || isShareSettings(value.share)) &&
     isOptionalString(value.startToken) &&
+    isOptionalString(value.startTime) &&
     isOptionalStringArray(value.dependsOn) &&
     isString(value.startedAt)
   );
@@ -57,7 +58,35 @@ export function pidsPath(projectDir: string): string {
 }
 
 function belongsToProject(value: unknown, projectDir: string): value is PidsFile {
-  return isPidsFile(value) && value.project === projectDir;
+  if (isPidsFile(value) && value.project !== projectDir) {
+    const listed = `the services it lists (${describeRecorded(value)})`;
+    throw new CorruptStateFileError(
+      pidsPath(projectDir),
+      'Portler PID file',
+      existsSync(value.project)
+        ? `it was written for ${value.project}, so this folder is a copy: ${listed} belong to that folder, manage them ` +
+            'there. "portler clean --force" here resets only this copy\'s state'
+        // Children can outlive the leader in its group, and a container its wrapper: either may still run.
+        : Object.values(value.services).some((info) => isPidAlive(info.pid) || processGroupAlive(info.pid) || info.dockerContainer !== undefined)
+          ? `it was written for ${value.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
+              `run. Move the folder back to ${value.project} and run "portler down" there`
+          : `it was written for ${value.project}, which no longer exists, so this folder was moved; none of ${listed} ` +
+              'runs any more, so "portler clean --force" resets this state',
+      '',
+    );
+  }
+  return isPidsFile(value);
+}
+
+/** `name (pid N)` for each recorded service. */
+export function describeRecorded(pids: PidsFile): string {
+  return Object.entries(pids.services).map(([name, info]) => `${name} (pid ${info.pid})`).join(', ') || 'none';
+}
+
+/** The project a pids.json records, read without the checks of readPids: for messages about a moved folder. */
+export async function recordedPidsFile(projectDir: string): Promise<PidsFile | null> {
+  const value = await fs.readFile(pidsPath(projectDir), 'utf8').then((text) => JSON.parse(text) as unknown).catch(() => null);
+  return isPidsFile(value) ? value : null;
 }
 
 export async function readPids(projectDir: string): Promise<PidsFile | null> {
@@ -381,7 +410,7 @@ export async function pidInfoFor(
       ? { volumeSet: config.volumeSet ?? '' }
       : {}),
     ...(config.share ? { share: config.share } : {}),
-    startToken: (await readProcessStartToken(child.pid)) ?? undefined,
+    ...(await startIdentity(child.pid)),
     // Always recorded, even empty: a missing field means an older Portler wrote it.
     dependsOn: service.dependsOn.map((dependency) => dependency.service),
     startedAt: new Date().toISOString(),

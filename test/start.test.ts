@@ -307,4 +307,33 @@ console.log('ready');
       if (child.exitCode === null) child.kill('SIGTERM');
     }
   });
+
+  it('forwards SIGHUP, so closing the terminal does not leave the service running', async () => {
+    const cfg = await config(`services:
+  api:
+    command: exec node server.mjs
+`);
+    await fs.writeFile(path.join(cfg.projectDir, 'server.mjs'), `
+import fs from 'node:fs';
+process.on('SIGHUP', () => { fs.writeFileSync('hung-up', 'yes'); process.exit(0); });
+setInterval(() => {}, 1000);
+console.log('ready');
+`);
+    const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'start'], {
+      cwd: cfg.projectDir, stdio: ['ignore', 'pipe', 'pipe'], env: cliEnv(cfg.projectDir),
+    });
+    try {
+      const exited = once(child, 'exit');
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('start did not become ready')), 5000);
+        child.stdout.on('data', () => { clearTimeout(timeout); resolve(); });
+        child.once('error', (error) => { clearTimeout(timeout); reject(error); });
+      });
+      child.kill('SIGHUP');
+      await exited;
+      assert.equal(await fs.readFile(path.join(cfg.projectDir, 'hung-up'), 'utf8'), 'yes');
+    } finally {
+      if (child.exitCode === null) child.kill('SIGTERM');
+    }
+  });
 });

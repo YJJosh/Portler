@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess, StdioOptions } from 'node:child_process';
 import { closeSync } from 'node:fs';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
-import { readProcessStartToken } from '../process/identity.ts';
+import { startIdentity } from '../process/identity.ts';
 import { openServiceLog, prefixStream } from '../process/logs.ts';
 import { selfCommand } from '../process/self.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
@@ -130,7 +130,7 @@ export async function proxyPidInfoFor(
     port: assignment.port,
     url: assignment.url,
     ...(config.share ? { share: config.share } : {}),
-    startToken: (await readProcessStartToken(child.pid)) ?? undefined,
+    ...(await startIdentity(child.pid)),
     startedAt: new Date().toISOString(),
   };
 }

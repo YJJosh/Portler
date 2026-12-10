@@ -1,7 +1,7 @@
 import type { PidServiceInfo, PidsFile } from '../types/index.ts';
 import { runCommand } from '../util/exec.ts';
 import type { CommandRunner } from '../util/exec.ts';
-import { identityVerdict, readProcessStartToken } from './identity.ts';
+import { identityVerdict, recordedIdentity } from './identity.ts';
 import { ownedContainerLiveness } from './ownership.ts';
 import { isPidAlive, processGroupAlive } from './pids.ts';
 
@@ -22,7 +22,8 @@ export type ServiceLiveness =
  */
 export async function serviceLiveness(projectDir: string, info: PidServiceInfo, run: CommandRunner = runCommand): Promise<ServiceLiveness> {
   const exists = isPidAlive(info.pid);
-  const verdict = identityVerdict(info.startToken, exists ? await readProcessStartToken(info.pid) : null, exists);
+  const identity = recordedIdentity(info);
+  const verdict = identityVerdict(identity.token, exists ? await identity.read(info.pid) : null, exists);
   if (verdict === 'match' || verdict === 'unverifiable') return { status: 'running', via: 'pid' };
   // Track a surviving group without permission to signal it; a 'reused' pid's group is not ours.
   if (verdict === 'gone' && processGroupAlive(info.pid)) {
