@@ -88,6 +88,35 @@ describe('stopOwnChildren', () => {
   });
 });
 
+describe('watcher pipe', () => {
+  it('record waits until the message is written, and a stuck watcher costs at most a second', { timeout: 10_000 }, async () => {
+    const pipe = new PassThrough({ highWaterMark: 1 });
+    const watcher = startWatcher('/project', () => pipe);
+    // Nobody reads: the write stays pending, so record and done give up after their bound.
+    const started = Date.now();
+    await watcher.record('web', info(4242));
+    await watcher.done();
+    assert.ok(Date.now() - started < 3_000);
+    assert.equal(pipe.destroyed, true, 'a done that could not be written does not keep the process alive');
+  });
+});
+
+describe('stopOwnChildren output', () => {
+  it('closes the output a leftover still holds after its leader exited', { timeout: 20_000 }, async () => {
+    // The leader exits on SIGTERM; a background member ignores it and keeps stdout open, then leaves by itself.
+    const script = `"${process.execPath}" -e "process.on('SIGTERM', () => {}); setTimeout(() => {}, 4000)" & exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`;
+    const leader = spawn(script, { shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    leader.stdout!.resume();
+    leader.stderr!.resume();
+    await sleep(500);
+    const began = Date.now();
+    await stopOwnChildren(new Map([['leader', leader]]), 1_000);
+    assert.ok(Date.now() - began < 6_000);
+    assert.equal(leader.stdout!.destroyed, true);
+    assert.equal(leader.stderr!.destroyed, true);
+  });
+});
+
 describe('foreground up and its watcher', () => {
   async function project(): Promise<{ dir: string; env: NodeJS.ProcessEnv }> {
     const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-reap-')));
@@ -119,9 +148,11 @@ describe('foreground up and its watcher', () => {
     return listing.split('\n').filter((line) => line.includes('__reap') && line.includes(dir));
   }
 
-  async function startForeground(dir: string, env: NodeJS.ProcessEnv): Promise<{ up: ChildProcess; web: PidServiceInfo; output: () => string }> {
+  // `spawned` gets the child at once, so a failed wait below still leaves it to the caller's cleanup.
+  async function startForeground(dir: string, env: NodeJS.ProcessEnv, spawned: (up: ChildProcess) => void): Promise<{ up: ChildProcess; web: PidServiceInfo; output: () => string }> {
     let output = '';
     const up = spawn(process.execPath, ['--experimental-strip-types', cli, 'up'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    spawned(up);
     up.stdout!.on('data', (chunk) => (output += chunk));
     up.stderr!.on('data', (chunk) => (output += chunk));
     assert.ok(await until(() => output.includes('web is ready'), 20_000), output);
@@ -134,8 +165,9 @@ describe('foreground up and its watcher', () => {
     let up: ChildProcess | undefined;
     let web: PidServiceInfo | undefined;
     try {
-      const started = await startForeground(dir, env);
-      ({ up, web } = started);
+      const started = await startForeground(dir, env, (child) => (up = child));
+      ({ web } = started);
+      up = started.up;
       assert.equal(watchers(dir).length, 1, 'one watcher runs');
       up.kill('SIGKILL');
       await once(up, 'exit');
@@ -157,8 +189,9 @@ describe('foreground up and its watcher', () => {
     let up: ChildProcess | undefined;
     let web: PidServiceInfo | undefined;
     try {
-      const started = await startForeground(dir, env);
-      ({ up, web } = started);
+      const started = await startForeground(dir, env, (child) => (up = child));
+      ({ web } = started);
+      up = started.up;
       up.kill('SIGINT');
       assert.deepEqual(await once(up, 'exit'), [130, null], started.output());
       assert.equal(isPidAlive(started.web.pid), false);
@@ -170,35 +203,49 @@ describe('foreground up and its watcher', () => {
     }
   });
 
-  it('with the folder deleted, Ctrl-C stops what up holds, exits, and creates nothing again', { timeout: 60_000 }, async () => {
-    const { dir, env } = await project();
-    let up: ChildProcess | undefined;
-    let web: PidServiceInfo | undefined;
-    try {
-      const started = await startForeground(dir, env);
-      ({ up, web } = started);
-      await fs.rm(dir, { recursive: true });
-      up.kill('SIGINT');
-      const exited = await Promise.race([once(up, 'exit'), sleep(20_000).then(() => 'hung')]);
-      assert.deepEqual(exited, [130, null], started.output());
-      assert.match(started.output(), /\.portler is gone.*stopping web directly/);
-      assert.equal(isPidAlive(started.web.pid), false, 'web stopped');
-      await assert.rejects(fs.access(dir), 'the folder stays deleted');
-      assert.ok(await until(() => watchers(dir).length === 0, 5_000), 'the watcher exited');
-    } finally {
-      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
-      await stopLeftover(web);
-      await fs.rm(path.dirname(dir), { recursive: true, force: true });
-    }
-  });
+  for (const loss of ['the folder deleted', '.portler deleted and made again'] as const) {
+    it(`with ${loss}, Ctrl-C stops what up holds, releases its ports and exits`, { timeout: 60_000 }, async () => {
+      const { dir, env } = await project();
+      let up: ChildProcess | undefined;
+      let web: PidServiceInfo | undefined;
+      try {
+        const started = await startForeground(dir, env, (child) => (up = child));
+        ({ web } = started);
+        up = started.up;
+        if (loss === 'the folder deleted') {
+          await fs.rm(dir, { recursive: true });
+        } else {
+          // As a `portler down` run after the removal would make it again.
+          await fs.rm(path.join(dir, '.portler'), { recursive: true });
+          await fs.mkdir(path.join(dir, '.portler'));
+        }
+        up.kill('SIGINT');
+        let timer: NodeJS.Timeout | undefined;
+        const exited = await Promise.race([once(up, 'exit'), new Promise((resolve) => (timer = setTimeout(() => resolve('hung'), 20_000)))]);
+        clearTimeout(timer);
+        assert.deepEqual(exited, [130, null], started.output());
+        assert.match(started.output(), /pids\.json no longer records this run; stopping web directly/);
+        assert.equal(isPidAlive(started.web.pid), false, 'web stopped');
+        const registry = JSON.parse(await fs.readFile(path.join(env.PORTLER_GLOBAL_DIR!, 'ports.json'), 'utf8'));
+        assert.deepEqual(registry.ports, {}, 'its port released');
+        if (loss === 'the folder deleted') await assert.rejects(fs.access(dir), 'the folder stays deleted');
+        assert.ok(await until(() => watchers(dir).length === 0, 5_000), 'the watcher exited');
+      } finally {
+        if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+        await stopLeftover(web);
+        await fs.rm(path.dirname(dir), { recursive: true, force: true });
+      }
+    });
+  }
 
   it('with the folder deleted, a killed up leaves its services to an explicit command: the watcher does nothing', { timeout: 60_000 }, async () => {
     const { dir, env } = await project();
     let up: ChildProcess | undefined;
     let web: PidServiceInfo | undefined;
     try {
-      const started = await startForeground(dir, env);
-      ({ up, web } = started);
+      const started = await startForeground(dir, env, (child) => (up = child));
+      ({ web } = started);
+      up = started.up;
       await fs.rm(dir, { recursive: true });
       up.kill('SIGKILL');
       await once(up, 'exit');

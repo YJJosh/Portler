@@ -13,13 +13,14 @@ import type { PidServiceInfo } from '../types/index.ts';
 
 /** After the pipe closes, the most a teardown may take: a lock wait (up to 120 s) and a stop with its grace periods. */
 export const REAP_LIMIT_MS = 5 * 60_000;
+const WRITE_WAIT_MS = 1_000;
 
 /** What a foreground `up` tells its watcher. */
 export interface RunWatcher {
   /** The services this run selected and reserved ports for. */
   plan(selected: readonly string[], reserve: readonly string[]): void;
-  /** An entry this run recorded in pids.json. */
-  record(serviceName: string, info: PidServiceInfo): void;
+  /** An entry this run is about to record in pids.json; resolves once it reached the pipe (bounded). */
+  record(serviceName: string, info: PidServiceInfo): Promise<void>;
   /** This run is done with its own teardown (or never got to start): the watcher exits without acting. */
   done(): Promise<void>;
 }
@@ -118,23 +119,31 @@ export function startWatcher(projectDir: string, spawnWatcher = spawnReaper): Ru
   } catch {
     pipe = undefined;
   }
-  const send = (message: unknown): void => {
-    if (pipe && !pipe.writableEnded) pipe.write(`${JSON.stringify(message)}\n`);
-  };
+  // Each message is flushed before `up` goes on, so a SIGKILL right after cannot lose it. A watcher that stopped reading
+  // costs at most WRITE_WAIT_MS per message; one that died fails the write at once.
+  const send = (message: unknown, end = false): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const target = pipe;
+      if (!target || target.writableEnded || target.destroyed) return resolve();
+      const timer = setTimeout(() => {
+        // A write left pending would keep this process alive.
+        if (end) target.destroy();
+        resolve();
+      }, WRITE_WAIT_MS);
+      timer.unref();
+      const written = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const line = `${JSON.stringify(message)}\n`;
+      if (end) target.end(line, written);
+      else target.write(line, written);
+    });
   return {
-    plan: (selected, reserve) => send({ plan: { selected, reserve } }),
+    plan: (selected, reserve) => void send({ plan: { selected, reserve } }),
     record: (serviceName, info) => send({ record: { name: serviceName, info } }),
-    done: () =>
-      new Promise<void>((resolve) => {
-        if (!pipe || pipe.writableEnded) return resolve();
-        // Flushed before this process exits, or the watcher would take an exit for a death; bounded all the same.
-        const timer = setTimeout(resolve, 1000);
-        timer.unref();
-        pipe.end(`${JSON.stringify({ done: true })}\n`, () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      }),
+    // Flushed before this process exits, or the watcher would take an exit for a death.
+    done: () => send({ done: true }, true),
   };
 }
 

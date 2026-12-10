@@ -256,6 +256,18 @@ function configDependencies(config: PortlerConfig): (serviceName: string) => Pro
   };
 }
 
+/** Whether `entry` is still the one a run recorded. startedAt too: two entries without a captured start identity would
+ * otherwise match on the pid alone. */
+function sameEntry(entry: PidServiceInfo | undefined, recorded: PidServiceInfo): boolean {
+  return (
+    entry !== undefined &&
+    entry.pid === recorded.pid &&
+    entry.startToken === recorded.startToken &&
+    entry.startTime === recorded.startTime &&
+    entry.startedAt === recorded.startedAt
+  );
+}
+
 /** What a foreground run started: enough to tear it down here or from its watcher (`portler __reap`). */
 export interface ForegroundRun {
   projectDir: string;
@@ -305,7 +317,7 @@ export async function teardownRun(
     const info = current?.services[serviceName];
     if (!info) continue;
     const started = run.started.get(serviceName);
-    if (started && info.pid === started.pid && info.startToken === started.startToken && info.startTime === started.startTime) {
+    if (started && sameEntry(info, started)) {
       stopNames.push(serviceName);
       continue;
     }
@@ -491,17 +503,28 @@ export async function startPhase(
   let foreignRoots: ForeignRoot[] = [];
   // An incomplete teardown is an error, as in `down`: a foreground `up` exiting 0 while its service
   // still holds a port misleads scripts. Safe reservations are still released first.
-  const run: ForegroundRun = {
-    projectDir: config.projectDir,
-    selected: selectedNames,
-    reserve: reserveNames,
-    started: startedEntries,
-    unrecordedDependencies: configDependencies(config),
-  };
-  const teardown = ({ keepAdopted = true }: ForegroundTeardownOptions = {}): Promise<string[]> =>
-    teardownRun(run, keepAdopted, (roots) => {
+  const teardown = async ({ keepAdopted = true }: ForegroundTeardownOptions = {}): Promise<string[]> => {
+    const run: ForegroundRun = {
+      projectDir: config.projectDir,
+      selected: selectedNames,
+      reserve: reserveNames,
+      started: startedEntries,
+      // Read again on each pass, as portler.yml may have changed in between.
+      unrecordedDependencies: configDependencies(config),
+    };
+    // pids.json lost this run's whole record (`.portler` deleted, maybe made again, or the folder moved): the teardown
+    // finds nothing, but the children this process holds are still its own. Stop them directly, or it waits on them forever.
+    const listed = await readPids(config.projectDir).catch(() => null);
+    const recordLost = ![...startedEntries].some(([serviceName, info]) => sameEntry(listed?.services[serviceName], info));
+    const kept = await teardownRun(run, keepAdopted, (roots) => {
       foreignRoots = roots;
     });
+    if (recordLost) {
+      const held = [...children].filter(([serviceName, child]) => !kept.includes(serviceName) && child.pid !== undefined && isPidAlive(child.pid));
+      if (held.length > 0) await stopOwnChildren(new Map(held));
+    }
+    return kept;
+  };
 
   // False once any root is gone, so api's exit frees db while worker still keeps cache. A replaced
   // entry counts as gone, checked first: a restarted Docker root reuses its container name.
@@ -674,7 +697,7 @@ export async function startPhase(
           });
           startedEntries.set(serviceName, info);
           // Before the entry: the watcher acts only on entries pids.json still holds.
-          options.watcher?.record(serviceName, info);
+          await options.watcher?.record(serviceName, info);
           await recordPidEntry(config, serviceName, info);
         }, () => childExited, options.signal);
         if (readinessNames.has(serviceName)) {
@@ -728,7 +751,7 @@ export async function startPhase(
 
       const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
       startedEntries.set(PROXY_SERVICE_NAME, info);
-      options.watcher?.record(PROXY_SERVICE_NAME, info);
+      await options.watcher?.record(PROXY_SERVICE_NAME, info);
       await recordPidEntry(config, PROXY_SERVICE_NAME, info);
       await listening;
       // The synthetic config gives the default TCP wait, so the project URL prints only once
@@ -850,11 +873,11 @@ export async function startServices(
     }, { signal });
 
     if (stack.detached) return 0;
-    // With `.portler` gone (the folder deleted or moved), the lock would create it again and find no entries: stop the
-    // children this process still holds instead.
+    // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is
+    // listed then, so the teardown stops the children this process holds directly.
     const foregroundTeardown = async (teardownOptions?: ForegroundTeardownOptions): Promise<string[]> =>
       (await portlerDirGone(rawConfig.projectDir))
-        ? stopOwnChildren(stack.children)
+        ? stack.teardown(teardownOptions)
         : withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown(teardownOptions));
     if (signal?.aborted) {
       // A signal during the lock's release still belongs to startup; tear down under the lock.
