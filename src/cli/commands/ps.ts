@@ -40,7 +40,8 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
           status: entry.status,
           via: entry.status === 'running' ? entry.via : null,
           port: info.port ?? null,
-          transport: info.port === undefined ? null : mode === 'k8s' ? 'tcp' : config?.services[serviceName]?.transport ?? 'tcp',
+          // kubectl port-forward carries TCP only; otherwise the transport comes from portler.yml as it is now.
+          transport: info.port === undefined ? null : mode === 'k8s' ? 'tcp' : transportFromConfig(config, serviceName),
           url: info.url ?? null,
           shared: shared[index] === '-' ? null : shared[index],
           container: info.dockerContainer ?? null,
@@ -108,6 +109,11 @@ async function sharedLabel(config: PortlerConfig | null, serviceName: string, in
 const SHARE_PROBE_MS = 1_000;
 
 // Entries without a runMode are k8s if their command is the port-forward supervisor.
+function transportFromConfig(config: PortlerConfig | null | undefined, serviceName: string): string | null {
+  const service = config && Object.hasOwn(config.services, serviceName) ? config.services[serviceName] : undefined;
+  return service ? service.transport ?? 'tcp' : null;
+}
+
 function modeOf(info: PidServiceInfo): 'local' | 'docker' | 'k8s' {
   if (info.runMode === 'k8s' || info.command.startsWith(`${K8S_FORWARD_COMMAND} `)) return 'k8s';
   return info.dockerContainer ? 'docker' : 'local';

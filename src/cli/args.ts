@@ -48,6 +48,9 @@ export interface ParsedArgs {
   passthrough?: string[];
 }
 
+/** A command line Portler cannot run as typed: an unknown command, subcommand or flag, or a flag in the wrong place. Exits 2. */
+export class UsageError extends Error {}
+
 const KNOWN_FLAGS = [
   '--prod',
   '--setup',

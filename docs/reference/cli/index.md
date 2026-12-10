@@ -93,7 +93,7 @@ portler env api --json | jq -r .DATABASE_URL
 | --- | --- |
 | `0` | Success |
 | `1` | The command failed: an invalid `portler.yml`, a service that did not start, a failed download, and so on. The message on stderr says why. `check` also exits 1 when it found an advisory or an end of life |
-| `2` | Portler could not read the command line: an unknown command or flag, a flag the command does not take, a missing flag value |
+| `2` | Portler could not read the command line: an unknown command, subcommand or flag, a flag the command or subcommand does not take, a missing flag value |
 | `3` | `check` only: a lookup could not be made (network, rate limit) and nothing else was found |
 
 [`portler run`](/reference/cli/run) and [`portler start`](/reference/cli/start) exit with the status of the command they run.

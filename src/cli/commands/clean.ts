@@ -5,7 +5,7 @@ import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../
 import { portlerDir } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import type { PidsFile } from '../../types/index.ts';
 
@@ -33,7 +33,7 @@ async function readPidsForClean(projectDir: string, force: boolean): Promise<Pid
 export async function commandClean(args: ParsedArgs): Promise<number> {
   if (args.positionals.length > 0) throw new Error('clean does not accept service names');
   if (args.global && !args.ports && args.file !== undefined) {
-    throw new Error('--file does not apply to "portler clean --global" unless --ports also cleans the named project');
+    throw new UsageError('--file does not apply to "portler clean --global" unless --ports also cleans the named project');
   }
 
   if (args.global) {

@@ -9,7 +9,7 @@ import { buildProjectEnv } from '../../setup/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
 import { ensureAssignments } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
@@ -57,7 +57,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     const recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
     const prod = args.prod === true || (!modeExplicit && recorded?.prod === true);
-    if (mode === 'k8s' && prod) throw new Error('--prod does not apply to k8s mode');
+    if (mode === 'k8s' && prod) throw new UsageError('--prod does not apply to k8s mode');
     const runConfig = applyProduction(configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode), prod);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: prod });

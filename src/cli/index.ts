@@ -1,7 +1,7 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
 import { abandonedStalledReader } from '../process/relay.ts';
-import { parseArgs } from './args.ts';
+import { parseArgs, UsageError } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
 import { commandClean } from './commands/clean.ts';
@@ -37,8 +37,7 @@ function ensureSupportedPlatform(): void {
   );
 }
 
-/** A command line Portler cannot run as typed: an unknown command or flag, or a flag in the wrong place. Exits 2. */
-export class UsageError extends Error {}
+export { UsageError } from './args.ts';
 
 function usage<T>(parse: () => T): T {
   try {
@@ -112,7 +111,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
 
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
-  if (command === 'update' && args.json && !args.check) throw new Error('--json only applies to "portler update --check"');
+  if (command === 'update' && args.json && !args.check) throw new UsageError('--json only applies to "portler update --check"');
 
   if ((command === 'ports' || command === 'init' || command === 'check' || command === 'update') && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);

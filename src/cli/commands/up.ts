@@ -31,7 +31,7 @@ import { reportShare } from '../../share/report.ts';
 import { readinessProvesListening, waitForSharedPort } from '../../share/ready.ts';
 import { shareForwardSpec } from '../../share/command.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { restartAccepts, type RestartRequest } from './restart.ts';
 import { commandUpK8s } from './up-k8s.ts';
 import { printPortTable } from '../table.ts';
@@ -792,7 +792,7 @@ export async function startServices(
 /** `--share`, refused with --prod, whose ports belong behind the deployment's own edge. */
 export function shareRequest(args: Pick<ParsedArgs, 'share' | 'prod'>): string | undefined {
   if (args.prod && args.share !== undefined && args.share !== 'none') {
-    throw new Error('--share does not apply with --prod; put a production stack behind its own edge (see "Behind a TLS edge" in the proxy guide)');
+    throw new UsageError('--share does not apply with --prod; put a production stack behind its own edge (see "Behind a TLS edge" in the proxy guide)');
   }
   return args.share;
 }

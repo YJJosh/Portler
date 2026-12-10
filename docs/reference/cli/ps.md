@@ -34,7 +34,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 
 ## JSON
 
-`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid`, `status` (`running`, `dead` or `unknown`), `via` (for `running`: `pid`, `group` or `container`, as in the table), `port`, `transport` (`tcp`, `udp` or `tcp+udp`), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr.
+`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid`, `status` (`running`, `dead` or `unknown`), `via` (for `running`: `pid`, `group` or `container`, as in the table), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr.
 
 ## Example
 
