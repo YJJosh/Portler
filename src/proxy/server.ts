@@ -38,6 +38,8 @@ export interface ProxyServerOptions {
   tailnetOnly?: boolean;
   /** Take route ports from this project's state.json as it changes; see followAssignments. */
   follow?: FollowedState;
+  /** Started by `up -d`: no `up` waits on it, so it stops by itself once the project folder is gone. */
+  detached?: boolean;
 }
 
 export interface FollowedState {
@@ -72,7 +74,8 @@ export function isProxyServerOptions(value: unknown): value is ProxyServerOption
       (Array.isArray(value.sharedAddresses) && value.sharedAddresses.every((ip) => isString(ip) && normalizeIpAddress(ip) !== undefined))) &&
     (value.tailnetOnly === undefined || typeof value.tailnetOnly === 'boolean') &&
     (value.follow === undefined ||
-      (isObject(value.follow) && isString(value.follow.stateFile) && isString(value.follow.project) && typeof value.follow.shared === 'boolean'))
+      (isObject(value.follow) && isString(value.follow.stateFile) && isString(value.follow.project) && typeof value.follow.shared === 'boolean')) &&
+    (value.detached === undefined || typeof value.detached === 'boolean')
   );
 }
 
