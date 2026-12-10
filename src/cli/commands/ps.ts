@@ -25,7 +25,10 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const clusterNames = new Set(clusterOnly.map(({ name }) => name));
   // A lookup that failed: the list may miss services, so the exit code says so (as `check` does).
   // Named services that all have a live port-forward do not depend on it.
-  const inQuestion = cluster.unreachable !== undefined && (!selected || clusterOnly.some(({ status }) => status === 'unknown'));
+  // A record from an older Portler does not list its services: any named one without a live entry may run there.
+  const inQuestion =
+    cluster.unreachable !== undefined &&
+    (!selected || clusterOnly.some(({ status }) => status === 'unknown') || (!cluster.listed && [...selected].some((name) => !live.has(name))));
   if (inQuestion) {
     process.stderr.write(
       `[portler] warning: could not reach the cluster this project runs in (${cluster.unreachable}); ` +
@@ -127,7 +130,7 @@ interface ClusterRow {
 // Only while `up k8s` has a launch record, so `ps` asks no cluster for a project that never used one.
 // When that cluster cannot be asked, the services the record names are listed as unknown, and
 // `unreachable` says which cluster and why.
-async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable?: string }> {
+async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable?: string; listed?: boolean }> {
   const context = await readLaunchContext(config.projectDir).catch(() => null);
   if (context === null) return { rows: [] };
   let deployed: string[] | undefined;
@@ -142,9 +145,9 @@ async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ 
   if (deployed !== undefined) {
     return { rows: deployed.filter((name) => !live.has(name)).map((name) => ({ name, status: 'running' })) };
   }
-  const recorded = (await launchedServices(config.projectDir).catch(() => undefined)) ?? [];
-  const rows = recorded.filter((name) => !live.has(name) && config.services[name]).map((name): ClusterRow => ({ name, status: 'unknown' }));
-  return { rows, unreachable: `kubectl context "${context}": ${reason}` };
+  const recorded = await launchedServices(config.projectDir).catch(() => undefined);
+  const rows = (recorded ?? []).filter((name) => !live.has(name) && config.services[name]).map((name): ClusterRow => ({ name, status: 'unknown' }));
+  return { rows, unreachable: `kubectl context "${context}": ${reason}`, listed: recorded !== undefined };
 }
 
 // Asks the shared address itself, since the forwarder can be missing while the service runs (e.g. a bind it could not make).

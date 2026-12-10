@@ -380,6 +380,9 @@ describe('a Kubernetes stack whose cluster cannot be reached', () => {
     const logs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
     assert.match(logs.stderr, /could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only/);
     assert.match(logs.stdout, /local line/);
+    const ps = portler(['ps', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
+    assert.equal(ps.status, 3, ps.stdout + ps.stderr);
+    assert.match(ps.stderr, /could not reach the cluster this project runs in/);
   });
 
   it('a foreground run that leaves a Deployment keeps a service another run re-applied in the record', async () => {
