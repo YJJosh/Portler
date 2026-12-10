@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,10 +52,11 @@ describe('stopping safely', () => {
     await fs.writeFile(path.join(projectDir, 'portler.yml'), [
       'services:',
       '  db:',
-      `    command: "trap 'sleep 2; echo clean > shutdown.txt; exit 0' TERM; while :; do sleep 0.1; done"`,
+      `    command: "trap 'sleep 2; echo clean > shutdown.txt; exit 0' TERM; : > trapped.txt; while :; do sleep 0.1; done"`,
       '',
     ].join('\n'));
     assert.equal(portler('up', '-d').status, 0);
+    for (let i = 0; i < 100 && !existsSync(path.join(projectDir, 'trapped.txt')); i++) await new Promise((resolve) => setTimeout(resolve, 50));
     const down = portler('down');
     assert.equal(down.status, 0, down.stderr);
     assert.equal(await fs.readFile(path.join(projectDir, 'shutdown.txt'), 'utf8'), 'clean\n');
@@ -71,7 +73,8 @@ describe('up -d', () => {
     const exited = new Promise((resolve) => shell.once('exit', resolve));
     assert.ok(shell.pid !== undefined && shell.pid > 1);
     await new Promise<void>((resolve, reject) => {
-      shell.stdout!.on('data', (chunk: Buffer) => { if (String(chunk).includes('hunt-up-done')) resolve(); });
+      let output = '';
+      shell.stdout!.on('data', (chunk: Buffer) => { output += String(chunk); if (output.includes('hunt-up-done')) resolve(); });
       shell.once('exit', () => reject(new Error('up -d failed')));
     });
     process.kill(-shell.pid, 'SIGTERM');

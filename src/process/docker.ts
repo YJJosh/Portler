@@ -210,10 +210,11 @@ function mirrorPull(image: string): string | undefined {
 }
 
 // "<id> <owner label>" from one inspect, so the removed ID is the one whose label was
-// checked: a name can be re-pointed between two commands, an ID cannot.
-// Id, service and project: service names hold no space, so a project path with spaces stays whole at the end.
-function containerIdentityTemplate(): string {
-  return `{{.Id}} {{if .Config.Labels}}{{index .Config.Labels "${SERVICE_LABEL}"}} {{index .Config.Labels "${PROJECT_LABEL}"}}{{end}}`;
+// checked: a name can be re-pointed between two commands, an ID cannot. The owner label is printed only when the
+// service label names this service: another service's container of the same name (a container_name moved in
+// portler.yml while it ran) counts as foreign, so its volumes stay. `or`: Docker prints a missing label as `<no value>`.
+function containerIdentityTemplate(serviceName: string): string {
+  return `{{.Id}} {{if .Config.Labels}}{{if eq (or (index .Config.Labels "${SERVICE_LABEL}") "") ${JSON.stringify(serviceName)}}}{{index .Config.Labels "${PROJECT_LABEL}"}}{{end}}{{end}}`;
 }
 
 // Network labels sit at the top level, not under .Config.
@@ -222,24 +223,18 @@ function networkOwnerTemplate(): string {
 }
 
 // Splits containerIdentityTemplate's output; owner may be empty.
-const SPLIT_IDENTITY = 'cid=${info%% *}; rest=${info#* }; svc=${rest%% *}; owner=${rest#* }';
-
-// Another service's container of the same name (a container_name moved in portler.yml while it ran) counts as
-// foreign, so its volumes stay: owner is cleared.
-function splitIdentity(serviceName: string): string {
-  return `${SPLIT_IDENTITY}; case "$svc" in ${shellQuote(serviceName)}) ;; *) owner= ;; esac`;
-}
+const SPLIT_IDENTITY = 'cid=${info%% *}; owner=${info#* }';
 
 // Stops, then removes a leftover container of our name by ID, only if labelled ours; a foreign one aborts
 // the start. `-v` drops its anonymous volumes, as `--rm` would. A stopped `--rm` container removes itself,
 // so the name is only free once it is gone (up to 10 s).
 function preflightRemoveContainer(config: PortlerConfig, serviceName: string, containerName: string): string {
   const name = shellQuote(containerName);
-  const template = shellQuote(containerIdentityTemplate());
+  const template = shellQuote(containerIdentityTemplate(serviceName));
 
   return (
     `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
-    `${splitIdentity(serviceName)}; ` +
+    `${SPLIT_IDENTITY}; ` +
     `if [ "$owner" != ${shellQuote(config.projectDir)} ]; then ` +
     `printf '%s\\n' ${shellQuote(
       `[portler] error: container "${containerName}" exists but is not managed by this service; refusing to remove it. ` +
@@ -255,11 +250,11 @@ function preflightRemoveContainer(config: PortlerConfig, serviceName: string, co
 // Exit trap: stops, then removes our own container by ID, never a foreign one.
 function trapRemoveContainer(config: PortlerConfig, serviceName: string, containerName: string): string {
   const name = shellQuote(containerName);
-  const template = shellQuote(containerIdentityTemplate());
+  const template = shellQuote(containerIdentityTemplate(serviceName));
 
   return (
     `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
-    `${splitIdentity(serviceName)}; ` +
+    `${SPLIT_IDENTITY}; ` +
     `if [ "$owner" = ${shellQuote(config.projectDir)} ]; then docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
     'docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi'
   );

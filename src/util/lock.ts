@@ -120,9 +120,8 @@ function ownerProvablyDead(owner: LockOwner | null, thisHost: string): boolean {
   return owner !== null && owner.host === thisHost && !ownerAlive(owner);
 }
 
-// After a crash and a restart, the pid can belong to another program: then the holder is dead too. Read once per owner
-// (on macOS it runs `ps`, and a waiter checks on every poll): a reuse while we wait only keeps us waiting, as before.
-// One `ps` per owner a second, not per poll; a second later the pid may have been reused.
+// After a crash and a restart, the pid can belong to another program: then the holder is dead too. On macOS that check
+// runs `ps`, so once per owner a second, not on every poll.
 const START_CHECK_MS = 1_000;
 const startMatches = new Map<string, { matches: boolean; at: number }>();
 function ownerAlive(owner: LockOwner): boolean {
@@ -371,7 +370,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
         // A live holder on this host that keeps touching the lock is still at work: wait for it, and say for what.
         if (
-          options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && isProcessAlive(lastOwner.pid) &&
+          options.heartbeatMs !== undefined && lastOwner !== null && lastOwner.host === host && ownerAlive(lastOwner) &&
           now - beat.seenAt < 3 * options.heartbeatMs
         ) {
           deadline = Math.max(deadline, Math.min(now + options.waitMs, startedAt + (options.followMaxMs ?? Infinity)));
@@ -404,7 +403,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
       if (Date.now() > deadline) {
         const working = options.heartbeatMs !== undefined && beat !== null && Date.now() - beat.seenAt < 3 * options.heartbeatMs &&
-          lastOwner?.host === host && isProcessAlive(lastOwner.pid);
+          lastOwner?.host === host && ownerAlive(lastOwner);
         throw timeoutError(lockDir, options, lastOwner, host, takeoverError, working);
       }
 

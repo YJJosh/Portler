@@ -79,7 +79,14 @@ async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
   // Another project's state, never checked by this command: a link there is not its state.
   const file = pidsPath(entry.project);
   for (const target of [path.dirname(file), file]) {
-    if ((await fs.lstat(target).catch(() => undefined))?.isSymbolicLink() !== false) return false;
+    let stat;
+    try {
+      stat = await fs.lstat(target);
+    } catch (error) {
+      // Gone: nothing runs from there. Unreadable: not known to be stopped.
+      return !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+    }
+    if (stat.isSymbolicLink()) return false;
   }
   let pids;
   try {

@@ -4,7 +4,7 @@ import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
 import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
 import { describeRecorded, recordedPidsFile } from '../../process/pids.ts';
-import { projectStatePath, removeProjectState } from '../../state/index.ts';
+import { projectStatePath, removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -53,7 +53,9 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
 
   // `clean` reads the running set, then deletes that state: an `up` must not
   // record a pid in between.
-  return withLifecycleLock(projectDir, () => cleanProject(projectDir, args));
+  const code = await withLifecycleLock(projectDir, () => cleanProject(projectDir, args));
+  if (!args.ports) await removeEmptyPortlerDir(projectDir);
+  return code;
 }
 
 async function cleanProject(projectDir: string, args: ParsedArgs): Promise<number> {

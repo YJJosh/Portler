@@ -497,8 +497,12 @@ describe('withDirLock', () => {
     const holding = new Promise<void>((resolve) => (entered = resolve));
     const holder = withDirLock(lockDir, OPTIONS, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
     await holding;
-    const waiter = assert.rejects(withDirLock(lockDir, OPTIONS, async () => undefined), /state was removed while this command waited for the test lock\. Run the command again\./);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    let looked!: () => void;
+    const waiting = new Promise<void>((resolve) => (looked = resolve));
+    // The waiter has made the folder and found the lock held once it reads the lock's age.
+    const stat = async (target: string) => (looked(), fs.stat(target));
+    const waiter = assert.rejects(withDirLock(lockDir, { ...OPTIONS, stat }, async () => undefined), /state was removed while this command waited for the test lock\. Run the command again\./);
+    await waiting;
     await fs.rm(stateDir, { recursive: true, force: true });
     release();
     await holder;

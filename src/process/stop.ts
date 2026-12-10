@@ -217,7 +217,9 @@ async function removeDockerContainers(
   await Promise.all(
     [...byContainer].map(async ([container, services]) => {
       const outcome = await removeOwnedContainer(container, projectDir, undefined, services);
-      if (outcome.status === 'removed' && outcome.running === true) for (const service of services) removed.add(service);
+      if (outcome.status === 'removed' && outcome.running === true) {
+        for (const service of services) if (outcome.service === undefined || outcome.service === service) removed.add(service);
+      }
       handleRemoval('container', container, services, outcome, keep, failures);
     }),
   );
@@ -234,7 +236,7 @@ function handleRemoval(
   failures: string[],
 ): void {
   if (outcome.status === 'foreign') {
-    warnForeignResource(kind, name);
+    warnForeignResource(kind, name, outcome.service);
     return;
   }
 
