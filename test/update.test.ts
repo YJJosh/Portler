@@ -1,13 +1,15 @@
 /** `portler update` and the background release check, against a local releases page with archives built by `tar`. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
-import { isNewer, latestVersion, replaceBinary, runUpdateCheck } from '../src/update/index.ts';
+import { VERSION } from '../src/constants.ts';
+import { installKind, isNewer, latestVersion, noticeAllowed, noticeFromCache, replaceBinary, runUpdateCheck, updateCommandFor } from '../src/update/index.ts';
+import type { NoticeContext } from '../src/update/index.ts';
 
 const ARCHIVE = `portler-${process.platform}-${process.arch}.tar.gz`;
 let dir: string;
@@ -30,6 +32,34 @@ function publish(version: string, data: Buffer, sums = `${createHash('sha256').u
   routes.set('/latest', { status: 302, location: `/releases/tag/v${version}` });
   routes.set(`/download/v${version}/${ARCHIVE}`, { body: data });
   routes.set(`/download/v${version}/SHA256SUMS`, { body: sums });
+}
+
+const entry = path.resolve(import.meta.dirname, '..', 'bin', 'portler.ts');
+
+/** `portler <args>` from this checkout, so a source install, against the fake releases page. */
+function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const env = { ...process.env, PORTLER_NO_UPDATE_CHECK: '1' };
+    execFile(process.execPath, ['--experimental-strip-types', '--no-warnings', entry, ...args], { env, encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve({ code: error ? Number(error.code) : 0, stdout, stderr });
+    });
+  });
+}
+
+/** Captures what `run` writes to stderr. */
+async function stderrOf(run: () => Promise<void>): Promise<string> {
+  const write = process.stderr.write;
+  let text = '';
+  process.stderr.write = ((chunk: string) => {
+    text += chunk;
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    await run();
+  } finally {
+    process.stderr.write = write;
+  }
+  return text;
 }
 
 async function installed(): Promise<string> {
@@ -76,10 +106,13 @@ describe('portler update', () => {
     }
   });
 
-  it('replaces the binary with the verified release and leaves nothing behind', async () => {
+  it('replaces the binary with the verified release, says the checksum, and leaves nothing behind', async () => {
     const target = await installed();
-    publish('0.7.0', await archive('0.7.0'));
-    await replaceBinary(target, '0.7.0');
+    const data = await archive('0.7.0');
+    publish('0.7.0', data);
+    const lines: string[] = [];
+    await replaceBinary(target, '0.7.0', (line) => lines.push(line));
+    assert.deepEqual(lines, [`Verified sha256 ${createHash('sha256').update(data).digest('hex')}`]);
     assert.equal(execFileSync(target, { encoding: 'utf8' }).trim(), '0.7.0');
     assert.equal((await fs.stat(target)).mode & 0o777, 0o755);
     assert.deepEqual(await fs.readdir(path.dirname(target)), ['portler']);
@@ -101,7 +134,129 @@ describe('portler update', () => {
     }
   });
 
-  it('caches the newest release per releases URL from the background check, and the attempt when offline', async () => {
+  it('removes only staging folders older than an hour next to the binary before it stages', async () => {
+    const target = await installed();
+    const dir = path.dirname(target);
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    const linked = await fs.mkdtemp(path.join(dir, '..', 'linked-'));
+    for (const name of ['.portler-update-old', '.portler-update-new', 'portler-update-old', '.portler-updateX']) await fs.mkdir(path.join(dir, name));
+    await fs.writeFile(path.join(dir, '.portler-update-file'), '');
+    await fs.symlink(linked, path.join(dir, '.portler-update-link'));
+    for (const name of ['.portler-update-old', 'portler-update-old', '.portler-updateX', '.portler-update-file']) await fs.utimes(path.join(dir, name), old, old);
+    await fs.lutimes(path.join(dir, '.portler-update-link'), old, old);
+    publish('0.7.0', await archive('0.7.0'));
+    await replaceBinary(target, '0.7.0');
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['.portler-update-file', '.portler-update-link', '.portler-update-new', '.portler-updateX', 'portler', 'portler-update-old']);
+    assert.ok((await fs.stat(linked)).isDirectory());
+  });
+
+  it('tells npm global, project, npx and source installs apart by where the code lies', async () => {
+    const project = path.join(dir, 'kind-project');
+    await fs.mkdir(path.join(project, 'node_modules'), { recursive: true });
+    await fs.writeFile(path.join(project, 'package.json'), '{}');
+    const file = (...parts: string[]) => path.join(...parts, 'portler', 'dist', 'src', 'update', 'index.js');
+    assert.equal(installKind(file(dir, 'prefix', 'lib', 'node_modules')), 'npm');
+    assert.equal(installKind(file(project, 'node_modules')), 'project');
+    assert.equal(installKind(file(project, 'node_modules', '.pnpm', 'portler@0.6.0', 'node_modules')), 'project');
+    assert.equal(installKind(file(dir, '.npm', '_npx', 'abc', 'node_modules')), 'npx');
+    assert.equal(installKind(path.join(dir, 'checkout', 'src', 'update', 'index.ts')), 'source');
+    assert.equal(installKind(), 'source');
+    assert.equal(updateCommandFor('binary'), 'portler update');
+    assert.equal(updateCommandFor('npm'), 'npm install -g portler@latest');
+    assert.match(updateCommandFor('project'), /^npm install portler@latest .*in the project/);
+    assert.equal(updateCommandFor('npx'), 'npx portler@latest');
+    assert.equal(updateCommandFor('source'), 'git pull');
+  });
+
+  it('from a source checkout: prints the git command and exits 1 when newer, 0 when up to date, and never installs an older version', async () => {
+    routes.set('/latest', { status: 302, location: '/releases/tag/v99.0.0' });
+    const newer = await cli('update');
+    assert.equal(newer.code, 1);
+    assert.equal(newer.stderr, 'portler: 99.0.0 is available, but this copy runs from a source checkout; update with: git pull\n');
+    const check = await cli('update', '--check');
+    assert.equal(check.code, 0);
+    assert.equal(check.stdout, `portler 99.0.0 is available (you have ${VERSION}). Run: git pull\n`);
+
+    routes.set('/latest', { status: 302, location: `/releases/tag/v${VERSION}` });
+    for (const args of [['update'], ['update', '--check']]) {
+      const result = await cli(...args);
+      assert.equal(result.code, 0, args.join(' '));
+      assert.equal(result.stdout, `portler ${VERSION} is up to date\n`, args.join(' '));
+    }
+    const force = await cli('update', '--force');
+    assert.equal(force.code, 1);
+    assert.equal(force.stderr, 'portler: this copy runs from a source checkout; update with: git pull\n');
+
+    routes.set('/latest', { status: 302, location: '/releases/tag/v0.0.1' });
+    const older = await cli('update', '--force');
+    assert.equal(older.code, 0);
+    assert.equal(older.stdout, `portler ${VERSION} is up to date\n`);
+  });
+
+  it('fails with a usage error for --check --force, and with exit 1 when the lookup fails', async () => {
+    const both = await cli('update', '--check', '--force');
+    assert.equal(both.code, 1);
+    assert.match(both.stderr, /usage: portler update \[--check \| --force\]/);
+    const failed = await cli('update', '--check');
+    assert.equal(failed.code, 1);
+    assert.match(failed.stderr, /^\[portler\] error: could not look up the latest version: /);
+  });
+
+  it('shows the notice only after a successful command, for a person, from a binary or global npm install', () => {
+    const allowed: NoticeContext = { command: 'ps', json: false, exitCode: 0, env: {}, terminal: true, root: false, kind: 'binary' };
+    assert.equal(noticeAllowed(allowed), true);
+    assert.equal(noticeAllowed({ ...allowed, kind: 'npm' }), true);
+    assert.equal(noticeAllowed({ ...allowed, env: { CI: 'FALSE', PORTLER_NO_UPDATE_CHECK: '0' } }), true);
+    const denied: Array<Partial<NoticeContext>> = [
+      { exitCode: 1 },
+      { root: true },
+      { terminal: false },
+      { json: true },
+      { command: 'env' },
+      { kind: 'project' },
+      { kind: 'npx' },
+      { kind: 'source' },
+      { env: { NO_UPDATE_NOTIFIER: '' } },
+      { env: { NO_UPDATE_NOTIFIER: '0' } },
+      { env: { CI: 'true' } },
+      { env: { PORTLER_NO_UPDATE_CHECK: '1' } },
+    ];
+    for (const change of denied) assert.equal(noticeAllowed({ ...allowed, ...change }), false, JSON.stringify(change));
+  });
+
+  it('claims the cache before it prints the notice or starts a lookup, and does neither when it cannot write', async () => {
+    const global = process.env.PORTLER_GLOBAL_DIR;
+    const cache = path.join(dir, 'notice', 'update-check.json');
+    process.env.PORTLER_GLOBAL_DIR = path.dirname(cache);
+    try {
+      const write = (entry: object) => fs.writeFile(cache, JSON.stringify({ [releases]: entry }));
+      const read = async () => (JSON.parse(await fs.readFile(cache, 'utf8')) as Record<string, { checkedAt: number; notifiedAt?: number }>)[releases]!;
+      await fs.mkdir(path.dirname(cache));
+      const started: number[] = [];
+      const start = () => void read().then((entry) => started.push(entry.checkedAt));
+
+      const now = Date.now();
+      await write({ checkedAt: now, latest: '99.0.0', notifiedAt: now - 2 * 24 * 60 * 60 * 1000 });
+      assert.equal(await stderrOf(() => noticeFromCache('binary', start)), `[portler] portler 99.0.0 is available (you have ${VERSION}). Run: portler update\n`);
+      assert.ok((await read()).notifiedAt! >= now);
+      assert.equal(await stderrOf(() => noticeFromCache('binary', start)), '');
+
+      await write({ checkedAt: Date.now() + 60_000 });
+      await noticeFromCache('binary', start);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(started.length, 1);
+      assert.ok(started[0]! <= Date.now());
+
+      await write({ checkedAt: 0, latest: '99.0.0' });
+      process.env.PORTLER_GLOBAL_DIR = path.join(cache, 'not-a-folder');
+      assert.equal(await stderrOf(() => noticeFromCache('binary', start)), '');
+      assert.equal(started.length, 1);
+    } finally {
+      process.env.PORTLER_GLOBAL_DIR = global;
+    }
+  });
+
+  it('caches the newest release per releases URL from the background check, and nothing when offline', async () => {
     const cache = path.join(dir, 'global', 'update-check.json');
     const read = async () => JSON.parse(await fs.readFile(cache, 'utf8')) as Record<string, { checkedAt: number; latest?: string }>;
     await fs.mkdir(path.dirname(cache), { recursive: true });
@@ -112,9 +267,8 @@ describe('portler update', () => {
     assert.equal((await read())['https://mirror.test/releases']!.latest, '9.0.0');
 
     routes.clear();
-    const before = Date.now();
+    const cached = await fs.readFile(cache, 'utf8');
     await runUpdateCheck('github');
-    assert.equal((await read())[releases]!.latest, '0.7.0');
-    assert.ok((await read())[releases]!.checkedAt >= before);
+    assert.equal(await fs.readFile(cache, 'utf8'), cached);
   });
 });

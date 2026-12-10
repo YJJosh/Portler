@@ -24,7 +24,7 @@ Usage:
   ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} check
   ${PACKAGE_NAME} init
-  ${PACKAGE_NAME} update [--check]
+  ${PACKAGE_NAME} update [--check | --force]
 
 Options:
   -f, --file <path>       Use a specific portler.yml file (not for "init"; for "logs",
@@ -59,7 +59,8 @@ Options:
                           for "volumes fork": copy a volume a running container
                           mounts (the copy may be inconsistent);
                           for "down": DANGEROUS last resort — signal pids
-                          whose identity cannot be verified
+                          whose identity cannot be verified; for "update":
+                          reinstall when this version is the latest
   -f, --follow            Keep streaming new output for "logs" (captured files
                           are followed across service restarts)
       --volumes           For "down k8s": ALSO delete PersistentVolumeClaims.
@@ -135,10 +136,11 @@ nothing is generated: the deployment must supply the key, also when an export re
 that service's env as seen from here (e.g. \${db.address} is localhost:<port>).
 
 "update" replaces the standalone binary with the newest release, checked against the
-release's SHA256SUMS; for an npm install it prints the npm command. Once a day, commands
-like "up" and "ps" look up the newest release in the background and, at most once a day,
-say on stderr when there is one. Not in CI, when output is not a terminal, or with
-PORTLER_NO_UPDATE_CHECK=1.
+release's SHA256SUMS; for npm, npx or a checkout it prints the command to run. Once a
+day, commands like "up" and "ps" look up the newest release in the background and, at
+most once a day, say on stderr after a command that succeeded when there is one. Not in
+CI, as root, when output is not a terminal, or with PORTLER_NO_UPDATE_CHECK=1 or
+NO_UPDATE_NOTIFIER set.
 
 Run "${PACKAGE_NAME} init" to write a starter portler.yml.
 

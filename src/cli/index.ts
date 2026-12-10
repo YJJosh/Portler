@@ -94,7 +94,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ]),
     check: new Set(['--file']),
     init: new Set(),
-    update: new Set(['--check']),
+    update: new Set(['--check', '--force']),
   };
   const commandAllowed = allowed[command];
   if (!commandAllowed) return;
@@ -140,7 +140,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   validateCommandFlags(command, args);
 
   const exitCode = await runCommand(command, args);
-  await updateNotice(command, args.json);
+  await updateNotice(command, args.json, exitCode);
   return exitCode;
 }
 

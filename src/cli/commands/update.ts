@@ -1,36 +1,48 @@
 import fs from 'node:fs/promises';
 import { VERSION } from '../../constants.ts';
-import { available, installKind, isNewer, latestVersion, NPM_UPDATE, replaceBinary, replaceProblem, saveCheck, sourceOf, sourceUrl } from '../../update/index.ts';
+import { available, installKind, isNewer, latestVersion, replaceBinary, replaceProblem, saveCheck, sourceOf, sourceUrl, updateCommandFor } from '../../update/index.ts';
+import type { InstallKind } from '../../update/index.ts';
 import type { ParsedArgs } from '../args.ts';
 
-/** `portler update [--check]`. */
+const LOOKUP_TIMEOUT_MS = 15_000;
+
+const HOW: Record<Exclude<InstallKind, 'binary'>, string> = {
+  npm: 'was installed with npm',
+  project: 'is a project dependency',
+  npx: 'runs through npx',
+  source: 'runs from a source checkout',
+};
+
+/** `portler update [--check | --force]`. */
 export async function commandUpdate(args: ParsedArgs): Promise<number> {
+  if (args.check && args.force) throw new Error('usage: portler update [--check | --force]');
   const kind = installKind();
-  if (kind === 'source') {
-    process.stdout.write(`portler ${VERSION} runs from a source checkout; update it with git pull and npm run build.\n`);
-    return 0;
-  }
   const source = sourceOf(kind);
-  const latest = await latestVersion(source, AbortSignal.timeout(30_000)).catch((error: Error) => {
-    throw error.name === 'TimeoutError' ? new Error(`${sourceUrl(source)} did not answer within 30 s`) : error;
-  });
+  let latest: string;
+  try {
+    latest = await latestVersion(source, AbortSignal.timeout(LOOKUP_TIMEOUT_MS));
+  } catch (error) {
+    const reason = (error as Error).name === 'TimeoutError' ? `${sourceUrl(source)} did not answer within ${LOOKUP_TIMEOUT_MS / 1000} s` : (error as Error).message;
+    throw new Error(`could not look up the latest version: ${reason}`);
+  }
   await saveCheck(source, { checkedAt: Date.now(), latest });
-  if (!isNewer(latest, VERSION)) {
-    process.stdout.write(`portler ${VERSION} is up to date.\n`);
+  const newer = isNewer(latest, VERSION);
+  // Never an older version: --force only reinstalls the one this is.
+  if (args.check || !(newer || (args.force && latest === VERSION))) {
+    process.stdout.write(`${newer ? available(latest, kind) : `portler ${VERSION} is up to date`}\n`);
     return 0;
   }
-  if (args.check) {
-    process.stdout.write(`${available(latest)}\n`);
-    return 0;
-  }
-  if (kind === 'npm') {
-    throw new Error(`portler ${latest} is available (you have ${VERSION}). This portler was installed with npm; update it with: ${NPM_UPDATE} (or npm install portler@latest in a project)`);
+  if (kind !== 'binary') {
+    // npm, the project or git owns these files; replacing them here could break that install.
+    process.stderr.write(`portler: ${newer ? `${latest} is available, but this copy` : 'this copy'} ${HOW[kind]}; update with: ${updateCommandFor(kind)}\n`);
+    return 1;
   }
   const target = await fs.realpath(process.execPath);
   const problem = await replaceProblem(target);
   if (problem) throw new Error(`cannot replace ${target}: ${problem}`);
   process.stdout.write(`Downloading portler ${latest} for ${process.platform}-${process.arch}\n`);
-  await replaceBinary(target, latest);
-  process.stdout.write(`Updated portler ${VERSION} to ${latest} at ${target}\nServices started before the update keep running the old version until they restart.\n`);
+  await replaceBinary(target, latest, (line) => process.stdout.write(`${line}\n`));
+  const done = newer ? `Updated portler ${VERSION} to ${latest}` : `Reinstalled portler ${latest}`;
+  process.stdout.write(`${done} at ${target}\nServices started before the update keep running the old version until they restart.\n`);
   return 0;
 }
