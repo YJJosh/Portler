@@ -27,7 +27,7 @@ When Portler is up to date, `update` prints `portler <version> is up to date` an
 
 The standalone binary updates itself the way the [install script](/guide/install#standalone-binary) installs it:
 
-1. It reads the newest version from where the `/latest` link of the [releases page](https://github.com/YJJosh/Portler/releases) redirects to (`…/releases/tag/v0.7.0`). A mirror in `PORTLER_RELEASES_URL` must answer `<mirror>/latest` the same way, over `https`; the install script only needs its `latest/download/` files.
+1. It reads the newest version from where the `/latest` link of the [releases page](https://github.com/YJJosh/Portler/releases) redirects to (`…/releases/tag/v0.7.0`). A mirror in `PORTLER_RELEASES_URL` must answer `<mirror>/latest` the same way, over `https` (plain `http` only to `localhost`); the install script only needs its `latest/download/` files.
 2. It downloads `portler-<os>-<cpu>.tar.gz` and `SHA256SUMS` of that release, checks the archive against its checksum, and prints `Verified sha256 <hex>`.
 3. It runs the new binary once with `--version`, which must print the release's version.
 4. It renames the new binary over the old one. Until then, the old binary stays as it was, also when you press Ctrl-C. Services that are already running keep the old version until they restart.
