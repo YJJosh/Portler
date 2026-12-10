@@ -5,6 +5,10 @@
 # Oracle Sustaining Support on 2026-04-21; Oracle names no day for 8.4 and 9.7 yet.
 image: mysql:${version}
 port: 3306
+# A database with a well-known development password stays on this machine under
+# up --share; set share: true on the service to share it anyway. generate: true
+# keeps that password out of --prod and portler start: the deployment supplies one.
+share: false
 volumes:
   - '@${self.name}-data:/var/lib/mysql'
 versions:
@@ -13,10 +17,10 @@ versions:
   "8.0":
     end_of_life: 2026-04-20
 env:
-  MYSQL_ROOT_PASSWORD: { default: mysql, secret: true }
+  MYSQL_ROOT_PASSWORD: { default: mysql, secret: true, generate: true }
   MYSQL_DATABASE: { default: app }
   MYSQL_USER: { default: app }
-  MYSQL_PASSWORD: { default: app, secret: true }
+  MYSQL_PASSWORD: { default: app, secret: true, generate: true }
 healthcheck:
   # Over TCP: while the image creates the database on first start, its
   # temporary server does not listen on the network.

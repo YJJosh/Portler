@@ -13,7 +13,9 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
 - Reads no host environment variables (including `PORTLER_VOLUME_SET`), `.env` files, or `~/.portler/secrets/`.
 - With `--release <path>`, reads a Cloudler-style `deploy.json` release manifest:
   - verifies `portler.sha256` against the embedded `portler.config` (or the raw bytes of the external `portler.yml` when no config is embedded) and fails closed on mismatch;
-  - rejects file-path `use:` presets inside embedded configs so all config inputs stay covered by `portler.sha256` (built-in presets still work);
+  - rejects file-path `use:` presets inside embedded configs, and inside an external `portler.yml` that `portler.sha256` verifies, so all config inputs stay covered by the hash (built-in presets still work);
+  - reads an external `portler.yml` from `portler.path` when it names a file inside the current folder (also after following links), and from `./portler.yml` otherwise;
+  - withholds secret-looking names and literal URL passwords as `${KEY:?required}`, as `--prod` does;
   - checks `portler.minVersion` against the running Portler version;
   - pins each matching service's image to `images.<service>.ref` (`repository@sha256:…`) and drops its `build:` block.
 - With `--prod`, applies `prod:` overrides (`prod.services`, `prod.env`, `prod.command`, `prod.require`, `prod.setup`).
@@ -37,7 +39,7 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
 | `port`, `transport` | `expose:` with fixed container ports (no host ports published; the server, reverse proxy, or user chooses host ports) |
 | `port_env` | `environment:` keys set to the fixed container port |
 | `env`, `docker.env`, `prod.env` | `environment:` with code-point-sorted keys; literal `$` escaped as `$$`; `default:` as `${KEY:-default}`; required deployment keys as `${KEY:?required}`. Portler-generated host `PORTLER_*` vars are omitted |
-| `secret: true`, `generate: true` | Rendered as `${KEY:?required}` (or `${KEY}` for optional entries without a value) — values are never printed. Under `--prod`, a [secret-looking name](/reference/cli/env) (`DB_PASSWORD`, `TOKEN_TTL`) and a literal URL password or https token are withheld as `${KEY:?required}` too, unless the entry says `secret: false` |
+| `secret: true`, `generate: true` | Rendered as `${KEY:?required}` (or `${KEY}` for optional entries without a value) — values are never printed. Under `--prod` and `--release`, a [secret-looking name](/reference/cli/env) (`DB_PASSWORD`, `TOKEN_TTL`) and a literal URL password or https token are withheld as `${KEY:?required}` too, unless the entry says `secret: false` |
 | `depends_on` | `depends_on:` (`service_healthy` for `ready` when the target renders a healthcheck, else `service_started`) |
 | `healthcheck` | `command` healthchecks (with `docker exec ${self.container}` unwrapped) and `none` (`disable: true`) render to `healthcheck:`; host-side `http` and `tcp` checks are omitted with a stderr warning |
 | `@name` managed volumes | Named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod`/`--release`) and `portler.*` labels; plain named volumes preserve their literal engine `name:` with `external: true` so `docker compose down -v` never deletes them |
