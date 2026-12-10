@@ -145,24 +145,32 @@ async function worklerClone(checkoutRoot: string, projectDir: string): Promise<L
   return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
 }
 
-/** git's common dir of the repository holding `dir` (its `.git`, a linked worktree's shared one, or a bare
- * repository); undefined outside a repository. Throws when git's files cannot be read. */
-export async function gitCommonDir(dir: string): Promise<string | undefined> {
+/** The git repository holding `dir`: its common dir (`.git`, a linked worktree's shared one, or a bare repository)
+ * and its top (the folder holding `.git`, or the bare repository). Undefined outside a repository; throws when git's
+ * files cannot be read. */
+export async function gitRepository(dir: string): Promise<{ commonDir: string; top: string } | undefined> {
   for (let current = dir; ; current = path.dirname(current)) {
     const dotGit = path.join(current, '.git');
     const stat = await fs.stat(dotGit).catch(() => undefined);
-    if (stat?.isDirectory()) return dotGit;
+    if (stat?.isDirectory()) return { commonDir: dotGit, top: current };
     if (stat?.isFile()) {
       const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(dotGit, 'utf8'));
       if (!match) throw new Error(`${dotGit} names no gitdir`);
       const gitDir = path.resolve(current, match[1]!);
       const common = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => undefined);
-      return common === undefined ? gitDir : path.resolve(gitDir, common.trim());
+      return { commonDir: common === undefined ? gitDir : path.resolve(gitDir, common.trim()), top: current };
     }
-    const gitConfig = await fs.readFile(path.join(current, 'config'), 'utf8').catch(() => '');
-    if (/^\s*bare\s*=\s*true\s*$/im.test(gitConfig) && (await fs.stat(path.join(current, 'HEAD')).catch(() => undefined))) return current;
+    if (await isBareRepository(current)) return { commonDir: current, top: current };
     if (path.dirname(current) === current) return undefined;
   }
+}
+
+// git takes a folder as a repository when it has HEAD, objects/ and refs/; `bare = true` makes it a bare one.
+async function isBareRepository(dir: string): Promise<boolean> {
+  const gitConfig = await fs.readFile(path.join(dir, 'config'), 'utf8').catch(() => '');
+  if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return false;
+  const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map((name) => fs.stat(path.join(dir, name)).catch(() => undefined)));
+  return head?.isFile() === true && objects?.isDirectory() === true && refs?.isDirectory() === true;
 }
 
 /** Where a linked git worktree shares `@` volumes when `worktrees.volumes` is `share`: resolveLinkedCheckout's source. */

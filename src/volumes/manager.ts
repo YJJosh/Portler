@@ -228,6 +228,11 @@ export function copyRecordPath(target: string): string {
   return path.join(globalPortlerDir(), 'copies', `${target}.json`);
 }
 
+/** Exists while a batch of copies runs; removing it marks all of them done at once. Never a volume's name. */
+export function copyBatchPath(batch: string): string {
+  return path.join(globalPortlerDir(), 'copies', `batch-${batch}`);
+}
+
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
   if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;

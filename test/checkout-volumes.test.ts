@@ -251,6 +251,11 @@ describe('the first up of a linked checkout', () => {
     assert.deepEqual(await seedCheckoutVolumes(config, ['db']), ['data', 'wal'], 'both are copied again');
     assert.deepEqual((await state()).copies.map((copy) => copy.from), [data, wal, data, wal]);
 
+    // A record whose batch marker is gone belongs to a batch that finished: nothing to redo.
+    await write(path.join(dir, 'global', 'copies', `${ownData}.json`), JSON.stringify({ attempt: 'x', batch: 'done-batch' }));
+    assert.deepEqual(await seedCheckoutVolumes(config, ['db']), []);
+    assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'copies')), []);
+
     // A record Portler cannot read proves no attempt: the target is left for the user.
     await write(path.join(dir, 'global', 'copies', `${ownData}.json`), '{"attempt"');
     await assert.rejects(seedCheckoutVolumes(config, ['db']), /interrupted.*portler volumes remove/);
@@ -300,16 +305,19 @@ describe('a container an interrupted copy left paused', () => {
     await record('main-db', 'aaaaaaaaaaaa1', 2 ** 22 + 1);
     await record('busy-db', 'bbbbbbbbbbbb2', process.pid);
     await record('old-db', 'cccccccccccc3', 2 ** 22 + 1);
+    // A pause asked for just now by a copier that died may still land.
+    await write(path.join(records, 'dddddddddddd5.json'), JSON.stringify({ container: 'late-db', id: 'dddddddddddd5', pid: 2 ** 22 + 1, host: os.hostname(), startToken: null, at: Date.now() }));
+    await setState({ containers: [...(await state()).containers, { name: 'late-db', id: 'dddddddddddd5', volumes: [] }] });
 
     await setState({ daemonDown: true });
     assert.deepEqual(await unpauseLeftovers(), []);
-    assert.equal((await fs.readdir(records)).length, 3, 'records stay while Docker cannot answer');
+    assert.equal((await fs.readdir(records)).length, 4, 'records stay while Docker cannot answer');
     await setState({ daemonDown: false });
 
     assert.deepEqual(await unpauseLeftovers(), ['main-db']);
     const after = await state();
-    assert.deepEqual(after.containers.map((c) => c.paused), [false, true, true], 'a live copier keeps its pause; a new container with the old name is not touched');
-    assert.deepEqual(await fs.readdir(records), ['bbbbbbbbbbbb2.json']);
+    assert.deepEqual(after.containers.map((c) => c.paused), [false, true, true, undefined], 'a live copier keeps its pause; a new container with the old name is not touched');
+    assert.deepEqual((await fs.readdir(records)).sort(), ['bbbbbbbbbbbb2.json', 'dddddddddddd5.json']);
   });
 });
 
@@ -334,6 +342,27 @@ describe('generated secrets of a Workler clone', () => {
 });
 
 describe('volumes of removed checkouts', () => {
+  it('counts nothing as gone while the source is offline', async () => {
+    const { main } = await mainAndWorktree();
+    const goneDir = path.join(dir, 'gone-wt');
+    await setState({ volumes: { [`${projectVolumePrefix(goneDir)}data`]: { 'portler.project': goneDir, 'portler.source': main.projectDir } } });
+    assert.equal((await linkedCheckoutVolumes(main))[0]?.status, 'gone');
+    await fs.rename(main.projectDir, path.join(dir, 'offline'));
+    assert.equal((await linkedCheckoutVolumes(main))[0]?.status, 'missing');
+  });
+
+  it('places a clone made from a worktree by the worktree, not the main checkout', async () => {
+    const { worktree } = await mainAndWorktree();
+    const wtWeb = path.join(worktree.projectDir, 'apps', 'web');
+    await write(path.join(wtWeb, 'portler.yml'), YML);
+    const config = await loadConfig(wtWeb);
+    const clone = path.join(dir, 'clone');
+    await write(path.join(clone, 'README'), '');
+    const cloneWeb = path.join(clone, 'apps', 'web');
+    await setState({ volumes: { [`${projectVolumePrefix(cloneWeb)}data`]: { 'portler.project': cloneWeb, 'portler.source': wtWeb } } });
+    assert.equal((await linkedCheckoutVolumes({ ...config, checkoutSource: undefined }))[0]?.status, 'missing', 'the clone is there; only apps/web moved');
+  });
+
   it('sees a removed checkout as gone when its portler.yml is in a subfolder', async () => {
     const mainWeb = path.join(dir, 'main', 'apps', 'web');
     await write(path.join(dir, 'main', '.git', 'HEAD'), 'ref: refs/heads/main\n');
@@ -376,6 +405,7 @@ describe('volumes of removed checkouts', () => {
     // A folder named `worktrees`, or a file named HEAD, in the project is not git's.
     await write(path.join(dir, 'main', 'worktrees', 'note'), '');
     await write(path.join(dir, 'main', 'HEAD'), '');
+    await write(path.join(dir, 'main', 'config'), '[demo]\n\tbare = true\n');
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === wtVolume)?.status, 'missing');
     // One removed with its own parent folder (`worktrees/<id>/<repo>`) is gone.
     const nested = path.join(dir, 'id', 'clone');

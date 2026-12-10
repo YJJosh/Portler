@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectVolumePrefix, VOLUME_SET_SEPARATOR, volumeScope } from '../config/index.ts';
-import { gitCommonDir, SOURCE_LABEL } from '../config/volumes.ts';
+import { gitRepository, SOURCE_LABEL } from '../config/volumes.ts';
 import { shellQuote } from '../process/docker.ts';
 import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
@@ -29,12 +29,13 @@ export function repositoryRoot(config: PortlerConfig): string {
 
 // git: `<common dir>/worktrees/<id>/gitdir` holds the path of each linked worktree's `.git` file (relative to that
 // directory with `--relative-paths`) until `git worktree remove` or `git worktree prune` deletes the entry.
-// Undefined when git's files cannot be read: then no worktree counts as gone.
+// Undefined when the repository or git's files cannot be read (a source that is offline too): then no worktree
+// counts as gone.
 async function registeredWorktrees(repoRoot: string): Promise<string[] | undefined> {
-  const commonDir = await gitCommonDir(repoRoot).catch(() => null);
-  if (commonDir === null) return undefined;
-  if (commonDir === undefined) return [];
-  const worktrees = path.join(commonDir, 'worktrees');
+  if ((await pathState(repoRoot)) !== 'present') return undefined;
+  const repository = await gitRepository(repoRoot).catch(() => undefined);
+  if (repository === undefined) return undefined;
+  const worktrees = path.join(repository.commonDir, 'worktrees');
   const entries = await fs.readdir(worktrees).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : undefined));
   if (entries === undefined) return undefined;
   const roots = await Promise.all(
@@ -58,10 +59,9 @@ async function pathState(target: string): Promise<'present' | 'absent' | 'unknow
 /** Where `repoRoot` sits in its repository ('' at the top, `apps/web` for a portler.yml there): a linked checkout's
  * portler.yml sits at the same place in it. */
 async function subfolderInRepository(repoRoot: string): Promise<string> {
-  const commonDir = await gitCommonDir(repoRoot).catch(() => undefined);
-  if (commonDir === undefined) return '';
-  const top = path.basename(commonDir) === '.git' ? path.dirname(commonDir) : commonDir;
-  const relative = path.relative(top, repoRoot);
+  const repository = await gitRepository(repoRoot).catch(() => undefined);
+  if (repository === undefined) return '';
+  const relative = path.relative(repository.top, repoRoot);
   return relative.startsWith('..') || path.isAbsolute(relative) ? '' : relative;
 }
 
@@ -70,13 +70,18 @@ async function subfolderInRepository(repoRoot: string): Promise<string> {
 const MOUNT_ROOTS = ['/Volumes', '/media', '/run/media', '/mnt'];
 
 /** A missing folder may be on a disk that is not mounted: its nearest existing folder is empty (a Linux mount point),
- * cannot be read, or is a place where disks are mounted. */
+ * cannot be read, or is (or is right in, or above) a place where disks are mounted. */
 async function onUnmountedDisk(missing: string): Promise<boolean> {
   let ancestor = path.dirname(missing);
   while ((await pathState(ancestor)) === 'absent' && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
   const entries = await fs.readdir(ancestor).catch(() => undefined);
   if (entries === undefined || entries.length === 0) return true;
-  return MOUNT_ROOTS.some((root) => ancestor === root || path.dirname(ancestor) === root);
+  // Under a mount root, a disk's folder is at most one level below it (`/media/<user>/<disk>`); the root itself may be gone.
+  return MOUNT_ROOTS.some((root) => {
+    if (!missing.startsWith(`${root}${path.sep}`)) return false;
+    const below = path.relative(root, ancestor);
+    return below === '' || below.startsWith('..') || !below.includes(path.sep);
+  });
 }
 
 async function checkoutStatus(

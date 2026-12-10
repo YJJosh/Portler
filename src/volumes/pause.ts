@@ -19,7 +19,13 @@ interface PauseRecord {
   pid: number;
   host: string;
   startToken: string | null;
+  /** When the pause was asked for (ms since the epoch). */
+  at?: number;
 }
+
+// A `docker pause` runs on after its copier dies (it is detached), so a record of a container not paused yet is kept
+// this long, for the pause to land.
+const PAUSE_SETTLE_MS = 60_000;
 
 function pausedDir(): string {
   return path.join(globalPortlerDir(), 'paused');
@@ -55,7 +61,7 @@ export async function whilePaused<T>(containers: readonly string[], fn: () => Pr
         throw new Error(`could not inspect container ${container}: ${inspected.stderr.trim() || `docker inspect exited ${inspected.code}`}`);
       }
       if (pausedBefore === 'true') continue;
-      const record: PauseRecord = { container, id, ...owner };
+      const record: PauseRecord = { container, id, ...owner, at: Date.now() };
       await fs.writeFile(recordPath(id), JSON.stringify(record));
       const result = await runDocker(['pause', id]);
       // Docker may have paused it anyway; the finally below unpauses it, or drops the record once it is not paused.
@@ -97,6 +103,7 @@ export async function unpauseLeftovers(): Promise<string[]> {
       const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', record.id]);
       const pausedNow = state.code === 0 && state.stdout.trim() === 'true';
       if (pausedNow && !(await unpause(record.id))) continue;
+      if (!pausedNow && state.code === 0 && Date.now() - (record.at ?? 0) < PAUSE_SETTLE_MS) continue;
       if (state.code !== 0 && !/no such container/i.test(state.stderr)) continue;
       if (pausedNow) unpaused.push(record.container);
       await fs.rm(file, { force: true });
