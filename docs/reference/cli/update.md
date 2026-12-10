@@ -34,6 +34,8 @@ The standalone binary updates itself the way the [install script](/guide/install
 
 It stages the download in a `.portler-update-*` folder next to the binary. Before it stages, it deletes such folders there that are more than an hour old, which an update killed outright leaves behind.
 
+Behind a proxy or a mirror, `update` reads `HTTPS_PROXY`, the company CA and the mirror rules like every other download; see [Proxies and mirrors](/guide/mirrors).
+
 `SHA256SUMS` comes from the same place as the archive, so it catches a broken download, not a replaced file; see [Manual download](/guide/install#manual-download) to check where a release was built.
 
 `update` refuses to replace a binary:

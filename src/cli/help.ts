@@ -148,6 +148,12 @@ A recorded launch also requires the original KUBECONFIG; names can collide acros
 checksum and put first on PATH for a service's command, setup steps and tasks. "up docker" and "up k8s" build an image
 from it for a service without Docker config; its setup steps then run in that build.
 
+Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rules
+("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a
+mirror such as JFrog Artifactory; logins come from there or ~/.netrc. None of this goes in
+portler.yml: it is about the machine's network. Image builds get the same proxy, CA and
+logins (as build secrets).
+
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed.
 

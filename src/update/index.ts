@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
+import { rewriteUrl } from '../net/mirrors.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
 import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
@@ -108,8 +109,12 @@ export async function latestVersion(source: Source, signal: AbortSignal): Promis
   }
   const releases = releasesUrl();
   const target = new URL(await redirectTarget(`${releases}/latest`, signal));
-  const base = new URL(`${releases}/`);
-  const tag = target.origin === base.origin && target.pathname.startsWith(base.pathname) ? /^tag\/v(.+)$/.exec(target.pathname.slice(base.pathname.length))?.[1] : undefined;
+  // A mirror rule for the releases answers with a tag under the mirror.
+  const bases = [new URL(`${releases}/`), new URL(rewriteUrl(`${releases}/`))];
+  const tag = bases
+    .filter((base) => target.origin === base.origin && target.pathname.startsWith(base.pathname))
+    .map((base) => /^tag\/v(.+)$/.exec(target.pathname.slice(base.pathname.length))?.[1])
+    .find(isVersion);
   if (!isVersion(tag)) throw new Error(`${releases}/latest points to ${target.href}, not to a release tag of ${releases}`);
   return tag;
 }

@@ -6,11 +6,12 @@
 import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { downloadVerified, fetchText } from './http.ts';
+import { displayUrl, downloadVerified, fetchText } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
 import { extractTarGz } from './tar.ts';
 import { runtimeTool, type Release, type RuntimeTool } from './tools.ts';
 import { compareVersions, isExact, isStable, matchesSelector, newest } from './versions.ts';
+import { rewriteUrl } from '../net/mirrors.ts';
 import { globalPortlerDir } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import { withDirLock } from '../util/lock.ts';
@@ -93,7 +94,8 @@ const indexes = new Map<string, Promise<IndexRead>>();
 
 async function readIndex(tool: RuntimeTool, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   const url = tool.indexUrl();
-  const file = path.join(runtimesDir(), tool.name, `index-${fnv1aBase36(url)}.json`);
+  // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
+  const file = path.join(runtimesDir(), tool.name, `index-${fnv1aBase36(rewriteUrl(url))}.json`);
   let cached: { releases: Release[]; age: number } | undefined;
   try {
     const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
@@ -248,8 +250,8 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
       try {
         const archive = path.join(staging, 'download.tar.gz');
         const unpacked = path.join(staging, 'unpacked');
-        await downloadVerified(artifact.url, archive, artifact.sha256, signal, (bytes) =>
-          log(`downloading ${tool.name} ${release.version} (${targetName(target)}${megabytes(bytes)}) from ${artifact.url}`),
+        await downloadVerified(artifact.url, archive, artifact.sha256, signal, (bytes, from) =>
+          log(`downloading ${tool.name} ${release.version} (${targetName(target)}${megabytes(bytes)}) from ${displayUrl(from)}`),
         );
         signal?.throwIfAborted();
         await fs.mkdir(unpacked);

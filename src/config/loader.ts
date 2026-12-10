@@ -297,6 +297,10 @@ export async function loadConfigFromText(
   const root = parseYaml(rawText, path.basename(filePath));
   // Before any other check: a project written for a newer Portler should say so, not fail on a key this one lacks.
   assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
+  // A mirror is a fact about the network a machine is in, not about the app: the same portler.yml works everywhere.
+  if (Object.hasOwn(root, 'mirrors')) {
+    throw new Error('portler.yml cannot hold "mirrors:": mirror rules belong to the machine, not the project. Put them in ~/.portler/config.yml (mirrors: urls:) or PORTLER_URL_REPLACEMENTS.');
+  }
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
   const servicesRoot = root.services;
@@ -454,7 +458,6 @@ export async function loadConfigFromText(
 
   config.volumes = collectDeclaredVolumes(config.services);
   attachGeneratedValues(config);
-
   return config;
 }
 
