@@ -23,6 +23,8 @@ interface LaunchContextFile {
   /** The kubeconfig `up k8s` read the context from (see kubeconfigInUse). */
   kubeconfig: string;
   recordedAt: string;
+  /** Services `up k8s` applied there and no `down k8s` deleted since; may still name some that are gone. */
+  services?: string[];
 }
 
 export function launchContextPath(projectDir: string): string {
@@ -38,7 +40,8 @@ function isLaunchContextFile(value: unknown): value is LaunchContextFile {
     value.context !== '' &&
     isString(value.namespace) &&
     value.namespace !== '' &&
-    isString(value.kubeconfig)
+    isString(value.kubeconfig) &&
+    (value.services === undefined || (Array.isArray(value.services) && value.services.every(isString)))
   );
 }
 
@@ -90,6 +93,18 @@ export async function forgetLaunchContext(projectDir: string): Promise<void> {
   await fs.rm(launchContextPath(projectDir), { force: true });
 }
 
+/** What `ps` lists when the cluster cannot be asked. Undefined without a record, or one an older Portler wrote. */
+export async function launchedServices(projectDir: string): Promise<string[] | undefined> {
+  return (await readLaunchRecord(projectDir))?.services;
+}
+
+/** Drops services a `down k8s` or a teardown deleted from the record. */
+export async function forgetLaunchedServices(projectDir: string, serviceNames: readonly string[]): Promise<void> {
+  const record = await readLaunchRecord(projectDir);
+  if (record?.services === undefined) return;
+  await writeJsonFile(launchContextPath(projectDir), { ...record, services: record.services.filter((name) => !serviceNames.includes(name)) });
+}
+
 /** Where this project's Kubernetes services run, as far as Portler can tell. */
 export type LaunchCluster =
   /** The context `up k8s` recorded, checked like an active one, and the namespace it deployed to. */
@@ -124,6 +139,7 @@ export async function recordLaunchContext(
   config: PortlerConfig,
   cluster: ClusterInfo,
   run: CommandRunner = runCommand,
+  serviceNames: readonly string[] = [],
 ): Promise<() => Promise<void>> {
   const record = await readLaunchRecord(config.projectDir);
   if (record !== null) {
@@ -189,9 +205,20 @@ export async function recordLaunchContext(
     kubeconfig: kubeconfigInUse(),
     recordedAt: new Date().toISOString(),
   };
+  const sameTarget = record !== null && record.context === cluster.context && record.namespace === config.k8sNamespace;
+  // An older Portler's record does not say what it deployed: a list started now would miss those services.
+  const previous = sameTarget ? record.services : [];
+  if (previous !== undefined) file.services = [...new Set([...previous, ...serviceNames])];
   await writeJsonFile(launchContextPath(config.projectDir), file);
 
-  if (record !== null && record.context === cluster.context && record.namespace === config.k8sNamespace) return async () => {};
+  const added = serviceNames.filter((name) => !previous?.includes(name));
+  if (sameTarget) {
+    // Only names this run added: the earlier record stays, and a later run's rewrite is left alone.
+    return async () => {
+      const current = await readLaunchRecord(config.projectDir).catch(() => null);
+      if (current?.recordedAt === file.recordedAt) await forgetLaunchedServices(config.projectDir, added);
+    };
+  }
   return async () => {
     // Best effort: a record left behind only makes later commands more careful.
     const current = await readLaunchRecord(config.projectDir).catch(() => null);

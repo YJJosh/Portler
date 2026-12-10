@@ -19,6 +19,7 @@ import {
   loadImageIntoCluster,
   k8sServiceNames,
   portForwardPidInfo,
+  forgetLaunchedServices,
   recordLaunchContext,
   renderManifests,
   spawnPortForward,
@@ -224,7 +225,7 @@ async function startK8sPhase(
   // Before anything touches the cluster: `env` and `down k8s` find it through this record.
   // Only a complete teardown takes it back, since a rollback can fail to delete what it
   // applied. Its kubectl reads are cancellable; the rollback's are not, since it must finish.
-  const forgetOwnRecord = await recordLaunchContext(config, cluster, run);
+  const forgetOwnRecord = await recordLaunchContext(config, cluster, run, selectedNames);
   // A service without a port has no port-forward, so pids.json cannot say it runs: ask the cluster.
   // Deployments from an earlier run are never this run's to delete, even after a failed start.
   let deployedBefore: Set<string>;
@@ -295,9 +296,10 @@ async function startK8sPhase(
         `[portler] left ${kept.join(', ')} in the cluster: ${kept.length === 1 ? 'it was' : 'they were'} deployed before this run; "portler down k8s ${kept.join(' ')}" deletes ${kept.length === 1 ? 'it' : 'them'}\n`,
       );
     }
+    let deletedNames: string[] = [];
     if (ownNames.length > 0) {
       try {
-        await deleteK8sResources(cluster, config, { serviceNames: ownNames, runId });
+        deletedNames = (await deleteK8sResources(cluster, config, { serviceNames: ownNames, runId })).services;
       } catch (error) {
         resourceCleanupError = error as Error;
         process.stderr.write(`[portler] warning: could not clean up Kubernetes resources: ${resourceCleanupError.message}\n`);
@@ -320,7 +322,9 @@ async function startK8sPhase(
     if (resourceCleanupError) {
       throw new Error(`did not finish deleting this run's Kubernetes resources: ${resourceCleanupError.message}`);
     }
-    // What stays in the cluster keeps the record that `down k8s` finds it through.
+    // What stays in the cluster keeps the record that `down k8s` finds it through. Only what this run's
+    // delete removed leaves it: another run may have re-applied a service under its own run label.
+    await forgetLaunchedServices(config.projectDir, deletedNames);
     if (kept.length === 0) await forgetOwnRecord();
   };
 

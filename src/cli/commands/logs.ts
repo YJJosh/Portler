@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
-import { type ClusterInfo, deployedK8sServices, launchCluster, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
+import { type ClusterInfo, deployedK8sServices, launchCluster, launchedServices, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
 import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
 import { pathExists } from '../../util/fs.ts';
@@ -109,9 +109,16 @@ async function k8sLogTarget(config: PortlerConfig): Promise<{ cluster: ClusterIn
   }
 }
 
+interface ResolvedLogs {
+  sources: LogSource[];
+  /** Services `up k8s` deployed to a cluster that could not be asked; their logs are not shown. */
+  unreachable: string[];
+}
+
 // A k8s entry reads its pods; a live Docker container wins over the `.portler/logs/` file that `up --detach` writes.
 // A port-less Kubernetes service has no entry, so while `up k8s` has a launch record the cluster says whether it runs.
-async function resolveLogSources(config: PortlerConfig, serviceNames: string[], explicit: boolean, follow: boolean): Promise<LogSource[]> {
+
+async function resolveLogSources(config: PortlerConfig, serviceNames: string[], explicit: boolean, follow: boolean): Promise<ResolvedLogs> {
   const { projectDir } = config;
   const pids = await readPids(projectDir);
   const sources: LogSource[] = [];
@@ -125,13 +132,17 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     if (deployed === null) {
       const target = await cluster();
       deployed = target && (await deployedK8sServices(target.cluster, { ...config, k8sNamespace: target.namespace }));
-      if (target && deployed === undefined) {
+      if (target && deployed === undefined && launched === undefined) {
         process.stderr.write('[portler] warning: could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only\n');
       }
     }
     return deployed ?? undefined;
   };
-  const hasLaunchRecord = (await readLaunchContext(projectDir).catch(() => null)) !== null;
+  const context = await readLaunchContext(projectDir).catch(() => null);
+  const hasLaunchRecord = context !== null;
+  // An older Portler's record names no services: then a failed lookup falls back to local logs.
+  const launched = hasLaunchRecord ? await launchedServices(projectDir).catch(() => undefined) : undefined;
+  const unreachable: string[] = [];
 
   for (const serviceName of serviceNames) {
     const entry = pids?.services[serviceName];
@@ -144,6 +155,8 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     if (inCluster) {
       const target = await cluster();
       if (target) sources.push({ serviceName, kind: 'k8s', args: podLogsArgs(target.cluster, config, target.namespace, serviceName, follow) });
+    } else if (localGone && hasLaunchRecord && (await deployedNames()) === undefined && launched?.includes(serviceName)) {
+      unreachable.push(serviceName);
     } else if (containerId) {
       sources.push({ serviceName, kind: 'docker', containerName: containerId });
     } else if (await pathExists(filePath)) {
@@ -153,7 +166,12 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     }
   }
 
-  return sources;
+  if (unreachable.length > 0) {
+    process.stderr.write(
+      `[portler] warning: could not reach the cluster this project runs in (kubectl context "${context}"); no logs for ${unreachable.join(', ')}\n`,
+    );
+  }
+  return { sources, unreachable };
 }
 
 // Read-only, and `--follow` never ends by itself: stop once nobody reads the logs. Container stderr goes to stderr,
@@ -172,13 +190,17 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     args.positionals.length > 0
       ? selectServiceTargets(config, args.positionals)
       : [...selectServiceNames(config, []), ...(config.proxy ? [PROXY_SERVICE_NAME] : [])];
-  const sources = await resolveLogSources(config, serviceNames, args.positionals.length > 0, args.follow === true);
+  const { sources, unreachable } = await resolveLogSources(config, serviceNames, args.positionals.length > 0, args.follow === true);
+  // A lookup that failed, as in `ps`: some logs could not be shown.
+  const lookupFailed = unreachable.length > 0 ? 3 : 0;
 
   if (sources.length === 0) {
+    if (lookupFailed) return lookupFailed;
     process.stdout.write('[portler] no logs found. Start services with "portler up -d" first.\n');
     return args.positionals.length > 0 ? 1 : 0;
   }
-  // Only now: an error before this point keeps its exit code 1.
+  // Only now: an error before this point keeps its exit code 1. A closed reader ends `logs` with the code set here.
+  if (lookupFailed) process.exitCode = lookupFailed;
   exitOnClosedOutput();
 
   if (args.follow) {
@@ -190,7 +212,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
         return followLogFile(source.serviceName, source.filePath);
       }),
     );
-    return codes.some((code) => code === 1) ? 1 : 0;
+    return codes.some((code) => code === 1) ? 1 : lookupFailed;
   }
 
   let failed = 0;
@@ -200,5 +222,5 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     else await printLogFile(source.serviceName, source.filePath);
   }
 
-  return failed;
+  return failed || lookupFailed;
 }

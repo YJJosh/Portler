@@ -41,7 +41,7 @@ export {
   waitForStablePods,
 } from './kubectl.ts';
 export type { DeleteK8sOptions, K8sDeleteResult, NamespaceOwnership, NamespaceRead } from './kubectl.ts';
-export { forgetLaunchContext, launchCluster, launchContextPath, readLaunchContext, recordLaunchContext } from './launch-context.ts';
+export { forgetLaunchContext, forgetLaunchedServices, launchCluster, launchContextPath, launchedServices, readLaunchContext, recordLaunchContext } from './launch-context.ts';
 export type { LaunchCluster } from './launch-context.ts';
 export { escapeK8sExpansion, k8sServiceNames } from './manifests.ts';
 export { k8sManifestDir, NAMESPACE_MANIFEST_FILE, renderManifests, writeManifestFiles } from './render.ts';

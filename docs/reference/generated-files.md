@@ -13,7 +13,7 @@ Portler writes runtime files to `.portler/` in the project directory:
 .portler/logs/proxy.log      captured output of a detached proxy
 .portler/k8s/                generated Kubernetes manifests
 .portler/build/              Dockerfiles for images built from "runtime:", their ignore files, and which secrets each build gets
-.portler/k8s-context.json    the kubectl context and namespace "up k8s" deployed to, used by env and "down k8s"
+.portler/k8s-context.json    the kubectl context, namespace and services "up k8s" deployed, used by env, ps, logs and "down k8s"
 ```
 
 These files must **not** be committed: `runtime.env`, the logs and the manifests can hold secrets. Portler writes `.portler/.gitignore` (`*`) when it creates the folder, so git ignores all of it without a line in your own `.gitignore`. A `.portler/` from Portler 0.6 or older gets the file on the next `up`, `down` or other command that writes state. Portler leaves a `.portler/.gitignore` that already exists as it is, and git keeps tracking files that were committed before: check with `git ls-files .portler`, and remove them from git with `git rm -r --cached .portler`.

@@ -1,4 +1,4 @@
-import { deployedK8sServices, K8S_FORWARD_COMMAND, launchCluster, readLaunchContext } from '../../k8s/index.ts';
+import { deployedK8sServices, K8S_FORWARD_COMMAND, launchCluster, launchedServices, readLaunchContext } from '../../k8s/index.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
@@ -20,16 +20,31 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const recorded = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
   const recordedLiveness = await Promise.all(recorded.map(([, info]) => serviceLiveness(projectDir, info)));
   const live = new Set(recorded.filter((_, index) => recordedLiveness[index]!.status !== 'dead').map(([serviceName]) => serviceName));
-  const clusterOnly = config ? (await deployedWithoutEntry(config, live)).filter((serviceName) => !selected || selected.has(serviceName)) : [];
+  const cluster = config ? await clusterRows(config, live) : { rows: [] };
+  const clusterOnly = cluster.rows.filter(({ name }) => !selected || selected.has(name));
+  const clusterNames = new Set(clusterOnly.map(({ name }) => name));
+  // A lookup that failed: the list may miss services, so the exit code says so (as `check` does).
+  // Named services that all have a live port-forward do not depend on it.
+  // A record from an older Portler does not list its services: any named one without a live entry may run there.
+  const inQuestion =
+    cluster.unreachable !== undefined &&
+    (!selected || clusterOnly.some(({ status }) => status === 'unknown') || (!cluster.listed && [...selected].some((name) => !live.has(name))));
+  if (inQuestion) {
+    process.stderr.write(
+      `[portler] warning: could not reach the cluster this project runs in (${cluster.unreachable}); ` +
+        'services without a running port-forward show as unknown\n',
+    );
+  }
+  const exitCode = inQuestion ? 3 : 0;
   // A dead local entry of a service that runs in the cluster shows as its cluster row.
-  const kept = recorded.flatMap((entry, index) => (clusterOnly.includes(entry[0]) ? [] : [{ entry, liveness: recordedLiveness[index]! }]));
+  const kept = recorded.flatMap((entry, index) => (clusterNames.has(entry[0]) ? [] : [{ entry, liveness: recordedLiveness[index]! }]));
   const entries = kept.map(({ entry }) => entry);
   const liveness = kept.map(({ liveness: entryLiveness }) => entryLiveness);
 
   if (entries.length === 0 && clusterOnly.length === 0) {
     if (args.json) printJson({ services: [] });
     else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
-    return 0;
+    return exitCode;
   }
 
   const shared = await Promise.all(entries.map(([serviceName, info], index) => sharedLabel(config, serviceName, info, liveness[index]!)));
@@ -53,13 +68,13 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
           container: info.dockerContainer ?? null,
           image: info.image ?? null,
         };
-      }), ...clusterOnly.map((name) => ({
-        name, mode: 'k8s', prod: false, pid: null, status: 'running', via: 'cluster',
+      }), ...clusterOnly.map(({ name, status }) => ({
+        name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster',
         port: null, transport: null, url: null, shared: null, container: null, image: null,
       }))],
     });
     warn(entries, liveness);
-    return 0;
+    return exitCode;
   }
   const hasDocker = entries.some(([, info]) => info.dockerContainer);
   const hasImage = entries.some(([, info]) => info.image);
@@ -86,13 +101,13 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   });
 
   // No pid: a Kubernetes service without a port has no port-forward, only its Deployment.
-  for (const serviceName of clusterOnly) {
-    rows.push([serviceName, 'k8s', '-', 'running (cluster)', '-', '-', ...(hasShare ? ['-'] : []), ...(hasDocker ? ['-'] : []), ...(hasImage ? ['-'] : [])]);
+  for (const { name: serviceName, status } of clusterOnly) {
+    rows.push([serviceName, 'k8s', '-', status === 'running' ? 'running (cluster)' : 'unknown (cluster unreachable)', '-', '-', ...(hasShare ? ['-'] : []), ...(hasDocker ? ['-'] : []), ...(hasImage ? ['-'] : [])]);
   }
 
   printTable(headers, rows);
   warn(entries, liveness);
-  return 0;
+  return exitCode;
 }
 
 function warn(entries: Array<[string, PidServiceInfo]>, liveness: ServiceLiveness[]): void {
@@ -107,23 +122,32 @@ function warn(entries: Array<[string, PidServiceInfo]>, liveness: ServiceLivenes
   });
 }
 
+interface ClusterRow {
+  name: string;
+  status: 'running' | 'unknown';
+}
+
 // Only while `up k8s` has a launch record, so `ps` asks no cluster for a project that never used one.
-async function deployedWithoutEntry(config: PortlerConfig, live: Set<string>): Promise<string[]> {
-  if ((await readLaunchContext(config.projectDir).catch(() => null)) === null) return [];
+// When that cluster cannot be asked, the services the record names are listed as unknown, and
+// `unreachable` says which cluster and why.
+async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable?: string; listed?: boolean }> {
+  const context = await readLaunchContext(config.projectDir).catch(() => null);
+  if (context === null) return { rows: [] };
   let deployed: string[] | undefined;
+  let reason = 'kubectl could not list its Deployments';
   try {
     const launch = await launchCluster(config.projectDir);
-    if (launch.source !== 'gone') {
-      deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
-    }
-  } catch {
-    deployed = undefined;
+    if (launch.source === 'gone') reason = 'the context is no longer in the kubeconfig';
+    else deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
+  } catch (error) {
+    reason = (error as Error).message;
   }
-  if (deployed === undefined) {
-    process.stderr.write('[portler] warning: could not ask the cluster "portler up k8s" started this project in which services run there\n');
-    return [];
+  if (deployed !== undefined) {
+    return { rows: deployed.filter((name) => !live.has(name)).map((name) => ({ name, status: 'running' })) };
   }
-  return deployed.filter((serviceName) => !live.has(serviceName));
+  const recorded = await launchedServices(config.projectDir).catch(() => undefined);
+  const rows = (recorded ?? []).filter((name) => !live.has(name) && config.services[name]).map((name): ClusterRow => ({ name, status: 'unknown' }));
+  return { rows, unreachable: `kubectl context "${context}": ${reason}`, listed: recorded !== undefined };
 }
 
 // Asks the shared address itself, since the forwarder can be missing while the service runs (e.g. a bind it could not make).
