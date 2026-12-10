@@ -32,16 +32,17 @@ function portler(...args: string[]) {
 
 describe('stopping safely', () => {
   it('never takes pid 1 from pids.json, which would signal every process the user owns', async () => {
-    // Only read, and removed at once: never let a `down` see this file, also not on a Portler without the check,
-    // where `down --force` would send kill(-1).
-    const file = projectStatePath(projectDir, 'pids.json');
-    await fs.mkdir(path.dirname(file), { recursive: true });
+    // Only read, in a folder of its own that no `down` (this file's afterEach included) ever runs in: on a Portler
+    // without the check, `down --force` would send kill(-1).
+    const unused = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-pid1-')));
+    const file = projectStatePath(unused, 'pids.json');
     const startedAt = new Date().toISOString();
     try {
-      await fs.writeFile(file, JSON.stringify({ version: 1, project: projectDir, startedAt, services: { api: { pid: 1, command: 'x', cwd: projectDir, startedAt } } }));
-      await assert.rejects(readPids(projectDir), /PID file/);
+      await fs.mkdir(path.dirname(file));
+      await fs.writeFile(file, JSON.stringify({ version: 1, project: unused, startedAt, services: { api: { pid: 1, command: 'x', cwd: unused, startedAt } } }));
+      await assert.rejects(readPids(unused), /PID file/);
     } finally {
-      await fs.rm(file, { force: true });
+      await fs.rm(unused, { recursive: true, force: true });
     }
   });
 

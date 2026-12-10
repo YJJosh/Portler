@@ -79,11 +79,15 @@ export async function removeProjectState(projectDir: string): Promise<string[]> 
   await assertNotGlobalFolder(projectDir);
   const root = portlerDir(projectDir);
   const kept: string[] = [];
-  for (const name of await fs.readdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : Promise.reject(error)))) {
+  const names = await fs.readdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
+  // The lifecycle lock last: `clean` holds it, and a command waiting for it must not start on half-removed state.
+  names.sort((a, b) => Number(a === 'lifecycle.lock') - Number(b === 'lifecycle.lock'));
+  for (const name of names) {
     if (isProjectEntry(name)) await fs.rm(path.join(root, name), { recursive: true, force: true });
     else kept.push(name);
   }
-  if (kept.length === 0) await fs.rmdir(root).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? undefined : Promise.reject(error)));
+  // ENOTEMPTY: a command that waited for the lock started meanwhile, on an empty state.
+  if (kept.length === 0) await fs.rmdir(root).catch((error: NodeJS.ErrnoException) => (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '') ? undefined : Promise.reject(error)));
   return kept;
 }
 

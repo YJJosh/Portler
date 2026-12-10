@@ -235,7 +235,8 @@ describe('dockerShellCommand', () => {
     assert.deepEqual(run(trapBody, 'cache'), { code: 0, removed: false });
     assert.deepEqual(run(preflight, service), { code: 0, removed: true }, 'its own: removed');
     assert.deepEqual(run(trapBody, service), { code: 0, removed: true });
-    assert.deepEqual(run(preflight, ''), { code: 0, removed: true }, 'no service label (older Portler): removed as before');
+    assert.deepEqual(run(preflight, ''), { code: 1, removed: false }, 'no service label: not provably this service, kept');
+    assert.deepEqual(run(trapBody, ''), { code: 0, removed: false });
   });
 
   it('forwards only composed env keys and never inherited host PORTLER controls or internal defaults', () => {

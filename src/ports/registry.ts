@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
 import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
 import { registryPath } from './locations.ts';
-import { isPidAlive, pidsPath, readPidsOrNull } from '../process/pids.ts';
+import { isPidAlive, pidsPath, processGroupAlive, readPids } from '../process/pids.ts';
 import { isPortFree } from './probe.ts';
 import { isPortTransport } from './transport.ts';
 import type { RegistryEntry, RegistryFile } from '../types/index.ts';
@@ -83,9 +83,15 @@ async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
   for (const target of [path.dirname(file), file]) {
     if ((await fs.lstat(target).catch(() => undefined))?.isSymbolicLink() !== false) return false;
   }
-  const pids = await readPidsOrNull(entry.project).catch(() => null);
+  let pids;
+  try {
+    pids = await readPids(entry.project);
+  } catch {
+    return true; // Unreadable or damaged: not known to be stopped.
+  }
   const info = pids?.services[entry.service];
-  return info !== undefined && isPidAlive(info.pid);
+  // A group outlives its leader while a dev server restarts its listener.
+  return info !== undefined && (isPidAlive(info.pid) || processGroupAlive(info.pid));
 }
 
 export async function pruneRegistry(registry: RegistryFile): Promise<void> {

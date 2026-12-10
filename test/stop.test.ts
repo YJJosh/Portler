@@ -531,14 +531,16 @@ describe('stopServices: a container whose docker run shell is gone', () => {
   async function fakeDocker(running = true): Promise<string> {
     const bin = path.join(projectDir, 'fake-bin');
     await fs.mkdir(bin, { recursive: true });
-    const inspected = JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir }, running });
+    // Labelled as Portler labels it: container c-<service> carries that service.
+    const inspected = (service: string) => JSON.stringify({ id: 'sha256:c', labels: { 'portler.project': projectDir, 'portler.service': service }, running });
     await fs.writeFile(
       path.join(bin, 'docker'),
       [
         '#!/bin/sh',
+        'for last; do :; done',
         'case "$1" in',
         `  rm) : > '${removedMarker()}'; exit 0 ;;`,
-        `  inspect) printf '%s\\n' '${inspected}' ;;`,
+        `  inspect) case "$last" in c-cache) printf '%s\\n' '${inspected('cache')}' ;; *) printf '%s\\n' '${inspected('db')}' ;; esac ;;`,
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
         'esac',
         '',
@@ -787,7 +789,7 @@ describe('stopServices in dependency levels with a Docker network', () => {
     const bin = path.join(projectDir, 'fake-bin');
     const log = path.join(projectDir, 'docker.log');
     await fs.mkdir(bin, { recursive: true });
-    const container = JSON.stringify({ id: 'sha256:c-api', labels: { 'portler.project': projectDir }, running: true });
+    const container = JSON.stringify({ id: 'sha256:c-api', labels: { 'portler.project': projectDir, 'portler.service': 'api' }, running: true });
     const network = JSON.stringify({ id: 'net-id', labels: { 'portler.project': projectDir } });
     const rm = networkRmFails
       ? `echo "Error response from daemon: error while removing network: network net-x has active endpoints" >&2; exit 1`

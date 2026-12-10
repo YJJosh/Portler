@@ -128,6 +128,7 @@ async function removeOwned(
   projectDir: string,
   removeArgs: (id: string) => string[],
   run: CommandRunner,
+  services?: readonly string[],
 ): Promise<RemovalOutcome> {
   const inspection = await inspectResource(kind, name, run);
 
@@ -135,6 +136,7 @@ async function removeOwned(
   if (inspection.status === 'error') return { status: 'error', message: inspection.message };
 
   if (ownershipVerdict(inspection.labels, projectDir) !== 'owned') return { status: 'foreign' };
+  if (services !== undefined && !services.includes(inspection.labels[SERVICE_LABEL] ?? '')) return { status: 'foreign' };
 
   // `docker rm -f` sends SIGKILL: a database gets no clean shutdown (Redis drops unsaved writes, Postgres
   // recovers on the next start). A failed stop still falls through to the removal.
@@ -171,10 +173,16 @@ async function waitUntilGone(kind: ResourceKind, id: string, run: CommandRunner)
 
 /**
  * Stops (when running) and removes by the ID whose label was checked; a foreign one is left alone. `-v` also drops its
- * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay.
+ * anonymous volumes (an image VOLUME such as postgres' data), as `--rm` would; named ones stay. With `services`, only a
+ * container labelled as one of them is ours: another service's container of the same name is left alone.
  */
-export function removeOwnedContainer(name: string, projectDir: string, run: CommandRunner = runCommand): Promise<RemovalOutcome> {
-  return removeOwned('container', name, projectDir, (id) => ['rm', '-f', '-v', id], run);
+export function removeOwnedContainer(
+  name: string,
+  projectDir: string,
+  run: CommandRunner = runCommand,
+  services?: readonly string[],
+): Promise<RemovalOutcome> {
+  return removeOwned('container', name, projectDir, (id) => ['rm', '-f', '-v', id], run, services);
 }
 
 export type ContainerLiveness =

@@ -317,6 +317,15 @@ describe('pruneRegistry', () => {
       assert.equal(registry.ports[String(port)]?.service, 'web', 'a dev server restarting must not lose its port to another project');
       assert.equal(registry.ports[String(other)], undefined, 'a service that exited does not keep it');
 
+      // A damaged pids.json does not show the service stopped.
+      const pidsFile = path.join(project, '.portler', 'pids.json');
+      const intact = await fs.readFile(pidsFile, 'utf8');
+      await fs.writeFile(pidsFile, '{ not json');
+      const damaged = registryOf(reservation(project, 'web', port, reserver));
+      await pruneRegistry(damaged);
+      assert.equal(damaged.ports[String(port)]?.service, 'web', 'an unreadable pids.json keeps the reservation');
+      await fs.writeFile(pidsFile, intact);
+
       // The same state behind a link is not the project's state.
       await fs.rename(path.join(project, '.portler'), path.join(project, 'elsewhere'));
       await fs.symlink(path.join(project, 'elsewhere'), path.join(project, '.portler'));

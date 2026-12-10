@@ -225,9 +225,9 @@ function networkOwnerTemplate(): string {
 const SPLIT_IDENTITY = 'cid=${info%% *}; rest=${info#* }; svc=${rest%% *}; owner=${rest#* }';
 
 // Another service's container of the same name (a container_name moved in portler.yml while it ran) counts as
-// foreign, so its volumes stay: owner is cleared. No service label: from a Portler that did not set one yet.
+// foreign, so its volumes stay: owner is cleared.
 function splitIdentity(serviceName: string): string {
-  return `${SPLIT_IDENTITY}; case "$svc" in ''|${shellQuote(serviceName)}) ;; *) owner= ;; esac`;
+  return `${SPLIT_IDENTITY}; case "$svc" in ${shellQuote(serviceName)}) ;; *) owner= ;; esac`;
 }
 
 // Stops, then removes a leftover container of our name by ID, only if labelled ours; a foreign one aborts
