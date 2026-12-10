@@ -87,10 +87,10 @@ export function normalizeTopLevelDockerConfig(
   const build = normalizeDockerBuild(rawService.build, rawService, serviceName);
   const explicitType = optionalString(rawService.type, `services.${serviceName}.type`);
   const volumes = normalizeStringArray(rawService.volumes, `services.${serviceName}.volumes`);
+  if (explicitType !== undefined && explicitType !== 'docker') throw new Error(`services.${serviceName}.type only supports "docker" right now`);
   const hasTopLevelDocker = Boolean(rawImage || build || volumes.length > 0 || explicitType === 'docker');
 
   if (!hasTopLevelDocker) return undefined;
-  if (explicitType && explicitType !== 'docker') throw new Error(`services.${serviceName}.type only supports "docker" right now`);
 
   return {
     ...normalizeDockerConfigFromObject(rawService, serviceName, projectDir, `services.${serviceName}`, rawImage ?? defaultDockerImage(projectDir, serviceName)),
