@@ -258,7 +258,7 @@ export async function runSetupStep(
     process.stdout.write(`[portler] setup ${name}: ${step.run}\n`);
     ran += 1;
     let interrupted = undefined as NodeJS.Signals | undefined;
-    const code = await runShell(commands[index]!.command, cwd, { ...env, ...commands[index]!.env }, { signal, relayOutput: true, onSignal: (signal) => { interrupted = signal; } });
+    const code = await runShell(commands[index]!.command, cwd, { ...env, ...commands[index]!.env }, { label: step.run, signal, relayOutput: true, onSignal: (signal) => { interrupted = signal; } });
     // A cancelled step is not done even if it handled SIGTERM and exited 0: no receipt, and no later step or service runs.
     signal?.throwIfAborted();
     if (interrupted !== undefined) {

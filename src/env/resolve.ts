@@ -279,46 +279,19 @@ export interface ShellCommand {
   env: EnvMap;
 }
 
-/**
- * resolveEnvValue for a command run through `sh -c`: a reference whose value reads a secret becomes `${PORTLER_REF_n}`
- * and its value goes in `env`, so it is not in the `sh -c` command line `ps` gives every local user. Inside single quotes
- * it closes them around a double-quoted `"${PORTLER_REF_n}"`, so the command gets the same string as with the value.
- */
+/** resolveEnvValue for a command run through `sh -c`: see shellCommandOf. */
 export function resolveShellCommand(value: string, assignments: Assignments, options: ResolveOptions = {}): ShellCommand {
-  const env: EnvMap = {};
-  const carry = (reference: string, offset = 0): string => {
-    let secret = false;
-    const resolved = resolveReference(reference, assignments, { ...options, onSecret: () => { secret = true; options.onSecret?.(); } });
-    if (!secret) return resolved;
-    const name = `PORTLER_REF_${Object.keys(env).length + 1}`;
-    env[name] = resolved;
-    return singleQuotedAt(value, offset) ? `'"\${${name}}"'` : `\${${name}}`;
-  };
-  const exactReference = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/.exec(value);
-  if (exactReference) {
-    const { serviceName, property } = parseReference(value);
-    if (isBareReference(serviceName, property, assignments, options)) return { command: carry(value), env };
-  }
-  const command = value.replaceAll(/\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (_full, reference: string, offset: number) => carry(reference, offset));
-  return { command, env };
+  return shellCommandOf(resolveEnvValue(value, assignments, options), value);
 }
 
-// Whether `offset` in a POSIX shell command is inside single quotes.
-function singleQuotedAt(command: string, offset: number): boolean {
-  let quote: "'" | '"' | undefined;
-  for (let index = 0; index < offset; index += 1) {
-    const char = command[index];
-    if (quote === "'") {
-      if (char === "'") quote = undefined;
-    } else if (char === '\\') {
-      index += 1;
-    } else if (quote === '"') {
-      if (char === '"') quote = undefined;
-    } else if (char === "'" || char === '"') {
-      quote = char;
-    }
-  }
-  return quote === "'";
+/**
+ * Runs `resolved` with its values out of the `sh -c` command line, which `ps` shows every local user: the text goes in
+ * the env, and the shell takes it out of there and evals it, so it means the same as if it were the command itself.
+ * A command whose references resolved to nothing new runs as written.
+ */
+export function shellCommandOf(resolved: string, written: string): ShellCommand {
+  if (resolved === written) return { command: written, env: {} };
+  return { command: '__portler_command=$PORTLER_COMMAND; unset PORTLER_COMMAND; eval "$__portler_command"', env: { PORTLER_COMMAND: resolved } };
 }
 
 /**

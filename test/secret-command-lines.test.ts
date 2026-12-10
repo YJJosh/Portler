@@ -40,7 +40,8 @@ describe('a secret read by a reference in a shell command', () => {
       `  - {run: '${probe('setup')}', always: true}`,
       'tasks:',
       `  task: '${probe('task')}'`,
-      `  quoted: "echo '[\${db.dsn}]' > quoted.txt"`,
+      `  quoted: "echo '[\${db.dsn}]' > quoted.txt; cat <<'EOF' > heredoc.txt\\n[\${db.dsn}]\\nEOF"`,
+      `  clean: "env -i /bin/sh -c 'echo [\${db.dsn}]' > clean.txt"`,
       'services:',
       '  db:',
       '    command: exec sleep 30',
@@ -58,19 +59,21 @@ describe('a secret read by a reference in a shell command', () => {
     assert.equal(up.status, 0, up.stderr);
     assert.equal(portler('run', 'task').status, 0);
     assert.equal(portler('run', 'quoted').status, 0);
-    assert.match(await read('quoted.txt'), /^\[postgres:\/\/u:hunter2pw@[^ ]+\/app\]\n$/, 'inside single quotes too');
+    assert.equal(portler('run', 'clean').status, 0);
+    for (const name of ['quoted', 'heredoc', 'clean']) {
+      assert.match(await read(`${name}.txt`), /^\[postgres:\/\/u:hunter2pw@[^ ]+\/app\]\n$/, `${name}: as if written out`);
+    }
 
     for (const name of ['setup', 'task', 'health']) {
       const args = await read(`${name}-args.txt`);
       assert.doesNotMatch(args, /hunter2pw/, `${name}: ${args}`);
-      assert.match(args, /\$\{PORTLER_REF_1\} \d+/, `${name}: a reference without a secret stays as text`);
+      assert.match(args, /eval/, name);
       assert.match(await read(`${name}-value.txt`), /^postgres:\/\/u:hunter2pw@[^ ]+\/app \d+\n$/, name);
     }
   });
 
-  it('leaves the text of a command alone when no reference reads a secret', () => {
-    const assignments = { db: { name: 'db', port: 5432, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:5432' } };
-    assert.deepEqual(resolveShellCommand('psql -p ${db.port}', assignments), { command: 'psql -p 5432', env: {} });
+  it('runs a command without references as written', () => {
+    assert.deepEqual(resolveShellCommand('make seed', {}), { command: 'make seed', env: {} });
   });
 });
 

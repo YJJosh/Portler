@@ -14,6 +14,8 @@ export interface ShellOptions {
   drainMs?: number;
   /** Relay output that goes to a pipe or socket through Portler, so the command survives a reader closing it. */
   relayOutput?: boolean;
+  /** The command as messages name it, when it differs from what runs (references resolved out of sight). */
+  label?: string;
 }
 
 /** A foreground shell with inherited stdio (or relayed, see `relayOutput`), forwarding signals to its whole tree. */
@@ -69,7 +71,7 @@ export async function runShell(command: string, cwd: string, env: EnvMap, option
     groupWatch = setInterval(() => {
       if (started.pid && !groupAlive(started.pid)) groupGone = true;
     }, 250).unref();
-    await finishRelay(command, relayed, stopped.signal);
+    await finishRelay(options.label ?? command, relayed, stopped.signal);
     // Signals keep being forwarded while the rest of the group drains. A group seen empty stays done:
     // its id may belong to another group by now.
     const drainMs = options.signal?.aborted ? 2000 : options.drainMs;

@@ -1,6 +1,6 @@
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
-import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveShellCommand } from '../../env/index.ts';
+import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue, shellCommandOf } from '../../env/index.ts';
 import { shellQuote } from '../../process/docker.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
@@ -98,9 +98,10 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     let line: string;
     let carried: EnvMap = {};
     try {
-      const resolved = task ? resolveShellCommand(task.run, assignments, resolveOptions) : { command: '', env: {} };
-      carried = resolved.env;
-      line = [...(task ? [resolved.command] : []), ...extra.map(shellQuote)].join(' ');
+      const args = extra.map(shellQuote);
+      const resolved = task ? shellCommandOf([resolveEnvValue(task.run, assignments, resolveOptions), ...args].join(' '), [task.run, ...args].join(' ')) : undefined;
+      carried = resolved?.env ?? {};
+      line = resolved?.command ?? args.join(' ');
     } catch (error) {
       throw new Error(`tasks.${name}.run: ${(error as Error).message}`);
     }
