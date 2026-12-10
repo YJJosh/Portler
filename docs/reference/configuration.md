@@ -333,7 +333,7 @@ k8s:
     mount_path: /var/lib/postgresql/data   # default: first Docker volume's container path, or /data
 ```
 
-`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A volume two services share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
+`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service, not at or under that path, becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A volume two services share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
 
 See [Kubernetes mode](/guide/kubernetes).
 

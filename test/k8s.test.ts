@@ -520,6 +520,20 @@ describe('managed volumes in up k8s', () => {
     ]);
     assert.deepEqual(shared.byService('a').map((manifest) => manifest.kind), ['Deployment']);
 
+    const sharedWithLegacy = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data:/data:ro"]\n    k8s: {volume: 1Gi}\n  b:\n    image: alpine:3.20\n    volumes: ["@data:/data"]\n');
+    assert.match(checkDevVolumes(sharedWithLegacy.config, ['b'], k8sServiceNames(['a', 'b']))[0]!, /volume "@data:\/data" is not mounted/);
+    assert.deepEqual(sharedWithLegacy.byService('a').find((manifest) => manifest.kind === 'Deployment')!.spec.template.spec.containers[0].volumeMounts, [{ name: 'data', mountPath: '/data', readOnly: true }]);
+
+    const nested = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data:/data", "@logs:/data/logs"]\n    k8s: {volume: 1Gi}\n');
+    assert.deepEqual(nested.byService('a').filter((manifest) => manifest.kind === 'PersistentVolumeClaim').map((pvc) => pvc.metadata.name), ['a-data']);
+
+    const sameClaim = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data.one:/one", "@data_one:/two"]\n');
+    assert.throws(() => checkDevVolumes(sameClaim.config, ['a'], k8sServiceNames(['a'])), /volumes "data\.one" and "data_one" would both use PVC "data-one"/);
+    const samePath = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@one:/data", "@two:/data/"]\n');
+    assert.throws(() => checkDevVolumes(samePath.config, ['a'], k8sServiceNames(['a'])), /two volumes are mounted at \/data/);
+    const replicas = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@one:/data"]\n    k8s: {replicas: 2}\n');
+    assert.throws(() => checkDevVolumes(replicas.config, ['a'], k8sServiceNames(['a'])), /need replicas: 1/);
+
     const clash = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    k8s: {volume: 1Gi}\n  b:\n    image: alpine:3.20\n    volumes: ["@a-data:/x"]\n');
     assert.throws(() => checkDevVolumes(clash.config, ['b'], k8sServiceNames(['a', 'b'])), /services "a" and "b" both use PVC "a-data"/);
   });
