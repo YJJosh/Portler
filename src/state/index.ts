@@ -96,13 +96,25 @@ export async function preparePortlerDir(projectDir: string): Promise<void> {
 export async function isGlobalFolder(projectDir: string): Promise<boolean> {
   const root = portlerDir(projectDir);
   const here = await comparablePath(root);
-  for (const global of [globalPortlerDir(), path.join(os.homedir(), '.portler')]) {
+  const active = globalPortlerDir();
+  const defaultDir = path.join(os.homedir(), '.portler');
+  // The default one only while it holds global data: with HOME as the project folder (some containers) and
+  // PORTLER_GLOBAL_DIR elsewhere, `.portler` there is plain project state.
+  const reserved = path.resolve(defaultDir) !== path.resolve(active) && (await holdsGlobalData(defaultDir)) ? [active, defaultDir] : [active];
+  for (const global of reserved) {
     if (await sameFolder(root, global)) return true;
     const there = await comparablePath(global);
     // Inside counts too: `clean` removes all of `.portler`.
     if (here !== undefined && there !== undefined && (there === here || there.startsWith(`${here}${path.sep}`))) return true;
   }
   return false;
+}
+
+const GLOBAL_ENTRIES = ['ports.json', 'ports.lock', 'secrets', 'runtimes', 'config.yml', 'copies', 'paused', 'volume-locks', 'update-check.json'];
+
+async function holdsGlobalData(dir: string): Promise<boolean> {
+  const entries = await fs.readdir(dir).catch(() => [] as string[]);
+  return entries.some((entry) => GLOBAL_ENTRIES.includes(entry));
 }
 
 /** Throws when isGlobalFolder: project state would mix with every project's, and `clean` would delete theirs. */
