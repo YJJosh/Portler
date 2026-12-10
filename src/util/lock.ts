@@ -322,6 +322,10 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
     try {
       await fs.mkdir(lockDir);
     } catch (error) {
+      // ENOENT: the lock's folder went away while we waited (`portler clean` removes `.portler/` under the lock).
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(`${path.dirname(lockDir)} was removed while this command waited for the ${options.description} lock (by \`portler clean\`?). Run the command again.`);
+      }
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       // A link is never a lock: a dangling one fails mkdir and stat alike, which would retry at once forever.
       if ((await fs.lstat(lockDir).catch(() => undefined))?.isSymbolicLink()) {

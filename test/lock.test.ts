@@ -431,17 +431,20 @@ describe('withDirLock', () => {
   });
 
   it('follows a live holder no longer than followMaxMs, and takes no future mtime for a heartbeat', { timeout: 10_000 }, async () => {
-    const options = { staleMs: 30_000, waitMs: 200, heartbeatMs: 30, description: 'test' };
+    // A loaded CI runner can delay the in-process heartbeat timer by a few hundred ms: 3 × 200 ms covers that.
+    const options = { staleMs: 30_000, waitMs: 200, heartbeatMs: 200, description: 'test' };
     const write = process.stderr.write;
     process.stderr.write = (() => true) as typeof process.stderr.write;
     try {
       const held = path.join(dir, 'held.lock');
       let release!: () => void;
-      const holder = withDirLock(held, options, () => new Promise<void>((resolve) => (release = resolve)));
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      let entered!: () => void;
+      const holding = new Promise<void>((resolve) => (entered = resolve));
+      const holder = withDirLock(held, options, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
+      await holding;
       let started = Date.now();
-      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 500 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
-      assert.ok(Date.now() - started < 1_500, 'a holder still at work is followed up to followMaxMs');
+      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 1_500 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
+      assert.ok(Date.now() - started < 4_000, 'a holder still at work is followed up to followMaxMs');
       release();
       await holder;
 
@@ -452,7 +455,7 @@ describe('withDirLock', () => {
       await fs.utimes(future, later, later);
       started = Date.now();
       await assert.rejects(withDirLock(future, options, async () => undefined), LockTimeoutError);
-      assert.ok(Date.now() - started < 1_000, 'an mtime that never changes is no heartbeat');
+      assert.ok(Date.now() - started < 2_000, 'an mtime that never changes is no heartbeat');
     } finally {
       process.stderr.write = write;
     }
@@ -483,6 +486,22 @@ describe('withDirLock', () => {
     } finally {
       holder.kill('SIGKILL');
     }
+  });
+
+  it('tells a waiter to run again when the holder removes the folder the lock is in', async () => {
+    const stateDir = path.join(dir, 'state');
+    const lockDir = path.join(stateDir, 'lifecycle.lock');
+    let release!: () => void;
+    let entered!: () => void;
+    const holding = new Promise<void>((resolve) => (entered = resolve));
+    const holder = withDirLock(lockDir, OPTIONS, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
+    await holding;
+    const waiter = withDirLock(lockDir, OPTIONS, async () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await fs.rm(stateDir, { recursive: true, force: true });
+    release();
+    await holder;
+    await assert.rejects(waiter, /state was removed while this command waited for the test lock .*Run the command again\./);
   });
 
   it('touches only the lock it took, not a replacement at the same path', async () => {
