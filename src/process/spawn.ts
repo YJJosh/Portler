@@ -34,7 +34,10 @@ export function spawnService(
 ): ChildProcess {
   const forward = shareForwardSpec(config, service, assignment);
   const command = serviceCommandFor(config, service, env, explicitEnvKeys, assignment);
-  const shellEnv = service.docker ? { ...env, ...dockerShellEnv(config, service, assignments, baseEnv) } : env;
+  const buildEnv = service.docker ? dockerShellEnv(config, service, assignments, baseEnv) : {};
+  const clash = Object.keys(buildEnv).find((key) => explicitEnvKeys.has(key));
+  if (clash) throw new Error(`service "${service.name}": env key ${clash} is the name Portler hands a build arg to docker under; rename it`);
+  const shellEnv = { ...env, ...buildEnv };
   const cwd = resolveServiceCwd(config, service);
 
   // The child inherits the fd, so capture keeps working after Portler exits.

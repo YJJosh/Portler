@@ -10,6 +10,7 @@ import { applyK8sMode } from '../src/config/k8s.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
 import { dockerShellCommand, dockerShellEnv } from '../src/process/docker.ts';
+import { spawnService } from '../src/process/spawn.ts';
 import { buildServiceImages } from '../src/k8s/build.ts';
 import { renderManifests } from '../src/k8s/render.ts';
 import { waitForServiceReady } from '../src/readiness/index.ts';
@@ -454,6 +455,17 @@ services:
       assert.doesNotMatch((await built()).split('AUTH=')[0]!, /file-value/);
       assert.match(await built(), /^AUTH=file-value$/m);
     } finally { process.env.PATH = previous; }
+  });
+
+  it('refuses a service env key that is the name a build arg goes to docker under', async () => {
+    const cfg = await config(`services:
+  api:
+    image: example/api
+    build: { context: '.', args: { TOKEN: x } }
+    env: { PORTLER_BUILD_ARG_TOKEN: mine }
+`);
+    assert.throws(() => spawnService(cfg, cfg.services.api!, { PORTLER_BUILD_ARG_TOKEN: 'mine' }, new Set(['PORTLER_BUILD_ARG_TOKEN']), undefined, {}, false),
+      /service "api": env key PORTLER_BUILD_ARG_TOKEN is the name Portler hands a build arg to docker under; rename it/);
   });
 
   it('passes build args named like variables the shell sets or keeps itself, under bash and dash', async () => {
