@@ -32,11 +32,17 @@ function portler(...args: string[]) {
 
 describe('stopping safely', () => {
   it('never takes pid 1 from pids.json, which would signal every process the user owns', async () => {
+    // Only read, and removed at once: never let a `down` see this file, also not on a Portler without the check,
+    // where `down --force` would send kill(-1).
     const file = projectStatePath(projectDir, 'pids.json');
     await fs.mkdir(path.dirname(file), { recursive: true });
     const startedAt = new Date().toISOString();
-    await fs.writeFile(file, JSON.stringify({ version: 1, project: projectDir, startedAt, services: { api: { pid: 1, command: 'x', cwd: projectDir, startedAt } } }));
-    await assert.rejects(readPids(projectDir), /PID file/);
+    try {
+      await fs.writeFile(file, JSON.stringify({ version: 1, project: projectDir, startedAt, services: { api: { pid: 1, command: 'x', cwd: projectDir, startedAt } } }));
+      await assert.rejects(readPids(projectDir), /PID file/);
+    } finally {
+      await fs.rm(file, { force: true });
+    }
   });
 
   it('gives a local service 10 s after SIGTERM to shut down cleanly, as a container gets', async () => {
