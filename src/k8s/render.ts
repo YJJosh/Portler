@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
-import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv } from '../env/index.ts';
+import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, isSecretEnvKey } from '../env/index.ts';
+import { urlCredentials } from '../util/url-credentials.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
-import { checkDevVolumes, containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests } from './manifests.ts';
+import { checkDevVolumes, containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests, type K8sManifest } from './manifests.ts';
 import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
 export function k8sManifestDir(projectDir: string): string {
@@ -15,8 +16,8 @@ export function k8sManifestDir(projectDir: string): string {
 export const NAMESPACE_MANIFEST_FILE = '00-namespace.yml';
 
 export interface RenderedManifests {
-  /** One YAML file per resource group, NAMESPACE_MANIFEST_FILE first. */
-  files: Array<{ fileName: string; text: string }>;
+  /** One YAML file per resource group, NAMESPACE_MANIFEST_FILE first. `shown` is `text` with Secret values masked. */
+  files: Array<{ fileName: string; text: string; shown: string }>;
   /** Portler service name -> sanitized Kubernetes resource name. */
   names: Map<string, string>;
   /** The shell/env-file values the manifests were built from, for host-side checks. */
@@ -44,7 +45,7 @@ export async function renderManifests(
   });
 
   const files: RenderedManifests['files'] = [
-    { fileName: NAMESPACE_MANIFEST_FILE, text: formatYamlDocuments([namespaceManifest(config)]) },
+    { fileName: NAMESPACE_MANIFEST_FILE, ...texts([namespaceManifest(config)]) },
   ];
 
   for (const serviceName of selectedNames) {
@@ -53,16 +54,25 @@ export async function renderManifests(
     if (`${name}.yml` === NAMESPACE_MANIFEST_FILE) {
       throw new Error(`service "${serviceName}" would overwrite ${NAMESPACE_MANIFEST_FILE} in Kubernetes mode; rename the service`);
     }
-    const { env, explicitKeys } = environments.get(serviceName)!;
-    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys), runId);
-    files.push({ fileName: `${name}.yml`, text: formatYamlDocuments(manifests) });
+    const { env, explicitKeys, secrets } = environments.get(serviceName)!;
+    // What `portler env` masks: secret keys and values, and passwords in URLs.
+    const isSecret = (key: string) => (secrets.get(key) ?? isSecretEnvKey(key)) || urlCredentials(env[key]!).length > 0;
+    const manifests = serviceManifests(config, service, name, containerEnvEntries(env, explicitKeys, isSecret), runId);
+    files.push({ fileName: `${name}.yml`, ...texts(manifests) });
   }
 
   return { files, names, baseEnv };
 }
 
+function texts(manifests: K8sManifest[]): { text: string; shown: string } {
+  const shown = manifests.map((manifest) => manifest.kind === 'Secret'
+    ? { ...manifest, stringData: Object.fromEntries(Object.keys(manifest.stringData as object).map((key) => [key, '***'])) }
+    : manifest);
+  return { text: formatYamlDocuments(manifests), shown: formatYamlDocuments(shown) };
+}
+
 /** Replace `.portler/k8s/` with the rendered files; returns the directory. */
-export async function writeManifestFiles(projectDir: string, rendered: RenderedManifests): Promise<string> {
+export async function writeManifestFiles(projectDir: string, rendered: { files: ReadonlyArray<{ fileName: string; text: string }> }): Promise<string> {
   const dir = k8sManifestDir(projectDir);
 
   await fs.rm(dir, { recursive: true, force: true });

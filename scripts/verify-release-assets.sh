@@ -14,9 +14,13 @@ fail() {
 }
 
 files='install.sh
+portler-darwin-arm64.cdx.json
 portler-darwin-arm64.tar.gz
+portler-darwin-x64.cdx.json
 portler-darwin-x64.tar.gz
+portler-linux-arm64.cdx.json
 portler-linux-arm64.tar.gz
+portler-linux-x64.cdx.json
 portler-linux-x64.tar.gz'
 
 cd "$dir"

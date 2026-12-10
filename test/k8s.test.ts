@@ -29,10 +29,12 @@ import {
   portForwardPidInfo,
   readNamespace,
 } from '../src/k8s/kubectl.ts';
-import { checkDevVolumes, containerEnvEntries, MANAGED_BY_LABEL, PROJECT_LABEL, projectLabels, serviceManifests } from '../src/k8s/manifests.ts';
+import { checkDevVolumes, containerEnvEntries, k8sServiceNames, MANAGED_BY_LABEL, PROJECT_LABEL, projectLabels, serviceManifests } from '../src/k8s/manifests.ts';
+import { applyPodSettings, parseResourceAmounts, parseRunAsUser, type PodSettings } from '../src/k8s/security.ts';
+import { normalizeK8sConfig } from '../src/config/k8s.ts';
 import { validateK8sMode } from '../src/cli/commands/up-k8s.ts';
 import type { CommandResult, CommandRunner } from '../src/util/exec.ts';
-import type { PortlerConfig, ServiceConfig } from '../src/types/index.ts';
+import type { PortlerConfig, ServiceConfig, UnknownMap } from '../src/types/index.ts';
 
 const PROJECT_DIR = '/home/dev/myapp';
 const CLUSTER: ClusterInfo = { type: 'kind', context: 'kind-dev', name: 'dev' };
@@ -103,14 +105,95 @@ describe('containerEnvEntries', () => {
   });
 });
 
+function devManifests(service: Partial<ServiceConfig>, env: Record<string, string> = {}, secret: (key: string) => boolean = () => false) {
+  const full = { name: 'api', dependsOn: [], env: {}, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {} }, ...service } as ServiceConfig;
+  const manifests = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries(env, new Set(Object.keys(env)), secret));
+  const deployment = manifests.find((manifest) => manifest.kind === 'Deployment') as any;
+  return { manifests, pod: deployment.spec.template.spec, container: deployment.spec.template.spec.containers[0] };
+}
+
 describe('development manifests and kubelet expansion', () => {
   it('escapes $(VAR) and $$ so the container gets the value Portler resolved', () => {
-    const entries = containerEnvEntries({ PASSWORD: 'pa$$w0rd', REF: '$(HOME)/x', PRICE: '$10' }, new Set(['PASSWORD', 'REF', 'PRICE']));
-    assert.deepEqual(entries, [
+    const { container } = devManifests({}, { PASSWORD: 'pa$$w0rd', REF: '$(HOME)/x', PRICE: '$10' });
+    assert.deepEqual(container.env, [
       { name: 'PASSWORD', value: 'pa$$$$w0rd' },
       { name: 'PRICE', value: '$10' },
       { name: 'REF', value: '$$(HOME)/x' },
     ]);
+  });
+
+  it('puts secret values in a Secret, as written, and reads them with secretKeyRef', () => {
+    const { manifests, container } = devManifests({}, { TOKEN: 'a$$b', PLAIN: 'x', EMPTY: '', 'odd key': 'y' }, (key) => key !== 'PLAIN');
+    const secret = manifests.find((manifest) => manifest.kind === 'Secret') as any;
+    assert.deepEqual(manifests.map((manifest) => manifest.kind), ['Secret', 'Deployment']);
+    assert.equal(secret.metadata.name, 'api-env');
+    assert.equal(secret.metadata.labels.app, 'api');
+    assert.equal(secret.metadata.labels[PROJECT_LABEL], projectLabels(makeConfig())[PROJECT_LABEL]);
+    assert.deepEqual(secret.stringData, { TOKEN: 'a$$b', 'x-6f6464206b6579': 'y' });
+    assert.deepEqual(container.env, [
+      { name: 'EMPTY', value: '' },
+      { name: 'odd key', valueFrom: { secretKeyRef: { name: 'api-env', key: 'x-6f6464206b6579' } } },
+      { name: 'PLAIN', value: 'x' },
+      { name: 'TOKEN', valueFrom: { secretKeyRef: { name: 'api-env', key: 'TOKEN' } } },
+    ]);
+    assert.ok(!devManifests({}, { PLAIN: 'x' }).manifests.some((manifest) => manifest.kind === 'Secret'));
+    const full = { name: 'api', dependsOn: [], env: {}, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {} } } as unknown as ServiceConfig;
+    const ofRun = serviceManifests(makeConfig({ api: full }), full, 'api', containerEnvEntries({ TOKEN: 'a' }, new Set(['TOKEN']), () => true), 'r1');
+    assert.deepEqual(ofRun.map((manifest) => (manifest.metadata as any).labels['portler.dev/run']), ['r1', 'r1'], 'a foreground teardown deletes its Secret with its Deployment');
+    const clash = devManifests({}, { 'odd key': 'a', 'x-6f6464206b6579': 'b' }, () => true).manifests.find((manifest) => manifest.kind === 'Secret') as any;
+    assert.deepEqual(clash.stringData, { 'x-6f6464206b6579': 'a', 'x-782d3666363436343230366236353739': 'b' });
+
+    const checksum = (value: string) => (devManifests({}, { TOKEN: value }, () => true).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
+      .spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.notEqual(checksum('one'), checksum('two'), 'a new secret value restarts the pods');
+    assert.equal(checksum('one'), checksum('one'));
+  });
+
+  it('runs an image built from runtime: restricted as uid 10001 and other images as they are, in dev and with the render flags', () => {
+    const fromRuntime: Partial<ServiceConfig> = { docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } };
+    const generated = devManifests(fromRuntime);
+    assert.deepEqual(generated.pod.securityContext, { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
+    assert.deepEqual(generated.container.securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
+    assert.equal(generated.pod.automountServiceAccountToken, false);
+    assert.equal(generated.pod.enableServiceLinks, false);
+
+    const plain = devManifests({});
+    assert.equal(plain.pod.securityContext, undefined);
+    assert.equal(plain.container.securityContext, undefined);
+    assert.equal(plain.container.resources, undefined);
+
+    const settings = (pod: UnknownMap, container: UnknownMap, service: Partial<ServiceConfig>, given: PodSettings) => {
+      applyPodSettings({ name: 'api', ...service } as ServiceConfig, pod, container, given);
+      return { pod, container };
+    };
+    const tuned = settings({}, {}, {}, { restricted: true, runAsUser: 1000, requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
+    assert.deepEqual(tuned.pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
+    assert.deepEqual(tuned.container.resources, { requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
+    const off = settings({}, {}, fromRuntime, { restricted: false });
+    assert.deepEqual(off.pod.securityContext, { fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' }, 'the image runs as its own user, volumes stay writable for it');
+    assert.equal(off.container.securityContext, undefined);
+  });
+
+  it('refuses resources, restricted and run_as_user in portler.yml and names the k8s render flag', () => {
+    for (const [key, flag] of [['resources', '--requests/--limits'], ['restricted', '--restricted/--no-restricted'], ['run_as_user', '--run-as-user']] as const) {
+      assert.throws(() => normalizeK8sConfig({ k8s: { [key]: 1 } }, 'api'), new RegExp(`services\\.api\\.k8s\\.${key} is not a portler\\.yml key: .*pass ${flag.replace('/', '\\/')}`));
+    }
+  });
+
+  it('refuses bad resource amounts and user ids', () => {
+    for (const [text, message] of [
+      ['memory=256m', /--requests api: memory must be a Kubernetes memory amount such as 256Mi/],
+      ['cpu=1 core', /cpu must be a Kubernetes CPU amount/],
+      ['gpu=1', /expects cpu=<amount>,memory=<amount>, got "gpu=1"/],
+      ['cpu=0m', /cpu must be a Kubernetes CPU amount/],
+      ['memory=0Mi', /memory must be a Kubernetes memory amount/],
+      ['cpu=1,cpu=2', /names cpu twice/],
+    ] as const) {
+      assert.throws(() => parseResourceAmounts(text, '--requests api'), message, text);
+    }
+    assert.deepEqual(parseResourceAmounts('cpu=250m,memory=1Gi', '--limits api'), { cpu: '250m', memory: '1Gi' });
+    for (const text of ['0', '-1', '1.5', 'root', '2147483648']) assert.throws(() => parseRunAsUser(text, '--run-as-user api'), /must be a user id from 1 to 2147483647/, text);
+    assert.equal(parseRunAsUser('1000', '--run-as-user api'), 1000);
   });
 });
 
@@ -247,7 +330,7 @@ describe('deleteK8sResources', () => {
     const kubectl = fakeKubectl([namespaceJson(projectLabels(config)), OK]);
     await deleteK8sResources(CLUSTER, config, {}, kubectl.run);
     const deleteCall = kubectl.calls[1]!;
-    assert.deepEqual(deleteCall.slice(0, 5), ['kubectl', '--context', 'kind-dev', 'delete', 'deployment,service']);
+    assert.deepEqual(deleteCall.slice(0, 5), ['kubectl', '--context', 'kind-dev', 'delete', 'deployment,service,secret']);
     assert.equal(deleteCall[deleteCall.indexOf('--selector') + 1], deleteSelector(config));
   });
 

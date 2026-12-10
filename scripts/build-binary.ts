@@ -1,7 +1,9 @@
 // Builds the standalone `portler` executable: Portler bundled into one CommonJS file and injected into an official
 // Node.js binary as a single executable application (https://nodejs.org/api/single-executable-applications.html).
 // Usage: node --experimental-strip-types scripts/build-binary.ts [--out dir] [target ...]
-// Targets: linux-x64, linux-arm64, darwin-arm64, darwin-x64 (default: this machine). Writes portler-<target>.tar.gz.
+// Targets: linux-x64, linux-arm64, darwin-arm64, darwin-x64 (default: this machine). Writes portler-<target>.tar.gz
+// and its CycloneDX SBOM portler-<target>.cdx.json. The same commit gives the same bytes: file times come from
+// SOURCE_DATE_EPOCH (default: the time of the checked-out commit).
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, rmSync } from 'node:fs';
@@ -37,6 +39,25 @@ await fs.mkdir(cacheDir, { recursive: true });
 function run(file: string, args: string[], input?: Buffer): void {
   execFileSync(file, args, input === undefined ? { stdio: 'inherit' } : { input, stdio: ['pipe', 'inherit', 'inherit'] });
 }
+
+function output(file: string, args: string[]): Buffer {
+  return execFileSync(file, args, { stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1024 ** 3 });
+}
+
+/** Seconds since 1970 that every file in the archive and the SBOM carry. */
+function sourceDateEpoch(): number {
+  let text = process.env.SOURCE_DATE_EPOCH;
+  if (text === undefined) {
+    try {
+      text = output('git', ['-C', root, 'log', '-1', '--format=%ct']).toString().trim();
+    } catch {
+      throw new Error('no commit time to give the files: build from a git checkout, or set SOURCE_DATE_EPOCH');
+    }
+  }
+  if (!/^\d+$/.test(text)) throw new Error(`SOURCE_DATE_EPOCH must be whole seconds since 1970, got "${text}"`);
+  return Number(text);
+}
+const epoch = sourceDateEpoch();
 
 function sha256(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex');
@@ -86,14 +107,16 @@ const diskLoads = bundleDiskLoads(await fs.readFile(bundle, 'utf8'));
 if (diskLoads.length > 0) throw new Error(`the bundle loads code from disk at run time: ${diskLoads.join(', ')}`);
 
 // The blob comes from the same Node version it is injected into. Without a code cache or snapshot it is the same on
-// every platform, so one blob serves all targets.
-const builder = process.version === `v${pinned.version}` ? process.execPath : (await nodeRelease(hostTarget)).node;
+// every platform, so one blob serves all targets. It is always the checked official release, never a Node of the same
+// version from elsewhere: it also compresses the archives and reports the libraries for the SBOM.
+const builder = (await nodeRelease(hostTarget)).node;
 const blob = path.join(workDir, 'portler.blob');
 const seaConfig = path.join(workDir, 'sea-config.json');
 await fs.writeFile(
   seaConfig,
   JSON.stringify({
-    main: bundle,
+    // The blob keeps this name as written: a relative one, so no temporary folder name ends up in the binary.
+    main: path.basename(bundle),
     output: blob,
     disableExperimentalSEAWarning: true,
     useSnapshot: false,
@@ -104,8 +127,79 @@ await fs.writeFile(
     execArgv: ['--disable-sigusr1'],
   }),
 );
-run(builder, ['--experimental-sea-config', seaConfig]);
+// NODE_OPTIONS is meant for the Node that runs this script; the pinned one may not take it.
+const builderEnv = { ...process.env, NODE_OPTIONS: undefined };
+execFileSync(builder, ['--experimental-sea-config', seaConfig], { cwd: workDir, stdio: 'inherit', env: builderEnv });
 const blobData = await fs.readFile(blob);
+
+// Libraries built into Node.js, as the pinned Node reports them. ABI levels, data and entries without a version are
+// left out.
+const notLibraries = new Set(['node', 'modules', 'napi', 'unicode', 'cldr', 'tz']);
+const nodeVersions = JSON.parse(execFileSync(builder, ['-p', 'JSON.stringify(process.versions)'], { env: builderEnv }).toString()) as Record<string, string>;
+const nodeLibraries = Object.entries(nodeVersions)
+  .filter(([name, version]) => version !== '' && !notLibraries.has(name))
+  .sort(([a], [b]) => (a < b ? -1 : 1));
+
+// What vulnerability scanners match on, for the libraries that have a known one.
+const NPM_LIBRARIES = new Set(['acorn', 'amaro', 'cjs_module_lexer', 'undici']);
+
+function libraryIds(name: string, version: string): { purl?: string; cpe?: string } {
+  if (NPM_LIBRARIES.has(name)) return { purl: `pkg:npm/${name.replaceAll('_', '-')}@${version}` };
+  if (name === 'openssl') return { cpe: `cpe:2.3:a:openssl:openssl:${version}:*:*:*:*:*:*:*` };
+  return {};
+}
+
+/** A CycloneDX 1.6 SBOM for one archive: the executable, the Node.js release it is built on, and Node's libraries. */
+function sbom(target: string, files: Array<{ name: string; data: Buffer }>): string {
+  const portlerRef = `pkg:npm/portler@${pkg.version}`;
+  const nodeName = `node-v${pinned.version}-${target}.tar.gz`;
+  const nodeRef = `pkg:generic/node@${pinned.version}`;
+  const document = {
+    bomFormat: 'CycloneDX',
+    specVersion: '1.6',
+    version: 1,
+    metadata: {
+      timestamp: new Date(epoch * 1000).toISOString().replace('.000Z', 'Z'),
+      component: {
+        type: 'application',
+        'bom-ref': portlerRef,
+        name: 'portler',
+        version: pkg.version,
+        description: `standalone portler executable for ${target}`,
+        licenses: [{ license: { id: 'MIT' } }],
+        purl: portlerRef,
+        externalReferences: [{ type: 'vcs', url: 'https://github.com/YJJosh/Portler' }],
+      },
+      properties: [{ name: 'portler:target', value: target }],
+    },
+    components: [
+      ...files.map(({ name, data }) => ({
+        type: 'file',
+        'bom-ref': `file:${name}`,
+        name,
+        hashes: [{ alg: 'SHA-256', content: sha256(data) }],
+      })),
+      {
+        type: 'application',
+        'bom-ref': nodeRef,
+        name: 'node',
+        version: pinned.version,
+        description: 'Node.js runtime built into the portler executable',
+        licenses: [{ license: { id: 'MIT' } }],
+        purl: nodeRef,
+        cpe: `cpe:2.3:a:nodejs:node.js:${pinned.version}:*:*:*:*:*:*:*`,
+        hashes: [{ alg: 'SHA-256', content: pinned.sha256[target]! }],
+        externalReferences: [{ type: 'distribution', url: `https://nodejs.org/dist/v${pinned.version}/${nodeName}` }],
+        components: nodeLibraries.map(([name, version]) => ({ type: 'library', 'bom-ref': `node:${name}`, name, version, ...libraryIds(name, version) })),
+      },
+    ],
+    dependencies: [
+      { ref: portlerRef, dependsOn: [nodeRef] },
+      { ref: nodeRef, dependsOn: nodeLibraries.map(([name]) => `node:${name}`) },
+    ],
+  };
+  return `${JSON.stringify(document, null, 2)}\n`;
+}
 
 await fs.mkdir(outDir, { recursive: true });
 for (const target of wanted) {
@@ -128,12 +222,22 @@ for (const target of wanted) {
     await fs.copyFile(from, path.join(stage, to));
     await fs.chmod(path.join(stage, to), 0o644);
   }
+  const names = ['portler', 'LICENSE', 'LICENSE.node'];
+  for (const name of names) await fs.utimes(path.join(stage, name), epoch, epoch);
   const archive = path.join(outDir, `portler-${target}.tar.gz`);
   // Owned by root, so a root `tar -x` does not leave the binary writable by the build user's uid. macOS tar also
-  // stores extended attributes that GNU tar warns about when it unpacks the archive.
+  // stores extended attributes that GNU tar warns about when it unpacks the archive. ustar holds no access or change
+  // times, and the names are listed in a fixed order.
   const tarOptions = process.platform === 'darwin'
     ? ['--uid', '0', '--gid', '0', '--uname', 'root', '--gname', 'root', '--no-xattrs', '--no-mac-metadata']
     : ['--owner=0', '--group=0', '--numeric-owner'];
-  run('tar', ['-czf', archive, ...tarOptions, '-C', stage, 'portler', 'LICENSE', 'LICENSE.node']);
-  process.stdout.write(`built ${path.relative(root, archive)} (portler ${pkg.version}, Node ${pinned.version})\n`);
+  const tarData = output('tar', ['-cf', '-', '--format', 'ustar', ...tarOptions, '-C', stage, ...names]);
+  // The pinned Node compresses, so the bytes do not depend on the Node that runs this script. Its zlib writes no file
+  // name and a zero time into the gzip header.
+  const gzip = 'process.stdout.write(require("node:zlib").gzipSync(require("node:fs").readFileSync(0), { level: 9 }))';
+  await fs.writeFile(archive, execFileSync(builder, ['-e', gzip], { input: tarData, maxBuffer: 1024 ** 3, env: builderEnv }));
+  const files = await Promise.all(names.map(async (name) => ({ name, data: await fs.readFile(path.join(stage, name)) })));
+  const sbomFile = path.join(outDir, `portler-${target}.cdx.json`);
+  await fs.writeFile(sbomFile, sbom(target, files));
+  process.stdout.write(`built ${path.relative(root, archive)} and ${path.basename(sbomFile)} (portler ${pkg.version}, Node ${pinned.version})\n`);
 }
