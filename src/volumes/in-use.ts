@@ -4,6 +4,7 @@
 // checks it once more (ensureVolumeCommands in src/process/docker.ts) for starts that bypass this lock.
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { engineCommandHint } from '../process/engine.ts';
 import { VOLUME_SET_SEPARATOR, volumeFullName, volumeScope } from '../config/index.ts';
 import { shellQuote } from '../process/docker.ts';
 import { ownedContainerLiveness, PROJECT_LABEL, SERVICE_LABEL } from '../process/ownership.ts';
@@ -76,14 +77,14 @@ export function busyVolumeMessage(config: PortlerConfig, busy: readonly BusyVolu
     lines.push(`volume @${volume.name} (${volume.fullName}) is in use by:`);
     for (const user of volume.users) {
       if (user.checkout === undefined) {
-        lines.push(`  - container ${user.container}, which Portler did not start (see "docker inspect ${user.container}")`);
+        lines.push(`  - container ${user.container}, which Portler did not start (see "${engineCommandHint()} inspect ${user.container}")`);
       } else if (!existsSync(user.checkout)) {
         lines.push(`  - container ${user.container} of ${user.checkout}, a folder that no longer exists`);
-        stopCommands.add(`docker stop ${shellQuote(user.container)}`);
+        stopCommands.add(`${engineCommandHint()} stop ${shellQuote(user.container)}`);
       } else {
         lines.push(`  - ${user.service ? `service ${user.service}` : `container ${user.container}`} of the checkout ${user.checkout}`);
         if (user.service) servicesByCheckout.set(user.checkout, [...(servicesByCheckout.get(user.checkout) ?? []), user.service]);
-        else stopCommands.add(`docker stop ${shellQuote(user.container)}`);
+        else stopCommands.add(`${engineCommandHint()} stop ${shellQuote(user.container)}`);
       }
     }
   }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -135,6 +135,29 @@ const notExited = (): boolean => false;
 const commandEnv = { PATH: process.env.PATH ?? '' };
 
 describe('waitForServiceReady', () => {
+  it('runs a docker exec check on the engine PORTLER_CONTAINER_ENGINE names', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'portler-engine-'));
+    try {
+      const podman = path.join(dir, 'podman');
+      writeFileSync(podman, `#!/bin/sh\n[ "$1" = exec ] && [ "$2" = db ] && touch ${JSON.stringify(path.join(dir, 'ran'))}\n`, { mode: 0o755 });
+      const saved = process.env.PORTLER_CONTAINER_ENGINE;
+      process.env.PORTLER_CONTAINER_ENGINE = podman;
+      try {
+        await waitForServiceReady(makeConfig(), commandService('docker exec db true', 2_000), commandEnv, {}, undefined, notExited);
+        // As the presets write it: a reference makes the command run from the env, where the engine must be too.
+        rmSync(path.join(dir, 'ran'));
+        const db = { ...commandService('docker exec ${self.container} true', 2_000), docker: { image: 'db', containerName: 'db', volumes: [], env: {} } };
+        await waitForServiceReady({ ...makeConfig(), services: { api: db } }, db, commandEnv, { api: { ...makeAssignment(4000), containerName: 'db' } }, undefined, notExited);
+      } finally {
+        if (saved === undefined) delete process.env.PORTLER_CONTAINER_ENGINE;
+        else process.env.PORTLER_CONTAINER_ENGINE = saved;
+      }
+      assert.ok(existsSync(path.join(dir, 'ran')));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('returns immediately for an explicit none check and for a service without a port assignment', async () => {
     const none = makeService({ port: 4000, healthcheck: { type: 'none', timeoutMs: 50, intervalMs: 10 } });
     await waitForServiceReady(makeConfig(), none, {}, {}, makeAssignment(await findFreePort()), notExited);

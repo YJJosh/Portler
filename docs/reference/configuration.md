@@ -288,7 +288,7 @@ build:                        # object form
 
 A `dockerfile:` on the service itself takes precedence over `build.dockerfile`. Built images default to the name `portler-<project>-<hash>-<service>`.
 
-Build arg names must be variable names (letters, digits and `_`, not starting with a digit), and not a name the `docker` command reads itself: `PATH`, `HOME`, `BUILDX_*`, and `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_TLS*`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CONTENT_TRUST*`, `DOCKER_CLI_*` and `DOCKER_CUSTOM_HEADERS`. Portler hands their values to `docker build` through its environment, never on the command line, so `ps` never shows them. A value still ends up in the image's history, so don't pass a real secret as a build arg.
+Build arg names must be variable names (letters, digits and `_`, not starting with a digit), and not a name the `docker` or `podman` command reads itself: `PATH`, `HOME`, `BUILDX_*`, and `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_TLS*`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CONTENT_TRUST*`, `DOCKER_CLI_*` and `DOCKER_CUSTOM_HEADERS`; for Podman `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `CONTAINER_SSHKEY`, `CONTAINER_PASSPHRASE`, `CONTAINERS_*`, `REGISTRY_AUTH_FILE`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Portler hands their values to `docker build` through its environment, never on the command line, so `ps` never shows them. A value still ends up in the image's history, so don't pass a real secret as a build arg.
 
 ## volumes
 

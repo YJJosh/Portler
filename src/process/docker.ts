@@ -1,8 +1,10 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { managedVolumeMount, managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
 import { buildGeneratedEnv, exportEnvReader, isHostEnvKey, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { IMAGE_UID } from '../constants.ts';
+import { containerEngine, containerEngineCommand, engineImage, selinuxRelabel } from './engine.ts';
 import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL, SERVICE_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 import { mirroredImage, pinnedByDigest } from '../net/images.ts';
@@ -11,6 +13,11 @@ export function shellQuote(value: string): string {
   if (value === '') return "''";
   if (/^[A-Za-z0-9_/:=.,@%+-]+$/.test(value)) return value;
   return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+// The engine command as a shell word.
+function cli(): string {
+  return shellQuote(containerEngineCommand());
 }
 
 // Only keys Portler composed (env files, root/service env, generated PORTLER_*, port_env)
@@ -79,6 +86,34 @@ export function dockerHostEnv(service: ServiceConfig, env: EnvMap, explicitEnvKe
   return output;
 }
 
+function isInside(dir: string, target: string): boolean {
+  const relative = path.relative(dir, target);
+  return path.isAbsolute(target) && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+// `target` with symlinks resolved, through its nearest folder that exists; undefined when that cannot be known
+// (a symlink that leads nowhere, a folder this user cannot read).
+function realPath(target: string): string | undefined {
+  let current = target;
+  let rest = '';
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), rest);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
+    }
+    try {
+      if (fs.lstatSync(current).isSymbolicLink()) return undefined;
+    } catch {
+      // Not there at all: its parent decides.
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    rest = path.join(path.basename(current), rest);
+    current = parent;
+  }
+}
+
 function normalizeVolume(config: PortlerConfig, volume: string): string {
   const parts = volume.split(':');
   if (parts.length < 2) return volume;
@@ -91,8 +126,23 @@ function normalizeVolume(config: PortlerConfig, volume: string): string {
     if (!volumeName) throw new Error(`invalid Docker volume "${volume}": @ shorthand requires a name`);
     parts[0] = volumeFullName(volumeScope(config).prefix, volumeName, config.volumeSet);
   }
+  // Only inside the project, after symlinks: relabeling a system or home directory for a container breaks the host's
+  // own use of it.
+  const realProject = selinuxRelabel() && path.isAbsolute(parts[0]!) ? realPath(config.projectDir) : undefined;
+  const realSource = realProject === undefined ? undefined : realPath(parts[0]!);
+  if (realProject !== undefined && realSource !== undefined && isInside(realProject, realSource)) {
+    const options = parts.length > 2 ? parts[2]!.split(',') : [];
+    if (!options.includes('z') && !options.includes('Z')) parts[2] = [...options.filter(Boolean), 'z'].join(',');
+  }
 
   return parts.join(':');
+}
+
+// Docker creates a missing bind-mount folder; Podman refuses to start, so Portler creates it first.
+function bindSourceCommands(config: PortlerConfig, docker: DockerConfig): string[] {
+  if (containerEngine() !== 'podman') return [];
+  const sources = docker.volumes.map((volume) => normalizeVolume(config, volume).split(':')[0]!).filter((source) => path.isAbsolute(source));
+  return [...new Set(sources)].map((source) => `[ -e ${shellQuote(source)} ] || mkdir -p ${shellQuote(source)}`);
 }
 
 // Pre-creates `@name` volumes with portler.* labels so `portler volumes` finds them:
@@ -119,15 +169,15 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
     );
     const usersTemplate = shellQuote(`{{.Names}} {{.Label "${PROJECT_LABEL}"}}`);
 
-    // `docker volume create <existing>` exits zero, so a create can lose a race to
-    // a foreign creator unnoticed. Re-inspect and check the label before mounting.
+    // A create can lose a race to another creator: `docker volume create <existing>` exits zero, Podman's fails.
+    // Either way the re-inspect and the label check decide.
     commands.push(
-      `if ! volume_owner=$(docker volume inspect --format ${template} ${fullName} 2>/dev/null); then ` +
-        `docker volume create ${labels} ${fullName} >/dev/null || exit 1; ` +
-        `volume_owner=$(docker volume inspect --format ${template} ${fullName}) || exit 1; fi; ` +
+      `if ! volume_owner=$(${cli()} volume inspect --format ${template} ${fullName} 2>/dev/null); then ` +
+        `${cli()} volume create ${labels} ${fullName} >/dev/null || true; ` +
+        `volume_owner=$(${cli()} volume inspect --format ${template} ${fullName}) || exit 1; fi; ` +
         `if [ "$volume_owner" != ${expectedOwner} ]; then printf '%s\\n' ${foreignMessage} >&2; exit 1; fi; ` +
         // Git worktrees share volumes (volumeScope): only one checkout's containers may run on one at a time.
-        `volume_users=$(docker ps --filter volume=${fullName} --format ${usersTemplate}) || exit 1; ` +
+        `volume_users=$(${cli()} ps --filter volume=${fullName} --format ${usersTemplate}) || exit 1; ` +
         `volume_others=$(printf '%s\\n' "$volume_users" | while IFS= read -r user; do ` +
         `[ -z "$user" ] || [ "\${user#* }" = ${shellQuote(config.projectDir)} ] || printf '%s\\n' "\${user%% *}"; done); ` +
         `if [ -n "$volume_others" ]; then printf '%s %s\\n' ${inUseMessage} "$volume_others" >&2; exit 1; fi`,
@@ -163,7 +213,7 @@ function runtimeVolumeOwnerCommands(config: PortlerConfig, docker: DockerConfig)
     const volume = shellQuote(`${fullNameValue}:${mount.destination}${options.includes('nocopy') ? ':nocopy' : ''}`);
     const message = shellQuote(`[portler] volume "${fullNameValue}" belongs to root; giving it to user ${IMAGE_UID}, which the image built from runtime: runs as`);
     return [
-      `docker run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
+      `${cli()} run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
         `-c ${shellQuote(script)} sh ${shellQuote(mount.destination)} ${message} ${IMAGE_UID}:${IMAGE_UID}`,
     ];
   });
@@ -195,7 +245,7 @@ function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig): stri
   // A generated image is built before the service starts, outside its readiness timeout.
   if (!docker || !build || build.generated) return undefined;
 
-  const args = ['docker', 'build', '-t', docker.image];
+  const args = [containerEngineCommand(), 'build', '-t', docker.image];
 
   if (build.dockerfile) {
     const dockerfilePath = path.isAbsolute(build.dockerfile)
@@ -235,7 +285,7 @@ function dockerRunCommand(
   if (!docker) throw new Error(`service "${service.name}" is not a Docker service`);
 
   const args = [
-    'docker',
+    containerEngineCommand(),
     'run',
     '--rm',
     '--name',
@@ -245,8 +295,8 @@ function dockerRunCommand(
     config.dockerNetwork,
     '--network-alias',
     service.name,
-    // Docker on Linux has no host.docker.internal unless added (Docker Desktop defines it).
-    ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
+    // Docker on Linux has no host.docker.internal unless added (Docker Desktop defines it); Podman adds it itself.
+    ...(process.platform === 'linux' && containerEngine() === 'docker' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
   ];
 
   if (assignment && service.port !== undefined) {
@@ -276,7 +326,7 @@ function dockerRunCommand(
   if (docker.command) args.push('--init');
 
   // A name pinned by digest runs under the mirror's name: Docker cannot tag it as written, and the digest is the same.
-  args.push(!docker.build && pinnedByDigest(docker.image) ? mirroredImage(docker.image) : docker.image);
+  args.push(engineImage(!docker.build && pinnedByDigest(docker.image) ? mirroredImage(docker.image) : docker.image, docker.build !== undefined));
 
   if (docker.command) {
     args.push('sh', '-lc', docker.command);
@@ -296,8 +346,9 @@ function dockerRunCommand(
 function mirrorPull(image: string): string | undefined {
   const mirrored = mirroredImage(image);
   if (mirrored === image || pinnedByDigest(image)) return undefined;
-  const [own, from] = [shellQuote(image), shellQuote(mirrored)];
-  return `{ docker image inspect ${own} >/dev/null 2>&1 || { docker pull ${from} && docker tag ${from} ${own}; }; }`;
+  // Podman tags a bare name as localhost/…; the run asks for engineImage's name, so the tag is that one.
+  const [own, from] = [shellQuote(engineImage(image)), shellQuote(mirrored)];
+  return `{ ${cli()} image inspect ${own} >/dev/null 2>&1 || { ${cli()} pull ${from} && ${cli()} tag ${from} ${own}; }; }`;
 }
 
 // "<id> <owner label>" from one inspect, so the removed ID is the one whose label was
@@ -324,7 +375,7 @@ function preflightRemoveContainer(config: PortlerConfig, serviceName: string, co
   const template = shellQuote(containerIdentityTemplate(serviceName));
 
   return (
-    `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
+    `if info=$(${cli()} inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
     `${SPLIT_IDENTITY}; ` +
     `if [ "$owner" != ${shellQuote(config.projectDir)} ]; then ` +
     `printf '%s\\n' ${shellQuote(
@@ -333,9 +384,9 @@ function preflightRemoveContainer(config: PortlerConfig, serviceName: string, co
         'remove it yourself, or set container_name.',
     )} >&2; ` +
     'exit 1; fi; ' +
-    `docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
-    'docker rm -f -v "$cid" >/dev/null 2>&1; ' +
-    'n=0; while [ "$n" -lt 100 ]; do docker inspect --type container "$cid" >/dev/null 2>&1 || break; sleep 0.1; n=$((n + 1)); done; fi'
+    `${cli()} stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    `${cli()} rm -f -v "$cid" >/dev/null 2>&1; ` +
+    `n=0; while [ "$n" -lt 100 ]; do ${cli()} inspect --type container "$cid" >/dev/null 2>&1 || break; sleep 0.1; n=$((n + 1)); done; fi`
   );
 }
 
@@ -345,10 +396,10 @@ function trapRemoveContainer(config: PortlerConfig, serviceName: string, contain
   const template = shellQuote(containerIdentityTemplate(serviceName));
 
   return (
-    `if info=$(docker inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
+    `if info=$(${cli()} inspect --type container --format ${template} ${name} 2>/dev/null); then ` +
     `${SPLIT_IDENTITY}; ` +
-    `if [ "$owner" = ${shellQuote(config.projectDir)} ]; then docker stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
-    'docker rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi'
+    `if [ "$owner" = ${shellQuote(config.projectDir)} ]; then ${cli()} stop -t ${CONTAINER_STOP_SECONDS} "$cid" >/dev/null 2>&1; ` +
+    `${cli()} rm -f -v "$cid" >/dev/null 2>&1 || true; fi; fi`
   );
 }
 
@@ -361,9 +412,9 @@ function ensureNetwork(config: PortlerConfig): string {
   const labels = dockerLabelArgs(config.projectDir).map(shellQuote).join(' ');
 
   return (
-    `if ! net_owner=$(docker network inspect --format ${template} ${network} 2>/dev/null); then ` +
-    `docker network create ${labels} ${network} >/dev/null 2>&1 || true; ` +
-    `net_owner=$(docker network inspect --format ${template} ${network}) || exit 1; ` +
+    `if ! net_owner=$(${cli()} network inspect --format ${template} ${network} 2>/dev/null); then ` +
+    `${cli()} network create ${labels} ${network} >/dev/null 2>&1 || true; ` +
+    `net_owner=$(${cli()} network inspect --format ${template} ${network}) || exit 1; ` +
     'fi; ' +
     `if [ "$net_owner" != ${project} ]; then ` +
     `printf '%s\\n' ${shellQuote(
@@ -441,7 +492,7 @@ export function dockerShellCommand(
   const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment, own);
   // Each check in a subshell: `docker run` takes env values by name from this shell, so a variable a check
   // sets (`info`, `net_owner`) must not replace a service's env value of that name.
-  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), ...runtimeVolumeOwnerCommands(config, docker), preflightRemoveContainer(config, service.name, docker.containerName)];
+  const checks = [ensureNetwork(config), ...ensureVolumeCommands(config, docker), ...bindSourceCommands(config, docker), ...runtimeVolumeOwnerCommands(config, docker), preflightRemoveContainer(config, service.name, docker.containerName)];
   const commands = [
     build,
     docker.build ? undefined : mirrorPull(docker.image),

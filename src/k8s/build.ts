@@ -8,6 +8,7 @@ import { isLoopbackHost, proxyEnv } from '../net/proxy.ts';
 import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
+import { containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
 /** `env` holds the build arg values: docker reads `--build-arg NAME` from it, so they stay off the command line. */
@@ -158,7 +159,7 @@ export async function buildServiceImages(
         // Before the context, which docker build takes last.
         args.splice(args.length - 1, 0, ...proxyBuildArgs(env), ...secrets.args);
       }
-      await runStreaming('docker', args, serviceName, config.projectDir, signal, env);
+      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env);
     } finally {
       await secrets.cleanup();
     }

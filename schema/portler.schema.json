@@ -383,12 +383,12 @@
       ]
     },
     "buildArgs": {
-      "description": "Docker build args: KEY: value pairs, or a list of KEY=value strings. Keys are variable names other than those the docker command reads itself: PATH, HOME, BUILDX_* and DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG and the like.",
+      "description": "Docker build args: KEY: value pairs, or a list of KEY=value strings. Keys are variable names other than those the docker or podman command reads itself: PATH, HOME, BUILDX_*, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG and the like, and Podman's CONTAINER_HOST, CONTAINERS_*, REGISTRY_AUTH_FILE and XDG_RUNTIME_DIR, XDG_CONFIG_HOME, XDG_DATA_HOME.",
       "oneOf": [
         {
           "type": "object",
           "propertyNames": {
-            "pattern": "^(?!(?:PATH|HOME|BUILDX_\\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\\w*|CLI_\\w*|CUSTOM_HEADERS))$)[A-Za-z_][A-Za-z0-9_]*$"
+            "pattern": "^(?!(?:PATH|HOME|BUILDX_\\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\\w*|CLI_\\w*|CUSTOM_HEADERS)|CONTAINER_(?:HOST|CONNECTION|SSHKEY|PASSPHRASE)|CONTAINERS_\\w*|REGISTRY_AUTH_FILE|XDG_(?:RUNTIME_DIR|CONFIG_HOME|DATA_HOME))$)[A-Za-z_][A-Za-z0-9_]*$"
           },
           "additionalProperties": {
             "$ref": "#/$defs/envValue"
@@ -398,7 +398,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(?!(?:PATH|HOME|BUILDX_\\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\\w*|CLI_\\w*|CUSTOM_HEADERS))=)[A-Za-z_][A-Za-z0-9_]*=.*$"
+            "pattern": "^(?!(?:PATH|HOME|BUILDX_\\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\\w*|CLI_\\w*|CUSTOM_HEADERS)|CONTAINER_(?:HOST|CONNECTION|SSHKEY|PASSPHRASE)|CONTAINERS_\\w*|REGISTRY_AUTH_FILE|XDG_(?:RUNTIME_DIR|CONFIG_HOME|DATA_HOME))=)[A-Za-z_][A-Za-z0-9_]*=.*$"
           }
         }
       ]

@@ -620,6 +620,13 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
     assert.match(shell, ownerFix);
+    process.env.PORTLER_CONTAINER_ENGINE = 'podman';
+    try {
+      const podman = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
+      assert.match(podman, /podman run --rm --init --network none --user 0 --entrypoint sh .* -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c /, 'Podman checks the volume, with the image it built');
+    } finally {
+      delete process.env.PORTLER_CONTAINER_ENGINE;
+    }
     assert.equal(shell.match(/-exec chown/g)?.length, 1, 'a volume Portler does not own keeps its owner');
     assert.doesNotMatch(dockerShellCommand(docker, docker.services.pinned!, {}, new Set(), undefined, {}), /chown/);
     const pinned = applyImageOverrides(docker, { web: 'example/web:1' });
@@ -700,7 +707,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const config = configForRunMode(await loadConfig(dir), 'docker');
     const lines = renderDockerfile(config, config.services.api!, IMAGE_RUNTIMES).split('\n');
     assert.deepEqual(lines.slice(2, 5), [
-      'FROM debian:13-slim',
+      'FROM docker.io/library/debian:13-slim',
       'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
       'RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --home-dir /home/app --create-home --shell /bin/sh app && install -d -o 10001 -g 10001 /app',
     ]);
@@ -781,14 +788,18 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
   });
 
   it('writes both files only for services with a generated build, with the versions and Linux checksums this machine resolves', async () => {
-    const dir = await project(YAML, { 'apps/api/x': '', '.dockerignore': 'tmp\n' });
+    const dir = await project(YAML, { 'apps/api/x': '', '.dockerignore': 'tmp\n', '.containerignore': 'podman-only\n' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
     const saved = { ...process.env };
     Object.assign(process.env, upstream.env, { PORTLER_GLOBAL_DIR: path.join(dir, '.global') });
     try {
+      process.env.PORTLER_CONTAINER_ENGINE = 'podman';
+      await writeGeneratedDockerfiles(config, ['api']);
+      assert.match(await fs.readFile(dockerfileIgnorePath(dir, 'api'), 'utf8'), /\n\npodman-only\n\n# Added by Portler/, 'Podman reads .containerignore first');
+      delete process.env.PORTLER_CONTAINER_ENGINE;
       await writeGeneratedDockerfiles(config, ['api', 'web', 'db']);
     } finally {
-      for (const key of [...Object.keys(upstream.env), 'PORTLER_GLOBAL_DIR']) {
+      for (const key of [...Object.keys(upstream.env), 'PORTLER_GLOBAL_DIR', 'PORTLER_CONTAINER_ENGINE']) {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
       }

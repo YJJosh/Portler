@@ -18,6 +18,7 @@ import { mirroredImage } from '../net/images.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { DockerCommandOptions } from './docker.ts';
+import { containerEngine, containerEngineCommand, engineCommandHint, engineImage } from '../process/engine.ts';
 import type { PortlerConfig } from '../types/index.ts';
 import { sleep } from '../util/sleep.ts';
 
@@ -259,11 +260,13 @@ export async function dropCopyRecord(target: string): Promise<void> {
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy.
  * Through the registry mirror an image rule names, tagged as `alpine:3`, as `up` does for an `image:` service. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
-  if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
+  // The name the copy runs with: Podman would store a bare tag as localhost/alpine:3.
+  const image = engineImage(COPY_IMAGE);
+  if ((await runDocker(['image', 'inspect', image])).code === 0) return;
   const mirrored = mirroredImage(COPY_IMAGE);
   try {
-    await dockerOrThrow(['pull', mirrored], { signal });
-    if (mirrored !== COPY_IMAGE) await dockerOrThrow(['tag', mirrored, COPY_IMAGE], { signal });
+    await dockerOrThrow(['pull', mirrored === COPY_IMAGE ? image : mirrored], { signal });
+    if (mirrored !== COPY_IMAGE) await dockerOrThrow(['tag', mirrored, image], { signal });
   } catch (error) {
     if (signal?.aborted) throw new Error(`interrupted (${String(signal.reason)}) while pulling ${COPY_IMAGE}`);
     throw error;
@@ -317,7 +320,7 @@ export async function copyIntoNewVolume(
   if (created.code !== 0) {
     await rollback();
     const detail = created.stderr.trim() || created.stdout.trim() || `exit code ${created.code}`;
-    throw new Error(`"docker volume create" failed: ${detail}`);
+    throw new Error(`"${containerEngineCommand()} volume create" failed: ${detail}`);
   }
   if (labels === null) throw new Error(`target volume ${target} disappeared right after it was created; refusing to continue`);
 
@@ -344,7 +347,7 @@ export async function copyIntoNewVolume(
       `${source}:/from:ro`,
       '-v',
       `${target}:/to`,
-      COPY_IMAGE,
+      engineImage(COPY_IMAGE),
       'sh',
       '-c',
       'cd /from && cp -a . /to',
@@ -379,7 +382,7 @@ export async function volumeLabels(fullName: string, options: DockerCommandOptio
     if (/no such volume/i.test(result.stderr)) return null;
     throw new Error(
       `could not determine ownership of Docker volume ${fullName}: ` +
-        (result.stderr.trim().split('\n')[0] || `docker volume inspect exited ${result.code}`),
+        (result.stderr.trim().split('\n')[0] || `${containerEngineCommand()} volume inspect exited ${result.code}`),
     );
   }
 
@@ -399,8 +402,8 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
         'from this worktree. ' +
         (mainHasConfig
           ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${fileArg}${shellQuote(fullName)}`
-          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "docker volume inspect ` +
-            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
+          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "${engineCommandHint()} volume inspect ` +
+            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: ${engineCommandHint()} volume rm ${shellQuote(fullName)}`),
     );
   }
   await ensureDockerRunning();
@@ -414,8 +417,8 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
   if ((await volumeOwnership(fullName, volumeScope(config).owner)) !== 'owned') {
     throw new Error(
       `volume ${fullName} is not labelled as this project's (${PROJECT_LABEL}=${volumeScope(config).owner}), so Portler ` +
-        'cannot confirm it created it and will not delete it, even with --force. Inspect it with "docker volume inspect ' +
-        `${fullName}"; if it is a legacy volume you intend to discard, remove it manually with "docker volume rm ${fullName}".`,
+        `cannot confirm it created it and will not delete it, even with --force. Inspect it with "${containerEngineCommand()} volume inspect ` +
+        `${fullName}"; if it is a legacy volume you intend to discard, remove it manually with "${containerEngineCommand()} volume rm ${fullName}".`,
     );
   }
 
@@ -428,11 +431,12 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
   if ((await volumeOwnership(fullName, volumeScope(config).owner)) !== 'owned') {
     throw new Error(
       `ownership of volume ${fullName} changed while preparing to remove it; refusing to delete it. ` +
-        `Inspect it with "docker volume inspect ${fullName}" and remove it manually only if you can confirm it is safe.`,
+        `Inspect it with "${containerEngineCommand()} volume inspect ${fullName}" and remove it manually only if you can confirm it is safe.`,
     );
   }
 
-  await dockerOrThrow(['volume', 'rm', ...(force ? ['-f'] : []), fullName]);
+  // Podman's -f also removes every container that uses the volume, this project's or not.
+  await dockerOrThrow(['volume', 'rm', ...(force && containerEngine() !== 'podman' ? ['-f'] : []), fullName]);
   await dropCopyRecord(fullName);
   return fullName;
 }

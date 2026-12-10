@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { identityVerdict, recordedIdentity, startIdentity } from '../process/identity.ts';
+import { containerEngine, engineCommandHint, type ContainerEngine } from '../process/engine.ts';
 import { isPidAlive } from '../process/pids.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { runDocker as runDockerAttached } from './docker.ts';
@@ -23,6 +24,8 @@ interface PauseRecord {
   startTime?: string;
   /** When the pause was asked for (ms since the epoch). */
   at?: number;
+  /** The engine that paused it; records without one are Docker's. Another engine does not know the ID. */
+  engine?: ContainerEngine;
 }
 
 // A `docker pause` runs on after its copier dies (it is detached), so a record of a container not paused yet is kept
@@ -65,7 +68,7 @@ export async function whilePaused<T>(containers: readonly string[], fn: () => Pr
         throw new Error(`could not inspect container ${container}: ${inspected.stderr.trim() || `docker inspect exited ${inspected.code}`}`);
       }
       if (pausedBefore === 'true') continue;
-      const record: PauseRecord = { container, id, ...owner, at: Date.now() };
+      const record: PauseRecord = { container, id, ...owner, at: Date.now(), engine: containerEngine() };
       await fs.writeFile(recordPath(id), JSON.stringify(record));
       const result = await runDocker(['pause', id]);
       // Docker may have paused it anyway; the finally below unpauses it, or drops the record once it is not paused.
@@ -82,7 +85,7 @@ export async function whilePaused<T>(containers: readonly string[], fn: () => Pr
       else stuck.push(record.container);
     }
     if (stuck.length > 0) {
-      process.stderr.write(`[portler] warning: could not unpause ${stuck.join(', ')}; the next Portler command tries again, or run: docker unpause ${stuck.join(' ')}\n`);
+      process.stderr.write(`[portler] warning: could not unpause ${stuck.join(', ')}; the next Portler command tries again, or run: ${engineCommandHint()} unpause ${stuck.join(' ')}\n`);
     }
   }
 }
@@ -113,6 +116,7 @@ export async function unpauseLeftovers(): Promise<string[]> {
       const record = JSON.parse(await fs.readFile(file, 'utf8')) as PauseRecord;
       // Another host's record (a shared home folder) cannot be checked from here.
       if (record.host !== os.hostname()) continue;
+      if ((record.engine ?? 'docker') !== containerEngine()) continue;
       if (await copierAlive(record)) continue;
       const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', record.id]);
       const pausedNow = state.code === 0 && state.stdout.trim() === 'true';

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { containerEngine, containerEngineCommand } from '../process/engine.ts';
 
 export interface DockerCommandResult {
   code: number;
@@ -16,7 +17,7 @@ export interface DockerCommandOptions {
 /** Rejects only when the docker CLI cannot be run; a failed command is a result. */
 export function runDocker(args: string[], options: DockerCommandOptions = {}): Promise<DockerCommandResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], detached: options.detached === true, signal: options.signal });
+    const child = spawn(containerEngineCommand(), args, { stdio: ['ignore', 'pipe', 'pipe'], detached: options.detached === true, signal: options.signal });
     let stdout = '';
     let stderr = '';
 
@@ -28,7 +29,7 @@ export function runDocker(args: string[], options: DockerCommandOptions = {}): P
     });
     child.on('error', (error) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        reject(new Error('docker CLI not found in PATH. Install Docker to manage volumes.'));
+        reject(new Error(`${containerEngineCommand()} not found. Install ${containerEngine() === 'podman' ? 'Podman' : 'Docker'} to manage volumes.`));
         return;
       }
       reject(error);
@@ -42,7 +43,7 @@ export async function dockerOrThrow(args: string[], options: DockerCommandOption
 
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim() || `exit code ${result.code}`;
-    throw new Error(`"docker ${args.slice(0, 2).join(' ')}" failed: ${detail}`);
+    throw new Error(`"${containerEngineCommand()} ${args.slice(0, 2).join(' ')}" failed: ${detail}`);
   }
 
   return result.stdout;
@@ -53,6 +54,7 @@ export async function ensureDockerRunning(): Promise<void> {
 
   if (result.code !== 0) {
     const detail = result.stderr.trim().split('\n')[0] ?? '';
-    throw new Error(`Docker daemon is not reachable${detail ? ` (${detail})` : ''}. Start Docker and retry.`);
+    const engine = containerEngine() === 'podman' ? 'Podman' : 'Docker';
+    throw new Error(`${engine} is not reachable${detail ? ` (${detail})` : ''}. Start ${engine} and retry.`);
   }
 }

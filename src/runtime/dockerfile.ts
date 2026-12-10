@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { containerEngine } from '../process/engine.ts';
 import { hostTarget, IMAGE_TARGETS } from './platform.ts';
 import { caBundle, extraCaFiles } from '../net/ca.ts';
 import { loginFor, netrcFile, rewriteUrl } from '../net/mirrors.ts';
@@ -19,7 +20,8 @@ import { projectStatePath } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 import { mirroredImage } from '../net/images.ts';
 
-const BASE_IMAGE = 'debian:13-slim';
+// Fully named, as Podman does not read a bare name as Docker Hub without a terminal.
+const BASE_IMAGE = 'docker.io/library/debian:13-slim';
 const APP_DIR = '/app';
 const HOME_DIR = '/home/app';
 const IMAGE_USER = `${IMAGE_UID}:${IMAGE_UID}`;
@@ -455,11 +457,16 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   // The top-level entries are only used by top-level setup steps, which the image runs too.
   const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
   const runtimes = await resolveImageRuntimes([...rootTools, ...generated.flatMap((service) => service.runtime ?? [])], signal);
+  // The ignore file written next to the Dockerfile replaces the project's own, which for Podman is .containerignore
+  // when there is one.
   let existing: string | undefined;
-  try {
-    existing = await fs.readFile(path.join(config.projectDir, '.dockerignore'), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  for (const name of containerEngine() === 'podman' ? ['.containerignore', '.dockerignore'] : ['.dockerignore']) {
+    try {
+      existing = await fs.readFile(path.join(config.projectDir, name), 'utf8');
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
   for (const service of generated) {
     const dockerfile = generatedDockerfilePath(config.projectDir, service.name);

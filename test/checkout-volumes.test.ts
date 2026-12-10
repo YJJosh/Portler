@@ -398,6 +398,10 @@ describe('a container an interrupted copy left paused', () => {
     const after = await state();
     assert.deepEqual(after.containers.map((c) => c.paused), [false, true, true, undefined], 'a live copier keeps its pause; a new container with the old name is not touched');
     assert.deepEqual((await fs.readdir(records)).sort(), ['bbbbbbbbbbbb2.json', 'dddddddddddd5.json']);
+    // Another engine's record: this engine does not know the ID, so it leaves the record for that engine.
+    await write(path.join(records, 'eeeeeeeeeeee6.json'), JSON.stringify({ container: 'pod-db', id: 'eeeeeeeeeeee6', pid: 2 ** 22 + 1, host: os.hostname(), startToken: null, engine: 'podman' }));
+    assert.deepEqual(await unpauseLeftovers(), []);
+    assert.ok((await fs.readdir(records)).includes('eeeeeeeeeeee6.json'));
   });
 });
 
@@ -620,6 +624,26 @@ describe('the copy container\'s image', () => {
     }
     const { calls } = JSON.parse(await fs.readFile(statePath, 'utf8')) as { calls: string[] };
     assert.deepEqual(calls, ['image inspect alpine:3', 'pull mirror.example.com/hub/library/alpine:3', 'tag mirror.example.com/hub/library/alpine:3 alpine:3']);
+  });
+
+  it('is pulled, tagged and run under the same name with Podman, which stores a bare tag as localhost/', async () => {
+    const state = JSON.parse(await fs.readFile(statePath, 'utf8')) as FakeState;
+    await fs.writeFile(statePath, JSON.stringify({ ...state, noImage: true }));
+    await fs.copyFile(path.join(dir, 'bin', 'docker'), path.join(dir, 'bin', 'podman'));
+    const previous = { replacements: process.env.PORTLER_IMAGE_REPLACEMENTS, engine: process.env.PORTLER_CONTAINER_ENGINE };
+    process.env.PORTLER_IMAGE_REPLACEMENTS = '{"docker.io/": "mirror.example.com/hub/"}';
+    process.env.PORTLER_CONTAINER_ENGINE = 'podman';
+    try {
+      await ensureCopyImage();
+    } finally {
+      for (const [key, value] of [['PORTLER_IMAGE_REPLACEMENTS', previous.replacements], ['PORTLER_CONTAINER_ENGINE', previous.engine]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      resetNetworkSettings();
+    }
+    const { calls } = JSON.parse(await fs.readFile(statePath, 'utf8')) as { calls: string[] };
+    assert.deepEqual(calls, ['image inspect docker.io/library/alpine:3', 'pull mirror.example.com/hub/library/alpine:3', 'tag mirror.example.com/hub/library/alpine:3 docker.io/library/alpine:3']);
   });
 
   it('comes through a mirror from the user config for "portler volumes fork" too', async () => {

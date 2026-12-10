@@ -4,8 +4,10 @@
  * `postgres:18` is `docker.io/library/postgres:18` to Docker, so a rule for `docker.io/` turns it into
  * `artifactory.example.com/docker-remote/library/postgres:18`. Logins for the mirror are Docker's own (`docker login`).
  */
+import path from 'node:path';
 import { normalizeImageRules, userNetwork, type MirrorRule } from './settings.ts';
 import type { CommandRunner } from '../util/exec.ts';
+import { containerEngineCommand, engineImage } from '../process/engine.ts';
 
 const IMAGE_RULES_VARIABLE = 'PORTLER_IMAGE_REPLACEMENTS';
 
@@ -61,10 +63,12 @@ export function pinnedByDigest(image: string): boolean {
 export async function pullThroughMirror(image: string, run: CommandRunner, rules: readonly MirrorRule[] = imageRules()): Promise<boolean> {
   const mirrored = mirroredImage(image, rules);
   if (mirrored === image || pinnedByDigest(image)) return false;
-  if ((await run('docker', ['image', 'inspect', image])).code === 0) return true;
-  for (const args of [['pull', mirrored], ['tag', mirrored, image]]) {
-    const result = await run('docker', args);
-    if (result.code !== 0) throw new Error(`docker ${args.join(' ')} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
+  const engine = containerEngineCommand();
+  const own = engineImage(image);
+  if ((await run(engine, ['image', 'inspect', own])).code === 0) return true;
+  for (const args of [['pull', mirrored], ['tag', mirrored, own]]) {
+    const result = await run(engine, args);
+    if (result.code !== 0) throw new Error(`${path.basename(engine)} ${args.join(' ')} failed: ${result.stderr.trim() || `exit ${result.code}`}`);
   }
   return true;
 }

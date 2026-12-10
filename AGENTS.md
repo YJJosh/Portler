@@ -19,7 +19,9 @@ user documentation lives in [`docs/`](docs/).
   npm run docs:build   # the docs site; dead links fail the build
   ```
 
-- One test file: `node --experimental-strip-types --test test/stop.test.ts`.
+- One test file: `node --experimental-strip-types --test test/stop.test.ts`. The
+  tests expect `PORTLER_CONTAINER_ENGINE` and `PORTLER_SELINUX_RELABEL` unset;
+  `npm test` unsets them.
 - The standalone binary (Node 24 single executable, pinned in
   `scripts/binary-node.json`): `npm run build:binary` writes
   `dist-bin/portler-<os>-<cpu>.tar.gz` and its SBOM `.cdx.json` for this

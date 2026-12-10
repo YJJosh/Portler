@@ -12,6 +12,7 @@ import type { PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { readerGone } from '../output.ts';
 import { selectServiceNames, selectServiceTargets } from '../services.ts';
+import { containerEngineCommand } from '../../process/engine.ts';
 
 const FOLLOW_POLL_MS = 250;
 
@@ -316,7 +317,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     // File followers end only when a file cannot be read; Ctrl+C ends the stream.
     const codes = await Promise.all(
       sources.map((source): Promise<number> => {
-        if (source.kind === 'docker') return streamCommandLogs(source.serviceName, 'docker', dockerArgs(source));
+        if (source.kind === 'docker') return streamCommandLogs(source.serviceName, containerEngineCommand(), dockerArgs(source));
         if (source.kind === 'k8s') return streamCommandLogs(source.serviceName, 'kubectl', kubectlArgs(source));
         return followLogFile(source.serviceName, source.filePath, tail);
       }),
@@ -326,7 +327,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
 
   let failed = 0;
   for (const source of sources) {
-    if (source.kind === 'docker') failed |= await streamCommandLogs(source.serviceName, 'docker', dockerArgs(source));
+    if (source.kind === 'docker') failed |= await streamCommandLogs(source.serviceName, containerEngineCommand(), dockerArgs(source));
     else if (source.kind === 'k8s') failed |= await streamCommandLogs(source.serviceName, 'kubectl', kubectlArgs(source));
     else failed |= await printLogFile(source.serviceName, source.filePath, tail);
   }
