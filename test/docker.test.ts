@@ -479,6 +479,12 @@ describe('registry mirrors', () => {
       const run = dockerShellCommand(makeConfig({ api: pinned }), pinned, {}, new Set(), undefined, {});
       assert.ok(!run.includes('docker tag'), run);
       assert.match(run, / mirror\.example\.com\/hub\/library\/postgres@sha256:abc$/);
+      // Podman tags a bare name as localhost/…, so it pulls, tags and runs the Docker Hub name.
+      withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => {
+        const podman = dockerShellCommand(makeConfig({ api: pulled }), pulled, {}, new Set(), undefined);
+        assert.ok(podman.startsWith('{ podman image inspect docker.io/library/postgres:16 >/dev/null 2>&1 || { podman pull mirror.example.com/hub/library/postgres:16 && podman tag mirror.example.com/hub/library/postgres:16 docker.io/library/postgres:16; }; } && '), podman);
+        assert.match(podman, / docker\.io\/library\/postgres:16$/);
+      });
     } finally {
       delete process.env.PORTLER_IMAGE_REPLACEMENTS;
       resetNetworkSettings();

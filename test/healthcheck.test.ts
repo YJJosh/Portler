@@ -144,6 +144,10 @@ describe('waitForServiceReady', () => {
       process.env.PORTLER_CONTAINER_ENGINE = podman;
       try {
         await waitForServiceReady(makeConfig(), commandService('docker exec db true', 2_000), commandEnv, {}, undefined, notExited);
+        // As the presets write it: a reference makes the command run from the env, where the engine must be too.
+        rmSync(path.join(dir, 'ran'));
+        const db = { ...commandService('docker exec ${self.container} true', 2_000), docker: { image: 'db', containerName: 'db', volumes: [], env: {} } };
+        await waitForServiceReady({ ...makeConfig(), services: { api: db } }, db, commandEnv, { api: { ...makeAssignment(4000), containerName: 'db' } }, undefined, notExited);
       } finally {
         if (saved === undefined) delete process.env.PORTLER_CONTAINER_ENGINE;
         else process.env.PORTLER_CONTAINER_ENGINE = saved;
