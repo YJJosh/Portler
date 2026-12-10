@@ -71,6 +71,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.ingressClass !== undefined ? ['--ingress-class'] : []),
     ...(args.tlsSecret !== undefined ? ['--tls-secret'] : []),
     ...(args.imagePullSecrets !== undefined ? ['--image-pull-secret'] : []),
+    ...(args.networkPolicy ? ['--network-policy'] : []),
     ...(args.reveal ? ['--reveal'] : []),
     ...(args.drainMs !== undefined ? ['--drain-ms'] : []),
   ];

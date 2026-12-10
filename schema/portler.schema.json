@@ -892,8 +892,16 @@
                           ]
                         },
                         "memory": {
-                          "type": "string",
-                          "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                            },
+                            {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false
@@ -914,8 +922,16 @@
                           ]
                         },
                         "memory": {
-                          "type": "string",
-                          "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                          "oneOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[kMGTPE]|[KMGTPE]i)?$"
+                            },
+                            {
+                              "type": "number",
+                              "exclusiveMinimum": 0
+                            }
+                          ]
                         }
                       },
                       "additionalProperties": false

@@ -481,7 +481,12 @@ services:
 proxy:
   routes:
     /: web
+    /play: game
 services:
+  game:
+    image: example/game:1
+    port: 7777
+    transport: tcp+udp
   web:
     runtime: node@24
     command: node server.js
@@ -501,7 +506,7 @@ services:
     const docs = parseDocuments(result.stdout);
 
     assert.deepEqual(podSpec(resource(docs, 'Deployment', 'web')).securityContext, {
-      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' },
+      runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
     });
     assert.deepEqual(containerOf(docs, 'web').securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     assert.deepEqual(containerOf(docs, 'web').resources, { requests: { cpu: '250m', memory: '128Mi' }, limits: { memory: '512Mi' } });
@@ -512,6 +517,11 @@ services:
     assert.deepEqual(ingress('web'), [{ ports: [{ protocol: 'TCP', port: 3000 }] }]);
     assert.deepEqual(ingress('db'), [{ from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': 'shop' } } }], ports: [{ protocol: 'TCP', port: 5432 }] }]);
     assert.deepEqual(ingress('worker'), []);
+    assert.deepEqual(ingress('game'), [
+      { ports: [{ protocol: 'TCP', port: 7777 }] },
+      { from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': 'shop' } } }], ports: [{ protocol: 'UDP', port: 7777 }] },
+    ], 'the Ingress carries HTTP, so UDP stays inside the instance');
+    await assert.rejects(main(['ports', '--network-policy']), /--network-policy does not apply to "portler ports"/);
 
     const withoutIngress = parseDocuments((await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--network-policy')).stdout);
     assert.ok(((resource(withoutIngress, 'NetworkPolicy', 'web').spec as UnknownMap).ingress as UnknownMap[])[0]!.from, 'no Ingress, so no way in from outside');

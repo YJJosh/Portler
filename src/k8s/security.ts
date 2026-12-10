@@ -16,7 +16,8 @@ function runAsUser(service: ServiceConfig): number | undefined {
  */
 export function podSecurityContext(service: ServiceConfig): UnknownMap | undefined {
   const user = runAsUser(service);
-  const ids = user === undefined ? {} : { runAsUser: user, runAsGroup: user, fsGroup: user };
+  // OnRootMismatch: without it kubelet changes the group of every file on the volume at each pod start.
+  const ids = user === undefined ? {} : { runAsUser: user, runAsGroup: user, fsGroup: user, fsGroupChangePolicy: 'OnRootMismatch' };
   if (!isRestricted(service)) return user === undefined ? undefined : ids;
   return { runAsNonRoot: true, ...ids, seccompProfile: { type: 'RuntimeDefault' } };
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { k8sName } from '../config/index.ts';
 import { PORTLER_INTERNAL_ENV_KEYS } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
@@ -53,8 +54,12 @@ export interface ContainerEnvEntry {
   secret?: true;
 }
 
-// The keys a Secret's data may have.
+// The keys a Secret's data may have; another env name is stored under its hex form.
 const SECRET_KEY = /^[-._a-zA-Z0-9]+$/;
+
+function secretKey(name: string): string {
+  return SECRET_KEY.test(name) ? name : `x-${Buffer.from(name, 'utf8').toString('hex')}`;
+}
 
 /**
  * As in Docker mode, only keys Portler composed are forwarded, never the inherited host env or PORTLER_INTERNAL_ENV_KEYS.
@@ -72,7 +77,7 @@ export function containerEnvEntries(
 
     // Not by PORTLER_ prefix: inherited PORTLER_* controls and secrets must not reach a manifest.
     if (!explicitEnvKeys.has(key)) continue;
-    entries.push(value !== '' && SECRET_KEY.test(key) && isSecret(key) ? { name: key, value, secret: true } : { name: key, value });
+    entries.push(value !== '' && isSecret(key) ? { name: key, value, secret: true } : { name: key, value });
   }
 
   return entries.sort((left, right) => left.name.localeCompare(right.name));
@@ -128,13 +133,17 @@ function pvcManifest(config: PortlerConfig, service: ServiceConfig, name: string
   };
 }
 
+function secretData(env: readonly ContainerEnvEntry[]): Record<string, string> {
+  return Object.fromEntries(env.filter((entry) => entry.secret).map((entry) => [secretKey(entry.name), entry.value]));
+}
+
 function secretManifest(config: PortlerConfig, name: string, env: readonly ContainerEnvEntry[]): K8sManifest {
   return {
     apiVersion: 'v1',
     kind: 'Secret',
     metadata: namespacedMetadata(config, secretName(name), name),
     type: 'Opaque',
-    stringData: Object.fromEntries(env.filter((entry) => entry.secret).map((entry) => [entry.name, entry.value])),
+    stringData: secretData(env),
   };
 }
 
@@ -168,7 +177,7 @@ function deploymentManifest(
   // Kubelet does not expand `$(VAR)` in a secretKeyRef value, so only inline values are escaped.
   if (env.length > 0) {
     container.env = env.map((entry) => entry.secret
-      ? { name: entry.name, valueFrom: { secretKeyRef: { name: secretName(name), key: entry.name } } }
+      ? { name: entry.name, valueFrom: { secretKeyRef: { name: secretName(name), key: secretKey(entry.name) } } }
       : { name: entry.name, value: escapeK8sExpansion(entry.value) });
   }
   if (volume) container.volumeMounts = [{ name: 'data', mountPath: volumeMountPath(service) }];
@@ -189,7 +198,13 @@ function deploymentManifest(
       replicas: service.k8s?.replicas ?? 1,
       selector: { matchLabels: { app: name } },
       template: {
-        metadata: { labels: { ...projectLabels(config), app: name } },
+        metadata: {
+          labels: { ...projectLabels(config), app: name },
+          // Pods read a Secret's values only when they start, so a change to them has to change the template.
+          ...(env.some((entry) => entry.secret)
+            ? { annotations: { 'portler.dev/env-checksum': createHash('sha256').update(JSON.stringify(secretData(env))).digest('hex') } }
+            : {}),
+        },
         spec: podSpec,
       },
     },

@@ -128,19 +128,24 @@ describe('development manifests and kubelet expansion', () => {
     assert.equal(secret.metadata.name, 'api-env');
     assert.equal(secret.metadata.labels.app, 'api');
     assert.equal(secret.metadata.labels[PROJECT_LABEL], projectLabels(makeConfig())[PROJECT_LABEL]);
-    assert.deepEqual(secret.stringData, { TOKEN: 'a$$b' });
+    assert.deepEqual(secret.stringData, { TOKEN: 'a$$b', 'x-6f6464206b6579': 'y' });
     assert.deepEqual(container.env, [
       { name: 'EMPTY', value: '' },
-      { name: 'odd key', value: 'y' },
+      { name: 'odd key', valueFrom: { secretKeyRef: { name: 'api-env', key: 'x-6f6464206b6579' } } },
       { name: 'PLAIN', value: 'x' },
       { name: 'TOKEN', valueFrom: { secretKeyRef: { name: 'api-env', key: 'TOKEN' } } },
     ]);
     assert.ok(!devManifests({}, { PLAIN: 'x' }).manifests.some((manifest) => manifest.kind === 'Secret'));
+
+    const checksum = (value: string) => (devManifests({}, { TOKEN: value }, () => true).manifests.find((manifest) => manifest.kind === 'Deployment') as any)
+      .spec.template.metadata.annotations['portler.dev/env-checksum'];
+    assert.notEqual(checksum('one'), checksum('two'), 'a new secret value restarts the pods');
+    assert.equal(checksum('one'), checksum('one'));
   });
 
   it('runs an image built from runtime: restricted as uid 10001, other images as they are, and k8s: overrides both', () => {
     const generated = devManifests({ docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } });
-    assert.deepEqual(generated.pod.securityContext, { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, seccompProfile: { type: 'RuntimeDefault' } });
+    assert.deepEqual(generated.pod.securityContext, { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
     assert.deepEqual(generated.container.securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     assert.equal(generated.pod.automountServiceAccountToken, false);
     assert.equal(generated.pod.enableServiceLinks, false);
@@ -152,10 +157,10 @@ describe('development manifests and kubelet expansion', () => {
 
     const k8s = normalizeK8sConfig({ k8s: { restricted: true, run_as_user: 1000, resources: { requests: { cpu: 0.5, memory: '128Mi' }, limits: { memory: '1Gi' } } } }, 'api')!;
     const tuned = devManifests({ k8s });
-    assert.deepEqual(tuned.pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, seccompProfile: { type: 'RuntimeDefault' } });
+    assert.deepEqual(tuned.pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
     assert.deepEqual(tuned.container.resources, { requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
     const off = devManifests({ k8s: { replicas: 1, env: {}, restricted: false }, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } });
-    assert.deepEqual(off.pod.securityContext, { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001 });
+    assert.deepEqual(off.pod.securityContext, { runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' });
     assert.equal(off.container.securityContext, undefined);
   });
 

@@ -870,10 +870,6 @@ function renderIngress(
 }
 
 /**
- * Renders a production/release `PortlerConfig` into a plain, deterministic multi-document Kubernetes YAML stream.
- * Reads no host env, `.env` files, or `~/.portler/secrets/`, writes no `.portler/` state, and emits no Namespace or Secret objects.
- */
-/**
  * Ingress only: from this instance's pods to the service's port, from anywhere when the Ingress routes to it (the
  * controller's pods have no common label), and none without a port. Egress stays open.
  */
@@ -887,7 +883,10 @@ function networkPolicyManifest(
   const ports = service.port === undefined
     ? []
     : transportProtocols(serviceTransport(service)).map((protocol) => ({ protocol: protocol.toUpperCase(), port: service.port }));
-  const from = routed ? {} : { from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': instanceName } } }] };
+  // The Ingress forwards HTTP, so only the TCP port is open to everyone.
+  const open = routed ? ports.filter((port) => port.protocol === 'TCP') : [];
+  const instanceOnly = ports.filter((port) => !open.includes(port));
+  const from = [{ podSelector: { matchLabels: { 'app.kubernetes.io/instance': instanceName } } }];
   return {
     apiVersion: 'networking.k8s.io/v1',
     kind: 'NetworkPolicy',
@@ -899,11 +898,15 @@ function networkPolicyManifest(
     spec: {
       podSelector: { matchLabels: { app: name, 'app.kubernetes.io/instance': instanceName } },
       policyTypes: ['Ingress'],
-      ingress: ports.length === 0 ? [] : [{ ...from, ports }],
+      ingress: [...(open.length > 0 ? [{ ports: open }] : []), ...(instanceOnly.length > 0 ? [{ from, ports: instanceOnly }] : [])],
     },
   };
 }
 
+/**
+ * Renders a production/release `PortlerConfig` into a plain, deterministic multi-document Kubernetes YAML stream.
+ * Reads no host env, `.env` files, or `~/.portler/secrets/`, writes no `.portler/` state, and emits no Namespace or Secret objects.
+ */
 export function renderK8sProd(
   config: PortlerConfig,
   selectedNames: readonly string[],
