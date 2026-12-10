@@ -40,8 +40,7 @@ function normalizeDockerBuild(
   if (!isObject(rawBuild)) throw new Error(`${pathPrefix}.build must be a string or object`);
   assertKnownKeys(rawBuild, BUILD_KEYS, `${pathPrefix}.build.`);
 
-  // Same entry forms as env, so the same key check: a typo would otherwise reach `docker build` as JSON.
-  const args = normalizeEnvSpecs(normalizeEnvObject(rawBuild.args, `${pathPrefix}.build.args`), `${pathPrefix}.build.args`);
+  const args = normalizeEnvObject(rawBuild.args, `${pathPrefix}.build.args`);
 
   return {
     context: optionalString(rawBuild.context, `${pathPrefix}.build.context`) ?? '.',
