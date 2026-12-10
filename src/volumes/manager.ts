@@ -18,7 +18,7 @@ import { mirroredImage } from '../net/images.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { DockerCommandOptions } from './docker.ts';
-import { containerEngine, containerEngineCommand, engineImage } from '../process/engine.ts';
+import { containerEngine, containerEngineCommand, engineCommandHint, engineImage } from '../process/engine.ts';
 import type { PortlerConfig } from '../types/index.ts';
 import { sleep } from '../util/sleep.ts';
 
@@ -260,11 +260,13 @@ export async function dropCopyRecord(target: string): Promise<void> {
 /** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy.
  * Through the registry mirror an image rule names, tagged as `alpine:3`, as `up` does for an `image:` service. */
 export async function ensureCopyImage(signal?: AbortSignal): Promise<void> {
-  if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
+  // The name the copy runs with: Podman would store a bare tag as localhost/alpine:3.
+  const image = engineImage(COPY_IMAGE);
+  if ((await runDocker(['image', 'inspect', image])).code === 0) return;
   const mirrored = mirroredImage(COPY_IMAGE);
   try {
-    await dockerOrThrow(['pull', mirrored], { signal });
-    if (mirrored !== COPY_IMAGE) await dockerOrThrow(['tag', mirrored, COPY_IMAGE], { signal });
+    await dockerOrThrow(['pull', mirrored === COPY_IMAGE ? image : mirrored], { signal });
+    if (mirrored !== COPY_IMAGE) await dockerOrThrow(['tag', mirrored, image], { signal });
   } catch (error) {
     if (signal?.aborted) throw new Error(`interrupted (${String(signal.reason)}) while pulling ${COPY_IMAGE}`);
     throw error;
@@ -400,8 +402,8 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
         'from this worktree. ' +
         (mainHasConfig
           ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${fileArg}${shellQuote(fullName)}`
-          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "docker volume inspect ` +
-            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
+          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "${engineCommandHint()} volume inspect ` +
+            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: ${engineCommandHint()} volume rm ${shellQuote(fullName)}`),
     );
   }
   await ensureDockerRunning();

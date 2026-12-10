@@ -52,8 +52,8 @@ describe('normalizeTopLevelDockerConfig', () => {
     for (const args of [{ 'A-B': 'x' }, ['1A=x'], { 'A B': 'x' }]) {
       assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /services\.api\.build\.args: ".+" must be a variable name/);
     }
-    for (const args of [{ PATH: '/x' }, ['HOME=/x'], { DOCKER_HOST: 'tcp://x' }, ['BUILDX_BUILDER=x']]) {
-      assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /cannot be a build arg: the docker command reads it itself/);
+    for (const args of [{ PATH: '/x' }, ['HOME=/x'], { DOCKER_HOST: 'tcp://x' }, ['BUILDX_BUILDER=x'], { CONTAINER_HOST: 'ssh://x' }, ['CONTAINERS_CONF=/x'], ['REGISTRY_AUTH_FILE=/x']]) {
+      assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /cannot be a build arg: the docker or podman command reads it itself/);
     }
   });
 });
@@ -500,6 +500,8 @@ describe('engineImage', () => {
       assert.equal(engineImage('traefik/whoami@sha256:abc'), 'docker.io/traefik/whoami@sha256:abc');
       for (const image of ['ghcr.io/acme/api:1', 'localhost/api', 'registry:5000/api', 'docker.io/library/redis']) assert.equal(engineImage(image), image);
       assert.equal(engineImage('portler-x-api', true), 'portler-x-api');
+      const id = `sha256:${'a'.repeat(64)}`;
+      assert.equal(engineImage(id), id, 'a local image ID');
     });
   });
 });

@@ -14,6 +14,12 @@ export function containerEngineCommand(): string {
   return value.includes('/') ? path.resolve(value) : value;
 }
 
+/** The engine command for a hint a user runs by hand, quoted for a shell. */
+export function engineCommandHint(): string {
+  const command = containerEngineCommand();
+  return /^[A-Za-z0-9_/.-]+$/.test(command) ? command : `'${command.replaceAll("'", `'"'"'`)}'`;
+}
+
 export function containerEngine(): ContainerEngine {
   return engineOf(containerEngineCommand());
 }
@@ -30,7 +36,8 @@ function engineOf(command: string): ContainerEngine {
  * `docker.io/` (and `library/`). An image Portler builds is local and stays as named.
  */
 export function engineImage(image: string, built = false): string {
-  if (built || containerEngine() !== 'podman') return image;
+  // A local image ID (`sha256:…`) names no repository.
+  if (built || containerEngine() !== 'podman' || /^sha256:[0-9a-f]{64}$/.test(image)) return image;
   const slash = image.indexOf('/');
   const first = slash === -1 ? '' : image.slice(0, slash);
   if (first.includes('.') || first.includes(':') || first === 'localhost') return image;

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { projectVolumePrefix, VOLUME_SET_SEPARATOR, volumeScope } from '../config/index.ts';
 import { gitRepository, isBareRepository, SOURCE_LABEL } from '../config/volumes.ts';
 import { shellQuote } from '../process/docker.ts';
+import { engineCommandHint } from '../process/engine.ts';
 import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
@@ -176,7 +177,7 @@ export async function pruneCheckoutVolumes(config: PortlerConfig, yes: boolean):
     process.stdout.write(`[portler] ${volume.fullName} of ${volume.checkout}, which no longer exists\n`);
     if (volume.usedBy.length > 0) {
       const containers = volume.usedBy.map((user) => user.container);
-      process.stdout.write(`[portler]     still used by ${containers.join(', ')}; stop it with: docker stop ${containers.map(shellQuote).join(' ')}\n`);
+      process.stdout.write(`[portler]     still used by ${containers.join(', ')}; stop it with: ${engineCommandHint()} stop ${containers.map(shellQuote).join(' ')}\n`);
     } else {
       removable.push(volume);
     }

@@ -104,6 +104,16 @@ describe('image mirrors', () => {
     assert.equal(await pullThroughMirror('postgres@sha256:abc', runner(false), rules), false, 'Docker cannot tag a digest: the cluster pulls it as written');
     assert.deepEqual(calls, []);
     await assert.rejects(pullThroughMirror('postgres:18', async (_c, args) => ({ code: args[0] === 'pull' || args[0] === 'image' ? 1 : 0, stdout: '', stderr: 'denied' }), rules), /docker pull art\.example\.com\/hub\/library\/postgres:18 failed: denied/);
+    calls.length = 0;
+    const engine = process.env.PORTLER_CONTAINER_ENGINE;
+    process.env.PORTLER_CONTAINER_ENGINE = 'podman';
+    try {
+      assert.equal(await pullThroughMirror('postgres:18', runner(false), rules), true);
+      assert.deepEqual(calls, ['podman image inspect docker.io/library/postgres:18', 'podman pull art.example.com/hub/library/postgres:18', 'podman tag art.example.com/hub/library/postgres:18 docker.io/library/postgres:18'], 'Podman would tag a bare name as localhost/…');
+    } finally {
+      if (engine === undefined) delete process.env.PORTLER_CONTAINER_ENGINE;
+      else process.env.PORTLER_CONTAINER_ENGINE = engine;
+    }
   });
 
   it('refuses a rule that is not a registry prefix, or a mirror with a scheme or login', () => {
