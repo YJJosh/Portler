@@ -56,6 +56,8 @@ export interface LockOptions {
   heartbeatMs?: number;
   /** With heartbeatMs: the longest a waiter waits for live holders in all (a holder stuck at work still touches it). */
   followMaxMs?: number;
+  /** Never create the lock's folder: a missing one is an error. */
+  existingParent?: boolean;
 }
 
 export interface LockDirStat {
@@ -296,7 +298,7 @@ function timeoutError(
 }
 
 async function acquire(lockDir: string, options: LockOptions): Promise<{ release: () => Promise<void>; token: string }> {
-  await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
+  if (!options.existingParent) await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const host = os.hostname();
   const token = randomToken();

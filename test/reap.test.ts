@@ -72,11 +72,16 @@ describe('watcher messages', () => {
 describe('stopOwnChildren', () => {
   it('stops the groups of children still held, with SIGKILL for one that ignores SIGTERM', { timeout: 20_000 }, async () => {
     const polite = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
-    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { detached: true, stdio: 'ignore' });
+    // Says so once it ignores SIGTERM.
+    const stubborn = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); console.log('ready'); setInterval(() => {}, 1000)"], {
+      detached: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
     const done = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
     try {
       await once(done, 'exit');
-      await sleep(300);
+      await once(stubborn.stdout!, 'data');
+      stubborn.stdout!.resume();
       const children = new Map<string, ChildProcess>([['polite', polite], ['stubborn', stubborn], ['done', done]]);
       assert.deepEqual(await stopOwnChildren(children, 500), []);
       assert.ok(polite.exitCode !== null || polite.signalCode !== null);
@@ -126,19 +131,28 @@ describe('watcher pipe', () => {
 });
 
 describe('stopOwnChildren output', () => {
-  it('closes the output a leftover still holds after its leader exited', { timeout: 20_000 }, async () => {
-    // The leader exits on SIGTERM; a background member ignores it and keeps stdout open, then leaves by itself.
-    const script = `"${process.execPath}" -e "process.on('SIGTERM', () => {}); setTimeout(() => {}, 4000)" & exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`;
-    const leader = spawn(script, { shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    leader.stdout!.resume();
-    leader.stderr!.resume();
-    await sleep(500);
-    const began = Date.now();
-    await stopOwnChildren(new Map([['leader', leader]]), 1_000);
-    assert.ok(Date.now() - began < 6_000);
-    assert.equal(leader.stdout!.destroyed, true);
-    assert.equal(leader.stderr!.destroyed, true);
-  });
+  // The leader exits on SIGTERM, or at once; a background member ignores SIGTERM, keeps the output open, says it is
+  // ready, and leaves by itself after 4 s. Nothing signals it after its leader exited.
+  for (const leaderExits of ['on SIGTERM', 'before the stop'] as const) {
+    it(`closes the output a leftover still holds after its leader exited ${leaderExits}`, { timeout: 20_000 }, async () => {
+      const member = `"${process.execPath}" -e "process.on('SIGTERM', () => {}); console.log('ready'); setTimeout(() => {}, 4000)"`;
+      const leaderPart = leaderExits === 'on SIGTERM' ? `exec "${process.execPath}" -e "setInterval(() => {}, 1000)"` : 'wait_ready=1';
+      const leader = spawn(`${member} & ${leaderPart}`, { shell: true, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      try {
+        leader.stderr!.resume();
+        await once(leader.stdout!, 'data');
+        leader.stdout!.resume();
+        if (leaderExits === 'before the stop' && leader.exitCode === null) await once(leader, 'exit');
+        const began = Date.now();
+        await stopOwnChildren(new Map([['leader', leader]]), 1_000);
+        assert.ok(Date.now() - began < 6_000);
+        assert.equal(leader.stdout!.destroyed, true);
+        assert.equal(leader.stderr!.destroyed, true);
+      } finally {
+        if (leader.exitCode === null && leader.signalCode === null) process.kill(-leader.pid!, 'SIGKILL');
+      }
+    });
+  }
 });
 
 describe('foreground up and its watcher', () => {
@@ -168,7 +182,7 @@ describe('foreground up and its watcher', () => {
   }
 
   function watchers(dir: string): string[] {
-    const listing = execFileSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
+    const listing = execFileSync('ps', ['-axwwo', 'pid=,command='], { encoding: 'utf8' });
     return listing.split('\n').filter((line) => line.includes('__reap') && line.includes(dir));
   }
 
@@ -261,6 +275,48 @@ describe('foreground up and its watcher', () => {
       }
     });
   }
+
+  it('with pids.json unreadable, Ctrl-C still stops what up holds and exits', { timeout: 60_000 }, async () => {
+    const { dir, env } = await project();
+    let up: ChildProcess | undefined;
+    let web: PidServiceInfo | undefined;
+    try {
+      const started = await startForeground(dir, env, (child) => (up = child));
+      ({ web } = started);
+      up = started.up;
+      await fs.writeFile(path.join(dir, '.portler', 'pids.json'), '{ truncated');
+      up.kill('SIGINT');
+      let timer: NodeJS.Timeout | undefined;
+      const exited = await Promise.race([once(up, 'exit'), new Promise((resolve) => (timer = setTimeout(() => resolve('hung'), 20_000)))]);
+      clearTimeout(timer);
+      assert.deepEqual(exited, [130, null], started.output());
+      assert.equal(isPidAlive(started.web.pid), false, 'web stopped');
+    } finally {
+      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+      await stopLeftover(web);
+      await fs.rm(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
+
+  it('a folder deleted right after up was killed is not created again by the watcher', { timeout: 60_000 }, async () => {
+    const { dir, env } = await project();
+    let up: ChildProcess | undefined;
+    let web: PidServiceInfo | undefined;
+    try {
+      const started = await startForeground(dir, env, (child) => (up = child));
+      ({ web } = started);
+      up = started.up;
+      up.kill('SIGKILL');
+      await once(up, 'exit');
+      await fs.rm(dir, { recursive: true });
+      assert.ok(await until(() => watchers(dir).length === 0, 30_000), 'the watcher exited');
+      await assert.rejects(fs.access(dir), 'the folder stays deleted');
+    } finally {
+      if (up && up.exitCode === null && up.signalCode === null) up.kill('SIGKILL');
+      await stopLeftover(web);
+      await fs.rm(path.dirname(dir), { recursive: true, force: true });
+    }
+  });
 
   it('with the folder deleted, a killed up leaves its services to an explicit command: the watcher does nothing', { timeout: 60_000 }, async () => {
     const { dir, env } = await project();

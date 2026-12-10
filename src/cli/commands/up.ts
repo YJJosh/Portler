@@ -512,18 +512,17 @@ export async function startPhase(
       // Read again on each pass, as portler.yml may have changed in between.
       unrecordedDependencies: configDependencies(config),
     };
-    // pids.json lost this run's whole record (`.portler` deleted, maybe made again, or the folder moved): the teardown
-    // finds nothing, but the children this process holds are still its own. Stop them directly, or it waits on them forever.
+    // What pids.json no longer records of this run (`.portler` deleted, maybe made again, the folder moved, or the file
+    // unreadable) the teardown cannot find, but the children this process holds are still its own. Stop them directly
+    // first, or this process waits on them forever; only then does the teardown release their ports. Nothing unlisted can
+    // be kept for another run, which only keeps what is listed.
     const listed = await readPids(config.projectDir).catch(() => null);
     const recordLost = ![...startedEntries].some(([serviceName, info]) => sameEntry(listed?.services[serviceName], info));
-    const kept = await teardownRun(run, keepAdopted, (roots) => {
+    const unlisted = [...children].filter(([serviceName]) => recordLost || listed?.services[serviceName] === undefined);
+    if (unlisted.length > 0) await stopOwnChildren(new Map(unlisted));
+    return teardownRun(run, keepAdopted, (roots) => {
       foreignRoots = roots;
     });
-    if (recordLost) {
-      const held = [...children].filter(([serviceName, child]) => !kept.includes(serviceName) && child.pid !== undefined && isPidAlive(child.pid));
-      if (held.length > 0) await stopOwnChildren(new Map(held));
-    }
-    return kept;
   };
 
   // False once any root is gone, so api's exit frees db while worker still keeps cache. A replaced
@@ -533,7 +532,7 @@ export async function startPhase(
     const now = await readPids(config.projectDir);
     for (const { name, info } of foreignRoots) {
       const entry = now?.services[name];
-      if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken || entry.startTime !== info.startTime) return false;
+      if (!sameEntry(entry, info)) return false;
       if ((await entryLiveness(config.projectDir, name, info)).status === 'dead') return false;
     }
     return true;

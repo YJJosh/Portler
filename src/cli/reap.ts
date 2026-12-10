@@ -89,6 +89,8 @@ export async function runReaper(projectDir: string | undefined, input: Readable 
   if (run.done || run.started.size === 0) return;
   // The pipe closed: whatever happens next, this process ends.
   setTimeout(() => process.exit(1), REAP_LIMIT_MS).unref();
+  const { teardownRun } = await import('./commands/up.ts');
+  const { withLifecycleLock } = await import('../state/lock.ts');
   if (await portlerDirGone(projectDir)) return;
   // As every command checks before it touches `.portler`: a link there (made while `up` ran) would have the lock and the
   // teardown write through it. Then nothing is stopped.
@@ -97,10 +99,9 @@ export async function runReaper(projectDir: string | undefined, input: Readable 
   } catch {
     return;
   }
-  const { teardownRun } = await import('./commands/up.ts');
-  const { withLifecycleLockForTeardown } = await import('../state/lock.ts');
   const ours = [...run.started.keys()];
-  await withLifecycleLockForTeardown(projectDir, () =>
+  // `existing`: a folder deleted meanwhile (`kill -9` and `rm -rf` in a row) is not created again; nothing is stopped.
+  await withLifecycleLock(projectDir, () =>
     teardownRun(
       {
         projectDir,
@@ -111,8 +112,10 @@ export async function runReaper(projectDir: string | undefined, input: Readable 
         unrecordedDependencies: async () => ours,
       },
       true,
-    ),
-  );
+    ), { existing: true },
+  ).catch(async (error: unknown) => {
+    if (!(await portlerDirGone(projectDir))) throw error;
+  });
 }
 
 /**
