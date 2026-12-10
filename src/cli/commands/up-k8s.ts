@@ -202,7 +202,7 @@ interface K8sStack {
 }
 
 // Runs under the lifecycle lock. An aborted `signal` ends startup like a failure: the rollback stops
-// this run's port-forwards, deletes what it applied and releases its ports before the error returns.
+// this run's port-forwards, deletes the Deployments it created and releases its ports before the error returns.
 async function startK8sPhase(
   args: ParsedArgs,
   launchedConfig: PortlerConfig,

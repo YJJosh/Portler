@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { type ClusterInfo, deployedK8sServices, launchCluster, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
-import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLogPath } from '../../process/index.ts';
+import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
 import { pathExists } from '../../util/fs.ts';
 import { sleep } from '../../util/sleep.ts';
@@ -139,7 +139,8 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const filePath = serviceLogPath(projectDir, serviceName);
 
     const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
-    const inCluster = entry?.runMode === 'k8s' || (!entry && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
+    const localGone = !entry || (hasLaunchRecord && (await serviceLiveness(projectDir, entry)).status === 'dead');
+    const inCluster = entry?.runMode === 'k8s' || (localGone && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
     if (inCluster) {
       const target = await cluster();
       if (target) sources.push({ serviceName, kind: 'k8s', args: podLogsArgs(target.cluster, config, target.namespace, serviceName, follow) });

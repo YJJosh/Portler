@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { releasePorts } from '../src/ports/index.ts';
 import { readPids, stopServices } from '../src/process/index.ts';
+import { writePids } from '../src/process/pids.ts';
 import { projectHash } from '../src/util/hash.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
@@ -233,6 +234,18 @@ describe('a foreground up k8s of a service without a port', () => {
       const unreachableLogs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
       assert.match(unreachableLogs.stderr, /could not list the Deployments "portler up k8s" started; a service without a port-forward shows its local logs only/);
       assert.match(unreachableLogs.stdout, /stale local line/);
+
+      const startedAt = new Date().toISOString();
+      await writePids(projectDir, { version: 1, project: projectDir, startedAt, services: { worker: { pid: 4_194_303, command: './work', cwd: projectDir, startedAt } } });
+      const deadPs = portler(['ps']);
+      assert.equal(deadPs.status, 0, deadPs.stderr);
+      assert.match(deadPs.stdout, /worker\s+k8s\s+-\s+running \(cluster\)/);
+      assert.doesNotMatch(deadPs.stdout, /4194303/);
+      const deadLogs = portler(['logs', 'worker']);
+      assert.equal(deadLogs.status, 0, deadLogs.stderr);
+      assert.match(deadLogs.stdout, /\[worker\] pod says hello/);
+      assert.doesNotMatch(deadLogs.stdout, /stale local line/);
+      await fs.rm(path.join(projectDir, '.portler', 'pids.json'));
 
       const down = portler(['down', 'worker']);
       assert.equal(down.status, 0, down.stderr);
