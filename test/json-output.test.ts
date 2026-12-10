@@ -109,7 +109,7 @@ describe('--json', () => {
 
 describe('exit codes', () => {
   it('exits 2 for a command line Portler cannot read, and 1 for a failed command', async () => {
-    for (const args of [['nope'], ['ps', '--nope'], ['up', '--json'], ['ports', 'api'], ['up', '--file'], ['k8s', 'typo'], ['k8s', 'render', '--namespace', 'dev'], ['volumes', 'fork', '--json'], ['compose', 'typo']]) {
+    for (const args of [['nope'], ['ps', '--nope'], ['up', '--json'], ['ports', 'api'], ['up', '--file'], ['k8s', 'typo'], ['k8s', 'render', '--namespace', 'dev'], ['volumes', 'fork', '--json'], ['compose', 'typo'], ['env', 'api', 'game']]) {
       assert.equal(portler(...args).status, 2, args.join(' '));
     }
     const broken = path.join(dir, 'broken.yml');

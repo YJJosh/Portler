@@ -129,7 +129,7 @@ checksum and put first on PATH for a service's command, setup steps and tasks. "
 from it for a service without Docker config; its setup steps then run in that build.
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
-"end_of_life" dates; it exits 1 when it finds something or cannot check.
+"end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed.
 
 An env entry with "generate: true" gets a random value Portler generates once and keeps
 in ~/.portler/secrets/ (shared by git worktrees). Under --prod, and always in "start",

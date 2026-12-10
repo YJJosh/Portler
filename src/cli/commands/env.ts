@@ -13,7 +13,7 @@ import { liveServiceNames, readPids, serviceLiveness } from '../../process/index
 import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, validateDockerMode } from '../services.ts';
 import { k8sForwardConfig, validateK8sForwards, validateK8sMode } from './up-k8s.ts';
@@ -134,7 +134,7 @@ function maskConfigSecrets(env: EnvMap, secrets: ReadonlyMap<string, boolean>): 
 export async function commandEnv(args: ParsedArgs): Promise<number> {
   const { mode: requestedMode, requested } = parseRunMode(args.positionals);
   const modeExplicit = requested.length < args.positionals.length;
-  if (requested.length > 1) throw new Error('env accepts at most one service name');
+  if (requested.length > 1) throw new UsageError('env accepts at most one service name');
   const loadedConfig = await loadConfig(process.cwd(), args.file);
 
   const serviceName = requested[0];
