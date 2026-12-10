@@ -3,7 +3,7 @@
 Look up the versions `portler.yml` pins for known problems.
 
 ```bash
-portler check
+portler check [--json]
 ```
 
 Two things are checked:
@@ -34,7 +34,13 @@ Services (end_of_life dates from presets and portler.yml)
   cache-db  postgres@18  gets fixes until 2030-11-14
 ```
 
-The exit code is `1` when an entry has an advisory or a newer security release, a date has passed, or something could not be checked (an entry that does not resolve, or a lookup that failed). `0` means every check ran and found nothing.
+The exit code is:
+
+- `1` when an entry has an advisory or a newer security release, or a date has passed;
+- `3` when nothing was found but something could not be checked (an entry that does not resolve, or a lookup that failed);
+- `0` when every check ran and found nothing.
+
+`--json` prints the same as one JSON object: `runtimes` (per entry: `entry`, `version`, `error`, `advisories` with `id`, `severity`, `summary`, `fixed` and `url`, `advisoryError`, `securityRelease`, `securityError`, and `endOfLife` with `cycle`, `eolFrom`, `ended` and `error`), `services` (`name`, `use`, `endOfLife`, `ended`), and the counts `found` and `unchecked`. A lookup that could not be made has `null` in its field and the reason in the matching `…Error`.
 
 Not checked: Docker images, your app's dependencies, and presets without a date. Use an image scanner (`docker scout`, `trivy`) and your package manager's audit for those.
 

@@ -35,3 +35,8 @@ export function printPortTable(assignments: Assignments, serviceNames?: string[]
 
   printTable(['SERVICE', 'PORT', 'URL'], rows);
 }
+
+/** `--json` output: one JSON value on stdout. Messages and warnings stay on stderr. */
+export function printJson(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+}

@@ -4,7 +4,7 @@ import { applyProduction, productionServices } from '../../config/production.ts'
 import { renderK8sProd, renderManifests, writeManifestFiles } from '../../k8s/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PortlerConfig, ServiceConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { applyPinnedImages, loadRenderInput, validateRenderedContainerServices, validateRenderImageFlags } from '../release.ts';
 import { endOfLifeWarnings, expandAndOrderServices, selectServiceNames } from '../services.ts';
 import { ensureAssignments } from './env.ts';
@@ -93,7 +93,7 @@ async function renderProdK8s(args: ParsedArgs, requested: string[]): Promise<num
 export async function commandK8s(args: ParsedArgs): Promise<number> {
   const [subcommand, ...requested] = args.positionals;
   if (subcommand !== 'render') {
-    throw new Error('unknown k8s subcommand. Usage: portler k8s render [service...] [--prod] [--release <path>]');
+    throw new UsageError('unknown k8s subcommand. Usage: portler k8s render [service...] [--prod] [--release <path>]');
   }
 
   if (args.prod === true || args.release !== undefined) {
@@ -102,7 +102,7 @@ export async function commandK8s(args: ParsedArgs): Promise<number> {
 
   const prodFlags = prodOnlyFlagsUsed(args);
   if (prodFlags.length > 0) {
-    throw new Error(
+    throw new UsageError(
       `${prodFlags.join(', ')} only ${prodFlags.length === 1 ? 'applies' : 'apply'} to "portler k8s render" with --prod or --release`,
     );
   }

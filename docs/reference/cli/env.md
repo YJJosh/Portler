@@ -3,8 +3,8 @@
 Print generated and resolved environment values.
 
 ```bash
-portler env [service] [--prod] [--reveal]
-portler env docker|k8s [service] [--prod] [--reveal]
+portler env [service] [--prod] [--reveal] [--json]
+portler env docker|k8s [service] [--prod] [--reveal] [--json]
 ```
 
 `--prod` prints what `up --prod` hands the service: the production overrides applied, the deployment's values with their precedence (process env, then the `use_env` file, then config), and only the keys the service receives. Secret-looking values are masked unless `--reveal` is given: a name containing `SECRET`, `TOKEN`, `PASS`, `PWD`, `PRIVATE`, `CREDENTIAL`, `SALT` or `APIKEY`, or `KEY` or `CERT` as a word (`SIGNING_KEY`, `SSH_KEY`), and the password in a URL (or the token in `https://TOKEN@host`). An env entry's `secret:` decides over the name: `secret: true` hides any key, `secret: false` shows a secret-looking one. Port assignment is the same as `up`; `start` uses the platform's `PORT` instead.
@@ -22,6 +22,8 @@ Missing values are reported on stderr in both views: keys marked `required: true
 - **A typed mode or `--prod` wins over the record**, as it does for [`restart`](/reference/cli/restart): `env docker backend` shows the Docker-mode environment and `env --prod backend` the production one, and if that differs from how the service was started, the notice says so. There is no flag to go back to the development view of a service started with `--prod`; `down` it first. `--prod` does not combine with k8s mode, typed or recorded, since `up k8s` has no production mode. A typed mode is refused for a service that mode cannot run, or that depends on one it cannot run, with the same error `up docker` or `up k8s` gives (for example a service with no container config under `env k8s`); with no service named, every service is checked, as `up docker` and `up k8s` do.
 
 An explicit `env k8s` also refuses UDP-only services, including dependencies, because `up k8s` cannot port-forward them. A `tcp+udp` service warns that only TCP would be forwarded; [`portler k8s render`](/reference/cli/k8s-render) can still render either transport.
+
+`--json` prints the same keys and values as one JSON object (`{"PORT": "51235", ...}`), masked the same way; notices and missing-value reports stay on stderr.
 
 Useful for debugging [references](/guide/services#service-references); in development the output can be sourced into other tooling.
 

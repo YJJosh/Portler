@@ -6,7 +6,7 @@ import { assertVolumesFree } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
@@ -322,7 +322,7 @@ function restartTarget(loadedConfig: PortlerConfig, request: RestartRequest): Po
   // Only `up` routes k8s mode to commandUpK8s: restart would run the k8s overlay as local
   // processes and apply nothing to the cluster.
   if (request.mode === 'k8s') {
-    throw new Error(`restart does not support Kubernetes mode. ${KUBERNETES_RESTART_HINT}`);
+    throw new UsageError(`restart does not support Kubernetes mode. ${KUBERNETES_RESTART_HINT}`);
   }
   const explicitConfig = productionServices(loadedConfig, request.prod, request.requested);
   selectServiceNames(explicitConfig, request.requested);

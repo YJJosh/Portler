@@ -1,7 +1,7 @@
 import { renderCompose } from '../../compose/index.ts';
 import { configForRunMode } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 import { applyPinnedImages, loadRenderInput, validateRenderedContainerServices, validateRenderImageFlags } from '../release.ts';
 import { endOfLifeWarnings, expandAndOrderServices, selectServiceNames } from '../services.ts';
 
@@ -9,7 +9,7 @@ import { endOfLifeWarnings, expandAndOrderServices, selectServiceNames } from '.
 export async function commandCompose(args: ParsedArgs): Promise<number> {
   const [subcommand, ...requested] = args.positionals;
   if (subcommand !== 'render') {
-    throw new Error('unknown compose subcommand. Usage: portler compose render [service...] [--prod] [--release <path>] [--file <path>]');
+    throw new UsageError('unknown compose subcommand. Usage: portler compose render [service...] [--prod] [--release <path>] [--file <path>]');
   }
 
   const input = await loadRenderInput({ release: args.release, file: args.file, volumeSet: args.volumeSet });

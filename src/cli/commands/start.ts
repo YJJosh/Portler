@@ -20,7 +20,7 @@ import {
 } from '../../env/index.ts';
 import { runShell } from '../../process/shell.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../../types/index.ts';
-import type { ParsedArgs } from '../args.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
 
 // TCP only: the loader rejects `transport` without `port`, so a service that needs a
 // free port is TCP.
@@ -37,7 +37,7 @@ async function freePort(host: string): Promise<number> {
 }
 
 export function selectStartService(config: PortlerConfig, requested: string[]): ServiceConfig {
-  if (requested.length > 1) throw new Error('start accepts exactly one service name');
+  if (requested.length > 1) throw new UsageError('start accepts exactly one service name');
   const candidates = Object.values(config.services).filter((service) => service.command && !service.docker);
   const name = requested[0];
   const service = name ? config.services[name] : candidates.length === 1 ? candidates[0] : undefined;
