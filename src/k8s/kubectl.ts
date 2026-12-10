@@ -423,7 +423,8 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
       quickEnds = failed || Date.now() - startedAt < POD_LOG_STABLE_MS ? quickEnds + 1 : 0;
       if (quickEnds > POD_LOG_FAST_RETRIES && !warned) {
         warned = true;
-        const reason = spawnError || stderrTail.trim().split('\n').at(-1)?.trim() || (code === 0 ? 'no container is running' : `exit ${code ?? 'by signal'}`);
+        const lastLine = stderrTail.trim().split('\n').at(-1)?.trim().slice(0, 300);
+        const reason = spawnError || lastLine || (code === 0 ? 'no container is running' : `exit ${code ?? 'by signal'}`);
         process.stderr.write(
           `[portler] ${serviceName}: kubectl logs keeps ending (${reason}); trying again less often, up to every ${POD_LOG_RETRY_MAX_MS / 1000}s\n`,
         );
