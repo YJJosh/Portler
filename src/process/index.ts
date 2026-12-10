@@ -1,4 +1,4 @@
-export { identityVerdict, maySignal, readProcessStartToken } from './identity.ts';
+export { identityVerdict, maySignal, readProcessStartToken, startIdentity } from './identity.ts';
 export type { IdentityVerdict } from './identity.ts';
 export { createLinePrinter, logsDir, prefixStream, serviceLogPath } from './logs.ts';
 export { liveServiceNames, serviceLiveness } from './liveness.ts';

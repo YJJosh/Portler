@@ -599,6 +599,26 @@ describe('waitForForegroundServices', () => {
     run.assertNoHandlerLeft();
   });
 
+  it('a closed terminal (SIGHUP) while attached stops the kept services, with exit 129', async (t) => {
+    const run = await attachedRun(t, ['db']);
+
+    const pending = waitForForegroundServices(run.children, async (options) => {
+      if (options?.keepAdopted === false) {
+        run.running.db!.kill('SIGTERM');
+        return [];
+      }
+      return ['db'];
+    });
+    await run.attachedTo('db');
+    process.emit('SIGHUP');
+    const code = await pending;
+    t.mock.restoreAll();
+
+    assert.equal(code, 129);
+    assert.equal(process.listenerCount('SIGHUP'), 0, 'no SIGHUP handler left');
+    run.assertNoHandlerLeft();
+  });
+
   it('prunes each kept service as it exits, stays attached to the rest, and resolves when the last exits', async (t) => {
     // `restart api` from another terminal ends the wait; the teardown keeps db and the proxy
     // for the replacement. db dies while the proxy runs on.
@@ -673,5 +693,22 @@ describe('waitForForegroundServices', () => {
     assert.equal(code, 0);
     assert.deepEqual(run.calls, [true, true], 'its death runs the teardown again, which no longer keeps db');
     run.assertNoHandlerLeft();
+  });
+});
+
+describe('a lock held by a live pid on this host', () => {
+  it('says how to remove it when the wait times out, since after a restart the pid may be another program', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-lockhint-'));
+    try {
+      const lockDir = path.join(dir, 'held.lock');
+      await fs.mkdir(lockDir);
+      await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify({ pid: process.pid, host: os.hostname(), at: '2026-01-01T00:00:00.000Z', token: 'other' }));
+      await assert.rejects(
+        withDirLock(lockDir, { staleMs: 1, waitMs: 200, description: 'test' }, async () => {}),
+        (error: Error) => error instanceof LockTimeoutError && error.message.includes(`remove ${lockDir} by hand`),
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

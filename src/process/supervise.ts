@@ -4,6 +4,7 @@ function childExitCode(code: number | null, signal: NodeJS.Signals | null): numb
   if (typeof code === 'number') return code;
   if (signal === 'SIGINT') return 130;
   if (signal === 'SIGTERM') return 143;
+  if (signal === 'SIGHUP') return 129;
   return 1;
 }
 
@@ -22,7 +23,7 @@ export interface ForegroundWaitOptions {
 }
 
 /**
- * On SIGINT/SIGTERM or the first child exit, runs `teardown` and resolves with the exit code (non-zero
+ * On SIGINT/SIGTERM/SIGHUP or the first child exit, runs `teardown` and resolves with the exit code (non-zero
  * if it throws). Children kept for another run stay attached; each exit or a `dependentsAlive` false
  * re-runs the teardown (only it frees ports). Handlers are off during one, so a second Ctrl-C quits.
  */
@@ -41,10 +42,14 @@ export function waitForForegroundServices(
 
     const onSigint = (): void => onSignal('SIGINT', 130);
     const onSigterm = (): void => onSignal('SIGTERM', 143);
+    // A closed terminal: services run in their own groups and would outlive it.
+    const onSighup = (): void => onSignal('SIGHUP', 129);
     const listen = (): void => {
       process.once('SIGINT', onSigint);
       process.once('SIGTERM', onSigterm);
     };
+    // Unlike a second Ctrl-C, a closed terminal is no request to cut a teardown short: SIGHUP stays handled until done.
+    process.on('SIGHUP', onSighup);
     let recheck: NodeJS.Timeout | undefined;
     const unlisten = (): void => {
       process.off('SIGINT', onSigint);
@@ -77,6 +82,7 @@ export function waitForForegroundServices(
       if (phase === 'done') return;
       phase = 'done';
       unlisten();
+      process.off('SIGHUP', onSighup);
       resolve(exitCode);
     };
 

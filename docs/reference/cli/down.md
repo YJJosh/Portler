@@ -33,7 +33,7 @@ Portler only stops and deletes what it created.
 
 A pid does not identify a process. Between `up` recording a pid and `down` signalling it, the process can exit and the OS can hand that number to something unrelated — and because Portler signals the whole **process group** (`kill(-pid)`, needed because a service leader is usually a shell wrapper whose grandchild is the real server), signalling the wrong pid takes out a stranger's entire process tree.
 
-So Portler records a **start token** — the kernel's own start time for that pid — when it spawns a service, and re-reads it immediately before `SIGTERM` and again before `SIGKILL`. The rule is fail-closed:
+So Portler records a **start token** — the kernel's own start time for that pid — when it spawns a service, and re-reads it immediately before `SIGTERM` and again before `SIGKILL`. On macOS it is read in C and UTC and kept as `startTime` in `pids.json`, so a shell with another time zone or language reads the same token; a Portler older than that sees such an entry as having no token. The rule is fail-closed:
 
 | Situation | What `down` does |
 | --------- | ---------------- |
