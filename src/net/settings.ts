@@ -304,11 +304,12 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
     if (root.network.logins !== undefined) throw new Error(`${file}: network.logins: a policy holds no logins, as every user can read it; put them in each user's ~/.portler/config.yml or ~/.netrc`);
     unknownKeys(root.network, POLICY_NETWORK_KEYS, `${file}: network`);
     readNetwork(root.network, network, file, `${file}: network.`, env);
-    for (const [key, value] of Object.entries(network.proxy)) {
-      if (key === 'no_proxy' || value.trim() === '') continue;
-      const url = parseProxyUrl(value.trim());
-      if (!url) throw new Error(`${file}: network.proxy: the ${key} value is not a URL`);
-      if (url.username !== '' || url.password !== '') throw new Error(`${file}: network.proxy: the ${key} URL carries a login, which every user could read; put it in each user's HTTPS_PROXY or config`);
+    for (const [key, variable] of Object.entries(PROXY_KEYS)) {
+      const value = network.proxy[variable]?.trim();
+      if (key === 'no_proxy' || !value) continue;
+      const url = parseProxyUrl(value);
+      if (!url) throw new Error(`${file}: network.proxy.${key} is not a URL`);
+      if (url.username !== '' || url.password !== '') throw new Error(`${file}: network.proxy.${key} carries a login, which every user could read; put it in each user's HTTPS_PROXY or config`);
     }
     const lock = root.network.locked;
     if (lock !== undefined && lock !== null) {

@@ -169,8 +169,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
-  // A policy Portler cannot trust or read stops every command, so a broken one never half applies.
-  currentPolicy();
+  // A policy Portler cannot trust or read stops every command but help, so a broken one never half applies.
+  if (command !== 'help') currentPolicy();
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
   if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();

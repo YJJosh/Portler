@@ -341,11 +341,11 @@ function startBackgroundCheck(source: Source): void {
 /** After a command: tells a person at a terminal about a newer release, from the cache and at most once a day, and
  * refreshes a stale cache in the background. */
 export async function updateNotice(command: string, json: boolean, exitCode: number): Promise<void> {
-  // The admin policy turns the notice off, and so its daily lookup.
-  if (currentPolicy()?.updates.check === false) return;
   const kind = installKind();
   const terminal = Boolean(process.stdout.isTTY && process.stderr.isTTY);
   if (!noticeAllowed({ command, json, exitCode, env: process.env, terminal, root: process.getuid?.() === 0, kind })) return;
+  // The admin policy turns the notice off, and so its daily lookup.
+  if (currentPolicy()?.updates.check === false) return;
   await noticeFromCache(kind);
 }
 

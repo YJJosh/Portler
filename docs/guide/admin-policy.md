@@ -43,7 +43,7 @@ A policy holds no logins, as every user can read it. Logins stay in each user's 
 
 ### When Portler stops
 
-Portler runs no command (other than `--help` and `--version`) and names the problem when the policy:
+Portler runs no command (other than `help`, `--help` and `--version`) and names the problem when the policy:
 
 - or its folder does not belong to root, or can be changed by anyone but its owner, or is a symlink;
 - cannot be read, or is not valid YAML;
