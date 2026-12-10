@@ -3,7 +3,7 @@ import type { ChildProcess, StdioOptions } from 'node:child_process';
 import { closeSync } from 'node:fs';
 import { resolveServiceCwd } from '../config/index.ts';
 import { shareForwardSpec, shareWrapperSpawn } from '../share/command.ts';
-import { dockerShellCommand } from './docker.ts';
+import { dockerShellCommand, dockerShellEnv } from './docker.ts';
 import { openServiceLog, prefixStream } from './logs.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
@@ -16,7 +16,7 @@ function serviceCommandFor(
   assignments: Assignments,
   baseEnv: EnvMap,
 ): string {
-  if (service.docker) return dockerShellCommand(config, service, env, explicitEnvKeys, assignment, assignments, baseEnv);
+  if (service.docker) return dockerShellCommand(config, service, env, explicitEnvKeys, assignment);
   if (!service.command) throw new Error(`service "${service.name}" has no command`);
   return service.command;
 }
@@ -36,6 +36,7 @@ export function spawnService(
 ): ChildProcess {
   const forward = shareForwardSpec(config, service, assignment);
   const command = serviceCommandFor(config, service, env, explicitEnvKeys, assignment, assignments, baseEnv);
+  const shellEnv = service.docker ? { ...env, ...dockerShellEnv(config, service, assignments, baseEnv) } : env;
   const cwd = resolveServiceCwd(config, service);
 
   // The child inherits the fd, so capture keeps working after Portler exits.
@@ -46,10 +47,10 @@ export function spawnService(
 
   // Its own process group, so stopServices can signal -pid and reach the shell's grandchildren; foreground mode needs it too.
   const stdio: StdioOptions = attachLogs ? ['ignore', 'pipe', 'pipe'] : ['ignore', logFd ?? 'ignore', logFd ?? 'ignore'];
-  const wrapper = forward ? shareWrapperSpawn(forward, command, env) : undefined;
+  const wrapper = forward ? shareWrapperSpawn(forward, command, shellEnv) : undefined;
   const child = wrapper
     ? spawn(wrapper.file, wrapper.args, { cwd, env: wrapper.env, detached: true, stdio })
-    : spawn(command, { cwd, env, shell: true, detached: true, stdio });
+    : spawn(command, { cwd, env: shellEnv, shell: true, detached: true, stdio });
 
   if (logFd !== undefined) closeSync(logFd);
 

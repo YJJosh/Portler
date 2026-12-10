@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { findConfigFile, loadBaseEnv, loadConfig, resolveServiceCwd } from '../src/config/loader.ts';
+import { assertMinPortlerVersion, findConfigFile, loadBaseEnv, loadConfig, resolveServiceCwd } from '../src/config/loader.ts';
 import { normalizeHealthcheck } from '../src/config/healthcheck.ts';
 import { DEFAULT_PORT_RANGE } from '../src/constants.ts';
 
@@ -252,5 +252,18 @@ describe('unknown keys', () => {
     await assert.rejects(load('servics:\n  api: {command: x}\nservices:\n  api: {command: x}\n'), /unknown key "servics" \(did you mean "services"\?\)/);
     const config = await load('x-owner: team-a\nservices:\n  api:\n    command: x\n    x-note: kept out\n');
     assert.equal(config.services.api!.command, 'x');
+  });
+});
+
+describe('min_portler_version', () => {
+  it('refuses a project that needs a newer Portler before it checks any other key, and takes an older or equal one', async () => {
+    const load = async (text: string) => loadConfig(await makeProject({ 'portler.yml': text }));
+    await assert.rejects(load('min_portler_version: 999.0.0\nfuture_key: x\nservices:\n  api: {command: x}\n'), /portler\.yml needs Portler 999\.0\.0 or newer .*portler update/);
+    assert.equal((await load('min_portler_version: 0.1.0\nservices:\n  api: {command: x}\n')).services.api!.command, 'x');
+    assert.doesNotThrow(() => assertMinPortlerVersion('0.7.0', 'portler.yml', '0.7.0'));
+    assert.throws(() => assertMinPortlerVersion('0.10.0', 'portler.yml', '0.9.3'), /needs Portler 0\.10\.0 or newer/);
+    for (const value of [0.7, '0.7', 'v0.7.0', '>=0.7.0', '0.7.0-rc.1']) {
+      assert.throws(() => assertMinPortlerVersion(value, 'portler.yml', '0.7.0'), /must be a release version such as 0\.7\.0/);
+    }
   });
 });

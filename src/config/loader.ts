@@ -1,7 +1,8 @@
 import { statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_PORT_RANGE } from '../constants.ts';
+import { compareSemver } from '../compose/release.ts';
+import { DEFAULT_PORT_RANGE, VERSION } from '../constants.ts';
 import { parseDotEnv } from '../parse/dotenv.ts';
 import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
@@ -144,8 +145,9 @@ const TASK_KEYS = ['run', 'service', 'description'];
 
 /** The keys portler.yml may use; `x-` keys are free for the user's own notes. schema/portler.schema.json lists the same. */
 export const TOP_LEVEL_KEYS = [
-  'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'name', 'port_end', 'port_range', 'port_start',
-  'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host', 'use_env',
+  'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'min_portler_version', 'name', 'port_end', 'port_range',
+  'port_start', 'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host',
+  'use_env',
 ] as const;
 export const SERVICE_KEYS = [
   'build', 'command', 'containerName', 'container_name', 'cwd', 'dependsOn', 'depends_on', 'docker', 'dockerfile',
@@ -159,6 +161,22 @@ function assertKnownKeys(value: UnknownMap, allowed: readonly string[], field: s
   for (const key of Object.keys(value)) {
     if (key.startsWith('x-') || allowed.includes(key)) continue;
     throw new Error(`unknown key "${field}${key}"${didYouMean(key, allowed)}; allowed keys: ${allowed.join(', ')} (or x-<anything> for notes)`);
+  }
+}
+
+const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** Throws when `min_portler_version` names a later release than this Portler, or is not an x.y.z version. */
+export function assertMinPortlerVersion(value: unknown, fileName: string, current = VERSION): void {
+  if (value === undefined || value === null) return;
+  if (typeof value !== 'string' || !RELEASE_VERSION.test(value)) {
+    throw new Error(`min_portler_version must be a release version such as 0.7.0, got ${JSON.stringify(value)}`);
+  }
+  if (compareSemver(current, value) < 0) {
+    throw new Error(
+      `${fileName} needs Portler ${value} or newer (min_portler_version), but this is Portler ${current}. ` +
+        'Update with "portler update", or "npm install -g portler@latest" for the npm package.',
+    );
   }
 }
 
@@ -237,6 +255,8 @@ export async function loadConfigFromText(
   options: LoadConfigOptions = {},
 ): Promise<PortlerConfig> {
   const root = parseYaml(rawText, path.basename(filePath));
+  // Before any other check: a project written for a newer Portler should say so, not fail on a key this one lacks.
+  assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
   const servicesRoot = root.services;

@@ -5,6 +5,11 @@
   "description": "Portler configuration. See https://github.com/YJJosh/Portler/blob/main/docs/reference/configuration.md",
   "type": "object",
   "properties": {
+    "min_portler_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$",
+      "description": "The oldest Portler release this project works with, e.g. 0.7.0. An older Portler refuses the project and says to update."
+    },
     "name": {
       "type": "string",
       "description": "Stable project name used under --prod."

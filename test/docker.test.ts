@@ -38,6 +38,13 @@ describe('normalizeTopLevelDockerConfig', () => {
     );
     assert.equal(normalizeTopLevelDockerConfig({ type: 'vm' }, 'api', PROJECT_DIR), undefined);
   });
+
+  it('takes only variable names as build args, which docker reads from its environment', () => {
+    assert.deepEqual(normalizeTopLevelDockerConfig({ build: { args: { _A1: 'x' } } }, 'api', PROJECT_DIR)!.build!.args, { _A1: 'x' });
+    for (const args of [{ 'A-B': 'x' }, ['1A=x'], { 'A B': 'x' }]) {
+      assert.throws(() => normalizeTopLevelDockerConfig({ build: { args } }, 'api', PROJECT_DIR), /services\.api\.build\.args: ".+" must be a variable name/);
+    }
+  });
 });
 
 describe('normalizeDockerModeConfig', () => {
@@ -126,7 +133,7 @@ describe('dockerShellCommand', () => {
   const assignment = assignments.api;
   const postgres = () => makeService({ port: 5432, docker: dockerConfig({ image: 'postgres:16', containerName: 'db-container' }) });
   const shell = (service: ServiceConfig, env: Record<string, string> = {}, explicitKeys = new Set(Object.keys(env)), withAssignment = true) =>
-    dockerShellCommand(makeConfig({ api: service }), service, env, explicitKeys, withAssignment ? assignment : undefined, assignments);
+    dockerShellCommand(makeConfig({ api: service }), service, env, explicitKeys, withAssignment ? assignment : undefined);
 
   it('builds first, then sets up the network, removal preflight and cleanup trap, and runs with labels and port mapping', () => {
     const service = makeService({
@@ -135,7 +142,10 @@ describe('dockerShellCommand', () => {
     });
     const parts = shell(service).split(' && ');
 
-    assert.equal(parts[0], `docker build -t api-img -f ${PROJECT_DIR}/apps/api/Dockerfile --build-arg API_PORT=52001 ${PROJECT_DIR}`);
+    assert.equal(
+      parts[0],
+      `( export API_PORT="$PORTLER_BUILD_ARG_API_PORT"; exec docker build -t api-img -f ${PROJECT_DIR}/apps/api/Dockerfile --build-arg API_PORT ${PROJECT_DIR} )`,
+    );
     assert.ok(parts[1]?.startsWith('( if ! net_owner=$(docker network inspect'), `expected network ownership check, got: ${parts[1]}`);
     assert.ok(parts[2]?.startsWith('( if info=$(docker inspect'), `expected ownership preflight, got: ${parts[2]}`);
     assert.ok(parts[3]?.startsWith('trap '), `expected trap, got: ${parts[3]}`);
@@ -329,7 +339,7 @@ describe('dockerShellCommand', () => {
     const injection = 'bad$(touch /tmp/portler-should-not-run)';
     const service = makeService({ docker: dockerConfig({ containerName: injection }) });
     const config = { ...makeConfig({ api: service }), dockerNetwork: injection };
-    const command = dockerShellCommand(config, service, {}, new Set(), undefined, assignments);
+    const command = dockerShellCommand(config, service, {}, new Set(), undefined);
 
     assert.doesNotMatch(command, /echo "[^"\n]*\$\(/, 'command substitution must never appear inside a double-quoted diagnostic');
     assert.match(command, /printf '%s\\n' '[^']*\$\(touch/);
@@ -377,7 +387,7 @@ describe('applyImageOverrides', () => {
     assert.equal(docker.containerName, 'c');
     assert.equal(built.docker!.image, 'portler-x-api', 'the input config is not changed');
     assert.ok(built.docker!.build);
-    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
+    const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined);
     assert.ok(!command.includes('docker build'), command);
     assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
 

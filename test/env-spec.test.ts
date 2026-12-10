@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import { EnvSpec, mergeEnvEntry } from '../src/config/env-spec.ts';
 import { applyK8sMode } from '../src/config/k8s.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { dockerShellCommand } from '../src/process/docker.ts';
+import { dockerShellCommand, dockerShellEnv } from '../src/process/docker.ts';
 import { buildServiceImages } from '../src/k8s/build.ts';
 import { renderManifests } from '../src/k8s/render.ts';
 import { waitForServiceReady } from '../src/readiness/index.ts';
@@ -410,7 +411,7 @@ describe('metadata-only overrides and the winning env value', () => {
     assert.equal(maskSecrets({ DISPLAY: built.env.DISPLAY! }, false, built.secrets).DISPLAY, '***');
   });
 
-  it('resolves build-argument exports using the same shell and env-file values as runtime', async () => {
+  it('resolves build-argument exports using the same shell and env-file values as runtime, and passes them to docker by name', async () => {
     const cfg = await config(`use_env: .env
 services:
   db:
@@ -425,19 +426,33 @@ services:
     await fs.writeFile(path.join(cfg.projectDir, '.env'), 'REVIEW_CREDENTIAL=file-value\n');
     const assignments = assign(cfg, { db: 53000 });
     const api = cfg.services.api!;
-    const line = dockerShellCommand(cfg, api, {}, new Set(), undefined, assignments, { REVIEW_CREDENTIAL: 'file-value' });
-    assert.match(line.split(' && ')[0]!, /AUTH=file-value/);
+    const shellEnv = dockerShellEnv(cfg, api, assignments, { REVIEW_CREDENTIAL: 'file-value' });
+    assert.deepEqual(shellEnv, { PORTLER_BUILD_ARG_AUTH: 'file-value' });
     withProcessEnv({ REVIEW_CREDENTIAL: 'shell-value' }, () => {
-      assert.match(dockerShellCommand(cfg, api, {}, new Set(), undefined, assignments), /AUTH=shell-value/);
+      assert.deepEqual(dockerShellEnv(cfg, api, assignments), { PORTLER_BUILD_ARG_AUTH: 'shell-value' });
     });
+    const build = dockerShellCommand(cfg, api, {}, new Set(), undefined).split(' && ')[0]!;
+    assert.doesNotMatch(build, /value/);
+
     const bin = path.join(cfg.projectDir, 'bin');
     await fs.mkdir(bin);
-    await fs.writeFile(path.join(bin, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$@" > build-args\n', { mode: 0o755 });
+    await fs.writeFile(path.join(bin, 'docker'), '#!/bin/sh\nprintf "%s\\n" "$@" "AUTH=$AUTH" > build-args\n', { mode: 0o755 });
+    const built = async () => fs.readFile(path.join(cfg.projectDir, 'build-args'), 'utf8');
+    // The service's own AUTH stays for `docker run`, which reads it by name after the build.
+    execFileSync('sh', ['-c', `${build} && printf '%s' "$AUTH" > run-auth`], {
+      cwd: cfg.projectDir,
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`, AUTH: 'service-value', ...shellEnv },
+    });
+    assert.match(await built(), /^--build-arg\nAUTH\n/m);
+    assert.match(await built(), /^AUTH=file-value$/m);
+    assert.equal(await fs.readFile(path.join(cfg.projectDir, 'run-auth'), 'utf8'), 'service-value');
+
     const previous = process.env.PATH;
     process.env.PATH = `${bin}${path.delimiter}${previous ?? ''}`;
     try {
       await buildServiceImages(applyK8sMode(cfg), ['api'], assignments);
-      assert.match(await fs.readFile(path.join(cfg.projectDir, 'build-args'), 'utf8'), /AUTH=file-value/);
+      assert.doesNotMatch((await built()).split('AUTH=')[0]!, /file-value/);
+      assert.match(await built(), /^AUTH=file-value$/m);
     } finally { process.env.PATH = previous; }
   });
 

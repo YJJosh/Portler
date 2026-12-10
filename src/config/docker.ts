@@ -8,6 +8,8 @@ import type { DockerBuildConfig, DockerConfig, PortlerConfig, ServiceConfig, Unk
 
 export type RunMode = 'local' | 'docker' | 'k8s';
 
+const BUILD_ARG_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 function normalizeDockerBuild(
   rawBuild: unknown,
   rawService: UnknownMap,
@@ -36,6 +38,10 @@ function normalizeDockerBuild(
   if (!isObject(rawBuild)) throw new Error(`${pathPrefix}.build must be a string or object`);
 
   const args = normalizeEnvObject(rawBuild.args, `${pathPrefix}.build.args`);
+  // Docker reads the value of `--build-arg NAME` from its own environment, which holds only variable names.
+  for (const key of Object.keys(args)) {
+    if (!BUILD_ARG_NAME.test(key)) throw new Error(`${pathPrefix}.build.args: "${key}" must be a variable name (letters, digits and "_", not starting with a digit)`);
+  }
 
   return {
     context: optionalString(rawBuild.context, `${pathPrefix}.build.context`) ?? '.',

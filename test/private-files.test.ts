@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { writeManifestFiles } from '../src/k8s/render.ts';
 import { openServiceLog, serviceLogPath } from '../src/process/logs.ts';
 import { portlerDir, runtimeEnvPath, writeRuntimeEnv } from '../src/state/index.ts';
+import { withProjectLock } from '../src/state/lock.ts';
 
 let projectDir: string;
 let previousUmask: number;
@@ -50,5 +51,24 @@ describe('files under .portler/ that hold secrets are owner-only', () => {
     const dir = await writeManifestFiles(projectDir, { files: [{ fileName: 'api.yml', text: 'kind: Deployment\n' }] });
     assert.equal(await mode(dir), 0o700);
     assert.equal(await mode(path.join(dir, 'api.yml')), 0o600);
+  });
+});
+
+describe('.portler/.gitignore', () => {
+  it('is written when a lock creates the folder, and a user edit is kept', async () => {
+    const gitignore = path.join(portlerDir(projectDir), '.gitignore');
+    await withProjectLock(projectDir, async () => undefined);
+    assert.equal(await fs.readFile(gitignore, 'utf8'), '*\n');
+    assert.equal(await mode(portlerDir(projectDir)), 0o700);
+
+    const other = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-private-')));
+    try {
+      await fs.mkdir(portlerDir(other));
+      await fs.writeFile(path.join(portlerDir(other), '.gitignore'), 'logs/\n');
+      await withProjectLock(other, async () => undefined);
+      assert.equal(await fs.readFile(path.join(portlerDir(other), '.gitignore'), 'utf8'), 'logs/\n');
+    } finally {
+      await fs.rm(other, { recursive: true, force: true });
+    }
   });
 });
