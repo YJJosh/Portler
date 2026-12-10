@@ -73,8 +73,6 @@ function parseAssignedAt(value: string | undefined): number {
   return Number.isFinite(time) ? time : 0;
 }
 
-/** Mutates `registry`: drops malformed entries, and ones whose port is free, too old for an `up` to still be binding it,
- * whose reserving process has exited, and whose service no longer runs. */
 // A service started with `up -d` outlives the `up` that reserved its port, and its listener can be down for a moment (a
 // dev server restarting, a port-forward backing off): its project's pids.json still lists it.
 async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
@@ -99,6 +97,8 @@ async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
   return processGroupAlive(info.pid);
 }
 
+/** Mutates `registry`: drops malformed entries, and ones whose port is free, too old for an `up` to still be binding it,
+ * whose reserving process has exited, and whose service no longer runs. */
 export async function pruneRegistry(registry: RegistryFile): Promise<void> {
   const now = Date.now();
 

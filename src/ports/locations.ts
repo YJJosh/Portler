@@ -6,7 +6,7 @@ export function globalPortlerDir(): string {
   const override = process.env.PORTLER_GLOBAL_DIR;
   if (override && override.trim() !== '') {
     // Relative, it would name another folder in every project: each would get its own registry.
-    if (!path.isAbsolute(override)) throw new Error(`PORTLER_GLOBAL_DIR must be an absolute path, not "${override}"`);
+    if (!path.isAbsolute(override)) throw new Error(`PORTLER_GLOBAL_DIR must be an absolute path, not "${override}" (here that is ${path.resolve(override)})`);
     return path.resolve(override);
   }
   return path.join(os.homedir(), '.portler');

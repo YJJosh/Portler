@@ -213,14 +213,18 @@ describe('dockerShellCommand', () => {
   });
 
   it("leaves another service's container of the same name alone, also with its volumes", () => {
-    const [, preflight, trap] = shell(postgres()).split(' && ') as [string, string, string];
-    const trapBody = trap.replace(/^trap '(.*)' EXIT INT TERM$/s, '$1').replaceAll("'\\''", "'");
-    // `inspect` answers with the service label `serviceLabel` and this project; `rm` and `stop` are logged.
+    const projectDir = '/repo/my app';
+    const service = postgres();
+    const config = { ...makeConfig({ api: service }), projectDir };
+    const [, preflight, trap] = dockerShellCommand(config, service, {}, new Set(), assignment).split(' && ') as [string, string, string];
+    // The trap as the shell sets it: it runs on the exit.
+    const trapOnExit = `${trap}; exit 0`;
+    // `inspect` answers with the service label `serviceLabel` and this project; `rm` marks the removal.
     function run(script: string, serviceLabel: string): { code: number; removed: boolean } {
       const bin = mkdtempSync(path.join(os.tmpdir(), 'portler-fake-docker-'));
       writeFileSync(
         path.join(bin, 'docker'),
-        `#!/bin/sh\ncase "$1 $2" in\n  "inspect --type") [ -e "${bin}/removed" ] && exit 1; echo "sha256:cid ${serviceLabel} ${PROJECT_DIR}" ;;\n  "rm -f") touch "${bin}/removed" ;;\nesac\n`,
+        `#!/bin/sh\ncase "$1 $2" in\n  "inspect --type") [ -e "${bin}/removed" ] && exit 1; echo "sha256:cid ${serviceLabel} ${projectDir}" ;;\n  "rm -f") touch "${bin}/removed" ;;\nesac\n`,
         { mode: 0o755 },
       );
       try {
@@ -230,13 +234,13 @@ describe('dockerShellCommand', () => {
         rmSync(bin, { recursive: true, force: true });
       }
     }
-    const service = postgres().name;
     assert.deepEqual(run(preflight, 'cache'), { code: 1, removed: false }, "another service's container: refused, kept");
-    assert.deepEqual(run(trapBody, 'cache'), { code: 0, removed: false });
-    assert.deepEqual(run(preflight, service), { code: 0, removed: true }, 'its own: removed');
-    assert.deepEqual(run(trapBody, service), { code: 0, removed: true });
-    assert.deepEqual(run(preflight, ''), { code: 1, removed: false }, 'no service label: not provably this service, kept');
-    assert.deepEqual(run(trapBody, ''), { code: 0, removed: false });
+    assert.deepEqual(run(trapOnExit, 'cache'), { code: 0, removed: false });
+    assert.deepEqual(run(preflight, service.name), { code: 0, removed: true }, 'its own: removed');
+    assert.deepEqual(run(trapOnExit, service.name), { code: 0, removed: true });
+    // Docker prints a missing label as `<no value>`.
+    assert.deepEqual(run(preflight, '<no value>'), { code: 1, removed: false }, 'no service label: not provably this service, kept');
+    assert.deepEqual(run(trapOnExit, '<no value>'), { code: 0, removed: false });
   });
 
   it('forwards only composed env keys and never inherited host PORTLER controls or internal defaults', () => {
