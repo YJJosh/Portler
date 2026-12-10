@@ -73,6 +73,29 @@ user documentation lives in [`docs/`](docs/).
 - `src/env/`, `src/setup/`, `src/readiness/`, `src/proxy/`, `src/k8s/`,
   `src/volumes/`: the features their names say. `src/share/`: `up --share`.
 
+## What belongs in `portler.yml`
+
+`portler.yml` describes how an app runs: its services, commands, ports, env,
+setup steps, the tools it needs and the data it keeps. It says nothing about
+the place it runs in. The same file must work on a laptop, in a company
+network, on any cluster and under Cloudler without being edited.
+
+- Never add a key (or a schema entry) for a server, cluster, network or
+  deployment setting: replicas, scaling, shards, CPU and memory, security
+  contexts, user ids, storage classes and sizes, namespaces, ingress hosts,
+  registries, mirrors, proxies, certificates, base images. An `x-` key is not
+  a way around this.
+- Test for a new key: would its value differ between a laptop, a staging
+  cluster and production, or between two companies? Then it is not the app's.
+- Put such a setting where the place is known instead: a flag on the command
+  that deploys or renders (`k8s render --pvc-size`, `--namespace`,
+  `--ingress-host`), an environment variable, or the user's or machine's
+  Portler config. Cloudler keeps its deployment and scaling settings in its
+  own UI and state and passes them in that way.
+- Where Portler can work a value out by itself, prefer that to a setting.
+- `k8s.replicas`, `k8s.volume` and `k8s.env` predate this rule. Do not add
+  keys next to them or build on them.
+
 ## Rules that must hold
 
 These describe how the code protects users' processes and data today. The
