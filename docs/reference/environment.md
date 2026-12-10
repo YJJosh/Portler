@@ -59,6 +59,8 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `PORTLER_NO_UPDATE_CHECK` | Set to `1` to turn off the [new release notice](/reference/cli/update#new-release-notice). The notice is also off in CI and as root |
 | `NO_UPDATE_NOTIFIER` | Set to any value to turn off the new release notice, as for other CLIs |
 | `PORTLER_RELEASES_URL` | Where [`portler update`](/reference/cli/update) and `install.sh` get the standalone binary. Defaults to `https://github.com/YJJosh/Portler/releases`. Use `https://` (plain `http://` only to `localhost`); `install.sh` also takes a `file://` folder. For `update`, `<url>/latest` must redirect to `<url>/tag/v<version>` |
+| `PORTLER_CONTAINER_ENGINE` | The container command Portler runs: `docker` (the default), `podman`, or a path to either. See [Container engines](/guide/container-engines) |
+| `PORTLER_SELINUX_RELABEL` | Set to `1` to add `:z` to bind mounts from inside the project, so SELinux lets containers use them. See [SELinux](/guide/container-engines#selinux) |
 | `PORTLER_ALLOW_K8S_CONTEXT` | Allows one specific, otherwise-unrecognized kubectl context for [Kubernetes mode](/guide/kubernetes#local-clusters-only). Must name the exact context |
 | `PORTLER_ALLOW_K8S_ENDPOINT` | Allows one specific Kubernetes API server URL that is not a loopback endpoint — including a **private/LAN** one such as minikube's `https://192.168.49.2:8443`. Must name the exact URL. Separate from the context override on purpose: the [endpoint check](/guide/kubernetes#the-endpoint-is-checked-too-not-just-the-name) is an independent gate, and it does not cover an endpoint Portler cannot read at all |
 

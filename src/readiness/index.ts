@@ -9,6 +9,8 @@ import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS } from 
 import { resolveServiceCwd } from '../config/index.ts';
 import { localUrl, resolveEnvValue, resolveShellCommand, type ResolveOptions } from '../env/index.ts';
 import { usesTcp } from '../ports/transport.ts';
+import { shellQuote } from '../process/docker.ts';
+import { containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, HealthcheckConfig, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
 /** Docker's port proxy accepts, then closes, connections while nothing listens in the container, so a connection
@@ -155,7 +157,9 @@ async function checkReady(
     }
     case 'command': {
       if (!healthcheck.command) throw new Error(`service "${service.name}" healthcheck command is missing`);
-      const { command, env: carried } = resolveShellCommand(healthcheck.command, assignments, resolve);
+      // The presets check a database with `docker exec ${self.container} ...`; that runs on the configured engine.
+      const { command: resolved, env: carried } = resolveShellCommand(healthcheck.command, assignments, resolve);
+      const command = resolved.replace(/^(\s*)docker(?=\s+exec\s)/, (_, lead: string) => lead + shellQuote(containerEngineCommand()));
       return isCommandReady(command, resolveServiceCwd(config, service), { ...env, ...carried }, attemptTimeoutMs, signal);
     }
   }

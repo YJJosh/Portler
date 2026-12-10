@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,6 +8,8 @@ import { applyDockerMode, applyImageOverrides, normalizeDockerModeConfig, normal
 import { defaultDockerContainer, defaultDockerImage } from '../src/config/naming.ts';
 import { dockerHostEnv, dockerShellCommand } from '../src/process/docker.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
+import { containerEngineCommand, engineImage } from '../src/process/engine.ts';
+import { inspectArgs } from '../src/process/ownership.ts';
 import type { Assignments, DockerConfig, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
 // This machine's own image rules stay out of the commands these tests expect (each test file runs in its own process).
@@ -404,6 +406,56 @@ describe('dockerShellCommand', () => {
     const command = shell(makeService({ docker: dockerConfig({ command: 'npm run start' }) }), {}, new Set(), false);
     assert.ok(command.endsWith("--init img sh -lc 'npm run start'"), command);
   });
+
+  it('runs every docker command on the engine PORTLER_CONTAINER_ENGINE names, and refuses an unknown one', () => {
+    const service = makeService({ port: 5432, docker: dockerConfig({ image: 'api-img', containerName: 'c', volumes: ['@data:/data'], build: { context: '.', args: {} } }) });
+    const podman = withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => shell(service));
+    assert.doesNotMatch(podman, /(^|[ ($;])docker /, podman);
+    for (const part of ['podman build ', 'podman network inspect', 'podman network create', 'podman volume inspect', 'podman volume create',
+      'podman inspect --type container', 'podman stop -t', 'podman rm -f -v', 'podman run --rm']) {
+      assert.ok(podman.includes(part), part);
+    }
+    assert.ok(!podman.includes('--add-host'), 'Podman adds host.docker.internal itself');
+    const mounts = makeService({ docker: dockerConfig({ image: 'api-img', volumes: ['./data:/data', '@cache:/cache', 'named:/n'] }) });
+    assert.ok(withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => shell(mounts)).includes(`( [ -e ${PROJECT_DIR}/data ] || mkdir -p ${PROJECT_DIR}/data )`), 'Podman does not create a missing bind source');
+    assert.ok(!shell(mounts).includes('mkdir'), 'Docker creates it itself');
+    assert.ok(podman.endsWith(' api-img'), 'a built image stays local');
+    assert.ok(withEnv({ PORTLER_CONTAINER_ENGINE: '/opt/my podman/bin/podman' }, () => shell(service)).startsWith("'/opt/my podman/bin/podman' build "));
+    assert.equal(withEnv({ PORTLER_CONTAINER_ENGINE: './bin/podman' }, () => containerEngineCommand()), path.resolve('bin/podman'), 'a relative path is read from where Portler starts');
+    assert.throws(() => withEnv({ PORTLER_CONTAINER_ENGINE: 'nerdctl' }, () => shell(service)), /PORTLER_CONTAINER_ENGINE must be "docker" or "podman" \(or a path to one\), got "nerdctl"/);
+  });
+
+  it('adds :z to bind mounts inside the project with PORTLER_SELINUX_RELABEL=1, and leaves everything else alone', () => {
+    const service = makeService({ docker: dockerConfig({ volumes: ['./data:/data', './ro:/ro:ro', './own:/own:Z', '/etc/ssl:/ssl:ro', '@cache:/cache', 'named:/plain'] }) });
+    const relabeled = withEnv({ PORTLER_SELINUX_RELABEL: '1' }, () => shell(service, {}, new Set(), false));
+    for (const volume of [`${PROJECT_DIR}/data:/data:z`, `${PROJECT_DIR}/ro:/ro:ro,z`, `${PROJECT_DIR}/own:/own:Z `, '/etc/ssl:/ssl:ro ', `${defaultDockerImage(PROJECT_DIR, 'cache')}:/cache `, 'named:/plain ']) {
+      assert.ok(relabeled.includes(`-v ${volume}`), `${volume} in ${relabeled}`);
+    }
+    assert.ok(shell(service, {}, new Set(), false).includes(`-v ${PROJECT_DIR}/data:/data `), 'off by default');
+    assert.throws(() => withEnv({ PORTLER_SELINUX_RELABEL: 'yes' }, () => shell(service)), /PORTLER_SELINUX_RELABEL must be 1 or 0/);
+  });
+
+  it('leaves a bind mount without :z when a symlink in the project leads outside it', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'portler-selinux-'));
+    try {
+      fs.mkdirSync(path.join(root, 'project'));
+      fs.mkdirSync(path.join(root, 'outside'));
+      fs.symlinkSync(path.join(root, 'outside'), path.join(root, 'project', 'link'));
+      fs.symlinkSync(path.join(root, 'nowhere'), path.join(root, 'project', 'dangling'));
+      fs.mkdirSync(path.join(root, 'locked'), { mode: 0o000 });
+      const service = makeService({ docker: dockerConfig({ volumes: ['./link/data:/data', './own:/own', './dangling:/d', './..data:/dd', `${path.join(root, 'locked', 'x')}:/l`] }) });
+      const config = { ...makeConfig({ api: service }), projectDir: path.join(root, 'project') };
+      const command = withEnv({ PORTLER_SELINUX_RELABEL: '1' }, () => dockerShellCommand(config, service, {}, new Set(), undefined));
+      assert.ok(command.includes(`-v ${path.join(root, 'project', 'link', 'data')}:/data `), command);
+      assert.ok(command.includes(`-v ${path.join(root, 'project', 'own')}:/own:z `), command);
+      assert.ok(command.includes(`-v ${path.join(root, 'project', 'dangling')}:/d `), 'a symlink that leads nowhere may lead outside');
+      assert.ok(command.includes(`-v ${path.join(root, 'project', '..data')}:/dd:z `), command);
+      assert.ok(command.includes(`-v ${path.join(root, 'locked', 'x')}:/l `), 'an unreadable folder is not inside the project, and no error');
+    } finally {
+      fs.chmodSync(path.join(root, 'locked'), 0o700);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('registry mirrors', () => {
@@ -433,6 +485,41 @@ describe('registry mirrors', () => {
     }
   });
 });
+
+describe('engineImage', () => {
+  it('writes bare names out as Docker Hub for Podman, and leaves registries, local and built images alone', () => {
+    assert.equal(engineImage('redis:8-alpine'), 'redis:8-alpine', 'Docker reads a bare name itself');
+    withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => {
+      assert.equal(engineImage('redis:8-alpine'), 'docker.io/library/redis:8-alpine');
+      assert.equal(engineImage('traefik/whoami@sha256:abc'), 'docker.io/traefik/whoami@sha256:abc');
+      for (const image of ['ghcr.io/acme/api:1', 'localhost/api', 'registry:5000/api', 'docker.io/library/redis']) assert.equal(engineImage(image), image);
+      assert.equal(engineImage('portler-x-api', true), 'portler-x-api');
+    });
+  });
+});
+
+describe('inspectArgs', () => {
+  it('reads the ID field Podman names ID and Docker names Id', () => {
+    assert.match(inspectArgs('network', 'n').join(' '), /\{\{json \.Id\}\}/);
+    withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => {
+      assert.match(inspectArgs('network', 'n').join(' '), /\{\{json \.ID\}\}/);
+      assert.match(inspectArgs('container', 'c').join(' '), /\{\{json \.ID\}\}/);
+    });
+  });
+});
+
+function withEnv<T>(values: Record<string, string>, body: () => T): T {
+  const saved = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, values);
+  try {
+    return body();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
 
 describe('applyImageOverrides', () => {
   const built = makeService({

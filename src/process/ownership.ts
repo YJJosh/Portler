@@ -6,6 +6,7 @@
 import { runCommand } from '../util/exec.ts';
 import { sleep } from '../util/sleep.ts';
 import type { CommandRunner } from '../util/exec.ts';
+import { containerEngine, containerEngineCommand } from './engine.ts';
 
 /** Holds the owning project directory; volumes use the same label. */
 export const PROJECT_LABEL = 'portler.project';
@@ -61,20 +62,22 @@ export type Inspection =
 
 /** One inspect returns both ID and labels, so a removal is authorized on the resource it removes. */
 export function inspectArgs(kind: ResourceKind, name: string): string[] {
+  // Podman names the field ID; its templates map Docker's Id only outside `json`.
+  const id = containerEngine() === 'podman' ? 'ID' : 'Id';
   const template =
     kind === 'container'
-      ? '{"id":{{json .Id}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}}}'
-      : '{"id":{{json .Id}},"labels":{{json .Labels}}}';
+      ? `{"id":{{json .${id}}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}}}`
+      : `{"id":{{json .${id}}},"labels":{{json .Labels}}}`;
 
   return kind === 'container'
     ? ['inspect', '--type', 'container', '--format', template, name]
     : ['network', 'inspect', '--format', template, name];
 }
 
-/** docker's "no such object" wording, across versions and resource kinds. A bare "not found" is not enough: docker
- * also says "context … not found" when it cannot reach any daemon. */
+/** docker's and Podman's "no such object" wording, across versions and resource kinds. A bare "not found" is not
+ * enough: docker also says "context … not found" when it cannot reach any daemon. */
 export function isNotFoundError(stderr: string): boolean {
-  return /no such (container|network|object)|network \S+ not found/i.test(stderr);
+  return /no such (container|network|object)|network (\S+ )?not found/i.test(stderr);
 }
 
 export function parseInspection(code: number, stdout: string, stderr: string): Inspection {
@@ -105,7 +108,7 @@ export function parseInspection(code: number, stdout: string, stderr: string): I
 }
 
 export async function inspectResource(kind: ResourceKind, name: string, run: CommandRunner = runCommand): Promise<Inspection> {
-  const result = await run('docker', inspectArgs(kind, name));
+  const result = await run(containerEngineCommand(), inspectArgs(kind, name));
   return parseInspection(result.code, result.stdout, result.stderr);
 }
 
@@ -143,11 +146,11 @@ async function removeOwned(
   // `docker rm -f` sends SIGKILL: a database gets no clean shutdown (Redis drops unsaved writes, Postgres
   // recovers on the next start). A failed stop still falls through to the removal.
   if (kind === 'container' && inspection.running === true) {
-    await run('docker', ['stop', '-t', String(CONTAINER_STOP_SECONDS), inspection.id]);
+    await run(containerEngineCommand(), ['stop', '-t', String(CONTAINER_STOP_SECONDS), inspection.id]);
   }
 
   // By ID: the name may already point at a different resource.
-  const result = await run('docker', removeArgs(inspection.id));
+  const result = await run(containerEngineCommand(), removeArgs(inspection.id));
   const removed: RemovalOutcome = {
     status: 'removed',
     id: inspection.id,
@@ -238,7 +241,7 @@ export async function mountedVolumeSet(
   volumeOwners: readonly string[],
   run: CommandRunner = runCommand,
 ): Promise<MountedVolumeSet> {
-  const container = await run('docker', [
+  const container = await run(containerEngineCommand(), [
     'inspect',
     '--type',
     'container',
@@ -278,7 +281,7 @@ export async function mountedVolumeSet(
     return moved ?? { status: 'none' };
   }
 
-  const inspected = await run('docker', ['volume', 'inspect', '--format', '{{json .Labels}}', ...volumes.map((entry) => entry.volume)]);
+  const inspected = await run(containerEngineCommand(), ['volume', 'inspect', '--format', '{{json .Labels}}', ...volumes.map((entry) => entry.volume)]);
   if (inspected.code !== 0) {
     return { status: 'unknown', reason: inspected.stderr.trim().split('\n')[0] || `docker volume inspect exited ${inspected.code}` };
   }
@@ -321,7 +324,7 @@ async function movedManagedVolume(
   run: CommandRunner,
 ): Promise<MountedVolumeSet | undefined> {
   if (unmatched.length === 0 || elsewhere.length === 0) return undefined;
-  const inspected = await run('docker', ['volume', 'inspect', '--format', '{{json .Labels}}', ...elsewhere.map((entry) => entry.volume)]);
+  const inspected = await run(containerEngineCommand(), ['volume', 'inspect', '--format', '{{json .Labels}}', ...elsewhere.map((entry) => entry.volume)]);
   if (inspected.code !== 0) {
     return { status: 'unknown', reason: inspected.stderr.trim().split('\n')[0] || `docker volume inspect exited ${inspected.code}` };
   }

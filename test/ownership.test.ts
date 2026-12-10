@@ -49,6 +49,7 @@ describe('isNotFoundError', () => {
       ['Error: No such container: portler-api', true],
       ['Error response from daemon: network portler-net not found', true],
       ['Error: No such object: x', true],
+      ['Error: network portler-net: unable to find network with name or ID portler-net: network not found', true],
       ['unable to resolve docker endpoint: context "remote": context not found: open /x/meta.json: no such file or directory', false],
       [DAEMON_DOWN.stderr, false],
     ] as const) {

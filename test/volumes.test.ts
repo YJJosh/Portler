@@ -96,6 +96,7 @@ process.exit(0);
 `;
   const dockerPath = path.join(binDir, 'docker');
   await fs.writeFile(dockerPath, docker, { mode: 0o755 });
+  await fs.symlink(dockerPath, path.join(binDir, 'podman'));
 
   oldPath = process.env.PATH ?? '';
   oldMode = process.env.MOCK_DOCKER_MODE;
@@ -228,6 +229,14 @@ describe('managed volume destructive-operation ownership', () => {
 
     assert.equal(await removeVolume(config, 'data', true), fullName);
     assert.deepEqual((await calls()).findLast(isRemove), ['volume', 'rm', '-f', fullName]);
+
+    process.env.PORTLER_CONTAINER_ENGINE = 'podman';
+    try {
+      assert.equal(await removeVolume(config, 'data', true), fullName);
+    } finally {
+      delete process.env.PORTLER_CONTAINER_ENGINE;
+    }
+    assert.deepEqual((await calls()).findLast(isRemove), ['volume', 'rm', fullName], "Podman's -f would remove the containers too");
   });
 });
 
