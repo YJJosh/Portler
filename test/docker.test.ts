@@ -31,12 +31,10 @@ describe('normalizeTopLevelDockerConfig', () => {
     }
   });
 
-  it('rejects unknown type values combined with Docker keys', () => {
-    assert.throws(
-      () => normalizeTopLevelDockerConfig({ image: 'redis:7', type: 'vm' }, 'api', PROJECT_DIR),
-      /type only supports "docker"/,
-    );
-    assert.equal(normalizeTopLevelDockerConfig({ type: 'vm' }, 'api', PROJECT_DIR), undefined);
+  it('rejects unknown type values, with or without Docker keys', () => {
+    for (const input of [{ image: 'redis:7', type: 'vm' }, { type: 'vm' }, { command: 'npm run dev', type: 'dockre' }]) {
+      assert.throws(() => normalizeTopLevelDockerConfig(input, 'api', PROJECT_DIR), /services\.api\.type only supports "docker"/, JSON.stringify(input));
+    }
   });
 
   it('takes only variable names as build args, which docker reads from its environment', () => {

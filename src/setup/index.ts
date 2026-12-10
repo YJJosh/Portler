@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { assertServiceCwd, resolveServiceCwd } from '../config/index.ts';
-import { composeProjectEnv } from '../env/index.ts';
+import { composeProjectEnv, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { runShell } from '../process/shell.ts';
 import { portlerDir } from '../state/index.ts';
 import { pathExists } from '../util/fs.ts';
@@ -167,8 +167,31 @@ export function buildProjectEnv(config: PortlerConfig, baseEnv: EnvMap, assignme
   return composeProjectEnv(config, baseEnv, assignments, generatedEnv).env;
 }
 
+const BARE_REFERENCE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/;
+
+export interface SetupReferences {
+  assignments: Assignments;
+  options: ResolveOptions;
+}
+
+/** Each step's `run` with service references resolved (`options` from hostResolveOptions); throws naming the step.
+ * Only `run` is resolved: `if_missing` and `watch` paths are read as written. */
+export function setupCommands(config: PortlerConfig, service: ServiceConfig | null, references: SetupReferences): string[] {
+  const name = service ? `service:${service.name}` : 'project';
+  return ((service ? service.setup : config.setup) ?? []).map((step) => {
+    // A whole step like `db.sh` runs a script: setup resolves only `${service.property}`, never a bare reference.
+    if (BARE_REFERENCE.test(step.run)) return step.run;
+    try {
+      return resolveEnvValue(step.run, references.assignments, references.options);
+    } catch (error) {
+      throw new Error(`setup ${name}: step "${step.run}": ${(error as Error).message}`);
+    }
+  });
+}
+
 /** Runs the project's (service null) or one service's steps in order until one fails (step kinds: docs/reference/configuration.md).
- * `force` reruns plain steps, not `if_missing`. Each success is written to `.portler/setup.json` at once. Caller holds the lifecycle lock. */
+ * `force` reruns plain steps, not `if_missing`. Each success is written to `.portler/setup.json` at once. Caller holds the lifecycle lock.
+ * Receipts and printed lines use each step's written `run`, so a port change reruns nothing and a resolved secret is not shown. */
 export async function runSetupStep(
   config: PortlerConfig,
   service: ServiceConfig | null,
@@ -176,6 +199,7 @@ export async function runSetupStep(
   mode: string,
   force = false,
   signal?: AbortSignal,
+  references: SetupReferences = { assignments: {}, options: { config, viewer: 'host', ...(service ? { self: service.name } : {}) } },
 ): Promise<void> {
   signal?.throwIfAborted();
   const steps = service ? service.setup : config.setup;
@@ -191,6 +215,7 @@ export async function runSetupStep(
     }
     return;
   }
+  const commands = setupCommands(config, service, references);
   if (service) assertServiceCwd(config, service);
   const cwd = service ? resolveServiceCwd(config, service) : config.projectDir;
   const state: SetupState & { version: 2; steps: Record<string, string[]> } =
@@ -233,7 +258,7 @@ export async function runSetupStep(
     process.stdout.write(`[portler] setup ${name}: ${step.run}\n`);
     ran += 1;
     let interrupted = undefined as NodeJS.Signals | undefined;
-    const code = await runShell(step.run, cwd, env, { signal, relayOutput: true, onSignal: (signal) => { interrupted = signal; } });
+    const code = await runShell(commands[index]!, cwd, env, { signal, relayOutput: true, onSignal: (signal) => { interrupted = signal; } });
     // A cancelled step is not done even if it handled SIGTERM and exited 0: no receipt, and no later step or service runs.
     signal?.throwIfAborted();
     if (interrupted !== undefined) {

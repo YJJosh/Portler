@@ -4,7 +4,7 @@ export function printHelp(): void {
   process.stdout.write(`${PACKAGE_NAME} ${VERSION}
 
 Usage:
-  ${PACKAGE_NAME} setup [docker] [service...] [--prod]
+  ${PACKAGE_NAME} setup [docker] [service...] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} start [service] [--prod] [--drain-ms <ms>]
   ${PACKAGE_NAME} up [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]
   ${PACKAGE_NAME} up docker [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]

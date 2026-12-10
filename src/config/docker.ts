@@ -1,4 +1,5 @@
 import { applyK8sMode } from './k8s.ts';
+import { assertKnownKeys } from './keys.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
@@ -8,6 +9,8 @@ import type { DockerBuildConfig, DockerConfig, PortlerConfig, ServiceConfig, Unk
 
 export type RunMode = 'local' | 'docker' | 'k8s';
 
+export const DOCKER_KEYS = ['build', 'command', 'containerName', 'container_name', 'dockerfile', 'env', 'environment', 'image', 'volumes'];
+export const BUILD_KEYS = ['args', 'context', 'dockerfile', 'target'];
 const BUILD_ARG_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Read by the docker CLI itself, which gets each build arg in its own environment.
 const DOCKER_CLIENT_ENV = /^(?:PATH|HOME|BUILDX_\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\w*|CLI_\w*|CUSTOM_HEADERS))$/;
@@ -38,6 +41,7 @@ function normalizeDockerBuild(
   }
 
   if (!isObject(rawBuild)) throw new Error(`${pathPrefix}.build must be a string or object`);
+  assertKnownKeys(rawBuild, BUILD_KEYS, `${pathPrefix}.build.`);
 
   const args = normalizeEnvObject(rawBuild.args, `${pathPrefix}.build.args`);
   // Docker reads the value of `--build-arg NAME` from its own environment, which holds only variable names.
@@ -96,10 +100,10 @@ export function normalizeTopLevelDockerConfig(
   const build = normalizeDockerBuild(rawService.build, rawService, serviceName);
   const explicitType = optionalString(rawService.type, `services.${serviceName}.type`);
   const volumes = normalizeStringArray(rawService.volumes, `services.${serviceName}.volumes`);
+  if (explicitType !== undefined && explicitType !== 'docker') throw new Error(`services.${serviceName}.type only supports "docker" right now`);
   const hasTopLevelDocker = Boolean(rawImage || build || volumes.length > 0 || explicitType === 'docker');
 
   if (!hasTopLevelDocker) return undefined;
-  if (explicitType && explicitType !== 'docker') throw new Error(`services.${serviceName}.type only supports "docker" right now`);
 
   return {
     ...normalizeDockerConfigFromObject(rawService, serviceName, projectDir, `services.${serviceName}`, rawImage ?? defaultDockerImage(projectDir, serviceName)),
@@ -137,6 +141,7 @@ export function normalizeDockerModeConfig(
   }
 
   if (!isObject(rawDocker)) throw new Error(`services.${serviceName}.docker must be true, a string image, or an object`);
+  assertKnownKeys(rawDocker, DOCKER_KEYS, `services.${serviceName}.docker.`);
 
   return normalizeDockerConfigFromObject(
     rawDocker,
