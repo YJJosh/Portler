@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { proxyServiceConfig } from '../config/index.ts';
 import { fnv1a } from '../util/hash.ts';
 import { isPort } from '../util/guards.ts';
@@ -201,9 +202,23 @@ export async function pruneGlobalRegistry(force = false): Promise<number> {
 
     const before = Object.keys(registry.ports).length;
     await pruneRegistry(registry);
+    await dropGoneProjects(registry);
     await writeRegistry(registry);
     return before - Object.keys(registry.ports).length;
   });
+}
+
+// Only on `clean --global`: a project whose folder is gone can never release its ports itself. A port its orphaned
+// service still holds stays safe, since allocation probes every port before it hands one out.
+async function dropGoneProjects(registry: RegistryFile): Promise<void> {
+  const gone = new Map<string, boolean>();
+  for (const [port, entry] of Object.entries(registry.ports)) {
+    if (!gone.has(entry.project)) {
+      const missing = await fs.stat(entry.project).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR');
+      gone.set(entry.project, missing);
+    }
+    if (gone.get(entry.project)) delete registry.ports[port];
+  }
 }
 
 /** `serviceNames` undefined: all of the project's reservations, except those of the `keep` services. */

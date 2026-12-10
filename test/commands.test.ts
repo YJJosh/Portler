@@ -505,6 +505,15 @@ describe('clean', () => {
     assert.equal(await commandClean(parseArgs(['--global', '--force'], 'clean')), 0);
     assert.deepEqual(await readRegistry(), { version: 1, ports: {} });
   });
+
+  it('drops the fresh reservations of a project whose folder is gone, and keeps those of one that is there', async () => {
+    const gone = path.join(projectDir, 'deleted-worktree');
+    const entry = (project: string, port: number) => ({ project, service: 'api', port, host: '127.0.0.1', assignedAt: new Date().toISOString() });
+    await writeRegistry({ version: 1, ports: { '52346': entry(gone, 52346), '52347': entry(projectDir, 52347) } });
+
+    assert.equal(await commandClean(parseArgs(['--global'], 'clean')), 0);
+    assert.deepEqual(Object.keys((await readRegistry()).ports), ['52347']);
+  });
 });
 
 describe('down port release safety', () => {

@@ -1,11 +1,30 @@
 // Proxy process spawned by `up` as the hidden `portler __proxy <options>`, tracked and stopped like a service.
 // Its one argument is the JSON-encoded ProxyServerOptions.
+import fs from 'node:fs';
 import { urlHostForm } from '../share/tailnet.ts';
 import { followAssignments, isProxyServerOptions, PROXY_LISTENING, startProxyServer, startProxyShareServers } from './server.ts';
 
 function fail(message: string): never {
   process.stderr.write(`portler proxy: ${message}\n`);
   process.exit(1);
+}
+
+/**
+ * Calls `onGone` once `project` no longer exists (deleted, or a worktree removed). Only ENOENT and ENOTDIR count: an
+ * unreadable folder may still be there. Checks every `intervalMs`.
+ */
+export function watchProjectFolder(project: string, onGone: () => void, intervalMs = 5_000): () => void {
+  const timer = setInterval(() => {
+    fs.promises.stat(project).then(
+      () => undefined,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return;
+        clearInterval(timer);
+        onGone();
+      },
+    );
+  }, intervalMs);
+  return () => clearInterval(timer);
 }
 
 function parseOptions(rawOptions: string | undefined): unknown {
@@ -34,7 +53,15 @@ export async function runProxyDaemon(rawOptions: string | undefined): Promise<vo
       process.stdout.write(`route ${route.prefix} -> ${route.service} (${route.host}:${route.port})\n`);
     };
     options.routes.forEach(printRoute);
-    if (options.follow) followAssignments(options.routes, options.follow, printRoute);
+    if (options.follow) {
+      followAssignments(options.routes, options.follow, printRoute);
+      // Its pids.json went with the folder, so no `down` can stop it any more: it stops itself.
+      const { project } = options.follow;
+      watchProjectFolder(project, () => {
+        process.stderr.write(`portler proxy: ${project} is gone; stopping\n`);
+        process.exit(0);
+      });
+    }
     process.send?.(PROXY_LISTENING);
     process.disconnect?.();
   } catch (error) {

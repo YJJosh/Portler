@@ -7,6 +7,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { after, describe, it } from 'node:test';
+import { watchProjectFolder } from '../src/proxy/daemon.ts';
 import { proxyListening } from '../src/proxy/spawn.ts';
 import { followAssignments, hostnameOf, isAllowedHost, isProxyServerOptions, matchRoute, startProxyServer } from '../src/proxy/server.ts';
 import type { ProxyServerOptions, ProxyTarget } from '../src/proxy/server.ts';
@@ -613,8 +614,9 @@ describe('a shared proxy and a declined upgrade', () => {
 
 describe('proxy daemon start', () => {
   const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
-  function daemon(port: number) {
-    const options = { host: '127.0.0.1', port, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 9 }], allowedHosts: [], trustedProxies: [] };
+  function daemon(port: number, project?: string) {
+    const follow = project === undefined ? {} : { follow: { stateFile: path.join(project, '.portler', 'state.json'), project, shared: false } };
+    const options = { host: '127.0.0.1', port, routes: [{ prefix: '/', service: 'web', host: '127.0.0.1', port: 9 }], allowedHosts: [], trustedProxies: [], ...follow };
     return spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, '__proxy', JSON.stringify(options)], {
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
@@ -638,6 +640,45 @@ describe('proxy daemon start', () => {
       assert.equal(started.connected, false, 'the IPC channel is closed once it listens');
     } finally {
       started.kill();
+    }
+  });
+
+  it('stops by itself once its project folder is gone, since no `down` can find it any more', { timeout: 20_000 }, async () => {
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-proxy-gone-'));
+    const free = await new Promise<number>((resolve) => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = probe.address() as net.AddressInfo;
+        probe.close(() => resolve(port));
+      });
+    });
+    const started = daemon(free, project);
+    try {
+      await proxyListening(started);
+      const exited = new Promise<number | null>((resolve) => started.once('exit', (code) => resolve(code)));
+      await fs.rm(project, { recursive: true, force: true });
+      assert.equal(await exited, 0);
+    } finally {
+      started.kill();
+      await fs.rm(project, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('watchProjectFolder', () => {
+  it('reports a removed folder once, and an existing one never', async () => {
+    const kept = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-kept-'));
+    const removed = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-watch-gone-'));
+    let keptCalls = 0;
+    let removedCalls = 0;
+    const stops = [watchProjectFolder(kept, () => keptCalls++, 20), watchProjectFolder(removed, () => removedCalls++, 20)];
+    try {
+      await fs.rm(removed, { recursive: true });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.equal(removedCalls, 1);
+      assert.equal(keptCalls, 0);
+    } finally {
+      for (const stop of stops) stop();
+      await fs.rm(kept, { recursive: true, force: true });
     }
   });
 });
