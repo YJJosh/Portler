@@ -364,6 +364,11 @@ describe('volumes of removed checkouts', () => {
     const unmountedVolume = `${projectVolumePrefix(unmounted)}data`;
     await setState({ volumes: { ...(await state()).volumes, [unmountedVolume]: label(unmounted) } });
     assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.fullName === unmountedVolume)?.status, 'missing');
+    const mountPoint = path.join(dir, 'mnt');
+    await fs.mkdir(mountPoint);
+    const onMountPoint = path.join(mountPoint, 'clone');
+    await setState({ volumes: { ...(await state()).volumes, [`${projectVolumePrefix(onMountPoint)}data`]: label(onMountPoint) } });
+    assert.equal((await linkedCheckoutVolumes(main)).find((v) => v.checkout === onMountPoint)?.status, 'missing', 'an empty parent is a Linux mount point');
     // One Portler may not look into is not gone.
     const locked = path.join(dir, 'locked');
     const hidden = path.join(locked, 'clone');
@@ -379,6 +384,6 @@ describe('volumes of removed checkouts', () => {
     assert.equal(await pruneCheckoutVolumes(main, false), 0);
     assert.ok(goneVolume in (await state()).volumes, 'without --yes nothing is deleted');
     assert.equal(await pruneCheckoutVolumes(main, true), 0);
-    assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, unmountedVolume, `${projectVolumePrefix(hidden)}data`, 'portler-not-named-for-it-data'].sort());
+    assert.deepEqual(Object.keys((await state()).volumes).sort(), [busyVolume, wtVolume, unmountedVolume, `${projectVolumePrefix(hidden)}data`, `${projectVolumePrefix(onMountPoint)}data`, 'portler-not-named-for-it-data'].sort());
   });
 });

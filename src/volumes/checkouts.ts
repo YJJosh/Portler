@@ -9,8 +9,8 @@ import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
-/** `here`: this checkout. `missing`: the folder is gone, but git still lists the worktree or its parent folder is gone
- * too (a disk that is not mounted). `gone`: neither. */
+/** `here`: this checkout. `missing`: the folder is gone, but git still lists the worktree, or its parent folder is
+ * gone or empty too (a disk that is not mounted). `gone`: neither. */
 export type CheckoutStatus = 'here' | 'exists' | 'missing' | 'gone';
 
 export interface CheckoutVolume {
@@ -59,8 +59,9 @@ async function checkoutStatus(config: PortlerConfig, checkout: string, registere
   if (checkout === config.projectDir) return 'here';
   const state = await pathState(checkout);
   if (state === 'present') return 'exists';
-  // An unmounted disk or a moved parent folder takes the parent with it.
-  if (state === 'unknown' || (await pathState(path.dirname(checkout))) !== 'present') return 'missing';
+  // An unmounted disk takes the parent with it (macOS /Volumes) or leaves it empty (a Linux mount point).
+  const siblings = state === 'unknown' ? undefined : await fs.readdir(path.dirname(checkout)).catch(() => undefined);
+  if (siblings === undefined || siblings.length === 0) return 'missing';
   const roots = await registered();
   const known = roots === undefined || roots.some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
   return known ? 'missing' : 'gone';

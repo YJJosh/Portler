@@ -93,15 +93,23 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
 // none). While `fn` runs they abort its signal instead, which stops the copy container.
 async function interruptible<T>(outer: AbortSignal | undefined, fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
+  // Like `up`: a second signal gets the default handling, so a stuck cleanup can still be interrupted; the pause
+  // and copy records let a later command finish it.
+  const unlisten = (): void => {
+    for (const [name, handler] of handlers) process.off(name, handler);
+  };
   const handlers = (['SIGINT', 'SIGTERM', 'SIGHUP'] as const).map((name) => {
-    const handler = (): void => controller.abort(name);
+    const handler = (): void => {
+      unlisten();
+      controller.abort(name);
+    };
     process.on(name, handler);
     return [name, handler] as const;
   });
   try {
     return await fn(outer === undefined ? controller.signal : AbortSignal.any([outer, controller.signal]));
   } finally {
-    for (const [name, handler] of handlers) process.off(name, handler);
+    unlisten();
   }
 }
 
@@ -179,9 +187,10 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
           await copyIntoNewVolume(copy.from, copy.to, owner, volumeLabelArgs(owner, copy.name, config.volumeSet, source), attempts[index], stop);
         }
       } catch (error) {
-        // A target that was rolled back or never made has nothing to redo.
-        for (const copy of copies) {
-          if (!(await volumeExists(copy.to).catch(() => true))) await fs.rm(pendingPath(copy.to), { force: true });
+        // Only a target this batch made is left to redo: not one rolled back, never made, or made by someone else.
+        for (const [index, copy] of copies.entries()) {
+          const labels = await volumeLabels(copy.to).catch(() => undefined);
+          if (labels === null || (labels !== undefined && labels[FORK_ATTEMPT_LABEL] !== attempts[index])) await fs.rm(pendingPath(copy.to), { force: true });
         }
         throw error;
       }
