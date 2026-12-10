@@ -50,12 +50,15 @@ function readValue(file: string): string | undefined {
   return value;
 }
 
-/** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. */
-export function generatedSecret(volumeRoot: string, key: string): string {
+/** The stored value for `key`, generated and stored on first use. Concurrent callers get the same value. Before
+ * generating, takes the value `readOnlySource` stores (a Workler clone's source), so copied data keeps its password. */
+export function generatedSecret(volumeRoot: string, key: string, readOnlySource?: string): string {
   const file = generatedSecretFile(volumeRoot, key);
   const dir = path.dirname(file);
   const existing = readValue(file);
   if (existing !== undefined) return existing;
+  const fromSource = readOnlySource === undefined ? undefined : readValue(generatedSecretFile(readOnlySource, key));
+  if (fromSource !== undefined) return fromSource;
 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   // mkdirSync leaves an existing directory's mode as it is.

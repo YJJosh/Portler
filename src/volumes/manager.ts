@@ -213,12 +213,24 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
     process.stderr.write(`[portler] warning: volume ${source} is mounted by ${users.join(', ')}; the copy may be inconsistent.\n`);
   }
 
-  const owner = volumeScope(config).owner;
+  await copyIntoNewVolume(source, target, volumeScope(config).owner, volumeLabelArgs(volumeScope(config).owner, parsed.name, newSet));
+  return { source, target, volumeSet: newSet };
+}
+
+/** Pulls the image of the copy container now, so a pull does not happen while containers are paused for the copy. */
+export async function ensureCopyImage(): Promise<void> {
+  if ((await runDocker(['image', 'inspect', COPY_IMAGE])).code === 0) return;
+  await dockerOrThrow(['pull', COPY_IMAGE]);
+}
+
+/** Creates `target` with `labelArgs` (which must make it `owner`'s) and copies `source` into it with `cp -a` in a
+ * throwaway container. Refuses a target that exists or that another attempt created; rolls back only its own. */
+export async function copyIntoNewVolume(source: string, target: string, owner: string, labelArgs: string[]): Promise<void> {
   const attempt = randomUUID();
   const created = await runDocker([
     'volume',
     'create',
-    ...volumeLabelArgs(owner, parsed.name, newSet),
+    ...labelArgs,
     '--label',
     `${FORK_ATTEMPT_LABEL}=${attempt}`,
     target,
@@ -271,8 +283,6 @@ export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNe
     await rollback();
     throw new Error(`copying volume data failed: ${(error as Error).message}`);
   }
-
-  return { source, target, volumeSet: newSet };
 }
 
 /** Decided by the project label; a volume's name alone is not proof of ownership. */

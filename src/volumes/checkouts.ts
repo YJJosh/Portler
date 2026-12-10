@@ -1,0 +1,156 @@
+// Volumes of the linked checkouts (git worktrees, Workler clones) of a repository: `portler volumes` lists them with
+// their checkout, and `portler volumes prune` deletes those whose checkout is gone. Development only.
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { projectVolumePrefix, VOLUME_SET_SEPARATOR, volumeScope } from '../config/index.ts';
+import { SOURCE_LABEL } from '../config/volumes.ts';
+import { shellQuote } from '../process/docker.ts';
+import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
+import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
+import type { PortlerConfig } from '../types/index.ts';
+
+/** `here`: this checkout. `missing`: the folder is gone but git still lists the worktree (moved, or not pruned). */
+export type CheckoutStatus = 'here' | 'exists' | 'missing' | 'gone';
+
+export interface CheckoutVolume {
+  fullName: string;
+  name: string;
+  volumeSet?: string;
+  checkout: string;
+  status: CheckoutStatus;
+  usedBy: Array<{ container: string; checkout: string }>;
+}
+
+/** The checkout whose linked checkouts' volumes this one sees: the one it was made from, else itself. */
+export function repositoryRoot(config: PortlerConfig): string {
+  return config.checkoutSource ?? volumeScope(config).owner;
+}
+
+// git: `<common dir>/worktrees/<id>/gitdir` holds the path of each linked worktree's `.git` file until
+// `git worktree remove` or `git worktree prune` deletes the entry.
+async function registeredWorktrees(repoRoot: string): Promise<string[]> {
+  let dir = repoRoot;
+  for (;;) {
+    for (const commonDir of [path.join(dir, '.git'), dir]) {
+      const entries = await fs.readdir(path.join(commonDir, 'worktrees')).catch(() => undefined);
+      if (entries === undefined) continue;
+      const roots = await Promise.all(
+        entries.map((entry) => fs.readFile(path.join(commonDir, 'worktrees', entry, 'gitdir'), 'utf8').then((text) => path.dirname(text.trim()), () => '')),
+      );
+      return roots.filter(Boolean);
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return [];
+    dir = parent;
+  }
+}
+
+async function checkoutStatus(config: PortlerConfig, checkout: string, registered: () => Promise<string[]>): Promise<CheckoutStatus> {
+  if (checkout === config.projectDir) return 'here';
+  if (existsSync(checkout)) return 'exists';
+  const known = (await registered()).some((root) => checkout === root || checkout.startsWith(`${root}${path.sep}`));
+  return known ? 'missing' : 'gone';
+}
+
+async function usersOf(fullName: string): Promise<Array<{ container: string; checkout: string }>> {
+  const output = await dockerOrThrow(['ps', '--filter', `volume=${fullName}`, '--format', `{{.Names}}\t{{.Label "${PROJECT_LABEL}"}}`]);
+  return output
+    .split('\n')
+    .filter((line) => line.trim() !== '')
+    .map((line) => {
+      const [container = '', checkout = ''] = line.split('\t');
+      return { container: container.trim(), checkout };
+    });
+}
+
+async function volumeLabels(fullName: string): Promise<Record<string, string> | null> {
+  const result = await runDocker(['volume', 'inspect', '--format', '{{json .Labels}}', fullName]);
+  if (result.code !== 0) return null;
+  return parseInspectLabels(result.stdout);
+}
+
+/** Volumes Portler made for other checkouts of this repository (labelled SOURCE_LABEL with repositoryRoot). */
+export async function linkedCheckoutVolumes(config: PortlerConfig): Promise<CheckoutVolume[]> {
+  if (config.production) return [];
+  const root = repositoryRoot(config);
+  const names = (await dockerOrThrow(['volume', 'ls', '--filter', `label=${SOURCE_LABEL}=${root}`, '--format', '{{.Name}}']))
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  let registered: Promise<string[]> | undefined;
+  const volumes: CheckoutVolume[] = [];
+  for (const fullName of names) {
+    const labels = await volumeLabels(fullName);
+    const checkout = labels?.[PROJECT_LABEL];
+    if (!checkout || labels[SOURCE_LABEL] !== root) continue;
+    // Only what Portler named for that checkout: a label alone is no proof.
+    const prefix = projectVolumePrefix(checkout);
+    if (!fullName.startsWith(prefix)) continue;
+    const rest = fullName.slice(prefix.length);
+    const separator = rest.indexOf(VOLUME_SET_SEPARATOR);
+    volumes.push({
+      fullName,
+      name: separator === -1 ? rest : rest.slice(0, separator),
+      ...(separator === -1 ? {} : { volumeSet: rest.slice(separator + VOLUME_SET_SEPARATOR.length) }),
+      checkout,
+      status: await checkoutStatus(config, checkout, () => (registered ??= registeredWorktrees(root))),
+      usedBy: await usersOf(fullName),
+    });
+  }
+  return volumes.sort((left, right) => left.checkout.localeCompare(right.checkout) || left.fullName.localeCompare(right.fullName));
+}
+
+/**
+ * Lists the volumes of linked checkouts that are gone, and deletes them with `yes`. Skips one a container still
+ * uses (printing the command that stops it), and re-checks its labels right before deleting it. Returns the exit code.
+ */
+export async function pruneCheckoutVolumes(config: PortlerConfig, yes: boolean): Promise<number> {
+  if (config.production) throw new Error('"portler volumes prune" works on development volumes only; it does not take --prod');
+  await ensureDockerRunning();
+  const root = repositoryRoot(config);
+  const gone = (await linkedCheckoutVolumes(config)).filter((volume) => volume.status === 'gone');
+  if (gone.length === 0) {
+    process.stdout.write(`[portler] no volumes of removed checkouts of ${root}\n`);
+    return 0;
+  }
+
+  const removable: CheckoutVolume[] = [];
+  for (const volume of gone) {
+    process.stdout.write(`[portler] ${volume.fullName} of ${volume.checkout}, which no longer exists\n`);
+    if (volume.usedBy.length > 0) {
+      const containers = volume.usedBy.map((user) => user.container);
+      process.stdout.write(`[portler]     still used by ${containers.join(', ')}; stop it with: docker stop ${containers.map(shellQuote).join(' ')}\n`);
+    } else {
+      removable.push(volume);
+    }
+  }
+  if (!yes) {
+    if (removable.length > 0) process.stdout.write(`[portler] run "portler volumes prune --yes" to delete ${removable.length === 1 ? 'it' : `these ${removable.length}`}\n`);
+    return 0;
+  }
+
+  let failed = false;
+  for (const volume of removable) {
+    // The name can be reused between the listing and now.
+    const labels = await volumeLabels(volume.fullName);
+    if (labels?.[PROJECT_LABEL] !== volume.checkout || labels[SOURCE_LABEL] !== root || existsSync(volume.checkout)) {
+      process.stderr.write(`[portler] ${volume.fullName} changed since it was listed; left alone\n`);
+      failed = true;
+      continue;
+    }
+    if ((await usersOf(volume.fullName)).length > 0) {
+      process.stderr.write(`[portler] ${volume.fullName} is in use now; left alone\n`);
+      failed = true;
+      continue;
+    }
+    const result = await runDocker(['volume', 'rm', volume.fullName]);
+    if (result.code === 0) {
+      process.stdout.write(`[portler] removed ${volume.fullName}\n`);
+    } else {
+      process.stderr.write(`[portler] could not remove ${volume.fullName}: ${result.stderr.trim() || `exit code ${result.code}`}\n`);
+      failed = true;
+    }
+  }
+  return failed ? 1 : 0;
+}

@@ -53,11 +53,18 @@ describe('worktree detection', () => {
     assert.equal(await resolveVolumeRoot(path.join(main, 'apps', 'web')), path.join(main, 'apps', 'web'));
     assert.equal(await resolveVolumeRoot(worktree), main);
     assert.equal(await resolveVolumeRoot(path.join(worktree, 'apps', 'web')), path.join(main, 'apps', 'web'));
+    // By default it owns its volumes and copies from the main checkout; it shares them only with `share`.
     // Releases keep the volume names they had before subfolders were followed.
-    await write(path.join(worktree, 'apps', 'web', 'portler.yml'), 'services: {web: {command: x}}\n');
-    const web = await loadConfig(path.join(worktree, 'apps', 'web'));
-    assert.equal(web.volumeRoot, path.join(main, 'apps', 'web'));
-    assert.equal(applyProduction(web, true).volumeRoot, path.join(worktree, 'apps', 'web'));
+    const webDir = path.join(worktree, 'apps', 'web');
+    await write(path.join(webDir, 'portler.yml'), 'services: {web: {command: x}}\n');
+    const web = await loadConfig(webDir);
+    assert.deepEqual([web.volumeRoot, web.checkoutSource, web.secretsRoot], [webDir, path.join(main, 'apps', 'web'), path.join(main, 'apps', 'web')]);
+    const prod = applyProduction(web, true);
+    assert.deepEqual([prod.volumeRoot, prod.checkoutSource], [webDir, undefined]);
+    await write(path.join(webDir, 'portler.yml'), 'worktrees: {volumes: share}\nservices: {web: {command: x}}\n');
+    const shared = await loadConfig(webDir);
+    assert.deepEqual([shared.volumeRoot, shared.checkoutSource, shared.secretsRoot], [path.join(main, 'apps', 'web'), undefined, undefined]);
+    assert.equal(applyProduction(shared, true).volumeRoot, webDir);
 
     const bare = path.join(dir, 'repo.git');
     await write(path.join(bare, 'config'), '[core]\n\tbare = true\n');
@@ -180,13 +187,13 @@ describe('a volume another checkout uses', () => {
 });
 
 describe('removing a volume from a linked worktree', () => {
-  it('refuses, even with --force, and says where to run it', async () => {
+  it('refuses with worktrees.volumes: share, even with --force, and says where to run it', async () => {
     const main = path.join(dir, 'main');
     await write(path.join(main, 'portler.yml'), 'services: {}\n');
     await fs.mkdir(path.join(main, '.git'));
     const worktree = path.join(dir, 'wt');
     await linkedWorktree(worktree, path.join(main, '.git'), 'wt');
-    await write(path.join(worktree, 'portler.yml'), "services:\n  db:\n    image: postgres\n    volumes: ['@data:/d']\n");
+    await write(path.join(worktree, 'portler.yml'), "worktrees: {volumes: share}\nservices:\n  db:\n    image: postgres\n    volumes: ['@data:/d']\n");
     const config = await loadConfig(worktree);
 
     await assert.rejects(

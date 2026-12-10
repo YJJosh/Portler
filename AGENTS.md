@@ -139,9 +139,18 @@ path in the PR description.
   full `down k8s --volumes`, which deletes the whole namespace and everything
   in it (`deleteK8sResources`).
 - `down` never deletes named volumes. Only `portler volumes remove` deletes
-  existing ones, and only those this project owns. The one other deletion is
-  `volumes fork` rolling back the target it just created when the copy fails,
-  again only while it is still ours.
+  existing ones, and only those this project owns, and `portler volumes prune
+  --yes`, only volumes labelled as made for a linked checkout of this one whose
+  folder is gone, named for that checkout, unused, re-checked right before
+  (`pruneCheckoutVolumes` in `src/volumes/checkouts.ts`). The one other
+  deletion is a copy (`volumes fork`, or a linked checkout's first `up`)
+  rolling back the target it just created when the copy fails, again only
+  while it is still ours (`copyIntoNewVolume` in `src/volumes/manager.ts`).
+- A linked checkout's first `up` pauses (`docker pause`) the containers that
+  use the source volume while it copies it, only Portler's containers of a
+  checkout of the same repository, and always unpauses them. A record in
+  `~/.portler/paused/` lets a later command unpause one whose copier died
+  (`src/volumes/pause.ts`). The source's data is only read.
 - Change `.portler/` state and the registry only under the existing locks
   (`src/state/lock.ts`, `src/ports/lock.ts`).
 

@@ -22,6 +22,7 @@ Usage:
   ${PACKAGE_NAME} volumes [list] [--prod] [--json] [--volume-set <name>]
   ${PACKAGE_NAME} volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod] [--volume-set <name>]
+  ${PACKAGE_NAME} volumes prune [--yes]
   ${PACKAGE_NAME} check
   ${PACKAGE_NAME} init
   ${PACKAGE_NAME} update [--check | --force]
@@ -131,8 +132,12 @@ from it for a service without Docker config; its setup steps then run in that bu
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something or cannot check.
 
+A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
+was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").
+"volumes prune" lists volumes of removed checkouts; with --yes it deletes them.
+
 An env entry with "generate: true" gets a random value Portler generates once and keeps
-in ~/.portler/secrets/ (shared by git worktrees). Under --prod, and always in "start",
+in ~/.portler/secrets/ (shared with git worktrees). Under --prod, and always in "start",
 nothing is generated: the deployment must supply the key, also when an export reads it.
 
 "run" runs a "tasks:" entry, or "run <service> -- <command>", on this machine with

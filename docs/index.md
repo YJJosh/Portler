@@ -34,7 +34,7 @@ features:
     details: An optional built-in reverse proxy serves your whole stack behind a single origin — no CORS pain, HMR included.
   - icon: 💾
     title: Managed volumes
-    details: Project-scoped Docker volumes with one-command forks, made for testing migrations in git worktrees without touching real data.
+    details: Project-scoped Docker volumes. Each git worktree gets its own copy of the data, so a migration on a branch never touches the main checkout's.
   - icon: 🚦
     title: Dependency-ordered startup
     details: depends_on plus tcp/http/command healthchecks start services in order and wait until they are actually ready.

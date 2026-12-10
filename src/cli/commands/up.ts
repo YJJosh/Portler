@@ -23,7 +23,7 @@ import { proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import { assertVolumesFree, missingManagedVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
+import { assertVolumesFree, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
 import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
@@ -514,6 +514,8 @@ export async function startPhase(
       await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
       await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv);
     }
+    // Before setup, which then runs against this checkout's copy.
+    await seedCheckoutVolumes(config, selectedNames);
 
     const setupMode = setupModeKey(config, mode, options.prod);
     // Receipts are reconciled even with --no-setup: a step removed while setup was skipped

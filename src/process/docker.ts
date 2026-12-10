@@ -58,7 +58,7 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
     const name = normalizeVolumeToken(rawName, `volume name in "${volumeEntry}"`);
     const fullNameValue = volumeFullName(volumeScope(config).prefix, name, config.volumeSet);
     const fullName = shellQuote(fullNameValue);
-    const labels = volumeLabelArgs(volumeScope(config).owner, name, config.volumeSet).map(shellQuote).join(' ');
+    const labels = volumeLabelArgs(volumeScope(config).owner, name, config.volumeSet, config.checkoutSource).map(shellQuote).join(' ');
     const foreignMessage = shellQuote(
       `[portler] error: Docker volume "${fullNameValue}" exists but is not managed by this project; refusing to mount it`,
     );

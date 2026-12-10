@@ -176,6 +176,8 @@ export interface DeclaredVolume {
   services: string[];
 }
 
+export type WorktreeVolumes = 'fork' | 'empty' | 'share';
+
 export interface PortlerConfig {
   setup?: SetupStep[];
   prod?: ProductionConfig;
@@ -202,9 +204,18 @@ export interface PortlerConfig {
   portRange: PortRange;
   preferDeclaredPort: boolean;
   dockerNetwork: string;
-  /** Scopes managed volume names and generated secrets: for a linked git worktree the same directory in the main
-   * checkout (shared `@name`), else projectDir. */
+  /** Scopes managed volume names: projectDir, or for a linked git worktree with `worktrees.volumes: share` the same
+   * directory in the main checkout (shared `@name`). */
   volumeRoot: string;
+  /** For a linked checkout (git worktree or Workler clone) that owns its volumes, in development: the checkout it was
+   * made from. `fork` copies `@` volumes from there on first use; volumes are labelled with it (SOURCE_LABEL). */
+  checkoutSource?: string;
+  /** `worktrees.volumes`: what a linked checkout's `@` volumes start from. Default `fork`. */
+  worktreeVolumes?: WorktreeVolumes;
+  /** Keys generated secrets when it differs from volumeRoot: a git worktree shares the main checkout's. */
+  secretsRoot?: string;
+  /** A Workler clone's source: generated secrets stored there are read, never written, so copied data keeps its password. */
+  secretsSource?: string;
   /** The volume root under --prod and in renders when it differs (releaseVolumeRoot in src/config/volumes.ts). */
   releaseVolumeRoot?: string;
   /** From --volume-set or PORTLER_VOLUME_SET: `@name` volumes resolve to `<name>--<set>`. */

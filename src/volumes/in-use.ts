@@ -26,7 +26,7 @@ export interface BusyVolume {
   users: VolumeUser[];
 }
 
-// Held from the last in-use check until the container runs, which can include an image pull.
+// Held from the last in-use check until the container runs, which can include an image pull, or during a copy.
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 120_000;
 const CONTAINER_POLL_MS = 200;
@@ -102,10 +102,18 @@ export async function assertVolumesFree(config: PortlerConfig, serviceNames: rea
   if (busy.length > 0) throw new Error(busyVolumeMessage(config, busy));
 }
 
-// Per volume set: checkouts on different sets never share a volume, so they need not wait for each other.
-function volumeLockDir(config: PortlerConfig): string {
-  const scope = volumeScope(config).prefix.replace(/-$/, '');
-  return path.join(globalPortlerDir(), 'volume-locks', `${scope}${config.volumeSet ? `${VOLUME_SET_SEPARATOR}${config.volumeSet}` : ''}.lock`);
+/**
+ * Runs `fn` under the lock of one volume scope (`prefix`, from volumeScope) and set, shared by every checkout and by
+ * copies out of it (seedCheckoutVolumes). Per set: checkouts on different sets never share a volume.
+ */
+export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const scope = prefix.replace(/-$/, '');
+  const lockDir = path.join(globalPortlerDir(), 'volume-locks', `${scope}${volumeSet ? `${VOLUME_SET_SEPARATOR}${volumeSet}` : ''}.lock`);
+  return withDirLock(
+    lockDir,
+    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: `volumes ${prefix}* (another checkout is starting a container on them or copying them)`, signal },
+    fn,
+  );
 }
 
 /**
@@ -123,16 +131,12 @@ export async function startWithVolumesLocked<T>(
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
   if (config.production || !docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
-  return withDirLock(
-    volumeLockDir(config),
-    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: `volumes of ${volumeScope(config).owner} (another checkout is starting a container on them)`, signal },
-    async () => {
-      await assertVolumesFree(config, [serviceName]);
-      const started = await start();
-      await waitForContainerRunning(docker.containerName, () => exited() || signal?.aborted === true);
-      return started;
-    },
-  );
+  return withVolumeLock(volumeScope(config).prefix, config.volumeSet, async () => {
+    await assertVolumesFree(config, [serviceName]);
+    const started = await start();
+    await waitForContainerRunning(docker.containerName, () => exited() || signal?.aborted === true);
+    return started;
+  }, signal);
 }
 
 async function waitForContainerRunning(container: string, exited: () => boolean): Promise<void> {

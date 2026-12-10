@@ -38,6 +38,8 @@ export interface ParsedArgs {
   json: boolean;
   /** `update --check`: only report whether a newer release exists. */
   check: boolean;
+  /** `volumes prune --yes`: delete what it lists. */
+  yes: boolean;
   volumeSet?: string;
   /** `up --share <target>`: make the stack reachable from other machines. */
   share?: string;
@@ -63,6 +65,7 @@ const KNOWN_FLAGS = [
   '--volumes',
   '--json',
   '--check',
+  '--yes',
   '--volume-set',
   '--file',
   '--release',
@@ -139,6 +142,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     volumes: false,
     json: false,
     check: false,
+    yes: false,
     positionals,
   };
 
@@ -212,6 +216,11 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     if (arg === '--json') {
       parsed.json = true;
+      continue;
+    }
+
+    if (arg === '--yes') {
+      parsed.yes = true;
       continue;
     }
 

@@ -95,41 +95,60 @@ export function collectDeclaredVolumes(services: Record<string, ServiceConfig>):
     .map(([name, users]) => ({ name, services: [...users].sort() }));
 }
 
-/**
- * The directory that scopes volume names and generated secrets. In a linked git worktree it is the same project
- * directory in the main checkout (a bare repository's directory), so worktrees share them.
- * Otherwise, and when git's files cannot be read, it is projectDir.
- */
-export async function resolveVolumeRoot(projectDir: string): Promise<string> {
+/** A checkout made from another one: a linked git worktree, or a Workler clone (`workler.root` in `.git/config`). */
+export interface LinkedCheckout {
+  kind: 'worktree' | 'clone';
+  /** The same project directory in the checkout it was made from (a bare repository's directory for its worktrees). */
+  source: string;
+}
+
+/** Reads git's files, never runs git. Undefined for a main checkout, outside git, and when the files cannot be read. */
+export async function resolveLinkedCheckout(projectDir: string): Promise<LinkedCheckout | undefined> {
   try {
     let checkoutRoot = projectDir;
     for (;;) {
-      const gitPath = path.join(checkoutRoot, '.git');
-      const stat = await fs.stat(gitPath).catch(() => undefined);
-      if (stat?.isDirectory()) return projectDir;
+      const stat = await fs.stat(path.join(checkoutRoot, '.git')).catch(() => undefined);
+      if (stat?.isDirectory()) return await worklerClone(checkoutRoot, projectDir);
       if (stat?.isFile()) break;
       const parent = path.dirname(checkoutRoot);
-      if (parent === checkoutRoot) return projectDir;
+      if (parent === checkoutRoot) return undefined;
       checkoutRoot = parent;
     }
 
     // git: a linked worktree's `.git` file names its private git dir, whose `commondir` file names the shared
     // one. A submodule's git dir has no `commondir`.
     const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(path.join(checkoutRoot, '.git'), 'utf8'));
-    if (!match) return projectDir;
+    if (!match) return undefined;
     const gitDir = path.resolve(checkoutRoot, match[1]!);
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
     let mainRoot = path.dirname(commonDir);
     if (path.basename(commonDir) !== '.git') {
       // A main checkout made with `git init --separate-git-dir` is not named in git's files, so its worktrees cannot find it.
       const gitConfig = await fs.readFile(path.join(commonDir, 'config'), 'utf8');
-      if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return projectDir;
+      if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return undefined;
       mainRoot = commonDir;
     }
-    return path.join(mainRoot, path.relative(checkoutRoot, projectDir));
+    return { kind: 'worktree', source: path.join(mainRoot, path.relative(checkoutRoot, projectDir)) };
   } catch {
-    return projectDir;
+    return undefined;
   }
+}
+
+// Workler writes `[workler] root = <source checkout>` into a clone's `.git/config`.
+async function worklerClone(checkoutRoot: string, projectDir: string): Promise<LinkedCheckout | undefined> {
+  const gitConfig = await fs.readFile(path.join(checkoutRoot, '.git', 'config'), 'utf8').catch(() => '');
+  const section = /^\s*\[workler\]\s*$([\s\S]*?)(?=^\s*\[|(?![\s\S]))/im.exec(gitConfig)?.[1] ?? '';
+  const raw = /^\s*root\s*=\s*(.+?)\s*$/im.exec(section)?.[1];
+  if (raw === undefined) return undefined;
+  const root = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
+  if (!path.isAbsolute(root) || path.resolve(root) === checkoutRoot) return undefined;
+  return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
+}
+
+/** Where a linked git worktree shares `@` volumes when `worktrees.volumes` is `share`: resolveLinkedCheckout's source. */
+export async function resolveVolumeRoot(projectDir: string): Promise<string> {
+  const linked = await resolveLinkedCheckout(projectDir);
+  return linked?.kind === 'worktree' ? linked.source : projectDir;
 }
 
 /** The volume root of releases (--prod, renders): only a worktree whose `.git` file sits in projectDir and points into
@@ -150,16 +169,20 @@ export async function releaseVolumeRoot(projectDir: string): Promise<string> {
   }
 }
 
-/** The config with the release volume root, for --prod and renders. */
-export function withReleaseVolumeRoot<T extends Pick<PortlerConfig, 'volumeRoot' | 'releaseVolumeRoot'>>(config: T): T {
-  if (config.releaseVolumeRoot === undefined) return config;
-  const { releaseVolumeRoot: root, ...rest } = config;
-  return { ...rest, volumeRoot: root } as T;
+/** The config for --prod and renders: the release volume root, and no copying from a linked checkout's source. */
+export function withReleaseVolumeRoot<T extends Pick<PortlerConfig, 'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource'>>(config: T): T {
+  if (config.releaseVolumeRoot === undefined && config.checkoutSource === undefined) return config;
+  const { releaseVolumeRoot: root, checkoutSource: _source, ...rest } = config;
+  return { ...rest, volumeRoot: root ?? config.volumeRoot } as T;
 }
 
 /** `docker volume create` label arguments that let Portler find its volumes later. */
-export function volumeLabelArgs(volumeRoot: string, volumeName: string, volumeSet?: string): string[] {
+export function volumeLabelArgs(volumeRoot: string, volumeName: string, volumeSet?: string, source?: string): string[] {
   const args = ['--label', `portler.project=${volumeRoot}`, '--label', `portler.volume=${volumeName}`];
   if (volumeSet) args.push('--label', `portler.volume-set=${volumeSet}`);
+  if (source) args.push('--label', `${SOURCE_LABEL}=${source}`);
   return args;
 }
+
+/** On a linked checkout's volumes: the checkout it was made from, so `portler volumes` there lists them. */
+export const SOURCE_LABEL = 'portler.source';
