@@ -118,11 +118,12 @@ export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined,
 
 /**
  * Starts a Docker service with `@` volumes under a lock shared by every checkout of the volume scope and set, so two
- * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock, runs
- * `start`, then holds the lock until the container runs or `exited()` turns true: an image pull or build can take long.
+ * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock and runs
+ * `start`; resolves once `start` has, while the lock stays held in the background until the container runs or
+ * `exited()` turns true (an image pull or build can take long), so the next service need not wait for it.
  * `signal` ends the wait for the lock and for the container, never `start`. Under --prod it only runs `start`.
  */
-export async function startWithVolumesLocked<T>(
+export function startWithVolumesLocked<T>(
   config: PortlerConfig,
   serviceName: string,
   start: () => Promise<T>,
@@ -131,12 +132,19 @@ export async function startWithVolumesLocked<T>(
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
   if (config.production || !docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
-  return withVolumeLock(volumeScope(config).prefix, config.volumeSet, async () => {
-    await assertVolumesFree(config, [serviceName]);
-    const started = await start();
-    await waitForContainerRunning(docker.containerName, () => exited() || signal?.aborted === true);
-    return started;
-  }, signal);
+  return new Promise<T>((resolve, reject) => {
+    let started = false;
+    withVolumeLock(volumeScope(config).prefix, config.volumeSet, async () => {
+      await assertVolumesFree(config, [serviceName]);
+      const value = await start();
+      started = true;
+      resolve(value);
+      await waitForContainerRunning(docker.containerName, () => exited() || signal?.aborted === true);
+    }, signal).catch((error: unknown) => {
+      // After `start`, only the wait for the container is left; its errors change nothing.
+      if (!started) reject(error);
+    });
+  });
 }
 
 async function waitForContainerRunning(container: string, exited: () => boolean): Promise<void> {
