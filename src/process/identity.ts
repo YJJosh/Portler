@@ -3,6 +3,8 @@
  * a start token (the kernel's start time) is recorded at spawn and re-read before every signal.
  * Fail-closed: only a matching token permits a signal; no token or a failed capture never does.
  */
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { runCommand } from '../util/exec.ts';
 import type { CommandRunner } from '../util/exec.ts';
@@ -111,6 +113,23 @@ export async function startIdentity(pid: number): Promise<{ startToken?: string;
   }
   const startToken = await readProcessStartToken(pid);
   return startToken === null ? {} : { startToken };
+}
+
+/** startIdentity's value, read at once (for a lock's owner, where the reader cannot wait): null when it cannot tell. */
+export function startIdentitySync(pid: number): string | null {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === 'darwin') {
+    const result = spawnSync('/usr/bin/env', ['LC_ALL=C', 'TZ=UTC', '/bin/ps', ...darwinPsArgs(pid)], { encoding: 'utf8' });
+    return parseDarwinStartToken(result.status ?? 1, result.stdout ?? '');
+  }
+  if (process.platform !== 'linux') return null;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const startTime = stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[19];
+    return startTime && /^\d+$/.test(startTime) ? startTime : null;
+  } catch {
+    return null;
+  }
 }
 
 /** An entry's recorded token, and the reader that gives the current one in the same form. */

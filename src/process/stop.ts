@@ -14,7 +14,8 @@ import type { RemovalOutcome } from './ownership.ts';
 import { isPidAlive, isPidRunning, processGroupAlive, processGroupAliveAfterKill, readPids, removePidEntries, updatePids } from './pids.ts';
 import type { PidServiceInfo } from '../types/index.ts';
 
-const SIGTERM_GRACE_MS = 1_500;
+// As long as a container gets (`docker stop -t 10`): a database run through `command:` needs it to shut down cleanly.
+const SIGTERM_GRACE_MS = 10_000;
 // A group still alive this long after SIGKILL counts as a failure.
 const SIGKILL_CONFIRM_MS = 2_000;
 const POLL_MS = 50;
@@ -55,6 +56,8 @@ function realProcessGroupStateAfterKill(pid: number): GroupState {
 export type SignalOutcome = { status: 'sent' } | { status: 'gone' } | { status: 'error'; message: string };
 
 function realSendSignal(pid: number, signal: NodeJS.Signals): SignalOutcome {
+  // kill(-1) would reach every process the user owns; a bad pids.json must never get there.
+  if (!Number.isInteger(pid) || pid <= 1) return { status: 'error', message: `refusing to signal process group ${pid}` };
   try {
     process.kill(-pid, signal);
     return { status: 'sent' };

@@ -10,6 +10,7 @@ import { waitForForegroundServices } from '../src/process/supervise.ts';
 import { portlerDir } from '../src/state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown, withProjectLock } from '../src/state/lock.ts';
 import { CorruptStateFileError } from '../src/util/json-file.ts';
+import { startIdentitySync } from '../src/process/identity.ts';
 import { isTakeoverAllowed, LockTimeoutError, withDirLock } from '../src/util/lock.ts';
 
 const OPTIONS = { staleMs: 30_000, waitMs: 5_000, description: 'test' };
@@ -31,6 +32,9 @@ describe('isTakeoverAllowed', () => {
       ['not yet stale', { pid: process.pid, host, at: '' }, 1_000, false],
       // A slow holder is still a holder; age alone would let two writers in.
       ['stale-looking, owner alive', { pid: process.pid, host, at: '' }, 60_000, false],
+      ['stale-looking, owner alive and started then', { pid: process.pid, host, at: '', started: startIdentitySync(process.pid) ?? undefined }, 60_000, false],
+      // After a crash and a restart its pid went to another program, which started at another time.
+      ['stale, pid taken by another program', { pid: process.pid, host, at: '', started: 'another start' }, 60_000, process.platform === 'darwin' || process.platform === 'linux'],
       // pid 2^22 is above the default pid_max and cannot be running.
       ['stale, owner dead', { pid: 4_194_303, host, at: '' }, 60_000, true],
       // The holder crashed between mkdir and writing the owner file.

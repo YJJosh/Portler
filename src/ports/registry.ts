@@ -2,6 +2,7 @@ import os from 'node:os';
 import { isObject, isOptionalPort, isOptionalString, isPort, isString } from '../util/guards.ts';
 import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
 import { registryPath } from './locations.ts';
+import { isPidAlive, readPidsOrNull } from '../process/pids.ts';
 import { isPortFree } from './probe.ts';
 import { isPortTransport } from './transport.ts';
 import type { RegistryEntry, RegistryFile } from '../types/index.ts';
@@ -70,7 +71,16 @@ function parseAssignedAt(value: string | undefined): number {
 }
 
 /** Mutates `registry`: drops malformed entries, and ones whose port is free, too old for an `up` to still be binding it,
- * and whose reserving process has exited. */
+ * whose reserving process has exited, and whose service no longer runs. */
+// A service started with `up -d` outlives the `up` that reserved its port, and its listener can be down for a moment (a
+// dev server restarting, a port-forward backing off): its project's pids.json still lists it. A reused pid only keeps
+// the port reserved a while longer.
+async function serviceRunning(entry: RegistryEntry): Promise<boolean> {
+  const pids = await readPidsOrNull(entry.project).catch(() => null);
+  const info = pids?.services[entry.service];
+  return info !== undefined && isPidAlive(info.pid);
+}
+
 export async function pruneRegistry(registry: RegistryFile): Promise<void> {
   const now = Date.now();
 
@@ -84,7 +94,12 @@ export async function pruneRegistry(registry: RegistryFile): Promise<void> {
     const age = now - parseAssignedAt(entry.assignedAt);
     // Probe the entry's own host: a live service on ::1 or a LAN address looks free on
     // 127.0.0.1. Entries without a host are probed on loopback.
-    if (age > REGISTRY_FREE_STALE_MS && !reserverRunning(entry) && (await isPortFree(port, entry.host ?? '127.0.0.1', entry.transport))) {
+    if (
+      age > REGISTRY_FREE_STALE_MS &&
+      !reserverRunning(entry) &&
+      (await isPortFree(port, entry.host ?? '127.0.0.1', entry.transport)) &&
+      !(await serviceRunning(entry))
+    ) {
       delete registry.ports[portText];
     }
   }
