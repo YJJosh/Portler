@@ -223,7 +223,9 @@ function cachePath(): string {
 
 /** Where `source` is looked up: the key of its entry in the cache, so a mirror or a second install keeps its own. */
 export function sourceUrl(source: Source): string {
-  return source === 'npm' ? npmLatestUrl() : releasesUrl();
+  const url = source === 'npm' ? npmLatestUrl() : releasesUrl();
+  // The key is written to the cache file, so a login in a mirror URL stays out of it.
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1');
 }
 
 // A FIFO would block every command and a huge file slow each one down, so only a small regular file is read.

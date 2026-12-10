@@ -1,4 +1,4 @@
-/** Rules for the workflows that build and publish a release, checked on the workflow files themselves. */
+/** Rules for the GitHub Actions workflows, above all those that build and publish a release, checked on the workflow files. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -40,13 +40,13 @@ function jobs(file: string): { id: string; job: Job; permissions: Record<string,
 
 describe('every workflow', () => {
   it('pins every action to a full commit SHA, with its version in a comment', () => {
-    const files = fs.readdirSync(workflowDir).filter((file) => file.endsWith('.yml'));
+    const files = fs.readdirSync(workflowDir).filter((file) => /\.ya?ml$/.test(file));
     for (const release of releaseWorkflows) assert.ok(files.includes(release), release);
     for (const file of files) {
       const uses = read(file).split('\n').filter((line) => /^\s*(- )?uses:/.test(line));
       assert.ok(uses.length > 0, file);
       for (const line of uses) {
-        if (/uses: \.\/\.github\/workflows\/[\w-]+\.yml$/.test(line)) continue;
+        if (/uses: \.\/\.github\/workflows\/[\w-]+\.ya?ml$/.test(line)) continue;
         assert.match(line, /uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, `${file}: ${line.trim()}`);
       }
     }

@@ -15,3 +15,9 @@ updates:
     groups:
       dev-dependencies:
         patterns: ['*']
+        # A major update comes as its own pull request, so one that breaks does not hold back the rest.
+        update-types: [minor, patch]
+    ignore:
+      # Matches the oldest Node.js in package.json "engines".
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']
