@@ -32,16 +32,19 @@ export const CHECK_TIMEOUT_MS = 5_000;
 /** Far larger than the binary (about 120 MB): a broken archive fails instead of filling the disk. */
 const MAX_BINARY_BYTES = 512 * 1024 ** 2;
 const STAGE_PREFIX = '.portler-update-';
+// What fs.mkdtemp makes of STAGE_PREFIX: six letters or digits after it.
+const STAGE_NAME = /^\.portler-update-[A-Za-z0-9]{6}$/;
 
 /** How Portler was installed, from where `file` (this module) lies. */
-export function installKind(file = fileURLToPath(import.meta.url)): InstallKind {
+export function installKind(file?: string): InstallKind {
+  // The binary's CommonJS bundle has no import.meta.url.
   if (standalone) return 'binary';
-  const parts = file.split(path.sep);
+  const parts = (file ?? fileURLToPath(import.meta.url)).split(path.sep);
   const outermost = parts.indexOf('node_modules');
   if (outermost < 0) return 'source';
   if (parts.includes('_npx')) return 'npx';
   // npm's global node_modules (<prefix>/lib/node_modules) has no package.json beside it; a project's has. pnpm nests
-  // further node_modules, so the outermost one decides.
+  // further node_modules, so the outermost one decides. pnpm, Yarn and Bun globals have one too, so they count as project.
   const owner = parts.slice(0, outermost).join(path.sep) || path.sep;
   return existsSync(path.join(owner, 'package.json')) ? 'project' : 'npm';
 }
@@ -58,7 +61,7 @@ export function updateCommandFor(kind: InstallKind): string {
     case 'npm':
       return 'npm install -g portler@latest';
     case 'project':
-      return 'npm install portler@latest (or your package manager\'s update) in the project that depends on it';
+      return 'npm install portler@latest in the project that depends on it, or your package manager\'s global update';
     case 'npx':
       return 'npx portler@latest';
     case 'source':
@@ -139,7 +142,8 @@ export async function replaceProblem(target: string): Promise<string | undefined
   if (uid === 0 && owners.some((owner) => owner !== 0)) {
     return `it or its folder belongs to another user (uid ${owners.find((owner) => owner !== 0)}); run "portler update" as that user, not as root`;
   }
-  if (uid !== undefined && owners[0] !== uid) {
+  // A rename over the file needs only its folder: a user replaces a root-owned binary in a folder they own.
+  if (uid !== undefined && owners[0] !== uid && owners[1] !== uid) {
     if (owners[0] === 0 && owners[1] === 0) return 'it belongs to root; run "sudo portler update"';
     return `it belongs to another user (uid ${owners[0]})`;
   }
@@ -190,10 +194,11 @@ export async function replaceBinary(target: string, version: string, say: (line:
 async function removeStaleStages(dir: string): Promise<void> {
   const names = await fs.readdir(dir).catch(() => []);
   for (const name of names) {
-    if (!name.startsWith(STAGE_PREFIX)) continue;
+    if (!STAGE_NAME.test(name)) continue;
     const stage = path.join(dir, name);
     const stat = await fs.lstat(stage).catch(() => undefined);
-    if (stat?.isDirectory() && Date.now() - stat.mtimeMs > 60 * 60 * 1000) await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
+    const stale = stat?.isDirectory() && stat.uid === process.getuid?.() && Date.now() - stat.mtimeMs > 60 * 60 * 1000;
+    if (stale) await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -291,7 +296,9 @@ function startBackgroundCheck(source: Source): void {
   try {
     const self = selfCommand('__update-check', [source]);
     // cwd: the check must not keep the user's folder busy (an unmount) while it runs.
-    const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore', cwd: os.tmpdir() });
+    // A relative PORTLER_GLOBAL_DIR would name another folder from there.
+    const env = { ...process.env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
+    const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore', cwd: os.tmpdir(), env });
     child.on('error', () => undefined);
     child.unref();
   } catch {
