@@ -159,13 +159,12 @@ function assertNestedKeys(layer: UnknownMap, field: string, source: string): voi
   };
   const steps = (value: unknown, name: string): void => {
     if (Array.isArray(value)) value.forEach((step, index) => block(step, SETUP_STEP_KEYS, `${name}[${index}]`, false));
+    else block(value, SETUP_STEP_KEYS, name, false);
   };
   block(layer.healthcheck, HEALTHCHECK_KEYS, 'healthcheck');
   block(layer.ready, HEALTHCHECK_KEYS, 'ready');
-  for (const [build, name] of [[layer.build, 'build'], [isObject(layer.docker) ? layer.docker.build : undefined, 'docker.build']] as const) {
-    block(build, BUILD_KEYS, name);
-    if (isObject(build)) entries(build.args, `${name}.args`);
-  }
+  block(layer.build, BUILD_KEYS, 'build');
+  if (isObject(layer.docker)) block(layer.docker.build, BUILD_KEYS, 'docker.build');
   block(layer.docker, DOCKER_KEYS, 'docker');
   block(layer.k8s, K8S_KEYS, 'k8s');
   for (const [owner, name] of [[layer, ''], [layer.docker, 'docker.'], [layer.k8s, 'k8s.']] as const) {
