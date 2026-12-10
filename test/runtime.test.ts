@@ -889,7 +889,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const fixtures = path.join(dir, 'fixtures');
     await fs.mkdir(path.join(fixtures, 'a-1.0.0', 'bin'), { recursive: true });
     await fs.writeFile(path.join(fixtures, 'a-1.0.0', 'bin', 'a'), '#!/bin/sh\necho a\n', { mode: 0o755 });
-    execFileSync('tar', ['-czf', path.join(fixtures, 'a-linux-amd64.tar.gz'), '-C', fixtures, 'a-1.0.0']);
+    execFileSync('tar', ['-czf', path.join(fixtures, 'a-linux-amd64.tar.gz'), '-C', fixtures, 'a-1.0.0'], { env: { ...process.env, COPYFILE_DISABLE: '1' } });
     await fs.writeFile(path.join(fixtures, 'b-linux-amd64'), '#!/bin/sh\necho b\n');
     const sum = async (file: string) => createHash('sha256').update(await fs.readFile(path.join(fixtures, file))).digest('hex');
     const runtime = (name: string, artifact: Artifact): ImageRuntime => ({
