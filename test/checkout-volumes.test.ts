@@ -248,6 +248,26 @@ describe('the first up of a linked checkout', () => {
     assert.deepEqual(await fs.readdir(copies), []);
   });
 
+  it('copies the rest of an interrupted batch again after the started service\'s own copy was already dropped', async () => {
+    const twoServices = "services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data']\n  log:\n    image: postgres\n    volumes: ['@wal:/var/lib/wal']\n";
+    const { main, worktree } = await mainAndWorktree();
+    await write(path.join(worktree.projectDir, 'portler.yml'), twoServices);
+    const config = await loadConfig(worktree.projectDir);
+    const own = (name: string) => `${projectVolumePrefix(worktree.projectDir)}${name}`;
+    const from = (name: string) => `${projectVolumePrefix(main.projectDir)}${name}`;
+    // @data's partial copy and its record were removed; @wal still waits to be copied again with it.
+    await setState({ volumes: {
+      [from('data')]: { 'portler.project': main.projectDir }, [from('wal')]: { 'portler.project': main.projectDir },
+      [own('wal')]: { 'portler.project': worktree.projectDir, 'portler.fork-attempt': 'a2', 'portler.volume': 'wal' },
+    } });
+    const copies = path.join(dir, 'global', 'copies');
+    await write(path.join(copies, 'batch-cut'), '');
+    await write(path.join(copies, `${own('wal')}.json`), JSON.stringify({ attempt: 'a2', batch: 'cut', name: 'wal' }));
+    assert.deepEqual((await seedCheckoutVolumes(config, ['db'])).sort(), ['data', 'wal']);
+    assert.deepEqual((await state()).copies.map((copy) => copy.from).sort(), [from('data'), from('wal')]);
+    assert.deepEqual(await fs.readdir(copies), []);
+  });
+
   it('keeps a batch marker while another record of the batch cannot be read', async () => {
     if (process.getuid?.() === 0) return;
     await write(copyBatchPath('b'), '');

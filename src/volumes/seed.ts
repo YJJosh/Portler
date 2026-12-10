@@ -45,31 +45,31 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
   return typeof record.attempt === 'string' ? record.attempt : '';
 }
 
-/** Adds to `needed` the other targets of the interrupted batches it redoes (an `up` of fewer services), so the whole
- * batch is copied again at one point in time. Throws for one it cannot place. */
+/** Adds to `needed` every other copy of this checkout that was cut short (an `up` of fewer services), so all of them
+ * are copied again at one point in time, even when one target's record is already gone. Throws for one it cannot place. */
 async function addInterruptedBatchmates(config: PortlerConfig, needed: Copy[], sourcePrefix: string): Promise<void> {
-  const read = async (target: string): Promise<{ batch?: unknown; name?: unknown } | undefined> => {
-    try {
-      return JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { batch?: unknown; name?: unknown };
-    } catch {
-      return undefined;
-    }
-  };
-  const batches = new Set<string>();
-  for (const copy of needed) {
-    const batch = (await read(copy.to))?.batch;
-    if (typeof batch === 'string') batches.add(batch);
-  }
-  if (batches.size === 0) return;
+  const prefix = volumeScope(config).prefix;
   const dir = path.dirname(pendingPath(needed[0]!.to));
-  for (const file of (await fs.readdir(dir).catch(() => [] as string[])).filter((entry) => entry.endsWith('.json'))) {
+  let files: string[];
+  try {
+    files = await fs.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  for (const file of files.filter((entry) => entry.endsWith('.json'))) {
     const target = file.slice(0, -'.json'.length);
-    if (needed.some((copy) => copy.to === target)) continue;
-    const record = await read(target);
-    if (typeof record?.batch !== 'string' || !batches.has(record.batch) || (await pendingAttempt(target)) === undefined) continue;
-    const name = record.name;
-    if (typeof name !== 'string' || volumeFullName(volumeScope(config).prefix, name, config.volumeSet) !== target) {
-      throw new Error(`${target} was cut short in the same copy as ${needed.map((copy) => copy.to).join(', ')}; run "portler up" for all services that use them, so they are copied again together`);
+    if (!target.startsWith(prefix) || needed.some((copy) => copy.to === target)) continue;
+    if ((await pendingAttempt(target)) === undefined) continue;
+    let name: unknown;
+    try {
+      name = (JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { name?: unknown }).name;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+    }
+    if (typeof name !== 'string' || volumeFullName(prefix, name, config.volumeSet) !== target) {
+      if (typeof name === 'string') continue; // another volume set of this checkout
+      throw new Error(`${target} was cut short in an earlier copy; run "portler up" for all services that use it, so it is copied again with the others`);
     }
     needed.push({ name, from: volumeFullName(sourcePrefix, name, config.volumeSet), to: target });
   }
