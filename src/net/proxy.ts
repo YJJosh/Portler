@@ -1,6 +1,6 @@
 /** The proxy for a download, from HTTPS_PROXY / HTTP_PROXY / NO_PROXY as curl reads them (lowercase first). */
 import net from 'node:net';
-import { userNetwork } from './settings.ts';
+import { networkLayers, type NetworkSource } from './settings.ts';
 
 /** The lowercase spelling, else the uppercase one; an empty one counts as not set, as in curl. */
 function variable(name: string, env: NodeJS.ProcessEnv): string | undefined {
@@ -78,17 +78,37 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
 }
 
 const PROXY_URLS = ['https_proxy', 'http_proxy', 'all_proxy'];
+const PROXY_NAMES = [...PROXY_URLS, 'no_proxy'];
 
-/** The environment's proxy variables, else the user config's `proxy:`. A proxy URL from the environment, ALL_PROXY too,
- * replaces all of the config's, so the config never picks a proxy the environment did not; NO_PROXY counts alone. */
-export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const configured = userNetwork(env).proxy;
-  const merged: NodeJS.ProcessEnv = { ...env };
-  const envHasProxy = PROXY_URLS.some((name) => variable(name, env) !== undefined);
-  for (const [name, value] of Object.entries(configured)) {
-    const isUrl = PROXY_URLS.includes(name.toLowerCase());
-    if (variable(name, env) === undefined && !(isUrl && envHasProxy)) merged[name] = value;
+/**
+ * Each proxy variable that is set, lowercase, and where it comes from. The proxy URLs come together from the first
+ * layer of `networkLayers` that sets any of them, ALL_PROXY included, so a later layer never adds a proxy the earlier
+ * one did not pick; NO_PROXY comes from the first layer that sets it.
+ */
+export function proxySettings(env: NodeJS.ProcessEnv = process.env): Record<string, { value: string; source: NetworkSource }> {
+  const fromEnv: Record<string, string> = {};
+  for (const name of PROXY_NAMES) {
+    const value = variable(name, env);
+    if (value !== undefined) fromEnv[name] = value;
   }
+  const layers = networkLayers('proxy', fromEnv, (network) => network.proxy, env);
+  const set = (values: Record<string, string>, name: string): boolean => Boolean(values[name]?.trim());
+  const result: Record<string, { value: string; source: NetworkSource }> = {};
+  const urls = layers.find((layer) => PROXY_URLS.some((name) => set(layer.value, name)));
+  for (const name of PROXY_URLS) if (urls && set(urls.value, name)) result[name] = { value: urls.value[name]!.trim(), source: urls.source };
+  const noProxy = layers.find((layer) => set(layer.value, 'no_proxy'));
+  if (noProxy) result.no_proxy = { value: noProxy.value.no_proxy!.trim(), source: noProxy.source };
+  return result;
+}
+
+/** `env` with the proxy variables `proxySettings` picks, in lowercase, in place of its own. */
+export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...env };
+  for (const name of PROXY_NAMES) {
+    delete merged[name];
+    delete merged[name.toUpperCase()];
+  }
+  for (const [name, setting] of Object.entries(proxySettings(env))) merged[name] = setting.value;
   return merged;
 }
 

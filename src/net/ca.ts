@@ -1,12 +1,12 @@
 /**
  * The certificate authorities Portler's downloads trust: Node's own list, the system's store (where Node can read it),
- * NODE_EXTRA_CA_CERTS, the files in PORTLER_CA_CERTS and the user config's `ca_certs`. A company proxy or mirror
+ * NODE_EXTRA_CA_CERTS, the files in PORTLER_CA_CERTS and the `ca_certs` of the user config and the admin policy. A company proxy or mirror
  * with its own CA then works without turning certificate checks off.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import tls from 'node:tls';
-import { userNetwork } from './settings.ts';
+import { networkLayers, type NetworkLayer } from './settings.ts';
 
 const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
 
@@ -14,13 +14,19 @@ type CertificateSource = 'default' | 'system' | 'bundled' | 'extra';
 // tls.getCACertificates exists from Node 22.15; the types may be older.
 const getCACertificates = (tls as unknown as { getCACertificates?: (type: CertificateSource) => string[] }).getCACertificates;
 
-/** The files PORTLER_CA_CERTS lists (separated like PATH), NODE_EXTRA_CA_CERTS and the user config's `ca_certs`. */
-export function extraCaFiles(env: NodeJS.ProcessEnv = process.env): string[] {
+/** The CA files of each place that names them: PORTLER_CA_CERTS (separated like PATH) and NODE_EXTRA_CA_CERTS, and
+ * the `ca_certs` of the user config and the policy. */
+export function caFileLayers(env: NodeJS.ProcessEnv = process.env): NetworkLayer<string[]>[] {
   const listed = (env.PORTLER_CA_CERTS ?? '').split(path.delimiter).map((file) => file.trim()).filter(Boolean);
   const nodeExtra = env.NODE_EXTRA_CA_CERTS?.trim();
   // Node only warns about a missing NODE_EXTRA_CA_CERTS file, and did so at startup: no need to fail every download.
   const useNodeExtra = nodeExtra !== undefined && nodeExtra !== '' && existsSync(nodeExtra);
-  return [...new Set([...listed, ...(useNodeExtra ? [nodeExtra] : []), ...userNetwork(env).caCerts])];
+  return networkLayers('ca_certs', [...listed, ...(useNodeExtra ? [nodeExtra] : [])], (network) => network.caCerts, env);
+}
+
+/** Every extra CA file. Every place adds; none removes another's. */
+export function extraCaFiles(env: NodeJS.ProcessEnv = process.env): string[] {
+  return [...new Set(caFileLayers(env).flatMap((layer) => layer.value))];
 }
 
 /** The PEM certificates in `file`; throws naming the file when it has none or cannot be read. */

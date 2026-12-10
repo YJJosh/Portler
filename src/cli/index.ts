@@ -11,6 +11,7 @@ import { commandEnv } from './commands/env.ts';
 import { commandInit } from './commands/init.ts';
 import { commandK8s } from './commands/k8s.ts';
 import { commandLogs } from './commands/logs.ts';
+import { commandPolicy } from './commands/policy.ts';
 import { commandPorts } from './commands/ports.ts';
 import { commandPs } from './commands/ps.ts';
 import { commandRestart } from './commands/restart.ts';
@@ -23,6 +24,7 @@ import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
+import { currentPolicy } from '../net/settings.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 import { printable } from '../util/terminal.ts';
@@ -118,6 +120,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     check: new Set(['--file', '--json']),
     init: new Set(),
     update: new Set(['--check', '--force', '--json']),
+    policy: new Set(['--json']),
   };
   const commandAllowed = allowed[command];
   if (!commandAllowed) {
@@ -130,7 +133,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
   if (command === 'update' && args.json && !args.check) throw new UsageError('--json only applies to "portler update --check"');
 
-  if ((command === 'ports' || command === 'init' || command === 'check' || command === 'update') && args.positionals.length > 0) {
+  if (['ports', 'init', 'check', 'update', 'policy'].includes(command) && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);
   }
 }
@@ -166,6 +169,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
+  // A policy Portler cannot trust or read stops every command, so a broken one never half applies.
+  currentPolicy();
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
   if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
@@ -179,7 +184,7 @@ const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 's
 
 // Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
 function usesProjectState(command: string, args: ParsedArgs): boolean {
-  if (['init', 'update', 'help', 'check', 'compose', 'start'].includes(command)) return false;
+  if (['init', 'update', 'help', 'check', 'compose', 'start', 'policy'].includes(command)) return false;
   if (command === 'clean') return !args.global || args.ports;
   if (command === 'k8s') return !args.prod && args.release === undefined;
   return true;
@@ -221,6 +226,8 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       return commandInit();
     case 'update':
       return commandUpdate(args);
+    case 'policy':
+      return commandPolicy(args);
     case 'help':
       printHelp();
       return 0;

@@ -22,6 +22,7 @@ portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler check [--json]
 portler init
 portler update [--check [--json] | --force]
+portler policy [--json]
 ```
 
 ## Global options
@@ -43,7 +44,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
-| `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
+| `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `policy`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update` | Only say whether a newer release exists |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--tail <n>` | `logs` | Start at the last `<n>` lines of each service |
@@ -124,3 +125,4 @@ portler env api --json | jq -r .DATABASE_URL
 | [`portler check`](/reference/cli/check) | Look up runtime versions for advisories and report end-of-life dates |
 | [`portler init`](/reference/cli/init) | Write a starter portler.yml |
 | [`portler update`](/reference/cli/update) | Update Portler to the newest release |
+| [`portler policy`](/reference/cli/policy) | Show the admin policy and where each network and update setting comes from |

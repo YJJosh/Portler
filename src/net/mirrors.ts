@@ -7,7 +7,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
-import { normalizeRules, ruleRegExp, userNetwork, type Login, type MirrorRule } from './settings.ts';
+import { networkLayers, normalizeRules, ruleRegExp, userNetwork, type Login, type MirrorRule, type NetworkLayer } from './settings.ts';
 
 export type { MirrorRule } from './settings.ts';
 
@@ -42,9 +42,14 @@ function envRules(env: NodeJS.ProcessEnv): MirrorRule[] {
   return rules;
 }
 
-/** Every rule, first one wins: the environment's, then the user's config. */
+/** The rules of each place that sets them, in the order of `networkLayers`. */
+export function mirrorRuleLayers(env: NodeJS.ProcessEnv = process.env): NetworkLayer<MirrorRule[]>[] {
+  return networkLayers('mirrors', envRules(env), (network) => network.urls, env);
+}
+
+/** Every rule, first one wins. */
 export function mirrorRules(env: NodeJS.ProcessEnv = process.env): MirrorRule[] {
-  return [...envRules(env), ...userNetwork(env).urls];
+  return mirrorRuleLayers(env).flatMap((layer) => layer.value);
 }
 
 function escapeRegExp(text: string): string {
