@@ -8,7 +8,7 @@ portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|-
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
 portler down [docker|k8s] [service...] [--volumes] [--force]
 portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
-portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy]
+portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy] [--requests <service>=…] [--limits <service>=…] [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
 portler ps [service...] [--json]
 portler logs [service...] [-f|--follow]
@@ -62,6 +62,9 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--tls-secret <name>` | `k8s render` | TLS Secret name for generated `Ingress` (with `--ingress-host`) |
 | `--image-pull-secret <name>` | `k8s render` | Existing image pull Secret name (`--prod`/`--release`, repeatable) |
 | `--network-policy` | `k8s render` | A NetworkPolicy per service (`--prod`/`--release`) |
+| `--requests`, `--limits <service>=cpu=<n>,memory=<n>` | `k8s render` | Container resource requests and limits (`--prod`/`--release`) |
+| `--run-as-user <service>=<uid>` | `k8s render` | The pod's user, group and fsGroup (`--prod`/`--release`) |
+| `--restricted`, `--no-restricted <service>` | `k8s render` | Pod Security "restricted" settings on or off (`--prod`/`--release`) |
 
 ## Run modes
 

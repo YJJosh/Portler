@@ -1,7 +1,7 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
 import { abandonedStalledReader } from '../process/relay.ts';
-import { parseArgs, UsageError } from './args.ts';
+import { parseArgs, podSettingFlags, UsageError } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
 import { commandClean } from './commands/clean.ts';
@@ -72,6 +72,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.tlsSecret !== undefined ? ['--tls-secret'] : []),
     ...(args.imagePullSecrets !== undefined ? ['--image-pull-secret'] : []),
     ...(args.networkPolicy ? ['--network-policy'] : []),
+    ...podSettingFlags(args.podSettings),
     ...(args.reveal ? ['--reveal'] : []),
     ...(args.drainMs !== undefined ? ['--drain-ms'] : []),
   ];
@@ -103,6 +104,11 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
       '--tls-secret',
       '--image-pull-secret',
       '--network-policy',
+      '--requests',
+      '--limits',
+      '--run-as-user',
+      '--restricted',
+      '--no-restricted',
     ]),
     check: new Set(['--file', '--json']),
     init: new Set(),

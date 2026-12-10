@@ -151,13 +151,10 @@ services:
 | `replicas` | Deployment replica count (default `1`) |
 | `env` | Env overrides for in-cluster consumption; layered over the service's Docker-mode env |
 | `volume` | Creates a PersistentVolumeClaim of the given `size`, mounted at `mount_path` |
-| `resources` | Container `requests` and `limits` for `cpu` and `memory` |
-| `restricted` | The Pod Security "restricted" settings (default: on for an image built from `runtime:`) |
-| `run_as_user` | The pod's user, group and fsGroup |
 
 - **`env`**: inside the cluster, services reach each other through Kubernetes DNS service names (`postgres:5432`), just like Docker network aliases in Docker mode. Host-facing URLs (`backend.url`, generated `PORTLER_*`) keep using the port-forwarded localhost ports. Deployment manifests include only env-file/config/generated keys Portler composed; inherited host `PORTLER_*` controls, paths, secrets, and internal package-manager defaults are not serialized.
 - **`volume`**: `mount_path` defaults to the container path of the first Docker volume, or `/data`. A plain string is shorthand for the size: `volume: 1Gi`.
-- **`restricted`**: not root, no privilege escalation, no capabilities, default seccomp. Most official database images start as root, so it is off for them unless you turn it on. See [k8s](/reference/configuration#k8s).
+- **Security**: an image built from `runtime:` runs as user 10001 with the Pod Security "restricted" settings: not root, no privilege escalation, no capabilities, default seccomp. Other images run as they are, since most official database images start as root. For a real cluster, [`k8s render`](/reference/cli/k8s-render#security-settings) takes resources and these settings as flags.
 - `k8s: true` is shorthand for the defaults (`replicas: 1`, no overrides).
 
 ## Ports and readiness

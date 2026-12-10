@@ -476,7 +476,7 @@ services:
     assert.match(fallback.stderr, /no top-level "name" in portler\.yml; using directory name/);
   });
 
-  it('runs a runtime: image restricted as uid 10001, sets k8s.resources, and with --network-policy lets in only the instance and the Ingress', async () => {
+  it('runs a runtime: image restricted as uid 10001, takes resources and security from flags, and with --network-policy lets in only the instance and the Ingress', async () => {
     await writeConfig(`name: shop
 proxy:
   routes:
@@ -491,8 +491,6 @@ services:
     runtime: node@24
     command: node server.js
     port: 3000
-    k8s:
-      resources: { requests: { cpu: 250m, memory: 128Mi }, limits: { memory: 512Mi } }
   db:
     image: postgres:17.6
     port: 5432
@@ -501,7 +499,14 @@ services:
     command: work
 `);
     await renderFails(['--network-policy'], /--network-policy only applies to "portler k8s render" with --prod or --release/);
-    const result = await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--ingress-host', 'shop.example.com', '--network-policy');
+    await renderFails(['--requests', 'web=cpu=1'], /--requests only applies to "portler k8s render" with --prod or --release/);
+    await renderFails(['--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--limits', 'nope=cpu=1'], /name service "nope", which this render has no Deployment for/);
+    await renderFails(['--prod', '--restricted', 'db', '--no-restricted', 'db'], /--restricted or --no-restricted given twice for service "db"/);
+    await assert.rejects(main(['up', '--run-as-user', 'web=1000']), /--run-as-user does not apply to "portler up"/);
+    const result = await render(
+      '--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--ingress-host', 'shop.example.com', '--network-policy',
+      '--requests', 'web=cpu=250m,memory=128Mi', '--limits=web=memory=512Mi', '--restricted', 'worker', '--run-as-user', 'worker=1000',
+    );
     assert.equal(result.code, 0);
     const docs = parseDocuments(result.stdout);
 
@@ -511,6 +516,13 @@ services:
     assert.deepEqual(containerOf(docs, 'web').securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     assert.deepEqual(containerOf(docs, 'web').resources, { requests: { cpu: '250m', memory: '128Mi' }, limits: { memory: '512Mi' } });
     assert.equal(podSpec(resource(docs, 'Deployment', 'db')).securityContext, undefined, 'an image Portler did not build may need root');
+    assert.equal(containerOf(docs, 'db').resources, undefined);
+    assert.deepEqual(podSpec(resource(docs, 'Deployment', 'worker')).securityContext, {
+      runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
+    });
+    const unrestricted = parseDocuments((await render('--prod', '--image', `web=registry.example/web@${API_DIGEST}`, '--no-restricted', 'web')).stdout);
+    assert.deepEqual(podSpec(resource(unrestricted, 'Deployment', 'web')).securityContext, { fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' });
+    assert.equal(containerOf(unrestricted, 'web').securityContext, undefined);
 
     const ingress = (name: string) => (resource(docs, 'NetworkPolicy', name).spec as UnknownMap).ingress;
     assert.deepEqual((resource(docs, 'NetworkPolicy', 'web').spec as UnknownMap).podSelector, { matchLabels: { app: 'web', 'app.kubernetes.io/instance': 'shop' } });

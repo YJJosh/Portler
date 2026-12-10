@@ -30,10 +30,10 @@ import {
   readNamespace,
 } from '../src/k8s/kubectl.ts';
 import { containerEnvEntries, k8sServiceNames, MANAGED_BY_LABEL, PROJECT_LABEL, projectLabels, serviceManifests } from '../src/k8s/manifests.ts';
-import { normalizeK8sConfig } from '../src/config/k8s.ts';
+import { applyPodSettings, parseResourceAmounts, parseRunAsUser, type PodSettings } from '../src/k8s/security.ts';
 import { validateK8sMode } from '../src/cli/commands/up-k8s.ts';
 import type { CommandResult, CommandRunner } from '../src/util/exec.ts';
-import type { PortlerConfig, ServiceConfig } from '../src/types/index.ts';
+import type { PortlerConfig, ServiceConfig, UnknownMap } from '../src/types/index.ts';
 
 const PROJECT_DIR = '/home/dev/myapp';
 const CLUSTER: ClusterInfo = { type: 'kind', context: 'kind-dev', name: 'dev' };
@@ -145,8 +145,9 @@ describe('development manifests and kubelet expansion', () => {
     assert.equal(checksum('one'), checksum('one'));
   });
 
-  it('runs an image built from runtime: restricted as uid 10001, other images as they are, and k8s: overrides both', () => {
-    const generated = devManifests({ docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } });
+  it('runs an image built from runtime: restricted as uid 10001 and other images as they are, in dev and with the render flags', () => {
+    const fromRuntime: Partial<ServiceConfig> = { docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } };
+    const generated = devManifests(fromRuntime);
     assert.deepEqual(generated.pod.securityContext, { runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
     assert.deepEqual(generated.container.securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
     assert.equal(generated.pod.automountServiceAccountToken, false);
@@ -157,28 +158,32 @@ describe('development manifests and kubelet expansion', () => {
     assert.equal(plain.container.securityContext, undefined);
     assert.equal(plain.container.resources, undefined);
 
-    const k8s = normalizeK8sConfig({ k8s: { restricted: true, run_as_user: 1000, resources: { requests: { cpu: 0.5, memory: '128Mi' }, limits: { memory: '1Gi' } } } }, 'api')!;
-    const tuned = devManifests({ k8s });
+    const settings = (pod: UnknownMap, container: UnknownMap, service: Partial<ServiceConfig>, given: PodSettings) => {
+      applyPodSettings({ name: 'api', ...service } as ServiceConfig, pod, container, given);
+      return { pod, container };
+    };
+    const tuned = settings({}, {}, {}, { restricted: true, runAsUser: 1000, requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
     assert.deepEqual(tuned.pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' } });
     assert.deepEqual(tuned.container.resources, { requests: { cpu: '0.5', memory: '128Mi' }, limits: { memory: '1Gi' } });
-    const off = devManifests({ k8s: { replicas: 1, env: {}, restricted: false }, docker: { image: 'api:1', containerName: 'api', volumes: [], env: {}, fromRuntime: true } });
+    const off = settings({}, {}, fromRuntime, { restricted: false });
     assert.deepEqual(off.pod.securityContext, { fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch' }, 'the image runs as its own user, volumes stay writable for it');
     assert.equal(off.container.securityContext, undefined);
   });
 
-  it('refuses bad k8s resources, restricted and run_as_user values', () => {
-    const bad: [unknown, RegExp][] = [
-      [{ resources: { requests: { memory: '256m' } } }, /requests\.memory must be a Kubernetes memory amount such as 256Mi/],
-      [{ resources: { limits: { cpu: '1 core' } } }, /limits\.cpu must be a Kubernetes CPU amount/],
-      [{ resources: { limits: { gpu: 1 } } }, /limits\.gpu is not a known key \(cpu, memory\)/],
-      [{ resources: { request: {} } }, /resources\.request is not a known key \(requests, limits\)/],
-      [{ restricted: 'yes' }, /k8s\.restricted must be true or false/],
-      [{ resources: { limits: { cpu: '0m' } } }, /limits\.cpu must be a Kubernetes CPU amount/],
-      [{ resources: { requests: { memory: '0Mi' } } }, /requests\.memory must be a Kubernetes memory amount/],
-      [{ run_as_user: 0 }, /run_as_user must be a user id from 1 to 2147483647, got 0/],
-    ];
-    for (const [k8s, message] of bad) assert.throws(() => normalizeK8sConfig({ k8s }, 'api'), message);
-    assert.equal(normalizeK8sConfig({ k8s: { resources: { requests: {} } } }, 'api')!.resources, undefined);
+  it('refuses bad resource amounts and user ids', () => {
+    for (const [text, message] of [
+      ['memory=256m', /--requests api: memory must be a Kubernetes memory amount such as 256Mi/],
+      ['cpu=1 core', /cpu must be a Kubernetes CPU amount/],
+      ['gpu=1', /expects cpu=<amount>,memory=<amount>, got "gpu=1"/],
+      ['cpu=0m', /cpu must be a Kubernetes CPU amount/],
+      ['memory=0Mi', /memory must be a Kubernetes memory amount/],
+      ['cpu=1,cpu=2', /names cpu twice/],
+    ] as const) {
+      assert.throws(() => parseResourceAmounts(text, '--requests api'), message, text);
+    }
+    assert.deepEqual(parseResourceAmounts('cpu=250m,memory=1Gi', '--limits api'), { cpu: '250m', memory: '1Gi' });
+    for (const text of ['0', '-1', '1.5', 'root', '2147483648']) assert.throws(() => parseRunAsUser(text, '--run-as-user api'), /must be a user id from 1 to 2147483647/, text);
+    assert.equal(parseRunAsUser('1000', '--run-as-user api'), 1000);
   });
 });
 

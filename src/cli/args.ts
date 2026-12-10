@@ -1,6 +1,7 @@
 import { didYouMean } from '../util/suggest.ts';
 
 import { normalizePvcSizeKey } from '../config/volumes.ts';
+import { parseResourceAmounts, parseRunAsUser, type PodSettings } from '../k8s/security.ts';
 
 export interface ParsedArgs {
   file?: string;
@@ -21,6 +22,8 @@ export interface ParsedArgs {
   tlsSecret?: string;
   /** `k8s render --prod/--release`: a NetworkPolicy per service. */
   networkPolicy?: boolean;
+  /** `k8s render --prod/--release`: `--requests`, `--limits`, `--run-as-user`, `--restricted`, `--no-restricted` by service. */
+  podSettings?: Record<string, PodSettings>;
   /** `k8s render --prod/--release`: existing imagePullSecret name(s). */
   imagePullSecrets?: string[];
   setup?: boolean;
@@ -81,7 +84,15 @@ const KNOWN_FLAGS = [
   '--tls-secret',
   '--image-pull-secret',
   '--network-policy',
+  '--requests',
+  '--limits',
+  '--run-as-user',
+  '--restricted',
+  '--no-restricted',
 ];
+
+const POD_SETTING_FLAGS = ['--requests', '--limits', '--run-as-user', '--restricted', '--no-restricted'] as const;
+type PodSettingFlag = (typeof POD_SETTING_FLAGS)[number];
 
 // The longest delay a Node timer accepts.
 const MAX_DRAIN_MS = 2_147_483_647;
@@ -116,6 +127,39 @@ function addPvcSize(parsed: ParsedArgs, spec: string): void {
   parsed.pvcSizes ??= Object.create(null) as Record<string, string>;
   if (Object.hasOwn(parsed.pvcSizes, volume)) throw new Error(`--pvc-size given twice for volume "${volume}"`);
   parsed.pvcSizes[volume] = size;
+}
+
+// `--requests <service>=cpu=…,memory=…`, `--limits` the same, `--run-as-user <service>=<uid>`, and
+// `--restricted <service>` / `--no-restricted <service>`.
+function addPodSetting(parsed: ParsedArgs, flag: PodSettingFlag, spec: string): void {
+  const toggle = flag === '--restricted' || flag === '--no-restricted';
+  const separator = spec.indexOf('=');
+  const service = toggle ? spec : separator > 0 ? spec.slice(0, separator) : '';
+  const value = toggle ? '' : separator >= 0 ? spec.slice(separator + 1) : '';
+  if (!service || (!toggle && !value) || (toggle && spec.includes('='))) {
+    throw new Error(`${flag} expects ${toggle ? '<service>' : flag === '--run-as-user' ? '<service>=<uid>' : '<service>=cpu=<amount>,memory=<amount>'}, got "${spec}"`);
+  }
+  parsed.podSettings ??= Object.create(null) as Record<string, PodSettings>;
+  const settings = (parsed.podSettings[service] ??= {});
+  const field = toggle ? 'restricted' : flag === '--run-as-user' ? 'runAsUser' : flag === '--requests' ? 'requests' : 'limits';
+  if (settings[field] !== undefined) {
+    throw new Error(toggle ? `--restricted or --no-restricted given twice for service "${service}"` : `${flag} given twice for service "${service}"`);
+  }
+  if (field === 'restricted') settings.restricted = flag === '--restricted';
+  else if (field === 'runAsUser') settings.runAsUser = parseRunAsUser(value, `--run-as-user ${service}`);
+  else settings[field] = parseResourceAmounts(value, `${flag} ${service}`);
+}
+
+/** The pod setting flags that were given, for the checks of which command takes which flag. */
+export function podSettingFlags(podSettings: Readonly<Record<string, PodSettings>> | undefined): string[] {
+  const all = Object.values(podSettings ?? {});
+  return [
+    ...(all.some((settings) => settings.requests) ? ['--requests'] : []),
+    ...(all.some((settings) => settings.limits) ? ['--limits'] : []),
+    ...(all.some((settings) => settings.runAsUser !== undefined) ? ['--run-as-user'] : []),
+    ...(all.some((settings) => settings.restricted === true) ? ['--restricted'] : []),
+    ...(all.some((settings) => settings.restricted === false) ? ['--no-restricted'] : []),
+  ];
 }
 
 function addUniqueValue(list: string[] | undefined, value: string, flag: string): string[] {
@@ -289,6 +333,15 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       if (!value) throw new Error('--release requires a path');
       if (parsed.release !== undefined) throw new Error('--release given twice');
       parsed.release = value;
+      continue;
+    }
+
+    const podFlag = POD_SETTING_FLAGS.find((flag) => arg === flag || arg.startsWith(`${flag}=`));
+    if (podFlag) {
+      const value = arg === podFlag ? flagValue(args, index) : arg.slice(podFlag.length + 1);
+      if (!value) throw new Error(`${podFlag} requires a value`);
+      addPodSetting(parsed, podFlag, value);
+      if (arg === podFlag) index += 1;
       continue;
     }
 

@@ -331,16 +331,9 @@ k8s:
   volume:
     size: 1Gi                 # required (PVC size)
     mount_path: /var/lib/postgresql/data   # default: first Docker volume's container path, or /data
-
-k8s:
-  resources:                  # container requests and limits: cpu (500m, 1) and memory (256Mi, 1Gi)
-    requests: { cpu: 250m, memory: 256Mi }
-    limits: { memory: 512Mi }
-  restricted: true            # Pod Security "restricted" settings; default: true for an image built from runtime:
-  run_as_user: 1000           # runAsUser, runAsGroup and fsGroup of the pod
 ```
 
-`restricted: true` sets `runAsNonRoot`, the runtime's default seccomp profile, no privilege escalation and no Linux capabilities, as the Kubernetes [restricted Pod Security profile](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted) asks. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs as user 10001, so it is restricted by default and gets `run_as_user: 10001`; `restricted: false` turns the settings off, and the image runs as its own user. A [pinned `--image`](/reference/cli/k8s-render) that replaces such an image keeps these defaults, as it is expected to be the image Portler built; an image built by Portler 0.6 or older runs as root, so rebuild it or set `restricted: false`. A restricted service cannot listen on a port below 1024 where the cluster keeps those for root. With another `run_as_user`, that user cannot write `/app` or `HOME` in such an image. Other images run as their own user unless you set `restricted` or `run_as_user`: many official images (databases among them) start as root, and `runAsNonRoot` makes Kubernetes refuse to start them. Both `up k8s` and `k8s render --prod` use these keys.
+Resources, the pod's user and the Pod Security settings are not keys here: they differ between a laptop and each cluster, so whoever deploys passes them to [`k8s render`](/reference/cli/k8s-render#why-these-are-flags) as flags. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs restricted as user 10001 without any of them, in `up k8s` too; see [Security settings](/reference/cli/k8s-render#security-settings).
 
 See [Kubernetes mode](/guide/kubernetes).
 

@@ -11,7 +11,7 @@ import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { escapeK8sExpansion, k8sServiceNames, type K8sManifest } from './manifests.ts';
-import { applyPodSettings } from './security.ts';
+import { applyPodSettings, type PodSettings } from './security.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -45,6 +45,8 @@ export interface RenderK8sProdOptions {
   imagePullSecrets?: readonly string[];
   /** A NetworkPolicy per service that lets in only this instance's pods, and anyone to a service the Ingress routes to. */
   networkPolicy?: boolean;
+  /** Resources and security settings by service, from the command line. */
+  podSettings?: Readonly<Record<string, PodSettings>>;
 }
 
 export interface RenderedK8sProd {
@@ -924,6 +926,11 @@ export function renderK8sProd(
   }
 
   const pvcSizes = normalizePvcSizesMap(options.pvcSizes);
+  for (const serviceName of Object.keys(options.podSettings ?? {})) {
+    if (!selectedNames.includes(serviceName)) {
+      throw new Error(`--requests, --limits, --run-as-user, --restricted and --no-restricted name service "${serviceName}", which this render has no Deployment for`);
+    }
+  }
 
   // Validate sanitized names across the whole project so a later partial render cannot collide.
   const allNames = k8sServiceNames(Object.keys(config.services));
@@ -1024,7 +1031,7 @@ export function renderK8sProd(
       containers: [container],
       ...(storage.volumes.length > 0 ? { volumes: storage.volumes } : {}),
     };
-    applyPodSettings(service, podSpec, container);
+    applyPodSettings(service, podSpec, container, options.podSettings?.[serviceName]);
 
     const labels = {
       app: serviceK8sName,

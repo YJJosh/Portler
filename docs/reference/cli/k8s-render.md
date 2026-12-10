@@ -6,7 +6,9 @@ Generate Kubernetes manifests without applying anything.
 portler k8s render [service...] [--file <path>]
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] \
   [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] \
-  [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy]
+  [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy] \
+  [--requests <service>=cpu=<n>,memory=<n>] [--limits <service>=cpu=<n>,memory=<n>] \
+  [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 ```
 
 ## Local development mode (default)
@@ -43,6 +45,23 @@ With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, 
 | `--tls-secret <name>` | Optional TLS Secret name on the generated Ingress (requires `--ingress-host`) |
 | `--image-pull-secret <name>` | Existing same-namespace Secret name added to `spec.imagePullSecrets` (repeatable) |
 | `--network-policy` | Emit a `NetworkPolicy` per service: only pods of the same `app.kubernetes.io/instance` reach its port; a service the Ingress routes to takes connections from anywhere on its port (the ingress controller's pods have no common label); a service without a port takes none. Outgoing traffic is not limited. Needs a network plugin that enforces NetworkPolicy |
+| `--requests <service>=cpu=<n>,memory=<n>` | The container's resource requests, as `kubectl set resources` writes them (e.g. `web=cpu=250m,memory=256Mi`; either part may be left out) |
+| `--limits <service>=cpu=<n>,memory=<n>` | The container's resource limits, in the same form |
+| `--run-as-user <service>=<uid>` | `runAsUser`, `runAsGroup` and `fsGroup` of the pod (1 or more) |
+| `--restricted <service>`, `--no-restricted <service>` | Turn the Pod Security "restricted" settings on or off for that service; see [Security settings](#security-settings) |
+
+### Why these are flags
+
+Resources, the pod's user and the restricted settings are chosen by whoever deploys, so they are flags here and not keys in `portler.yml`. `portler.yml` describes how the app runs; the same file works on a laptop, on any cluster and under a deployment platform such as Cloudler, which passes these flags itself. Local `up k8s` sets no resources and uses the defaults below.
+
+### Security settings
+
+The restricted settings are `runAsNonRoot`, the runtime's default seccomp profile, no privilege escalation and no Linux capabilities, as the Kubernetes [restricted Pod Security profile](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted) asks.
+
+- An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs as user 10001, so it is restricted by default and runs as user 10001, in `up k8s` too. `--no-restricted <service>` turns the settings off, and the image runs as its own user.
+- A pinned `--image` that replaces such an image keeps these defaults, as it is expected to be the image Portler built. An image built by Portler 0.6 or older runs as root: rebuild it, or pass `--no-restricted`.
+- A restricted service cannot listen on a port below 1024 where the cluster keeps those for root. With another `--run-as-user`, that user cannot write `/app` or `HOME` in such an image.
+- Other images run as their own user unless you pass `--restricted` or `--run-as-user`: many official images (databases among them) start as root, and `runAsNonRoot` makes Kubernetes refuse to start them.
 
 ### Mapping (`--prod` / `--release`)
 
@@ -56,7 +75,7 @@ With `--prod` or `--release <path>`, `portler k8s render` switches to a **pure, 
 | Plain named volumes / bind mounts | Plain named volumes reference an existing PVC (`claimName`, validated without rewriting and warned on stderr); bind mounts fail closed (no `hostPath`) |
 | `healthcheck` | `readinessProbe` only (no `livenessProbe`, `failureThreshold: 3`): native `httpGet`, `tcpSocket`, and `exec` (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)` / `$$` escaped) |
 | `proxy:` routes | `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host` is given |
-| `k8s.resources`, `k8s.restricted`, `k8s.run_as_user` | Container `resources`, pod and container `securityContext` (see [k8s](/reference/configuration#k8s)); an image built from `runtime:` runs restricted as user 10001 |
+| `runtime:` services; `--requests`, `--limits`, `--run-as-user`, `--restricted` | Container `resources`, pod and container `securityContext` (see [Security settings](#security-settings)); an image built from `runtime:` runs restricted as user 10001 |
 | `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr |
 
 See [Rendering production & release manifests](/guide/kubernetes#rendering-production-release-manifests) for examples and deployment notes.

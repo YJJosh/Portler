@@ -4,7 +4,7 @@ import { applyProduction, productionServices } from '../../config/production.ts'
 import { renderK8sProd, renderManifests, writeManifestFiles } from '../../k8s/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PortlerConfig, ServiceConfig } from '../../types/index.ts';
-import { UsageError, type ParsedArgs } from '../args.ts';
+import { podSettingFlags, UsageError, type ParsedArgs } from '../args.ts';
 import { applyPinnedImages, loadRenderInput, validateRenderedContainerServices, validateRenderImageFlags } from '../release.ts';
 import { endOfLifeWarnings, expandAndOrderServices, selectServiceNames } from '../services.ts';
 import { ensureAssignments } from './env.ts';
@@ -22,6 +22,7 @@ function prodOnlyFlagsUsed(args: ParsedArgs): string[] {
     ...(args.images !== undefined ? ['--image'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.networkPolicy ? ['--network-policy'] : []),
+    ...podSettingFlags(args.podSettings),
   ];
 }
 
@@ -75,6 +76,7 @@ async function renderProdK8s(args: ParsedArgs, requested: string[]): Promise<num
     tlsSecret: args.tlsSecret,
     imagePullSecrets: args.imagePullSecrets,
     networkPolicy: args.networkPolicy === true,
+    podSettings: args.podSettings,
   });
 
   for (const warning of [...input.warnings, ...endOfLifeWarnings(finalConfig, selectedNames), ...rendered.warnings]) {
