@@ -7,7 +7,7 @@ import net from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS } from '../constants.ts';
 import { resolveServiceCwd } from '../config/index.ts';
-import { localUrl, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { localUrl, resolveEnvValue, resolveShellCommand, type ResolveOptions } from '../env/index.ts';
 import { usesTcp } from '../ports/transport.ts';
 import type { Assignments, EnvMap, HealthcheckConfig, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
@@ -155,8 +155,8 @@ async function checkReady(
     }
     case 'command': {
       if (!healthcheck.command) throw new Error(`service "${service.name}" healthcheck command is missing`);
-      const command = resolveEnvValue(healthcheck.command, assignments, resolve);
-      return isCommandReady(command, resolveServiceCwd(config, service), env, attemptTimeoutMs, signal);
+      const { command, env: carried } = resolveShellCommand(healthcheck.command, assignments, resolve);
+      return isCommandReady(command, resolveServiceCwd(config, service), { ...env, ...carried }, attemptTimeoutMs, signal);
     }
   }
 }

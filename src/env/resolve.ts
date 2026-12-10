@@ -273,6 +273,27 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   });
 }
 
+/** A shell command with its references resolved, and the env it needs on top of its own. */
+export interface ShellCommand {
+  command: string;
+  env: EnvMap;
+}
+
+/** resolveEnvValue for a command run through `sh -c`: see shellCommandOf. */
+export function resolveShellCommand(value: string, assignments: Assignments, options: ResolveOptions = {}): ShellCommand {
+  return shellCommandOf(resolveEnvValue(value, assignments, options), value);
+}
+
+/**
+ * Runs `resolved` with its values out of the `sh -c` command line, which `ps` shows every local user: the text goes in
+ * the env, and the shell takes it out of there and evals it, so it means the same as if it were the command itself.
+ * A command whose references resolved to nothing new runs as written.
+ */
+export function shellCommandOf(resolved: string, written: string): ShellCommand {
+  if (resolved === written) return { command: written, env: {} };
+  return { command: '__portler_command=$PORTLER_COMMAND; unset PORTLER_COMMAND; eval "unset __portler_command; $__portler_command"', env: { PORTLER_COMMAND: resolved } };
+}
+
 /**
  * Keys in `skip` are validated but not resolved or returned, so a value that never applies cannot fail on a dangling reference.
  * Entries without a value are left out; `secrets` collects keys whose value read a secret through an export.

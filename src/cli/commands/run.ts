@@ -1,6 +1,6 @@
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
-import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue } from '../../env/index.ts';
+import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue, shellCommandOf } from '../../env/index.ts';
 import { shellQuote } from '../../process/docker.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
@@ -96,13 +96,17 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     // A task's command takes references like a healthcheck command: `${db.container}`.
     const resolveOptions = hostResolveOptions(runConfig, service ?? null, baseEnv, generatedEnv, assignments);
     let line: string;
+    let carried: EnvMap = {};
     try {
-      line = task ? [resolveEnvValue(task.run, assignments, resolveOptions), ...extra.map(shellQuote)].join(' ') : extra.map(shellQuote).join(' ');
+      const args = extra.map(shellQuote);
+      const resolved = task ? shellCommandOf([resolveEnvValue(task.run, assignments, resolveOptions), ...args].join(' '), [task.run, ...args].join(' ')) : undefined;
+      carried = resolved?.env ?? {};
+      line = resolved?.command ?? args.join(' ');
     } catch (error) {
       throw new Error(`tasks.${name}.run: ${(error as Error).message}`);
     }
     return {
-      runEnv,
+      runEnv: { ...runEnv, ...carried },
       runtime: service ? service.runtime : runConfig.runtime,
       owner: service ? `service "${service.name}"` : 'the project',
       cwd: service ? resolveServiceCwd(runConfig, service) : runConfig.projectDir,

@@ -71,7 +71,9 @@ function resolveConfigLayers(
   };
   for (const [key, entry] of Object.entries(entries)) {
     const secret = envEntrySecret(entry);
-    if (secret !== undefined) output.secrets.set(key, secret);
+    // `secret: false` vouches only for a value portler.yml gives: one from the shell or a use_env file keeps the name guess.
+    const configWins = !supplied.has(key) || (!deploymentPrecedence && envEntrySource(entry) === 'value');
+    if (secret === true || (secret === false && configWins)) output.secrets.set(key, secret);
   }
   // `secret: false` only disables the name guess: a value read from an exported secret stays secret.
   for (const key of exportSecrets) output.secrets.set(key, true);
@@ -106,8 +108,8 @@ export function exportEnvReader(config: PortlerConfig, baseEnv: EnvMap, generate
     });
     if (!Object.hasOwn(built.env, key)) return undefined;
     const value = built.env[key]!;
-    // A URL password counts as secret wherever the value came from (a use_env file, the shell), unless the entry says secret: false.
-    const passwordInUrl = envEntrySecret(mergeEnvMaps(config.env, target.env)[key]) !== false && urlCredentials(value).length > 0;
+    // A URL password counts as secret wherever the value came from, unless portler.yml gives it with secret: false.
+    const passwordInUrl = built.secrets.get(key) !== false && urlCredentials(value).length > 0;
     return { value, secret: (built.secrets.get(key) ?? isSecretEnvKey(key)) || passwordInUrl };
   };
 }
@@ -245,7 +247,7 @@ export function buildPrintableEnv(
     if ((source === undefined || source === 'default') && Object.hasOwn(supplied, key)) {
       yielded[key] = supplied[key]!;
       // A deployment's DATABASE_URL carries its password whatever the key is called.
-      secrets?.set(key, isSecretEnvKey(key, entry) || (envEntrySecret(entry) !== false && urlCredentials(supplied[key]!).length > 0));
+      secrets?.set(key, envEntrySecret(entry) === true || isSecretEnvKey(key) || urlCredentials(supplied[key]!).length > 0);
     }
   }
   const output: EnvMap = { ...layers.defaults, ...yielded, ...layers.values, ...generatedEnv };
