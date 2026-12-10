@@ -100,8 +100,9 @@ const diskLoads = bundleDiskLoads(await fs.readFile(bundle, 'utf8'));
 if (diskLoads.length > 0) throw new Error(`the bundle loads code from disk at run time: ${diskLoads.join(', ')}`);
 
 // The blob comes from the same Node version it is injected into. Without a code cache or snapshot it is the same on
-// every platform, so one blob serves all targets.
-const builder = process.version === `v${pinned.version}` ? process.execPath : (await nodeRelease(hostTarget)).node;
+// every platform, so one blob serves all targets. It is always the checked official release, never a Node of the same
+// version from elsewhere: it also compresses the archives and reports the libraries for the SBOM.
+const builder = (await nodeRelease(hostTarget)).node;
 const blob = path.join(workDir, 'portler.blob');
 const seaConfig = path.join(workDir, 'sea-config.json');
 await fs.writeFile(
@@ -134,7 +135,7 @@ const nodeLibraries = Object.entries(nodeVersions)
 function sbom(target: string, files: Array<{ name: string; data: Buffer }>): string {
   const portlerRef = `pkg:npm/portler@${pkg.version}`;
   const nodeName = `node-v${pinned.version}-${target}.tar.gz`;
-  const nodeRef = `pkg:generic/node@${pinned.version}?download_url=https://nodejs.org/dist/v${pinned.version}/${nodeName}`;
+  const nodeRef = `pkg:generic/node@${pinned.version}`;
   const document = {
     bomFormat: 'CycloneDX',
     specVersion: '1.6',
