@@ -1,7 +1,8 @@
 import { statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_PORT_RANGE } from '../constants.ts';
+import { compareSemver } from '../compose/release.ts';
+import { DEFAULT_PORT_RANGE, VERSION } from '../constants.ts';
 import { parseDotEnv } from '../parse/dotenv.ts';
 import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
@@ -146,6 +147,22 @@ function normalizeEndOfLife(value: unknown, serviceName: string): string | undef
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
 export const TASK_KEYS = ['run', 'service', 'description'];
 
+const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+/** Throws when `min_portler_version` names a later release than this Portler, or is not an x.y.z version. */
+export function assertMinPortlerVersion(value: unknown, fileName: string, current = VERSION): void {
+  if (value === undefined) return;
+  if (typeof value !== 'string' || !RELEASE_VERSION.test(value)) {
+    throw new Error(`min_portler_version must be a release version such as 0.7.0, got ${JSON.stringify(value)}`);
+  }
+  if (compareSemver(current, value) < 0) {
+    throw new Error(
+      `${fileName} needs Portler ${value} or newer (min_portler_version), but this is Portler ${current}. ` +
+        'Update with "portler update", or "npm install -g portler@latest" for the npm package.',
+    );
+  }
+}
+
 function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>): Record<string, TaskConfig> | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isObject(value)) throw new Error('tasks must be a mapping of name: command');
@@ -219,6 +236,8 @@ export async function loadConfigFromText(
   options: LoadConfigOptions = {},
 ): Promise<PortlerConfig> {
   const root = parseYaml(rawText, path.basename(filePath));
+  // Before any other check: a project written for a newer Portler should say so, not fail on a key this one lacks.
+  assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
   const servicesRoot = root.services;

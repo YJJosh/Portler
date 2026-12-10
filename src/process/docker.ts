@@ -87,7 +87,27 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
   return commands;
 }
 
-function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig, assignments: Assignments, baseEnv: EnvMap): string | undefined {
+function buildArgCarrier(key: string): string {
+  return `PORTLER_BUILD_ARG_${key}`;
+}
+
+/**
+ * Env the service shell needs besides the service's own: the build arg values that `dockerShellCommand` reads by name.
+ * On the command line they would show in `ps` and /proc/<pid>/cmdline to every local user while the service runs.
+ */
+export function dockerShellEnv(config: PortlerConfig, service: ServiceConfig, assignments: Assignments, baseEnv: EnvMap = {}): EnvMap {
+  const build = service.docker?.build;
+  if (!build || build.generated) return {};
+  // Build args resolve as the image runs (`${db.address}` is the project-network alias). Exports
+  // read the exporter's effective env, not the config alone (no shell, .env or mode overrides).
+  const resolveOptions = { config, viewer: serviceViewer(config, service), self: service.name,
+    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments) };
+  return Object.fromEntries(
+    Object.entries(build.args).map(([key, value]) => [buildArgCarrier(key), resolveEnvValue(value, assignments, resolveOptions)]),
+  );
+}
+
+function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig): string | undefined {
   const docker = service.docker;
   const build = docker?.build;
   // A generated image is built before the service starts, outside its readiness timeout.
@@ -103,17 +123,22 @@ function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig, assig
   }
   if (build.target) args.push('--target', build.target);
 
-  // Build args resolve as the image runs (`${db.address}` is the project-network alias). Exports
-  // read the exporter's effective env, not the config alone (no shell, .env or mode overrides).
-  const resolveOptions = { config, viewer: serviceViewer(config, service), self: service.name,
-    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments) };
-  for (const [key, value] of Object.entries(build.args)) {
-    args.push('--build-arg', `${key}=${resolveEnvValue(value, assignments, resolveOptions)}`);
-  }
-
+  const keys = Object.keys(build.args);
+  for (const key of keys) args.push('--build-arg', key);
   args.push(path.resolve(config.projectDir, build.context));
 
-  return args.map(shellQuote).join(' ');
+  const command = args.map(shellQuote).join(' ');
+  if (keys.length === 0) return command;
+  const set = (key: string) => `${key}="$${buildArgCarrier(key)}"`;
+  // `sh` may refuse or ignore an assignment to a name it sets itself (bash: `UID: readonly variable`), so `env` sets
+  // those. Its command line holds the value only until it execs docker.
+  const shellOwned = (key: string) => SHELL_SET_NAMES.has(key) || SHELL_IGNORED_EXPORTS.has(key);
+  const exported = keys.filter((key) => !shellOwned(key));
+  const viaEnv = keys.filter(shellOwned);
+  const exports = exported.length > 0 ? `export ${exported.map(set).join(' ')}; ` : '';
+  const envPrefix = viaEnv.length > 0 ? `env ${viaEnv.map(set).join(' ')} ` : '';
+  // A subshell, so a build arg does not replace the service env value of the same name that `docker run` reads.
+  return `( ${exports}exec ${envPrefix}${command} )`;
 }
 
 function dockerRunCommand(
@@ -278,6 +303,22 @@ const SHELL_SET_NAMES: ReadonlySet<string> = new Set([
   '_',
 ]);
 
+/** Names bash refuses (UID, EUID: readonly) or keeps for itself on `export NAME=value`, though it passes an inherited value on. */
+const SHELL_IGNORED_EXPORTS: ReadonlySet<string> = new Set([
+  'BASH_ALIASES',
+  'BASH_ARGC',
+  'BASH_ARGV',
+  'BASH_CMDS',
+  'BASH_LINENO',
+  'BASH_SOURCE',
+  'DIRSTACK',
+  'EUID',
+  'FUNCNAME',
+  'GROUPS',
+  'SECONDS',
+  'UID',
+]);
+
 /** Build (if set), owned network and volumes, stale-container removal, then the run with a cleanup trap. */
 
 export function dockerShellCommand(
@@ -286,13 +327,11 @@ export function dockerShellCommand(
   env: EnvMap,
   explicitEnvKeys: ReadonlySet<string>,
   assignment: ServiceAssignment | undefined,
-  assignments: Assignments,
-  baseEnv: EnvMap = {},
 ): string {
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" is not a Docker service`);
 
-  const build = dockerBuildCommand(config, service, assignments, baseEnv);
+  const build = dockerBuildCommand(config, service);
   const run = dockerRunCommand(config, service, env, explicitEnvKeys, assignment);
   // Each check in a subshell: `docker run` takes env values by name from this shell, so a variable a check
   // sets (`info`, `net_owner`) must not replace a service's env value of that name.

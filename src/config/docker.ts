@@ -11,6 +11,9 @@ export type RunMode = 'local' | 'docker' | 'k8s';
 
 export const DOCKER_KEYS = ['build', 'command', 'containerName', 'container_name', 'dockerfile', 'env', 'environment', 'image', 'volumes'];
 export const BUILD_KEYS = ['args', 'context', 'dockerfile', 'target'];
+const BUILD_ARG_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Read by the docker CLI itself, which gets each build arg in its own environment.
+const DOCKER_CLIENT_ENV = /^(?:PATH|HOME|BUILDX_\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\w*|CLI_\w*|CUSTOM_HEADERS))$/;
 
 function normalizeDockerBuild(
   rawBuild: unknown,
@@ -41,6 +44,11 @@ function normalizeDockerBuild(
   assertKnownKeys(rawBuild, BUILD_KEYS, `${pathPrefix}.build.`);
 
   const args = normalizeEnvObject(rawBuild.args, `${pathPrefix}.build.args`);
+  // Docker reads the value of `--build-arg NAME` from its own environment, which holds only variable names.
+  for (const key of Object.keys(args)) {
+    if (!BUILD_ARG_NAME.test(key)) throw new Error(`${pathPrefix}.build.args: "${key}" must be a variable name (letters, digits and "_", not starting with a digit)`);
+    if (DOCKER_CLIENT_ENV.test(key)) throw new Error(`${pathPrefix}.build.args: "${key}" cannot be a build arg: the docker command reads it itself, so it would change where or how docker runs`);
+  }
 
   return {
     context: optionalString(rawBuild.context, `${pathPrefix}.build.context`) ?? '.',

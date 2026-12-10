@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, describe, it, type TestContext } from 'node:test';
 import { VERSION } from '../src/constants.ts';
-import { installKind, isNewer, latestVersion, noticeAllowed, noticeFromCache, replaceBinary, runUpdateCheck, updateCommandFor } from '../src/update/index.ts';
+import { installKind, isNewer, latestVersion, noticeAllowed, noticeFromCache, replaceBinary, runUpdateCheck, sourceUrl, updateCommandFor } from '../src/update/index.ts';
 import type { NoticeContext } from '../src/update/index.ts';
 
 const ARCHIVE = `portler-${process.platform}-${process.arch}.tar.gz`;
@@ -97,7 +97,7 @@ function asUser(t: TestContext): void {
 }
 
 describe('portler update', () => {
-  it('compares versions by number and reads the latest tag only from the releases page', async () => {
+  it('compares versions by number, reads the latest tag only from the releases page and npm from PORTLER_NPM_REGISTRY', async () => {
     assert.equal(isNewer('0.10.0', '0.9.9'), true);
     assert.equal(isNewer('0.6.0', '0.6.0'), false);
     assert.equal(isNewer('0.5.9', '0.6.0'), false);
@@ -105,6 +105,19 @@ describe('portler update', () => {
 
     routes.set('/latest', { status: 302, location: '/releases/tag/v0.7.0' });
     assert.equal(await latestVersion('github', AbortSignal.timeout(5000)), '0.7.0');
+    try {
+      process.env.PORTLER_NPM_REGISTRY = `${releases}/npm/`;
+      routes.set('/npm/portler/latest', { body: JSON.stringify({ version: '0.8.0' }) });
+      assert.equal(await latestVersion('npm', AbortSignal.timeout(5000)), '0.8.0');
+      process.env.PORTLER_NPM_REGISTRY = 'https://user:token@mirror.test/npm';
+      assert.equal(sourceUrl('npm'), 'https://mirror.test/npm/portler/latest', 'the cache key keeps no login');
+      process.env.PORTLER_NPM_REGISTRY = 'https://user:p@ss@mirror.test/npm';
+      assert.equal(sourceUrl('npm'), 'https://mirror.test/npm/portler/latest', 'a password with @ leaves nothing behind');
+      process.env.PORTLER_NPM_REGISTRY = '  ';
+      assert.equal(sourceUrl('npm'), 'https://registry.npmjs.org/portler/latest');
+    } finally {
+      delete process.env.PORTLER_NPM_REGISTRY;
+    }
     for (const location of ['/other/releases/tag/v0.7.0', '/releases/tag/v0.7.0%1b[31m', '/releases/tag/v0.7']) {
       routes.set('/latest', { status: 302, location });
       await assert.rejects(latestVersion('github', AbortSignal.timeout(5000)), /not to a release tag/);
