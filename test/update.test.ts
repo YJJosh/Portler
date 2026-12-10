@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { after, before, beforeEach, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it, type TestContext } from 'node:test';
 import { VERSION } from '../src/constants.ts';
 import { installKind, isNewer, latestVersion, noticeAllowed, noticeFromCache, replaceBinary, runUpdateCheck, updateCommandFor } from '../src/update/index.ts';
 import type { NoticeContext } from '../src/update/index.ts';
@@ -90,6 +90,11 @@ after(async () => {
   server.close();
   await fs.rm(dir, { recursive: true, force: true });
 });
+
+// The cache is never written as root; a test run as root (a default Node container) checks it as a user.
+function asUser(t: TestContext): void {
+  if (process.getuid?.() === 0) t.mock.method(process as { getuid: () => number }, 'getuid', () => 1000);
+}
 
 describe('portler update', () => {
   it('compares versions by number and reads the latest tag only from the releases page', async () => {
@@ -233,7 +238,8 @@ describe('portler update', () => {
     for (const change of denied) assert.equal(noticeAllowed({ ...allowed, ...change }), false, JSON.stringify(change));
   });
 
-  it('claims the cache before it prints the notice or starts a lookup, and does neither when it cannot write', async () => {
+  it('claims the cache before it prints the notice or starts a lookup, and does neither when it cannot write', async (t) => {
+    asUser(t);
     const global = process.env.PORTLER_GLOBAL_DIR;
     const cache = path.join(dir, 'notice', 'update-check.json');
     process.env.PORTLER_GLOBAL_DIR = path.dirname(cache);
@@ -265,7 +271,8 @@ describe('portler update', () => {
     }
   });
 
-  it('caches the newest release per releases URL from the background check, and nothing when offline', async () => {
+  it('caches the newest release per releases URL from the background check, and nothing when offline', async (t) => {
+    asUser(t);
     const cache = path.join(dir, 'global', 'update-check.json');
     const read = async () => JSON.parse(await fs.readFile(cache, 'utf8')) as Record<string, { checkedAt: number; latest?: string }>;
     await fs.mkdir(path.dirname(cache), { recursive: true });
