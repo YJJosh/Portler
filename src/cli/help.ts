@@ -55,7 +55,8 @@ Options:
                           (with --force, reset it if it is corrupt/unreadable)
       --force             For "clean": stop running services first (also recovers
                           from a corrupt .portler/); for "volumes remove": bypass
-                          only the in-use check (ownership is always required);
+                          only the in-use check (ownership is always required,
+                          and it never runs in a linked git worktree);
                           for "volumes fork": copy a volume a running container
                           mounts (the copy may be inconsistent);
                           for "down": DANGEROUS last resort — signal pids

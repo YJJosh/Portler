@@ -2,7 +2,6 @@
 // `up` checks this before setup and again under a lock right before each container starts; the `docker run` script
 // checks it once more (ensureVolumeCommands in src/process/docker.ts) for starts that bypass this lock.
 import { existsSync } from 'node:fs';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { VOLUME_SET_SEPARATOR, volumeFullName, volumeScope } from '../config/index.ts';
 import { shellQuote } from '../process/docker.ts';
@@ -60,13 +59,13 @@ export async function volumesBusyElsewhere(config: PortlerConfig, serviceNames: 
   return busy;
 }
 
-/** What uses each volume and the exact commands that free it. `prefix` is the volume scope's (volumeScope). */
-export function busyVolumeMessage(busy: readonly BusyVolume[], prefix: string): string {
+/** What uses each volume and the exact commands that free it. */
+export function busyVolumeMessage(config: PortlerConfig, busy: readonly BusyVolume[]): string {
   const lines: string[] = [];
   const stopCommands = new Set<string>();
+  const servicesByCheckout = new Map<string, string[]>();
   for (const volume of busy) {
     lines.push(`volume @${volume.name} (${volume.fullName}) is in use by:`);
-    const servicesByCheckout = new Map<string, string[]>();
     for (const user of volume.users) {
       if (user.checkout === undefined) {
         lines.push(`  - container ${user.container}, which Portler did not start (see "docker inspect ${user.container}")`);
@@ -79,16 +78,18 @@ export function busyVolumeMessage(busy: readonly BusyVolume[], prefix: string): 
         else stopCommands.add(`docker stop ${shellQuote(user.container)}`);
       }
     }
-    for (const [checkout, services] of servicesByCheckout) {
-      stopCommands.add(`cd ${shellQuote(checkout)} && portler down ${[...new Set(services)].sort().map(shellQuote).join(' ')}`);
-    }
   }
-  const example = busy[0]!.fullName.slice(prefix.length);
+  for (const [checkout, services] of servicesByCheckout) {
+    stopCommands.add(`cd ${shellQuote(checkout)} && portler down ${[...new Set(services)].sort().map(shellQuote).join(' ')}`);
+  }
+  const example = busy[0]!.fullName.slice(volumeScope(config).prefix.length);
+  const configFile = path.relative(config.projectDir, config.filePath);
+  const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : ` --file ${shellQuote(configFile)}`;
   lines.push(
     'Two servers on one data directory corrupt it, so this checkout cannot use it at the same time.',
     ...(stopCommands.size > 0 ? ['Stop the other one:', ...[...stopCommands].map((command) => `  ${command}`)] : []),
     'Or give this checkout its own copy of the data (the other one must be stopped while it copies):',
-    `  portler volumes fork ${shellQuote(example)} <name> && portler up --volume-set <name>`,
+    `  portler volumes fork${fileArg} ${shellQuote(example)} <name> && portler up${fileArg} --volume-set <name>`,
   );
   return lines.join('\n');
 }
@@ -98,7 +99,7 @@ export function busyVolumeMessage(busy: readonly BusyVolume[], prefix: string): 
 export async function assertVolumesFree(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (config.production) return;
   const busy = await volumesBusyElsewhere(config, serviceNames);
-  if (busy.length > 0) throw new Error(busyVolumeMessage(busy, volumeScope(config).prefix));
+  if (busy.length > 0) throw new Error(busyVolumeMessage(config, busy));
 }
 
 // Per volume set: checkouts on different sets never share a volume, so they need not wait for each other.
@@ -122,7 +123,6 @@ export async function startWithVolumesLocked<T>(
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
   if (config.production || !docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
-  await fs.mkdir(path.dirname(volumeLockDir(config)), { recursive: true, mode: 0o700 });
   return withDirLock(
     volumeLockDir(config),
     { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: `volumes of ${volumeScope(config).owner} (another checkout is starting a container on them)`, signal },

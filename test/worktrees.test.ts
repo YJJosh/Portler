@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { volumeScope } from '../src/config/naming.ts';
 import { normalizeVolumeSet, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
 import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
@@ -129,7 +128,7 @@ describe('a volume another checkout uses', () => {
 
     const busy = await volumesBusyElsewhere(config, ['db']);
     assert.deepEqual(busy[0]?.users.map((user) => user.container), ['main-db', 'gone-db', 'hand-made'], 'its own container is not in the way');
-    const message = busyVolumeMessage(busy, volumeScope(config).prefix);
+    const message = busyVolumeMessage(config, busy);
     assert.match(message, new RegExp(`service db of the checkout ${main}\n`));
     assert.match(message, new RegExp(`cd ${main} && portler down db\n`));
     assert.match(message, /container gone-db of \/no\/such\/checkout, a folder that no longer exists/);
@@ -137,9 +136,9 @@ describe('a volume another checkout uses', () => {
     assert.match(message, /container hand-made, which Portler did not start/);
     assert.match(message, /portler volumes fork data <name> && portler up --volume-set <name>/);
     const onSet = await loadConfig(config.projectDir, undefined, { volumeSet: 'feature' });
-    assert.match(busyVolumeMessage(await volumesBusyElsewhere(onSet, ['db']), volumeScope(onSet).prefix), /volumes fork data--feature <name>/);
+    assert.match(busyVolumeMessage(onSet, await volumesBusyElsewhere(onSet, ['db'])), /volumes fork data--feature <name>/);
     await write(docker.users, `x\t${main}\t'; rm -rf ~\n`);
-    assert.match(busyVolumeMessage(await volumesBusyElsewhere(config, ['db']), volumeScope(config).prefix), /portler down ''"'"'; rm -rf ~'/);
+    assert.match(busyVolumeMessage(config, await volumesBusyElsewhere(config, ['db'])), /portler down ''"'"'; rm -rf ~'/);
   });
 
   it('refuses before ports or setup, so a worktree setup never runs on the data another checkout has open', async () => {
