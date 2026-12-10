@@ -73,10 +73,14 @@ export function waitForForegroundServices(
       recheck.unref();
     };
 
+    // Signal listeners do not keep Node running: without a child to wait on (a Kubernetes service
+    // without a port has no port-forward) the process would exit before the first Ctrl-C.
+    const keepAlive = setInterval(() => {}, 1 << 30);
     const finish = (exitCode: number): void => {
       if (phase === 'done') return;
       phase = 'done';
       unlisten();
+      clearInterval(keepAlive);
       resolve(exitCode);
     };
 

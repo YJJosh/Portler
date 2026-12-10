@@ -9,6 +9,7 @@ import {
   buildServiceImages,
   type ClusterInfo,
   deleteK8sResources,
+  deployedK8sServices,
   detectCluster,
   ensureNamespace,
   ensureNamespaceClaimable,
@@ -168,6 +169,24 @@ async function verifyForwards(
   }
 }
 
+/**
+ * The selected services that already have a Deployment. Throws for one without a port, which counts as running
+ * the way a live port-forward does, and when kubectl cannot list them.
+ */
+async function deployedBeforeThisRun(cluster: ClusterInfo, config: PortlerConfig, selectedNames: string[], run: CommandRunner): Promise<Set<string>> {
+  const deployed = await deployedK8sServices(cluster, config, run);
+  if (deployed === undefined) {
+    throw new Error(`could not list this project's Deployments in namespace ${config.k8sNamespace}, so Portler cannot tell what already runs there`);
+  }
+  const selected = new Set(selectedNames);
+  const before = new Set(deployed.filter((serviceName) => selected.has(serviceName)));
+  const running = [...before].filter((serviceName) => config.services[serviceName]!.port === undefined);
+  if (running.length > 0) {
+    throw new Error(`already running in Kubernetes: ${running.join(', ')}. Use "portler down k8s ${running.join(' ')}" first.`);
+  }
+  return before;
+}
+
 interface K8sStack {
   children: Map<string, ChildProcess>;
   /** UNLOCKED, like the local one (see StartedStack in up.ts): the caller owns the locking. */
@@ -198,6 +217,15 @@ async function startK8sPhase(
   // Only a complete teardown takes it back, since a rollback can fail to delete what it
   // applied. Its kubectl reads are cancellable; the rollback's are not, since it must finish.
   const forgetOwnRecord = await recordLaunchContext(config, cluster, run);
+  // A service without a port has no port-forward, so pids.json cannot say it runs: ask the cluster.
+  // Deployments from an earlier run are never this run's to delete, even after a failed start.
+  let deployedBefore: Set<string>;
+  try {
+    deployedBefore = await deployedBeforeThisRun(cluster, config, selectedNames, run);
+  } catch (error) {
+    await forgetOwnRecord();
+    throw error;
+  }
 
   const reserveNames = servicesWithPorts(config, selectedNames);
   const startProxy = config.proxy !== undefined && !runningNames.has(PROXY_SERVICE_NAME);
@@ -227,9 +255,16 @@ async function startK8sPhase(
     const incomplete = reportIncompleteTeardown(result);
     let resourceCleanupError: Error | undefined;
 
-    if (appliedNames.length > 0) {
+    const kept = appliedNames.filter((serviceName) => deployedBefore.has(serviceName));
+    const ownNames = appliedNames.filter((serviceName) => !deployedBefore.has(serviceName));
+    if (kept.length > 0) {
+      process.stderr.write(
+        `[portler] left ${kept.join(', ')} in the cluster: ${kept.length === 1 ? 'it was' : 'they were'} deployed before this run; "portler down k8s ${kept.join(' ')}" deletes ${kept.length === 1 ? 'it' : 'them'}\n`,
+      );
+    }
+    if (ownNames.length > 0) {
       try {
-        await deleteK8sResources(cluster, config, { serviceNames: appliedNames });
+        await deleteK8sResources(cluster, config, { serviceNames: ownNames });
       } catch (error) {
         resourceCleanupError = error as Error;
         process.stderr.write(`[portler] warning: could not clean up Kubernetes resources: ${resourceCleanupError.message}\n`);
@@ -440,6 +475,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
       return cancellation.exitCode()!;
     }
 
+    process.stdout.write('[portler] services running in Kubernetes; press Ctrl+C to stop them\n');
     // No await between removing our handlers and the supervisor installing its own.
     cancellation.unlisten();
     return waitForForegroundServices(stack.children, () => withLifecycleLockForTeardown(config.projectDir, stack.teardown));
