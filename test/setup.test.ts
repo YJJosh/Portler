@@ -16,7 +16,7 @@ import { loadConfig } from '../src/config/loader.ts';
 import { readPids, writePids } from '../src/process/pids.ts';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { applyProduction } from '../src/config/production.ts';
-import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupFingerprint, setupModeKey } from '../src/setup/index.ts';
+import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupFingerprint, setupModeKey } from '../src/setup/index.ts';
 import { hostResolveOptions } from '../src/env/index.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig } from '../src/types/index.ts';
 
@@ -166,6 +166,15 @@ services: {db: {image: postgres, volumes: ['@data:/var/lib/postgresql']}}`);
     assert.deepEqual(await lines(), ['4101 5433 localhost:5433'], 'a port change does not rerun the step');
     assert.deepEqual((await setupState()).steps, receipts);
     assert.ok(printed.includes('[portler] setup service:api: echo ${self.port} ${db.port} ${db.address} >> steps\n'), printed.join(''));
+  });
+
+  it('runs a step named like a reference (db.sh) as written', async () => {
+    const cfg = await config(`setup: db.sh
+services: {db: {command: sleep 300, port: 5432}}
+`);
+    const assignments: Assignments = { db: { name: 'db', port: 5433, host: '127.0.0.1', urlHost: 'localhost', protocol: 'http', url: 'http://localhost:5433' } };
+    const options = hostResolveOptions(cfg, null, {}, {}, assignments);
+    assert.deepEqual(setupCommands(cfg, null, { assignments, options }), ['db.sh']);
   });
 
   it('setup fails on a bad reference in any step before the first step runs, naming the step', async () => {

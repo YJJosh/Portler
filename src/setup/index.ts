@@ -167,6 +167,8 @@ export function buildProjectEnv(config: PortlerConfig, baseEnv: EnvMap, assignme
   return composeProjectEnv(config, baseEnv, assignments, generatedEnv).env;
 }
 
+const BARE_REFERENCE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/;
+
 export interface SetupReferences {
   assignments: Assignments;
   options: ResolveOptions;
@@ -177,6 +179,8 @@ export interface SetupReferences {
 export function setupCommands(config: PortlerConfig, service: ServiceConfig | null, references: SetupReferences): string[] {
   const name = service ? `service:${service.name}` : 'project';
   return ((service ? service.setup : config.setup) ?? []).map((step) => {
+    // A whole step like `db.sh` runs a script: setup resolves only `${service.property}`, never a bare reference.
+    if (BARE_REFERENCE.test(step.run)) return step.run;
     try {
       return resolveEnvValue(step.run, references.assignments, references.options);
     } catch (error) {
