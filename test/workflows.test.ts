@@ -38,9 +38,11 @@ function jobs(file: string): { id: string; job: Job; permissions: Record<string,
   return Object.entries(workflow.jobs).map(([id, job]) => ({ id: `${file} ${id}`, job, permissions: job.permissions ?? workflow.permissions ?? {} }));
 }
 
-describe('release workflows', () => {
-  it('pin every action to a full commit SHA, with its version in a comment', () => {
-    for (const file of releaseWorkflows) {
+describe('every workflow', () => {
+  it('pins every action to a full commit SHA, with its version in a comment', () => {
+    const files = fs.readdirSync(workflowDir).filter((file) => file.endsWith('.yml'));
+    for (const release of releaseWorkflows) assert.ok(files.includes(release), release);
+    for (const file of files) {
       const uses = read(file).split('\n').filter((line) => /^\s*(- )?uses:/.test(line));
       assert.ok(uses.length > 0, file);
       for (const line of uses) {
@@ -49,7 +51,9 @@ describe('release workflows', () => {
       }
     }
   });
+});
 
+describe('release workflows', () => {
   it('hand values to scripts through env, never as ${{ }} text inside the script', () => {
     for (const file of releaseWorkflows) {
       for (const { id, job } of jobs(file)) {

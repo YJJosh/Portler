@@ -97,7 +97,7 @@ function asUser(t: TestContext): void {
 }
 
 describe('portler update', () => {
-  it('compares versions by number and reads the latest tag only from the releases page', async () => {
+  it('compares versions by number, reads the latest tag only from the releases page and npm from PORTLER_NPM_REGISTRY', async () => {
     assert.equal(isNewer('0.10.0', '0.9.9'), true);
     assert.equal(isNewer('0.6.0', '0.6.0'), false);
     assert.equal(isNewer('0.5.9', '0.6.0'), false);
@@ -105,6 +105,10 @@ describe('portler update', () => {
 
     routes.set('/latest', { status: 302, location: '/releases/tag/v0.7.0' });
     assert.equal(await latestVersion('github', AbortSignal.timeout(5000)), '0.7.0');
+    process.env.PORTLER_NPM_REGISTRY = `${releases}/npm/`;
+    routes.set('/npm/portler/latest', { body: JSON.stringify({ version: '0.8.0' }) });
+    assert.equal(await latestVersion('npm', AbortSignal.timeout(5000)), '0.8.0');
+    delete process.env.PORTLER_NPM_REGISTRY;
     for (const location of ['/other/releases/tag/v0.7.0', '/releases/tag/v0.7.0%1b[31m', '/releases/tag/v0.7']) {
       routes.set('/latest', { status: 302, location });
       await assert.rejects(latestVersion('github', AbortSignal.timeout(5000)), /not to a release tag/);

@@ -25,7 +25,6 @@ import { writeJsonFile } from '../util/json-file.ts';
 export type InstallKind = 'binary' | 'npm' | 'project' | 'npx' | 'source';
 export type Source = 'github' | 'npm';
 
-const NPM_LATEST_URL = 'https://registry.npmjs.org/portler/latest';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Lookup timeout of the background check; its process stops for good after twice this. */
 export const CHECK_TIMEOUT_MS = 5_000;
@@ -94,11 +93,17 @@ export function releasesUrl(): string {
   return (process.env.PORTLER_RELEASES_URL || 'https://github.com/YJJosh/Portler/releases').replace(/\/+$/, '');
 }
 
+/** The `latest` entry of portler on the npm registry, or on the registry mirror in PORTLER_NPM_REGISTRY. */
+export function npmLatestUrl(): string {
+  return `${(process.env.PORTLER_NPM_REGISTRY || 'https://registry.npmjs.org').replace(/\/+$/, '')}/portler/latest`;
+}
+
 /** The newest release: from the `/latest` redirect of the releases page (no API rate limit), or npm's `latest` tag. */
 export async function latestVersion(source: Source, signal: AbortSignal): Promise<string> {
   if (source === 'npm') {
-    const body = JSON.parse(await fetchText(NPM_LATEST_URL, signal)) as { version?: unknown } | null;
-    if (!isVersion(body?.version)) throw new Error(`${NPM_LATEST_URL} names no release version`);
+    const url = npmLatestUrl();
+    const body = JSON.parse(await fetchText(url, signal)) as { version?: unknown } | null;
+    if (!isVersion(body?.version)) throw new Error(`${url} names no release version`);
     return body.version;
   }
   const releases = releasesUrl();
@@ -218,7 +223,7 @@ function cachePath(): string {
 
 /** Where `source` is looked up: the key of its entry in the cache, so a mirror or a second install keeps its own. */
 export function sourceUrl(source: Source): string {
-  return source === 'npm' ? NPM_LATEST_URL : releasesUrl();
+  return source === 'npm' ? npmLatestUrl() : releasesUrl();
 }
 
 // A FIFO would block every command and a huge file slow each one down, so only a small regular file is read.
