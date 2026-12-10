@@ -149,7 +149,10 @@ export async function resolveLinkedCheckout(projectDir: string, onUntrusted?: (m
 /** git: `<gitDir>/gitdir` holds the path of the worktree's `.git` file (relative to gitDir with `--relative-paths`). */
 async function gitDirPointsBack(gitDir: string, checkoutRoot: string): Promise<boolean> {
   const text = await fs.readFile(path.join(gitDir, 'gitdir'), 'utf8').catch(() => undefined);
-  return text !== undefined && (await samePath(path.resolve(gitDir, text.trim()), path.join(checkoutRoot, '.git')));
+  if (text === undefined) return false;
+  // The folders, not the `.git` entries: a `.git` symlink to a real worktree's `.git` would resolve to that one.
+  const named = path.resolve(gitDir, text.trim());
+  return path.basename(named) === '.git' && (await samePath(path.dirname(named), checkoutRoot));
 }
 
 async function samePath(left: string, right: string): Promise<boolean> {
@@ -243,7 +246,7 @@ function absentOnly(error: NodeJS.ErrnoException): undefined {
 }
 
 // git takes a folder as a repository when it has HEAD, objects/ and refs/; `bare = true` makes it a bare one.
-async function isBareRepository(dir: string): Promise<boolean> {
+export async function isBareRepository(dir: string): Promise<boolean> {
   const gitConfig = (await fs.readFile(path.join(dir, 'config'), 'utf8').catch(absentOnly)) ?? '';
   if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return false;
   const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map((name) => fs.stat(path.join(dir, name)).catch(() => undefined)));
@@ -257,8 +260,9 @@ export async function resolveVolumeRoot(projectDir: string): Promise<string> {
 }
 
 /** The volume root of releases (--prod, renders): only a worktree whose `.git` file sits in projectDir and points into
- * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same: where that
- * main checkout exists, its entry must point back (a folder cannot claim it); a copy elsewhere (a server) keeps the name. */
+ * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same: where a
+ * repository exists at that main path, its entry must point back (a folder cannot claim it); a copy on a machine
+ * without it (a server) keeps the name. */
 export async function releaseVolumeRoot(projectDir: string): Promise<string> {
   try {
     const gitPath = path.join(projectDir, '.git');
@@ -270,8 +274,8 @@ export async function releaseVolumeRoot(projectDir: string): Promise<string> {
     const gitDir = path.resolve(projectDir, match[1]!);
     const worktreeMatch = /^(.*)[/\\]\.git[/\\]worktrees[/\\][^/\\]+$/.exec(gitDir);
     if (!worktreeMatch) return projectDir;
-    const mainExists = await fs.stat(worktreeMatch[1]!).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
-    return !mainExists || (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
+    const repositoryThere = await fs.stat(path.join(worktreeMatch[1]!, '.git')).then(() => true, (error: NodeJS.ErrnoException) => error.code !== 'ENOENT');
+    return !repositoryThere || (await gitDirPointsBack(gitDir, projectDir)) ? worktreeMatch[1]! : projectDir;
   } catch {
     return projectDir;
   }

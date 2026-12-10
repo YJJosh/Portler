@@ -243,11 +243,13 @@ export async function dropCopyRecord(target: string): Promise<void> {
   }
   await fs.rm(copyRecordPath(target), { force: true });
   if (typeof batch !== 'string') return;
+  // When unsure whether another record names the batch, the marker stays: without it, that record would count as done.
   const dir = path.dirname(copyRecordPath(target));
-  const others = (await fs.readdir(dir).catch(() => [] as string[])).filter((name) => name.endsWith('.json'));
-  for (const name of others) {
-    const text = await fs.readFile(path.join(dir, name), 'utf8').catch(() => '');
-    if (text.includes(`"${batch}"`)) return;
+  const others = await fs.readdir(dir).catch(() => undefined);
+  if (others === undefined) return;
+  for (const name of others.filter((entry) => entry.endsWith('.json'))) {
+    const text = await fs.readFile(path.join(dir, name), 'utf8').catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? '' : undefined));
+    if (text === undefined || text.includes(`"${batch}"`)) return;
   }
   await fs.rm(copyBatchPath(batch), { force: true });
 }

@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectVolumePrefix, VOLUME_SET_SEPARATOR, volumeScope } from '../config/index.ts';
-import { gitRepository, SOURCE_LABEL } from '../config/volumes.ts';
+import { gitRepository, isBareRepository, SOURCE_LABEL } from '../config/volumes.ts';
 import { shellQuote } from '../process/docker.ts';
 import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import { dockerOrThrow, ensureDockerRunning, runDocker } from './docker.ts';
@@ -36,8 +36,10 @@ async function registeredWorktrees(repoRoot: string): Promise<string[] | undefin
   if (state === 'unknown') return undefined;
   const repository = await gitRepository(repoRoot).catch(() => undefined);
   if (repository === undefined) return undefined;
-  // A missing source is only fine inside a bare repository, which has no `apps/web` of its own.
-  const bare = repository.commonDir === repository.top;
+  // git's own folder must be there: one on a disk that is offline would read as "no worktrees".
+  if ((await pathState(path.join(repository.commonDir, 'HEAD'))) !== 'present') return undefined;
+  // A missing source is only fine inside a bare repository (also one named `.git`), which has no `apps/web` of its own.
+  const bare = repository.commonDir === repository.top || (await isBareRepository(repository.commonDir).catch(() => false));
   if (state === 'absent' && !(bare && repoRoot.startsWith(`${repository.top}${path.sep}`))) return undefined;
   const worktrees = path.join(repository.commonDir, 'worktrees');
   const entries = await fs.readdir(worktrees).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : undefined));

@@ -9,6 +9,7 @@ import { generatedSecret, generatedSecretFile } from '../src/env/generated-secre
 import { linkedCheckoutVolumes, pruneCheckoutVolumes } from '../src/volumes/checkouts.ts';
 import { unpauseLeftovers } from '../src/volumes/pause.ts';
 import { seedCheckoutVolumes } from '../src/volumes/seed.ts';
+import { copyBatchPath, copyRecordPath, dropCopyRecord } from '../src/volumes/manager.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
 // A fake `docker` keeping volumes and containers in state.json. `run` (the copy) records which containers using
@@ -225,6 +226,40 @@ describe('the first up of a linked checkout', () => {
     assert.deepEqual(await fs.readdir(path.join(dir, 'global', 'paused')), []);
   });
 
+  it('copies a whole interrupted batch again when up starts only some of its services', async () => {
+    const twoServices = "services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data']\n  log:\n    image: postgres\n    volumes: ['@wal:/var/lib/wal']\n";
+    const { main, worktree } = await mainAndWorktree();
+    await write(path.join(worktree.projectDir, 'portler.yml'), twoServices);
+    const config = await loadConfig(worktree.projectDir);
+    const own = (name: string) => `${projectVolumePrefix(worktree.projectDir)}${name}`;
+    const from = (name: string) => `${projectVolumePrefix(main.projectDir)}${name}`;
+    const labels = (name: string, attempt: string) => ({ 'portler.project': worktree.projectDir, 'portler.fork-attempt': attempt, 'portler.volume': name });
+    await setState({ volumes: {
+      [from('data')]: { 'portler.project': main.projectDir }, [from('wal')]: { 'portler.project': main.projectDir },
+      [own('data')]: labels('data', 'a1'), [own('wal')]: labels('wal', 'a2'),
+    } });
+    const copies = path.join(dir, 'global', 'copies');
+    await write(path.join(copies, 'batch-cut'), '');
+    await write(path.join(copies, `${own('data')}.json`), JSON.stringify({ attempt: 'a1', batch: 'cut', name: 'data' }));
+    await write(path.join(copies, `${own('wal')}.json`), JSON.stringify({ attempt: 'a2', batch: 'cut', name: 'wal' }));
+    assert.deepEqual((await seedCheckoutVolumes(config, ['db'])).sort(), ['data', 'wal']);
+    assert.deepEqual((await state()).copies.map((copy) => copy.from).sort(), [from('data'), from('wal')]);
+    assert.deepEqual(await fs.readdir(copies), []);
+  });
+
+  it('keeps a batch marker while another record of the batch cannot be read', async () => {
+    if (process.getuid?.() === 0) return;
+    await write(copyBatchPath('b'), '');
+    await write(copyRecordPath('portler-x-1-a'), JSON.stringify({ attempt: '1', batch: 'b' }));
+    await write(copyRecordPath('portler-x-1-b'), JSON.stringify({ attempt: '2', batch: 'b' }));
+    await fs.chmod(copyRecordPath('portler-x-1-b'), 0o000);
+    await dropCopyRecord('portler-x-1-a');
+    assert.ok(await fs.stat(copyBatchPath('b')).then(() => true, () => false));
+    await fs.chmod(copyRecordPath('portler-x-1-b'), 0o600);
+    await dropCopyRecord('portler-x-1-b');
+    assert.equal(await fs.stat(copyBatchPath('b')).then(() => true, () => false), false);
+  });
+
   it('leaves a container that was paused already paused', async () => {
     const { main, worktree } = await mainAndWorktree();
     const source = `${projectVolumePrefix(main.projectDir)}data`;
@@ -353,6 +388,20 @@ describe('volumes of removed checkouts', () => {
     assert.equal((await linkedCheckoutVolumes(main))[0]?.status, 'missing');
   });
 
+  it('counts nothing as gone while a separate git dir is offline', async () => {
+    const main = path.join(dir, 'main');
+    const gitDir = path.join(dir, 'sep.git');
+    await write(path.join(gitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    await write(path.join(main, '.git'), `gitdir: ${gitDir}\n`);
+    await write(path.join(main, 'portler.yml'), YML);
+    const config = await loadConfig(main);
+    const goneDir = path.join(dir, 'gone-wt');
+    await setState({ volumes: { [`${projectVolumePrefix(goneDir)}data`]: { 'portler.project': goneDir, 'portler.source': main } } });
+    assert.equal((await linkedCheckoutVolumes(config))[0]?.status, 'gone');
+    await fs.rename(gitDir, path.join(dir, 'offline.git'));
+    assert.equal((await linkedCheckoutVolumes(config))[0]?.status, 'missing');
+  });
+
   it('places a clone made from a worktree by the worktree, not the main checkout', async () => {
     const { worktree } = await mainAndWorktree();
     const wtWeb = path.join(worktree.projectDir, 'apps', 'web');
@@ -365,8 +414,8 @@ describe('volumes of removed checkouts', () => {
     assert.equal((await linkedCheckoutVolumes({ ...config, checkoutSource: undefined }))[0]?.status, 'missing', 'the clone is there; only apps/web moved');
   });
 
-  it('reads git\'s list of a bare repository for a portler.yml in a subfolder', async () => {
-    const bare = path.join(dir, 'repo.git');
+  for (const bareName of ['repo.git', path.join('project', '.git')]) it(`reads git's list of a bare repository (${bareName}) for a portler.yml in a subfolder`, async () => {
+    const bare = path.join(dir, bareName);
     await write(path.join(bare, 'config'), '[core]\n\tbare = true\n');
     await write(path.join(bare, 'HEAD'), 'ref: refs/heads/main\n');
     await fs.mkdir(path.join(bare, 'objects'));
@@ -379,7 +428,8 @@ describe('volumes of removed checkouts', () => {
     const wtaWeb = path.join(dir, 'wta', 'apps', 'web');
     await write(path.join(wtaWeb, 'portler.yml'), YML);
     const config = await loadConfig(wtaWeb);
-    assert.equal(config.checkoutSource, path.join(bare, 'apps', 'web'));
+    // A bare repository in a `.git` folder is the main checkout of the folder holding it, as git sees it.
+    assert.equal(config.checkoutSource, path.join(path.basename(bare) === '.git' ? path.dirname(bare) : bare, 'apps', 'web'));
     const wtbWeb = path.join(dir, 'wtb', 'apps', 'web');
     await setState({ volumes: { [`${projectVolumePrefix(wtbWeb)}data`]: { 'portler.project': wtbWeb, 'portler.source': config.checkoutSource! } } });
     await fs.rm(path.join(dir, 'wtb'), { recursive: true });

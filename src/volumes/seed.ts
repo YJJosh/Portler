@@ -45,6 +45,36 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
   return typeof record.attempt === 'string' ? record.attempt : '';
 }
 
+/** Adds to `needed` the other targets of the interrupted batches it redoes (an `up` of fewer services), so the whole
+ * batch is copied again at one point in time. Throws for one it cannot place. */
+async function addInterruptedBatchmates(config: PortlerConfig, needed: Copy[], sourcePrefix: string): Promise<void> {
+  const read = async (target: string): Promise<{ batch?: unknown; name?: unknown } | undefined> => {
+    try {
+      return JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { batch?: unknown; name?: unknown };
+    } catch {
+      return undefined;
+    }
+  };
+  const batches = new Set<string>();
+  for (const copy of needed) {
+    const batch = (await read(copy.to))?.batch;
+    if (typeof batch === 'string') batches.add(batch);
+  }
+  if (batches.size === 0) return;
+  const dir = path.dirname(pendingPath(needed[0]!.to));
+  for (const file of (await fs.readdir(dir).catch(() => [] as string[])).filter((entry) => entry.endsWith('.json'))) {
+    const target = file.slice(0, -'.json'.length);
+    if (needed.some((copy) => copy.to === target)) continue;
+    const record = await read(target);
+    if (typeof record?.batch !== 'string' || !batches.has(record.batch) || (await pendingAttempt(target)) === undefined) continue;
+    const name = record.name;
+    if (typeof name !== 'string' || volumeFullName(volumeScope(config).prefix, name, config.volumeSet) !== target) {
+      throw new Error(`${target} was cut short in the same copy as ${needed.map((copy) => copy.to).join(', ')}; run "portler up" for all services that use them, so they are copied again together`);
+    }
+    needed.push({ name, from: volumeFullName(sourcePrefix, name, config.volumeSet), to: target });
+  }
+}
+
 async function pathExists(file: string): Promise<boolean> {
   return fs.stat(file).then(() => true, () => false);
 }
@@ -166,6 +196,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
     if (!(await volumeExists(copy.to)) || (await pendingAttempt(copy.to)) !== undefined) needed.push(copy);
   }
   if (needed.length === 0) return [];
+  await addInterruptedBatchmates(config, needed, sourcePrefix);
 
   const owner = volumeScope(config).owner;
   return withVolumeLock(sourcePrefix, config.volumeSet, async () => {
@@ -215,7 +246,7 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
         const batch = randomUUID();
         const attempts = copies.map(() => randomUUID());
         await fs.writeFile(copyBatchPath(batch), '');
-        for (const [index, copy] of copies.entries()) await writeRecord(pendingPath(copy.to), { attempt: attempts[index], batch });
+        for (const [index, copy] of copies.entries()) await writeRecord(pendingPath(copy.to), { attempt: attempts[index], batch, name: copy.name });
         try {
           for (const [index, copy] of copies.entries()) {
             if (stop.aborted) throw new Error(`copying the data of ${source} was interrupted (${String(stop.reason)})`);

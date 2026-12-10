@@ -122,11 +122,18 @@ describe('worktree detection', () => {
     assert.equal(await resolveVolumeRoot(attacker), attacker);
     assert.equal((await loadConfig(attacker)).checkoutSource, undefined);
     await fs.rm(path.join(attacker, 'fake'), { recursive: true });
+    // One whose `.git` is a symlink to a real worktree's `.git`.
+    await fs.rm(path.join(attacker, '.git'));
+    await fs.symlink(path.join(dir, 'real-wt', '.git'), path.join(attacker, '.git'));
+    assert.equal(await resolveVolumeRoot(attacker), attacker);
+    assert.equal(await releaseVolumeRoot(attacker), attacker);
 
     // A worktree folder copied to a machine without its main checkout (a server) keeps its release volume names.
     const server = path.join(dir, 'server-wt');
     await write(path.join(server, '.git'), `gitdir: ${path.join(dir, 'elsewhere', '.git', 'worktrees', 'wt')}\n`);
     assert.equal(await releaseVolumeRoot(server), path.join(dir, 'elsewhere'));
+    await fs.mkdir(path.join(dir, 'elsewhere'));
+    assert.equal(await releaseVolumeRoot(server), path.join(dir, 'elsewhere'), 'an unrelated folder at that path changes nothing');
 
     // A plain copy (`cp -r`) of a worktree folder is its own project too.
     await fs.cp(path.join(dir, 'real-wt'), path.join(dir, 'copied-wt'), { recursive: true });
