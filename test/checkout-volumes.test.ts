@@ -9,7 +9,7 @@ import { generatedSecret, generatedSecretFile } from '../src/env/generated-secre
 import { linkedCheckoutVolumes, pruneCheckoutVolumes } from '../src/volumes/checkouts.ts';
 import { unpauseLeftovers, whilePaused } from '../src/volumes/pause.ts';
 import { seedCheckoutVolumes } from '../src/volumes/seed.ts';
-import { copyBatchPath, copyRecordPath, dropCopyRecord, ensureCopyImage } from '../src/volumes/manager.ts';
+import { copyBatchPath, copyRecordPath, dropCopyRecord, ensureCopyImage, forkVolume } from '../src/volumes/manager.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
@@ -620,5 +620,22 @@ describe('the copy container\'s image', () => {
     }
     const { calls } = JSON.parse(await fs.readFile(statePath, 'utf8')) as { calls: string[] };
     assert.deepEqual(calls, ['image inspect alpine:3', 'pull mirror.example.com/hub/library/alpine:3', 'tag mirror.example.com/hub/library/alpine:3 alpine:3']);
+  });
+
+  it('comes through a mirror from the user config for "portler volumes fork" too', async () => {
+    const { main } = await mainAndWorktree();
+    const source = `${projectVolumePrefix(main.projectDir)}data`;
+    await setState({ noImage: true, volumes: { [source]: { 'portler.project': main.projectDir, 'portler.volume': 'data' } } });
+    await write(path.join(dir, 'global', 'config.yml'), 'mirrors:\n  images:\n    "docker.io/": "mirror.example.com/hub/"\n');
+    resetNetworkSettings();
+    try {
+      await forkVolume(main, 'data', 'feature');
+    } finally {
+      resetNetworkSettings();
+    }
+    const calls = (await state()).calls;
+    assert.ok(calls.includes('pull mirror.example.com/hub/library/alpine:3'), calls.join('\n'));
+    assert.ok(calls.includes('tag mirror.example.com/hub/library/alpine:3 alpine:3'));
+    assert.ok(calls.indexOf('tag mirror.example.com/hub/library/alpine:3 alpine:3') < calls.findIndex((call) => call.startsWith('run ')), 'pulled before the copy runs');
   });
 });
