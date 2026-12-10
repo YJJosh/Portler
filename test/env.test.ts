@@ -93,7 +93,7 @@ describe('resolveEnvValue', () => {
       }
       return assert.fail(`${value} resolved`);
     };
-    assert.match(message('x-${spring.profile}-y'), /unknown property "profile".* For the text "\$\{spring\.profile\}" itself, write "\$\$\{spring\.profile\}"\.$/);
+    assert.match(message('x-${spring.profile}-y'), /unknown property "profile".* If you mean the text "\$\{spring\.profile\}" itself, write "\$\$\{spring\.profile\}"\.$/);
     assert.match(message('${missing.port}'), /has no assigned port.* write "\$\$\{missing\.port\}"\.$/);
     assert.match(message('${env.HOME}'), /only works inside a service's exports.* write "\$\$\{env\.HOME\}"\.$/);
     assert.match(message('api.json'), /unknown property "json".* A value that is exactly "api\.json" is read as a reference; portler\.yml cannot hold it as text/);
@@ -111,6 +111,8 @@ describe('resolveEnvValue', () => {
     assert.match(message('${worker.port}', { config: withWorker }), /service "worker" has no assigned port/);
     assert.doesNotMatch(message('${worker.port}', { config: withWorker }), /itself, write/);
     assert.doesNotMatch(message('worker.port', { config: withWorker }), /read as a reference/);
+    assert.doesNotMatch(message('${proxy.url}', { config: { services: {}, proxy: {} } as unknown as PortlerConfig }), /itself, write/);
+    assert.match(message('${proxy.url}', { config: { services: {} } as unknown as PortlerConfig }), /itself, write/);
   });
 });
 

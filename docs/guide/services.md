@@ -66,7 +66,7 @@ env:
   LOG_PATTERN: "$${spring.application}-%d.log" # the app gets ${spring.application}-%d.log
 ```
 
-Portler takes one `$` away from `$${a.b}` and changes nothing else: any other `$$` stays as written. In a [preset file](/guide/databases), `${self.name}` is filled in when the file loads, also when a `$` stands before it. A whole value that reads as a bare reference (`api.json` when `api` is a service, or `mail.host`) has no such form: give it through a [`use_env`](/reference/configuration) file or your shell.
+Portler takes one `$` away from `$${a.b}` and changes nothing else: any other `$$` stays as written. A `$` directly before a resolved value (`$5432`) cannot be written. In a [preset file](/guide/databases), `${self.name}` is filled in when the file loads, also when a `$` stands before it. A whole value that reads as a bare reference (`api.json` when `api` is a service, or `mail.host`) has no such form: give it through a [`use_env`](/reference/configuration) file or your shell.
 
 References only resolve for services that declare a `port` — a service without one has no assignment to point at. `name` and exports are the exceptions.
 

@@ -139,8 +139,9 @@ function parseReference(reference: string): { serviceName: string; property: str
 }
 
 function missingAssignment(reference: string, serviceName: string, assignments: Assignments, config: PortlerConfig | undefined): Error {
-  // A service of this config is meant as one: its reference is no text to keep.
-  return new (serviceOf(config, serviceName) ? Error : UnknownReferenceError)(
+  // A service of this config, or its proxy, is meant as one: its reference is no text to keep.
+  const known = serviceOf(config, serviceName) !== undefined || (serviceName === 'proxy' && config?.proxy !== undefined);
+  return new (known ? Error : UnknownReferenceError)(
     `cannot resolve "${reference}": service "${serviceName}" has no assigned port` +
       `${didYouMean(serviceName, Object.keys(assignments))}. ` +
       'Check that the service exists in portler.yml and declares a "port".',
@@ -278,7 +279,7 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   return value.replaceAll(/(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (full, escape: string, reference: string) => {
     // `$${a.b}` is the text `${a.b}`.
     if (escape) return full.slice(1);
-    return orSayHowToKeepText(() => resolveReference(reference, assignments, options), ` For the text "\${${reference}}" itself, write "$\${${reference}}".`);
+    return orSayHowToKeepText(() => resolveReference(reference, assignments, options), ` If you mean the text "\${${reference}}" itself, write "$\${${reference}}".`);
   });
 }
 

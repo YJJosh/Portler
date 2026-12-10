@@ -1,6 +1,7 @@
 // Values for `generate: true` env entries in development. They live in the global Portler dir, keyed by the
 // volume root like managed volumes, so git worktrees share them and `portler clean` keeps them: a database
-// volume keeps the password it was created with. Each key is one file, created once with link(2).
+// volume keeps the password it was created with. Each key is one file, created once with link(2). The key of the
+// env-checksum annotation lives next to them.
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
