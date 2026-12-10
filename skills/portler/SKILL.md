@@ -16,7 +16,7 @@ Portler allocates conflict-free ports per checkout (`51000–59999`) for local p
 portler init                              # write a starter portler.yml
 portler up [docker|k8s] [service...] -d   # allocate ports, run setup (local/Docker), start detached
 portler ps [service...]                   # status, pid, port, URL, container
-portler logs [service...] [--follow]      # detached logs (--follow follows local logs across restarts)
+portler logs [service...] [--follow]      # detached logs, `proxy` included (--follow follows local logs across restarts)
 portler env [service]                     # resolved env as started (mode, --prod)
 portler run [task]                        # list/run a "tasks:" entry with its service's env
 portler run <service> -- <command>        # run any command on host with that service's env

@@ -3,12 +3,17 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, it } from 'node:test';
+import { afterEach, beforeEach, it, type TestContext } from 'node:test';
 import { parseArgs } from '../src/cli/args.ts';
 import { commandLogs } from '../src/cli/commands/logs.ts';
+import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/index.ts';
+import { PROXY_SERVICE_NAME } from '../src/constants.ts';
+import { releasePorts } from '../src/ports/index.ts';
 import { serviceLogPath } from '../src/process/logs.ts';
+import { stopServices } from '../src/process/index.ts';
 import { spawnService } from '../src/process/spawn.ts';
+import { withLifecycleLock } from '../src/state/lock.ts';
 
 let projectDir: string;
 let previousCwd: string;
@@ -165,4 +170,65 @@ exit 1
       if (!oldListeners.includes(listener)) process.stdout.removeListener('error', listener as (error: Error) => void);
     }
   }
+});
+
+const proxyConfig = (command: string) =>
+  ['services:', '  api:', `    command: ${command}`, '    port: 3000', '    port_env: PORT', 'proxy:', '  routes:', '    /: api', ''].join('\n');
+
+async function runLogs(t: TestContext, argv: string[]): Promise<{ code: number; output: string }> {
+  let output = '';
+  const write = t.mock.method(process.stdout, 'write', (chunk: string | Buffer) => {
+    output += chunk.toString();
+    return true;
+  });
+  const oldListeners = process.stdout.rawListeners('error');
+  try {
+    return { code: await commandLogs(parseArgs(argv, 'logs')), output };
+  } finally {
+    write.mock.restore();
+    for (const listener of process.stdout.rawListeners('error')) {
+      if (!oldListeners.includes(listener)) process.stdout.removeListener('error', listener as (error: Error) => void);
+    }
+  }
+}
+
+it('writes the detached proxy output to a private proxy.log that "logs proxy" prints', { timeout: 15_000 }, async (t) => {
+  await fs.writeFile('server.cjs', "require('node:net').createServer().listen(Number(process.env.PORT), '127.0.0.1');\n");
+  await fs.writeFile('portler.yml', proxyConfig(`exec "${process.execPath}" server.cjs`));
+  const config = await loadConfig(projectDir);
+  const logPath = serviceLogPath(projectDir, PROXY_SERVICE_NAME);
+  try {
+    await withLifecycleLock(projectDir, () => startPhase(config, 'local', [], { detach: true }));
+    // Readiness passes once the proxy listens, which can be just before it prints its routes.
+    let content = await fs.readFile(logPath, 'utf8');
+    for (let tries = 0; tries < 40 && !content.includes('route / -> api'); tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      content = await fs.readFile(logPath, 'utf8');
+    }
+    assert.match(content, /^listening on http:\/\/127\.0\.0\.1:\d+\nroute \/ -> api /);
+    assert.equal((await fs.stat(logPath)).mode & 0o777, 0o600);
+
+    const { code, output } = await runLogs(t, ['proxy']);
+    assert.equal(code, 0);
+    assert.match(output, /^\[proxy\] listening on http:\/\/127\.0\.0\.1:\d+\n\[proxy\] route \/ -> api /);
+  } finally {
+    await stopServices(projectDir, undefined, { force: true });
+    await releasePorts(projectDir);
+  }
+});
+
+it('includes proxy.log in "logs" without names', async (t) => {
+  await fs.writeFile('portler.yml', proxyConfig('sleep 1'));
+  await fs.writeFile(serviceLogPath(projectDir, 'api'), 'api line\n');
+  await fs.writeFile(serviceLogPath(projectDir, PROXY_SERVICE_NAME), 'proxy line\n');
+  const { code, output } = await runLogs(t, []);
+  assert.equal(code, 0);
+  assert.equal(output, '[api] api line\n[proxy] proxy line\n');
+});
+
+it('rejects "proxy" without a proxy block and other unknown names', async (t) => {
+  await fs.writeFile(serviceLogPath(projectDir, PROXY_SERVICE_NAME), 'stale\n');
+  await assert.rejects(runLogs(t, ['proxy']), /unknown service "proxy"/);
+  await fs.writeFile('portler.yml', proxyConfig('sleep 1'));
+  await assert.rejects(runLogs(t, ['proxi']), /unknown service "proxi"/);
 });

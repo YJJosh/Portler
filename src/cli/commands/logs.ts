@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
+import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { createLinePrinter, inspectResource, ownershipVerdict, prefixStream, readPids, serviceLogPath } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
 import { pathExists } from '../../util/fs.ts';
 import { sleep } from '../../util/sleep.ts';
 import type { ParsedArgs } from '../args.ts';
 import { readerGone } from '../output.ts';
-import { selectServiceNames } from '../services.ts';
+import { selectServiceNames, selectServiceTargets } from '../services.ts';
 
 const FOLLOW_POLL_MS = 250;
 
@@ -114,7 +115,10 @@ function exitOnClosedOutput(): void {
 
 export async function commandLogs(args: ParsedArgs): Promise<number> {
   const config = await loadConfig(process.cwd(), args.file);
-  const serviceNames = selectServiceNames(config, args.positionals);
+  const serviceNames =
+    args.positionals.length > 0
+      ? selectServiceTargets(config, args.positionals)
+      : [...selectServiceNames(config, []), ...(config.proxy ? [PROXY_SERVICE_NAME] : [])];
   const sources = await resolveLogSources(config.projectDir, serviceNames, args.positionals.length > 0);
 
   if (sources.length === 0) {
