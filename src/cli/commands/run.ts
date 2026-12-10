@@ -1,5 +1,5 @@
 import { applyProduction, productionServices } from '../../config/production.ts';
-import { configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
+import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
 import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue } from '../../env/index.ts';
 import { shellQuote } from '../../process/docker.ts';
 import { readPids } from '../../process/index.ts';
@@ -11,7 +11,7 @@ import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
-import { ensureAssignments } from './env.ts';
+import { ensureAssignments, runningImagePins } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
 
 function listTasks(config: PortlerConfig): number {
@@ -52,13 +52,19 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   if (!task && extra.length === 0) throw new Error(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
 
   const { runEnv, runtime, owner, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
-    // Like `portler env`: a service is seen as it was last started, unless a mode or --prod is typed.
-    const recorded = serviceName ? (await readPids(loadedConfig.projectDir))?.services[serviceName] : undefined;
+    // Like `portler env`: a service is seen as it was last started, with its --prod and --image pins, unless a mode
+    // or --prod is typed. A project task gets the development env unless --prod is typed, as `portler env` shows it.
+    const recordedServices = (await readPids(loadedConfig.projectDir))?.services ?? {};
+    const recorded = serviceName ? recordedServices[serviceName] : undefined;
     const recordedMode = recorded && recordedRunMode(configForRunMode(loadedConfig, 'local'), serviceName!, recorded);
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
-    const prod = args.prod === true || (!modeExplicit && recorded?.prod === true);
+    const prod = args.prod === true || (mode !== 'k8s' && recorded?.prod === true);
     if (mode === 'k8s' && prod) throw new UsageError('--prod does not apply to k8s mode');
-    const runConfig = applyProduction(configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode), prod);
+    const modeConfig = configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode);
+    const pins = await runningImagePins(loadedConfig, modeConfig, mode, recordedServices, recorded ? serviceName : undefined);
+    const runConfig = applyProduction(applyImageOverrides(modeConfig, pins), prod);
+    // Before ports are reserved; a missing cwd otherwise fails as "spawn /bin/sh ENOENT".
+    if (serviceName && runConfig.services[serviceName]) assertServiceCwd(runConfig, runConfig.services[serviceName]!);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: prod });
     // A missing value is reported, not fatal: the command may not need it.
