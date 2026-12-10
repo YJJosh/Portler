@@ -68,7 +68,7 @@ beforeEach(async () => {
 
   await fs.writeFile(
     path.join(projectDir, 'portler.yml'),
-    'port_range: {start: 55000, end: 55999}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n    k8s: true\nproxy:\n  routes:\n    /: api\n',
+    'port_range: {start: 26000, end: 26999}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n    k8s: true\nproxy:\n  routes:\n    /: api\n',
     'utf8',
   );
 
@@ -141,7 +141,7 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
     try {
       await fs.writeFile(
         path.join(projectDir, 'portler.yml'),
-        'port_range: {start: 55000, end: 55999}\nservices:\n  api:\n    runtime: node@24\n    command: node server.js\n    setup: npm ci\n    port: 8080\n',
+        'port_range: {start: 26000, end: 26999}\nservices:\n  api:\n    runtime: node@24\n    command: node server.js\n    setup: npm ci\n    port: 8080\n',
       );
       const log = path.join(tempDir, 'docker-calls.log');
       await fs.writeFile(path.join(tempDir, 'bin', 'docker'), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\n`, { mode: 0o755 });
@@ -203,7 +203,7 @@ function load() {
     const callsFile = path.join(tempDir, 'calls.log');
     await fs.writeFile(path.join(binDir, 'kubectl'), statefulKubectl, { mode: 0o755 });
     const env = cliEnv(stateFile, callsFile);
-    const config = ['port_range: {start: 56000, end: 56099}', 'services:', '  api:', '    image: example/api:latest', '    port: 8080', ''].join('\n');
+    const config = ['port_range: {start: 27100, end: 27199}', 'services:', '  api:', '    image: example/api:latest', '    port: 8080', ''].join('\n');
     await fs.writeFile(path.join(projectDir, 'portler.yml'), config, 'utf8');
 
     // `up k8s` with no names starts every service the config has right now: api.
@@ -258,7 +258,7 @@ function load() {
 
 describe('Kubernetes healthchecks see the env the pods got (fake kubectl)', () => {
   it('resolves an export in the healthcheck URL with use_env values', async () => {
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), `port_range: {start: 55000, end: 55999}
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `port_range: {start: 26000, end: 26999}
 use_env: .env
 services:
   api:

@@ -73,7 +73,7 @@ function makeConfig(): PortlerConfig {
     host: '127.0.0.1',
     urlHost: 'localhost',
     protocol: 'http',
-    portRange: { start: 51000, end: 59999 },
+    portRange: { start: 22500, end: 22999 },
     preferDeclaredPort: false,
     dockerNetwork: 'portler-net',
     volumeRoot: os.tmpdir(),

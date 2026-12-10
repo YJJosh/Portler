@@ -66,7 +66,7 @@ function makeConfig(projectDir: string, services: ServiceConfig[]): PortlerConfi
     host: '127.0.0.1',
     urlHost: 'localhost',
     protocol: 'http',
-    portRange: { start: 53300, end: 53999 },
+    portRange: { start: 25000, end: 25699 },
     preferDeclaredPort: false,
     dockerNetwork: 'portler-net',
     volumeRoot: projectDir,

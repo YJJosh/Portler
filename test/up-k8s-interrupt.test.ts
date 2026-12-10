@@ -96,7 +96,7 @@ async function fixture(prefix: string) {
   await Promise.all([projectDir, fakeDir, bin].map((target) => fs.mkdir(target, { recursive: true })));
   await fs.writeFile(path.join(bin, 'kubectl'), kubectl, { mode: 0o755 });
   await fs.writeFile(path.join(fakeDir, 'calls.log'), '', 'utf8');
-  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'port_range: {start: 57000, end: 57099}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n', 'utf8');
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'port_range: {start: 25700, end: 25799}\nservices:\n  api:\n    image: example/api:latest\n    port: 8080\n', 'utf8');
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}`,
