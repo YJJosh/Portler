@@ -333,7 +333,7 @@ export function removeOwnedNetwork(name: string, projectDir: string, run: Comman
 
 export function warnForeignResource(kind: ResourceKind, name: string): void {
   process.stderr.write(
-    `[portler] warning: ${kind} "${name}" exists but is not labelled as this project's ` +
-      `(${PROJECT_LABEL}), so Portler will not remove it. Remove it manually if it is stale.\n`,
+    `[portler] warning: ${kind} "${name}" exists but its ${PROJECT_LABEL} label does not name this project (it has none, or ` +
+      `another project's), so Portler will not remove it. Remove it manually if it is stale.\n`,
   );
 }

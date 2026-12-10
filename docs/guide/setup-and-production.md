@@ -73,8 +73,15 @@ prod:
   services: [api, web]        # postgres is a managed database in production
 services:
   api:
+    command: npm start
+    port: 4000
     prod:
       require: [DATABASE_URL]
+  web:
+    command: npm start
+    port: 3000
+  postgres:
+    use: postgres@18
 ```
 
 `prod.require` names what the deployment has to supply. With `--prod`, `up`, `setup`, `start` and `restart` check those keys before running or stopping anything and fail naming the missing ones, so a forgotten platform variable fails the deploy instead of starting the app against a development default. A required key is the deployment's to supply: neither its config value nor a value Portler generates (`PORTLER_*`, a `port_env` name such as `PORT`) counts, and it is forwarded to containers whether or not an `env:` names it. Top-level `require` applies to every service and to top-level setup; a service's `require` to that service only.

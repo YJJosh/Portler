@@ -95,7 +95,7 @@ function validateDockerContainerNames(config: PortlerConfig): void {
 }
 
 // A typo like `backend.urll` fails before any service starts, not mid-poll.
-function validateHealthcheckReferences(service: ServiceConfig, assignments: Assignments, options: ResolveOptions): void {
+export function validateHealthcheckReferences(service: ServiceConfig, assignments: Assignments, options: ResolveOptions): void {
   const healthcheck = service.healthcheck;
   if (!healthcheck) return;
 
@@ -342,6 +342,8 @@ export async function startPhase(
   const reserveNames = servicesWithPorts(config, selectedNames);
   if (startProxy) reserveNames.push(PROXY_SERVICE_NAME);
   const readinessNames = servicesNeedingReadiness(config, selectedNames, requestedRootNames);
+  // Before any port is reserved: a missing use_env file must not leave one behind.
+  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
   // Ctrl-C may end the wait for another project's hold on the port registry: nothing
   // is reserved or started yet. Later waits are not cancellable on purpose: the pid
   // entry written after each spawn is how the rollback finds what to stop.
@@ -350,21 +352,29 @@ export async function startPhase(
     recorded: pidsBefore?.services,
   });
   const generatedEnv = buildGeneratedEnv(assignments);
-  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
 
-  await writeState(config.projectDir, assignments);
-  await writeRuntimeEnv(config.projectDir, generatedEnv);
+  let newVolumes: Awaited<ReturnType<typeof missingManagedVolumes>>;
+  try {
+    await writeState(config.projectDir, assignments);
+    await writeRuntimeEnv(config.projectDir, generatedEnv);
 
-  printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
-  reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
-  warnMissingPortEnv(config, selectedNames);
-  if (config.volumeSet && config.volumes.length > 0) {
-    process.stdout.write(`[portler] volume set: ${config.volumeSet}\n`);
+    printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
+    reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
+    warnMissingPortEnv(config, selectedNames);
+    if (config.volumeSet && config.volumes.length > 0) {
+      process.stdout.write(`[portler] volume set: ${config.volumeSet}\n`);
+    }
+    // Fires exactly when a set variant is about to be created empty (typo guard).
+    await warnMissingVolumeSetVariants(config, selectedNames);
+    // Asked before anything spawns: starting a Docker service creates its volumes.
+    newVolumes = await missingManagedVolumes(config, selectedNames);
+  } catch (error) {
+    // Nothing runs yet, so the ports reserved above are this run's alone (no docker CLI, a full disk).
+    await releasePorts(config.projectDir, reserveNames).catch((releaseError: Error) => {
+      process.stderr.write(`[portler] warning: could not release the ports of ${reserveNames.join(', ')}: ${releaseError.message}\n`);
+    });
+    throw error;
   }
-  // Fires exactly when a set variant is about to be created empty (typo guard).
-  await warnMissingVolumeSetVariants(config, selectedNames);
-  // Asked before anything spawns: starting a Docker service creates its volumes.
-  const newVolumes = await missingManagedVolumes(config, selectedNames);
 
   const startedEntries = new Map<string, PidServiceInfo>();
   const children = new Map<string, ReturnType<typeof spawnService>>();

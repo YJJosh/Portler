@@ -6,6 +6,8 @@ Use `depends_on` to start services in order, and healthchecks to define what "re
 
 ```yaml
 services:
+  postgres:
+    use: postgres@18
   backend:
     command: npm run dev
     port: 4000

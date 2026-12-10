@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { createLinePrinter } from '../src/process/logs.ts';
+
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+let projectDir: string;
+let env: NodeJS.ProcessEnv;
+
+beforeEach(async () => {
+  projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-lifecycle-')));
+  const kubeconfig = path.join(projectDir, 'kubeconfig');
+  await fs.writeFile(kubeconfig, 'apiVersion: v1\nkind: Config\nclusters: []\ncontexts: []\nusers: []\n');
+  env = { ...process.env, PORTLER_GLOBAL_DIR: path.join(projectDir, 'global'), PORTLER_NO_UPDATE_CHECK: '1', KUBECONFIG: kubeconfig };
+});
+
+afterEach(async () => {
+  portler('down', '--force');
+  await fs.rm(projectDir, { recursive: true, force: true });
+});
+
+function portler(...args: string[]) {
+  return spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], {
+    cwd: projectDir, env, encoding: 'utf8',
+  });
+}
+
+const config = (text: string) => fs.writeFile(path.join(projectDir, 'portler.yml'), text, 'utf8');
+
+describe('lifecycle fixes', () => {
+  it('restart checks references before it stops anything', async () => {
+    await config('services:\n  api:\n    command: exec sleep 30\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('services:\n  api:\n    command: exec sleep 30\n    env: {TARGET: "${missing.url}"}\n');
+    const restart = portler('restart', 'api');
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /missing\.url/);
+    assert.doesNotMatch(restart.stdout, /stopped/);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
+  it('restart accepts proxy.url with an automatic proxy port, and checks the env of top-level setup before it stops', async () => {
+    await config('proxy:\n  port: auto\n  routes: {/: api}\nservices:\n  api:\n    command: exec node -e "require(\'http\').createServer((q,s)=>s.end()).listen(process.env.PORT)"\n    port: 4000\n    port_env: PORT\n    env: {PUBLIC_ORIGIN: proxy.url}\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const restarted = portler('restart', 'api');
+    assert.equal(restarted.status, 0, restarted.stderr);
+
+    await config('setup: [{run: "true", always: true}]\nenv: {ORIGIN: "${missing.url}"}\nproxy:\n  port: auto\n  routes: {/: api}\nservices:\n  api:\n    command: exec node -e "require(\'http\').createServer((q,s)=>s.end()).listen(process.env.PORT)"\n    port: 4000\n    port_env: PORT\n    env: {ORIGIN: local, PUBLIC_ORIGIN: proxy.url}\n');
+    const refused = portler('restart', 'api');
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /missing\.url/);
+    assert.doesNotMatch(refused.stdout, /stopped/);
+  });
+
+  it('a startup that fails on a missing use_env file reserves no port', async () => {
+    await config('use_env: .env\nservices:\n  web: {command: "exec sleep 30", port: 4000, healthcheck: none}\n');
+    assert.notEqual(portler('up', '-d').status, 0);
+    const registry = JSON.parse(await fs.readFile(path.join(projectDir, 'global', 'ports.json'), 'utf8').catch(() => '{"ports":{}}'));
+    assert.deepEqual(Object.values(registry.ports).filter((entry) => (entry as { project: string }).project === projectDir), []);
+  });
+
+  it('a startup that fails before anything runs releases the ports it reserved', async () => {
+    await config('services:\n  db:\n    image: postgres:18-alpine\n    port: 5432\n    volumes: ["@data:/var/lib/postgresql"]\n');
+    // No docker CLI anywhere on PATH (CI runners have one in /usr/bin).
+    env.PATH = path.join(projectDir, 'empty-bin');
+    await fs.mkdir(env.PATH);
+    const up = portler('up', 'docker', '-d');
+    assert.notEqual(up.status, 0);
+    assert.match(up.stderr, /docker/i);
+    const registry = JSON.parse(await fs.readFile(path.join(projectDir, 'global', 'ports.json'), 'utf8').catch(() => '{"ports":{}}'));
+    assert.deepEqual(Object.values(registry.ports).filter((entry) => (entry as { project: string }).project === projectDir), []);
+  });
+
+  it('down k8s says which local services it stopped before the cluster step failed', async () => {
+    await config('services:\n  worker: {command: "exec sleep 30"}\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const down = portler('down', 'k8s', 'worker');
+    assert.notEqual(down.status, 0);
+    assert.match(down.stdout, /stopped: worker/);
+  });
+
+  it('run gives a service the --prod env it was started with, and names a missing cwd', async () => {
+    await config('services:\n  api:\n    command: exec sleep 30\n    env: {FLAVOUR: dev}\n    prod: {env: {FLAVOUR: prod}}\n  gone:\n    command: x\n    cwd: missing-folder\n');
+    assert.equal(portler('up', '--prod', '-d', 'api').status, 0);
+    assert.equal(portler('run', 'api', '--', 'printenv', 'FLAVOUR').stdout.trim(), 'prod');
+    const missing = portler('run', 'gone', '--', 'true');
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /missing-folder/);
+  });
+
+  it('logs keep a character whose bytes arrive in two chunks', () => {
+    let printed = '';
+    const printer = createLinePrinter('text', { write: (chunk: string) => ((printed += chunk), true) } as NodeJS.WritableStream);
+    const euro = Buffer.from('€\n');
+    printer.write(euro.subarray(0, 1));
+    printer.write(euro.subarray(1));
+    printer.flush();
+    assert.equal(printed, '[text] €\n');
+  });
+});

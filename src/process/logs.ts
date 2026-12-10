@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
 
 export function logsDir(projectDir: string): string {
@@ -39,10 +40,12 @@ export interface LinePrinter {
 export function createLinePrinter(serviceName: string, output: NodeJS.WritableStream): LinePrinter {
   let buffer = '';
   const prefix = `[${serviceName}]`;
+  // A character split across two chunks (two polls of a log file) is decoded once both halves are in.
+  let decoder = new StringDecoder('utf8');
 
   return {
     write(chunk: Buffer | string): void {
-      buffer += chunk.toString();
+      buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
 
@@ -51,6 +54,8 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
       }
     },
     flush(): void {
+      buffer += decoder.end();
+      decoder = new StringDecoder('utf8');
       if (buffer.length > 0) {
         output.write(`${prefix} ${buffer}\n`);
         buffer = '';
