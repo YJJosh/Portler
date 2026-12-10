@@ -191,7 +191,7 @@ export function startShareForwarder(spec: ShareForwardSpec, signal?: AbortSignal
       server.once('error', bindFailed);
       server.listen({ host: address, port: spec.port, exclusive: true }, () => {
         server.off('error', bindFailed);
-        // Node: an accept error (e.g. EMFILE) leaves the server listening; without a listener it would crash this process.
+        // Node: an accept error leaves the server listening; without a listener it would crash this process.
         let warned = false;
         server.on('error', (error) => {
           if (!warned) log(spec, `cannot accept a connection on ${address} (${error.message}); still listening`);
@@ -209,7 +209,7 @@ export function startShareForwarder(spec: ShareForwardSpec, signal?: AbortSignal
     let waitWarned = false;
     while (!closed) {
       found = await firstReachable(upstreamHosts(spec.upstream), spec.port, track);
-      if (found !== undefined) break;
+      if (closed || found !== undefined) break;
       const slow = Date.now() - waitingSince >= UPSTREAM_POLL_FAST_FOR_MS;
       if (slow && !waitWarned) log(spec, `waiting for the service to accept connections on port ${spec.port} before sharing it`);
       waitWarned ||= slow;
