@@ -98,9 +98,11 @@ identity cannot be proven (legacy entries, unreadable tokens) — never one that
 provably belongs to someone else. Inspect the pid first with
 "ps -o pid,ppid,lstart,command -p <pid>".
 
-With a "proxy:" block in portler.yml, "ps proxy" and "down proxy" select just
-the reverse proxy. "proxy.host" overrides its bind address without exposing
-backends. "proxy.trusted_proxies" (default []) trusts only exact edge IPs for
+With a "proxy:" block in portler.yml, "ps proxy", "logs proxy" and
+"down proxy" select just the reverse proxy; a detached proxy writes
+.portler/logs/proxy.log, which "logs" shows with the services.
+"proxy.host" overrides its bind address without exposing backends.
+"proxy.trusted_proxies" (default []) trusts only exact edge IPs for
 validated forwarding metadata; the edge must sanitize client headers.
 
 "up" also refuses surviving process groups whose leader has exited: their PID

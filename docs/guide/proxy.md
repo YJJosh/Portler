@@ -96,7 +96,7 @@ The proxy follows the project lifecycle:
 - `portler down` stops it,
 - `portler down proxy` stops just the proxy.
 
-It shows up as `proxy` in `portler ports` and `portler ps`.
+It shows up as `proxy` in `portler ports` and `portler ps`. When detached, its output goes to `.portler/logs/proxy.log`; read it with `portler logs proxy`.
 
 ## Referencing the proxy
 
