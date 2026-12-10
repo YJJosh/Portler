@@ -13,23 +13,27 @@ import { normalizeRuntime } from '../src/config/runtime.ts';
 import { resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
 import { resolveRuntime } from '../src/runtime/index.ts';
 import { hostTarget, targetName } from '../src/runtime/platform.ts';
-import { installDir } from '../src/runtime/store.ts';
+import { installDir, planVersion } from '../src/runtime/store.ts';
 import { findTool } from '../src/runtime/tools.ts';
 import { MISE_VERSION } from '../src/runtime/tools/mise.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
+import { isPidAlive } from '../src/process/pids.ts';
 
 // ls-remote lists these; `install` writes a program `<tool>-tool` that prints the version. FAKE_MISE_BIN_PATH sends
 // bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
 const FAKE_MISE = `#!/bin/sh
 log="$(dirname "$0")/../calls.log"
-{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|PORTLER_TEST_)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
+{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
 case "$1" in
-  ls-remote) printf '1.6.0\\n1.7.0\\n1.7.1\\n1.8.0-rc1\\nbad/version\\n' ;;
+  ls-remote)
+    if [ "$2" = java ]; then printf '21.0.2+13.0.LTS\\n21.0.13+9.0.LTS\\n21.0.13.1+2.0.LTS\\n27.0.0-rc1+3\\ntemurin-21.0.13+9.0.LTS\\ntemurin-21.0.13.1+2.0.LTS\\nzulu-musl-27.0.1\\n'
+    else printf '1.6.0\\n1.7.0\\n1.7.1\\n1.8.0-rc1\\nbad/version\\n'; fi ;;
   install)
     if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool" >&2; exit 1; fi
+    if [ "$2" = "slow@1.7.1" ]; then sleep 60 & echo $! > "$(dirname "$0")/../helper.pid"; mkdir -p "$MISE_DATA_DIR/partial"; wait; fi
     tool="\${2%@*}"; version="\${2##*@}"; dir="$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin"
     mkdir -p "$dir" && printf '#!/bin/sh\\necho %s\\n' "$version" > "$dir/$(echo "$tool" | tr ':/' '--')-tool" && chmod 755 "$dir"/*
-    : > "$dir/not-a-program" ;;
+    : > "$dir/not-a-program"; ln -s /bin/sh "$dir/outside-program" ;;
   bin-paths)
     tool="\${2%@*}"; version="\${2##*@}"
     echo "\${FAKE_MISE_BIN_PATH:-$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin}" ;;
@@ -42,7 +46,10 @@ let globalDir: string;
 let miseDir: string;
 let server: http.Server;
 const saved: Record<string, string | undefined> = {};
-const VARIABLES = ['PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'];
+const VARIABLES = [
+  'PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'GITHUB_TOKEN', 'GH_TOKEN',
+  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+];
 
 function setEnv(name: string, value: string | undefined): void {
   if (value === undefined) delete process.env[name];
@@ -73,6 +80,7 @@ before(async () => {
 });
 
 beforeEach(async () => {
+  for (const name of VARIABLES) if (name !== 'PORTLER_GLOBAL_DIR') delete process.env[name];
   resetNetworkSettings();
   await fs.rm(path.join(globalDir, 'config.yml'), { force: true });
 });
@@ -99,7 +107,11 @@ describe('mise: entries', () => {
   it('installs a tool with the checked mise, isolated from the user\'s mise settings, and puts its programs on PATH', async () => {
     await placeFakeMise();
     process.env.MISE_EXPERIMENTAL = '1';
-    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://mirror.example/gh/' });
+    process.env.GITHUB_TOKEN = 'from-the-shell';
+    process.env.PORTLER_NODE_MIRROR = 'https://mirror.example/node/';
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://mirror.example/gh/', 'http://deb.debian.org/debian/': 'http://apt.example/debian/' });
+    // A run a killed Portler left: its pid is gone.
+    await fs.mkdir(path.join(globalDir, 'runtimes', '.mise', 'runs', 'run-999999999-left'), { recursive: true });
     await fs.writeFile(
       path.join(globalDir, 'config.yml'),
       ['logins:', '  mirror.example:', '    username: me', '    password: secret', '  tokens.example:', '    token: abc', 'proxy:', '  https: http://proxy.example:3128', ''].join('\n'),
@@ -107,8 +119,8 @@ describe('mise: entries', () => {
     const runtime = await resolveRuntime(['mise:aqua:owner/hello@1.7']);
     const dir = installDir('mise:aqua:owner/hello', '1.7.1', hostTarget());
     assert.deepEqual(runtime.paths, [`${dir}/bin`]);
-    assert.ok(dir.includes(`${path.sep}mise${path.sep}aqua${path.sep}owner${path.sep}hello${path.sep}`), dir);
-    // Programs only, linked from mise's bin folder inside the install.
+    assert.ok(dir.includes(`${path.sep}mise${path.sep}aqua+owner${path.sep}hello${path.sep}`), dir);
+    // Programs only, linked from mise's bin folder inside the install; not one that leads out of it.
     assert.deepEqual(await fs.readdir(path.join(dir, 'bin')), ['aqua-owner-hello-tool']);
     assert.ok((await fs.realpath(path.join(dir, 'bin', 'aqua-owner-hello-tool'))).startsWith(path.join(dir, 'mise')));
     const log = await calls();
@@ -117,14 +129,49 @@ describe('mise: entries', () => {
     assert.match(log, /ENV MISE_NO_CONFIG=1/);
     assert.match(log, /ENV MISE_DISABLE_BACKENDS=asdf,vfox/);
     assert.doesNotMatch(log, /MISE_EXPERIMENTAL/);
-    assert.match(log, new RegExp(`ENV MISE_DATA_DIR=${dir}/mise`));
-    assert.match(log, /ENV MISE_URL_REPLACEMENTS=\{"https:\/\/github\.com\/":"https:\/\/mirror\.example\/gh\/"\}/);
+    assert.ok(log.includes(`ENV MISE_DATA_DIR=${dir}/mise\n`));
+    // Rules mise's regular expressions can read; none to a plain http mirror elsewhere.
+    const rules = JSON.parse(/ENV MISE_URL_REPLACEMENTS=(.*)/.exec(log)![1]!) as Record<string, string>;
+    assert.deepEqual(Object.values(rules), ['https://mirror.example/gh/', 'https://mirror.example/node${1}']);
+    assert.doesNotMatch(Object.keys(rules).join(' '), /\(\?=/);
+    assert.doesNotMatch(log, /GITHUB_TOKEN/);
     assert.match(log, /ENV https_proxy=http:\/\/proxy\.example:3128/);
     // A password login for the mirror; a token has no netrc form.
     assert.match(log, /NETRC machine mirror\.example login me password secret;/);
     assert.doesNotMatch(log, /tokens\.example/);
     // The run's folder, with the netrc in it, is gone after.
     assert.deepEqual(await fs.readdir(path.join(globalDir, 'runtimes', '.mise', 'runs')), []);
+  });
+
+  it('picks versions as mise does: by prefix, in mise\'s order, and latest only among numbered stable ones', async () => {
+    await placeFakeMise();
+    const pick = async (selector: string) => (await planVersion('mise:java', selector, hostTarget())).version;
+    assert.equal(await pick('21'), '21.0.13.1+2.0.LTS');
+    assert.equal(await pick('21.0.2'), '21.0.2+13.0.LTS');
+    assert.equal(await pick('temurin-21'), 'temurin-21.0.13.1+2.0.LTS');
+    assert.equal(await pick('latest'), '21.0.13.1+2.0.LTS');
+  });
+
+  it('gives mise a GitHub token only from the user config, and refuses a rule mise cannot read', async () => {
+    await placeFakeMise();
+    await fs.writeFile(path.join(globalDir, 'config.yml'), ['logins:', '  api.github.com:', '    token: from-config', ''].join('\n'));
+    await resolveRuntime(['mise:tokened@1.7']);
+    assert.match(await calls(), /ENV GITHUB_TOKEN=from-config/);
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://example\\.org(?=/)': 'https://mirror.example' });
+    try {
+      await assert.rejects(resolveRuntime(['mise:lookahead@1.7']), /lookahead or lookbehind/);
+    } finally {
+      delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
+  });
+
+  it('never installs into a folder that holds another tool', async () => {
+    await placeFakeMise();
+    const dir = installDir('mise:taken', '1.7.1', hostTarget());
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, '.portler-runtime.json'), JSON.stringify({ tool: 'mise:other', version: '1.7.1', target: HOST, lts: false, artifacts: [] }));
+    await assert.rejects(resolveRuntime(['mise:taken@1.7']), /holds mise:other/);
+    assert.ok(await fs.stat(path.join(dir, '.portler-runtime.json')));
   });
 
   it('removes a failed install and says what mise said', async () => {
@@ -136,6 +183,25 @@ describe('mise: entries', () => {
       delete process.env.FAKE_MISE_FAIL;
     }
     await assert.rejects(fs.access(installDir('mise:failing', '1.7.0', hostTarget())));
+  });
+
+  it('stops mise and what it started on cancel, before it removes the install', async () => {
+    await placeFakeMise();
+    const pidFile = path.join(miseDir, 'helper.pid');
+    await fs.rm(pidFile, { force: true });
+    const controller = new AbortController();
+    const install = resolveRuntime(['mise:slow@1.7'], controller.signal);
+    let helper = 0;
+    for (let tries = 0; helper === 0 && tries < 200; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      helper = Number(await fs.readFile(pidFile, 'utf8').catch(() => '0'));
+    }
+    assert.ok(helper > 0, 'the fake mise started its helper');
+    controller.abort();
+    await assert.rejects(install);
+    // The helper is this test's own grandchild; a zombie waiting for its reaper counts as stopped.
+    assert.equal(isPidAlive(helper), false);
+    await assert.rejects(fs.access(installDir('mise:slow', '1.7.1', hostTarget())));
   });
 
   it('refuses a bin folder outside the install', async () => {

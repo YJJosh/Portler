@@ -37,7 +37,8 @@ function envRules(env: NodeJS.ProcessEnv): MirrorRule[] {
   }
   for (const [variable, upstream] of LEGACY) {
     const value = env[variable]?.trim().replace(/\/+$/, '');
-    if (value) rules.push(...normalizeRules({ [`regex:^${escapeRegExp(upstream)}(?=/|$)`]: value }, variable));
+    // A group, not a lookahead: mise (Rust's regex crate) skips a rule with a lookahead.
+    if (value) rules.push(...normalizeRules({ [`regex:^${escapeRegExp(upstream)}(/|$)`]: `${value}\${1}` }, variable));
   }
   return rules;
 }

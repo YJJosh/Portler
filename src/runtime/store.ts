@@ -79,7 +79,7 @@ export async function installedReleases(tool: string, target: RuntimeTarget): Pr
   const markers = await Promise.all(
     names.filter((name) => name.endsWith(suffix)).map((name) => readMarker(path.join(runtimesDir(), ...toolFolder(tool).split('/'), name))),
   );
-  return markers.filter((marker): marker is Marker => marker !== undefined && marker.target === targetName(target));
+  return markers.filter((marker): marker is Marker => marker !== undefined && marker.tool === tool && marker.target === targetName(target));
 }
 
 /** The newest install of `tool` for `target` that `selector` matches. */
@@ -273,10 +273,17 @@ async function installInPlace(tool: RuntimeTool, release: Release, target: Runti
   return dir;
 }
 
+/** Whether `dir` holds a complete install of `tool`. Throws when it holds another tool's, which it must not replace. */
+async function installedIn(dir: string, tool: RuntimeTool): Promise<boolean> {
+  const marker = await readMarker(dir);
+  if (marker && marker.tool !== tool.name) throw new Error(`${dir} holds ${marker.tool}, not ${tool.name}`);
+  return marker !== undefined;
+}
+
 /** Downloads, checks and unpacks `release` unless it is installed already, and returns its folder. */
 export async function installRelease(tool: RuntimeTool, release: Release, target: RuntimeTarget, signal?: AbortSignal): Promise<string> {
   const dir = installDir(tool.name, release.version, target);
-  if (await readMarker(dir)) return dir;
+  if (await installedIn(dir, tool)) return dir;
   const artifacts = await release.artifacts(target, signal);
   await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
 
@@ -287,7 +294,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
     { staleMs: INSTALL_STALE_MS, waitMs: INSTALL_WAIT_MS, description: `${tool.name} ${release.version} install`, signal },
     async () => {
       // Another process may have finished it while this one waited.
-      if (await readMarker(dir)) return dir;
+      if (await installedIn(dir, tool)) return dir;
       if (tool.install) return installInPlace(tool, release, target, dir, signal);
       const stagingRoot = path.join(runtimesDir(), '.staging');
       await removeOldStaging(stagingRoot);

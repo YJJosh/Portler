@@ -102,9 +102,10 @@ export interface RuntimeTool {
   endOfLife?(version: string): { product: string; cycle: string } | undefined;
 }
 
-/** The tool's folder below a runtimes folder: `github/owner/repo` for `github:owner/repo`, as a `:` cannot be in PATH. */
+/** The tool's folder below a runtimes folder, as a `:` cannot be in PATH: `github/owner/repo` for `github:owner/repo`,
+ * `mise/aqua+cli/cli` for `mise:aqua:cli/cli`. */
 export function toolFolder(name: string): string {
-  return name.replaceAll(':', '/');
+  return name.replace(':', '/').replaceAll(':', '+');
 }
 
 /** A release has no build for a machine, as opposed to a list that could not be read. */
