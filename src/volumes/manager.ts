@@ -301,13 +301,14 @@ async function volumeLabels(fullName: string): Promise<Record<string, string> | 
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {
   const fullName = resolveVolumeName(config, volumeArg);
   if (!config.production && config.volumeRoot !== config.projectDir) {
-    const short = fullName.slice(volumeScope(config).prefix.length);
-    const mainHasConfig = existsSync(path.join(config.volumeRoot, path.relative(config.projectDir, config.filePath)));
+    const configFile = path.relative(config.projectDir, config.filePath);
+    const mainHasConfig = existsSync(path.join(config.volumeRoot, configFile));
+    const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : `--file ${shellQuote(configFile)} `;
     throw new Error(
       `volume ${fullName} is shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
         'from this worktree. ' +
         (mainHasConfig
-          ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${shellQuote(short)}`
+          ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${fileArg}${shellQuote(fullName)}`
           : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "docker volume inspect ` +
             `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: docker volume rm ${shellQuote(fullName)}`),
     );

@@ -205,6 +205,8 @@ export interface PortlerConfig {
   /** Scopes managed volume names and generated secrets: for a linked git worktree the same directory in the main
    * checkout (shared `@name`), else projectDir. */
   volumeRoot: string;
+  /** The volume root under --prod and in renders when it differs (releaseVolumeRoot in src/config/volumes.ts). */
+  releaseVolumeRoot?: string;
   /** From --volume-set or PORTLER_VOLUME_SET: `@name` volumes resolve to `<name>--<set>`. */
   volumeSet?: string;
   /** Portler-managed volumes (`@name` sources) declared across all services. */

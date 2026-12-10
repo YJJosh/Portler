@@ -5,6 +5,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/loader.ts';
+import { applyProduction } from '../src/config/production.ts';
+import { volumeScope } from '../src/config/naming.ts';
 import { normalizeVolumeSet, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
 import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
@@ -52,6 +54,11 @@ describe('worktree detection', () => {
     assert.equal(await resolveVolumeRoot(path.join(main, 'apps', 'web')), path.join(main, 'apps', 'web'));
     assert.equal(await resolveVolumeRoot(worktree), main);
     assert.equal(await resolveVolumeRoot(path.join(worktree, 'apps', 'web')), path.join(main, 'apps', 'web'));
+    // Releases keep the volume names they had before subfolders were followed.
+    await write(path.join(worktree, 'apps', 'web', 'portler.yml'), 'services: {web: {command: x}}\n');
+    const web = await loadConfig(path.join(worktree, 'apps', 'web'));
+    assert.equal(web.volumeRoot, path.join(main, 'apps', 'web'));
+    assert.equal(applyProduction(web, true).volumeRoot, path.join(worktree, 'apps', 'web'));
 
     const bare = path.join(dir, 'repo.git');
     await write(path.join(bare, 'config'), '[core]\n\tbare = true\n');
@@ -94,13 +101,13 @@ describe('volume set names', () => {
 
 describe('a volume another checkout uses', () => {
   // A fake `docker` whose `ps` prints the lines in `users` and whose `inspect` says running once `running` exists.
-  async function fakeDocker(): Promise<{ users: string; running: string; calls: string }> {
+  async function fakeDocker(): Promise<{ users: string; running: string; calls: string; psFails: string }> {
     const bin = path.join(dir, 'bin');
-    const files = { users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls') };
+    const files = { users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls'), psFails: path.join(dir, 'ps-fails') };
     await write(files.users, '');
     await write(
       path.join(bin, 'docker'),
-      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && echo true || exit 1 ;;\nesac\n`,
+      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && echo true || exit 1 ;;\nesac\n`,
     );
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
@@ -121,14 +128,18 @@ describe('a volume another checkout uses', () => {
     await write(docker.users, [`main-db\t${main}\tdb`, `own-db\t${config.projectDir}\tdb`, 'gone-db\t/no/such/checkout\tdb', 'hand-made\t\t'].join('\n'));
 
     const busy = await volumesBusyElsewhere(config, ['db']);
-    assert.deepEqual(busy?.[0]?.users.map((user) => user.container), ['main-db', 'gone-db', 'hand-made'], 'its own container is not in the way');
-    const message = busyVolumeMessage(busy!);
+    assert.deepEqual(busy[0]?.users.map((user) => user.container), ['main-db', 'gone-db', 'hand-made'], 'its own container is not in the way');
+    const message = busyVolumeMessage(busy, volumeScope(config).prefix);
     assert.match(message, new RegExp(`service db of the checkout ${main}\n`));
     assert.match(message, new RegExp(`cd ${main} && portler down db\n`));
     assert.match(message, /container gone-db of \/no\/such\/checkout, a folder that no longer exists/);
     assert.match(message, /docker stop gone-db/);
     assert.match(message, /container hand-made, which Portler did not start/);
     assert.match(message, /portler volumes fork data <name> && portler up --volume-set <name>/);
+    const onSet = await loadConfig(config.projectDir, undefined, { volumeSet: 'feature' });
+    assert.match(busyVolumeMessage(await volumesBusyElsewhere(onSet, ['db']), volumeScope(onSet).prefix), /volumes fork data--feature <name>/);
+    await write(docker.users, `x\t${main}\t'; rm -rf ~\n`);
+    assert.match(busyVolumeMessage(await volumesBusyElsewhere(config, ['db']), volumeScope(config).prefix), /portler down ''"'"'; rm -rf ~'/);
   });
 
   it('refuses before ports or setup, so a worktree setup never runs on the data another checkout has open', async () => {
@@ -137,6 +148,9 @@ describe('a volume another checkout uses', () => {
     await write(docker.users, `main-db\t${path.join(dir, 'main')}\tdb\n`);
 
     await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /volume @data .* is in use by/);
+    await write(docker.psFails, '');
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /could not check whether another checkout uses volume .*: Cannot connect/);
+    await fs.rm(docker.psFails);
     await assert.rejects(fs.access(path.join(dir, 'setup-ran')), 'setup did not run');
     await assert.rejects(fs.access(path.join(config.projectDir, '.portler', 'state.json')), 'no ports were taken');
 
@@ -178,7 +192,7 @@ describe('removing a volume from a linked worktree', () => {
 
     await assert.rejects(
       removeVolume(config, 'data--feature', true),
-      new RegExp(`shared with ${main} and all its worktrees.*run: cd ${main} && portler volumes remove data--feature`),
+      new RegExp(`shared with ${main} and all its worktrees.*run: cd ${main} && portler volumes remove portler-main-[a-z0-9]+-data--feature$`),
     );
     await fs.rm(path.join(main, 'portler.yml'));
     await assert.rejects(removeVolume(config, 'data', true), /no portler\.yml there.*docker volume inspect.*docker volume rm portler-main-/);

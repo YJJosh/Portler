@@ -30,7 +30,6 @@ export interface BusyVolume {
 // Held from the last in-use check until the container runs, which can include an image pull.
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 120_000;
-const CONTAINER_START_WAIT_MS = 120_000;
 const CONTAINER_POLL_MS = 200;
 
 function dockerServiceNames(config: PortlerConfig, serviceNames: readonly string[]): string[] {
@@ -38,18 +37,16 @@ function dockerServiceNames(config: PortlerConfig, serviceNames: readonly string
 }
 
 /** `@` volumes of the services that a running container of another checkout, or of no Portler checkout, mounts.
- * `undefined` when Docker cannot be asked; the check in the `docker run` script still applies then. */
-export async function volumesBusyElsewhere(config: PortlerConfig, serviceNames: readonly string[]): Promise<BusyVolume[] | undefined> {
+ * Throws when Docker cannot say: no answer is no proof that nothing uses them. */
+export async function volumesBusyElsewhere(config: PortlerConfig, serviceNames: readonly string[]): Promise<BusyVolume[]> {
   const busy: BusyVolume[] = [];
   for (const name of managedVolumesFor(config, dockerServiceNames(config, serviceNames))) {
     const fullName = volumeFullName(volumeScope(config).prefix, name, config.volumeSet);
-    let result;
-    try {
-      result = await runDocker(['ps', '--filter', `volume=${fullName}`, '--format', `{{.Names}}\t{{.Label "${PROJECT_LABEL}"}}\t{{.Label "${SERVICE_LABEL}"}}`]);
-    } catch {
-      return undefined;
+    const result = await runDocker(['ps', '--filter', `volume=${fullName}`, '--format', `{{.Names}}\t{{.Label "${PROJECT_LABEL}"}}\t{{.Label "${SERVICE_LABEL}"}}`]);
+    if (result.code !== 0) {
+      const detail = result.stderr.trim().split('\n')[0] || `docker ps exited ${result.code}`;
+      throw new Error(`could not check whether another checkout uses volume ${fullName}: ${detail}`);
     }
-    if (result.code !== 0) return undefined;
     const users = result.stdout
       .split('\n')
       .filter((line) => line.trim() !== '')
@@ -63,8 +60,8 @@ export async function volumesBusyElsewhere(config: PortlerConfig, serviceNames: 
   return busy;
 }
 
-/** What uses each volume and the exact commands that free it. */
-export function busyVolumeMessage(busy: readonly BusyVolume[]): string {
+/** What uses each volume and the exact commands that free it. `prefix` is the volume scope's (volumeScope). */
+export function busyVolumeMessage(busy: readonly BusyVolume[], prefix: string): string {
   const lines: string[] = [];
   const stopCommands = new Set<string>();
   for (const volume of busy) {
@@ -83,15 +80,15 @@ export function busyVolumeMessage(busy: readonly BusyVolume[]): string {
       }
     }
     for (const [checkout, services] of servicesByCheckout) {
-      stopCommands.add(`cd ${shellQuote(checkout)} && portler down ${[...new Set(services)].sort().join(' ')}`);
+      stopCommands.add(`cd ${shellQuote(checkout)} && portler down ${[...new Set(services)].sort().map(shellQuote).join(' ')}`);
     }
   }
-  const example = busy[0]!.name;
+  const example = busy[0]!.fullName.slice(prefix.length);
   lines.push(
     'Two servers on one data directory corrupt it, so this checkout cannot use it at the same time.',
     ...(stopCommands.size > 0 ? ['Stop the other one:', ...[...stopCommands].map((command) => `  ${command}`)] : []),
     'Or give this checkout its own copy of the data (the other one must be stopped while it copies):',
-    `  portler volumes fork ${example} <name> && portler up --volume-set <name>`,
+    `  portler volumes fork ${shellQuote(example)} <name> && portler up --volume-set <name>`,
   );
   return lines.join('\n');
 }
@@ -101,7 +98,7 @@ export function busyVolumeMessage(busy: readonly BusyVolume[]): string {
 export async function assertVolumesFree(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (config.production) return;
   const busy = await volumesBusyElsewhere(config, serviceNames);
-  if (busy && busy.length > 0) throw new Error(busyVolumeMessage(busy));
+  if (busy.length > 0) throw new Error(busyVolumeMessage(busy, volumeScope(config).prefix));
 }
 
 // Per volume set: checkouts on different sets never share a volume, so they need not wait for each other.
@@ -113,7 +110,7 @@ function volumeLockDir(config: PortlerConfig): string {
 /**
  * Starts a Docker service with `@` volumes under a lock shared by every checkout of the volume scope and set, so two
  * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock, runs
- * `start`, then holds the lock until the container runs, `exited()` turns true, or two minutes pass.
+ * `start`, then holds the lock until the container runs or `exited()` turns true: an image pull or build can take long.
  * `signal` ends the wait for the lock and for the container, never `start`. Under --prod it only runs `start`.
  */
 export async function startWithVolumesLocked<T>(
@@ -139,8 +136,7 @@ export async function startWithVolumesLocked<T>(
 }
 
 async function waitForContainerRunning(container: string, exited: () => boolean): Promise<void> {
-  const deadline = Date.now() + CONTAINER_START_WAIT_MS;
-  while (!exited() && Date.now() < deadline) {
+  while (!exited()) {
     const result = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Running}}', container]).catch(() => undefined);
     if (result?.code === 0 && result.stdout.trim() === 'true') return;
     await sleep(CONTAINER_POLL_MS);

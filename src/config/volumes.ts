@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fullSlug, slug, SLUG_MAX_LENGTH, VOLUME_SET_SEPARATOR } from './naming.ts';
-import type { DeclaredVolume, DockerConfig, ServiceConfig } from '../types/index.ts';
+import type { DeclaredVolume, DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
 /** `name` of an `@name:/path` entry; undefined for bind mounts and plain Docker volumes. */
 export function managedVolumeName(volumeEntry: string): string | undefined {
@@ -130,6 +130,31 @@ export async function resolveVolumeRoot(projectDir: string): Promise<string> {
   } catch {
     return projectDir;
   }
+}
+
+/** The volume root of releases (--prod, renders): only a worktree whose `.git` file sits in projectDir and points into
+ * `<main>/.git/worktrees/` shares the main checkout's. Kept so a deployment's volume names stay the same. */
+export async function releaseVolumeRoot(projectDir: string): Promise<string> {
+  try {
+    const gitPath = path.join(projectDir, '.git');
+    if (!(await fs.stat(gitPath)).isFile()) return projectDir;
+
+    const match = /^gitdir:\s*(.+)\s*$/m.exec(await fs.readFile(gitPath, 'utf8'));
+    if (!match) return projectDir;
+
+    const gitDir = path.resolve(projectDir, match[1]!);
+    const worktreeMatch = /^(.*)[/\\]\.git[/\\]worktrees[/\\][^/\\]+$/.exec(gitDir);
+    return worktreeMatch ? worktreeMatch[1]! : projectDir;
+  } catch {
+    return projectDir;
+  }
+}
+
+/** The config with the release volume root, for --prod and renders. */
+export function withReleaseVolumeRoot<T extends Pick<PortlerConfig, 'volumeRoot' | 'releaseVolumeRoot'>>(config: T): T {
+  if (config.releaseVolumeRoot === undefined) return config;
+  const { releaseVolumeRoot: root, ...rest } = config;
+  return { ...rest, volumeRoot: root } as T;
 }
 
 /** `docker volume create` label arguments that let Portler find its volumes later. */

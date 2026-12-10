@@ -1,4 +1,4 @@
-import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode } from '../../config/index.ts';
+import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode, withReleaseVolumeRoot } from '../../config/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements } from '../../env/index.ts';
@@ -343,7 +343,10 @@ async function legacyVolumeSets(
       if (candidates.length === 0) return;
       // Volumes are labelled with the volume root, or the project's name for a named
       // production stack. Production volumes made without `name:` carry the volume root, so it always counts.
-      const owners = [loadedConfig.volumeRoot, ...(info.prod === true && loadedConfig.name ? [loadedConfig.name] : [])];
+      const owners = [
+        info.prod === true ? withReleaseVolumeRoot(loadedConfig).volumeRoot : loadedConfig.volumeRoot,
+        ...(info.prod === true && loadedConfig.name ? [loadedConfig.name] : []),
+      ];
       const found = await Promise.all(
         candidates.map((expected) => mountedVolumeSet(info.dockerContainer!, loadedConfig.projectDir, expected, owners)),
       );

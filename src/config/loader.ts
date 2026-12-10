@@ -19,7 +19,7 @@ import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATO
 import { normalizeProduction, normalizeSetup } from './production.ts';
 import { normalizeProxyConfig } from './proxy.ts';
 import { mergeRuntime, normalizeRuntime } from './runtime.ts';
-import { collectDeclaredVolumes, normalizeVolumeSet, resolveVolumeRoot } from './volumes.ts';
+import { collectDeclaredVolumes, normalizeVolumeSet, releaseVolumeRoot, resolveVolumeRoot } from './volumes.ts';
 import {
   isObject,
   normalizeEnvFiles,
@@ -188,6 +188,11 @@ function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>)
   return output;
 }
 
+async function volumeRoots(projectDir: string): Promise<{ volumeRoot: string; releaseVolumeRoot?: string }> {
+  const [volumeRoot, release] = await Promise.all([resolveVolumeRoot(projectDir), releaseVolumeRoot(projectDir)]);
+  return release === volumeRoot ? { volumeRoot } : { volumeRoot, releaseVolumeRoot: release };
+}
+
 export async function findConfigFile(projectDir: string, explicitFile?: string): Promise<string> {
   if (explicitFile) {
     const filePath = path.resolve(projectDir, explicitFile);
@@ -268,7 +273,7 @@ export async function loadConfigFromText(
     ...(name === undefined ? {} : { name }),
     dockerNetwork: dockerNetwork ?? defaultDockerNetwork(projectDir),
     ...(dockerNetwork === undefined ? {} : { dockerNetworkExplicit: true as const }),
-    volumeRoot: await resolveVolumeRoot(projectDir),
+    ...(await volumeRoots(projectDir)),
     volumeSet: normalizeVolumeSet(options.volumeSet ?? (options.volumeSetEnv === false ? undefined : process.env.PORTLER_VOLUME_SET)),
     volumes: [],
     k8sNamespace: normalizeK8sNamespace(root, projectDir),
