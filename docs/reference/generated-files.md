@@ -21,6 +21,7 @@ These files must **not** be committed: `runtime.env`, the logs and the manifests
 Notes:
 
 - Runtime files carry the absolute project identity. Do not copy `.portler/` into another checkout: Portler rejects a state/PID file whose `project` does not match the current directory, so a copied checkout can never signal the original checkout's recorded processes.
+- A project cannot live in a folder whose `.portler` is the global folder (the home folder, or the folder `PORTLER_GLOBAL_DIR` points into): its state would mix with every project's ports, secrets and runtimes, and `portler clean` would remove them. Project commands and `portler init` refuse there; `clean --global`, `update`, `check`, `compose render` and `start` still work.
 - Portler refuses to run when `.portler` or anything in it is a symbolic link, and names the link to remove. It never creates links there, and one shipped in a cloned repository could make it write or delete files outside the project.
 - Log files are written for services started with `portler up -d`, truncated on each restart, and kept after `portler down` for post-mortem inspection.
 - `portler clean` removes the whole `.portler/` directory (refusing while services run, unless `--force`).

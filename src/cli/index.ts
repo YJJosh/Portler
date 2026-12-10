@@ -21,7 +21,7 @@ import { unpauseLeftovers } from '../volumes/index.ts';
 import { commandUp } from './commands/up.ts';
 import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
-import { assertNoLinksInPortlerDir } from '../state/index.ts';
+import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
@@ -161,7 +161,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
-  if (usesProjectState(command, args)) await assertNoLinksInPortlerDir(process.cwd());
+  if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd());
 
   if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);

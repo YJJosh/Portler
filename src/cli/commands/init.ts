@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { assertNotGlobalFolder } from '../../state/index.ts';
 import { SAMPLE_PORTLER_YML } from '../sample.ts';
 
 export async function commandInit(): Promise<number> {
+  await assertNotGlobalFolder(process.cwd());
   for (const name of ['portler.yml', 'portler.yaml']) {
     // lstat: a dangling link counts as existing too.
     const existing = await fs.lstat(path.join(process.cwd(), name)).catch(() => undefined);

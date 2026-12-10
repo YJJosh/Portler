@@ -88,11 +88,37 @@ export async function preparePortlerDir(projectDir: string): Promise<void> {
 }
 
 /**
- * Throws when `.portler` or anything in it is a symbolic link, or `.portler` is not a directory. Portler never
- * creates links there; a cloned repository can, and Portler would then write, chmod or delete the link's target.
- * Skipped when `.portler` is the global folder (a project in the home folder), whose installed runtimes hold links.
+ * Throws when this folder's `.portler` is Portler's global folder (a project in the home folder, or
+ * PORTLER_GLOBAL_DIR pointing at it): project state would mix with every project's ports, secrets and runtimes, and
+ * `clean` or `k8s render` would delete them. Also by another spelling or a link of the same folder.
  */
-export async function assertNoLinksInPortlerDir(projectDir: string): Promise<void> {
+export async function assertNotGlobalFolder(projectDir: string): Promise<void> {
+  const root = portlerDir(projectDir);
+  const global = globalPortlerDir();
+  if (path.resolve(root) !== path.resolve(global) && !(await sameFolder(root, global))) {
+    // Either may not exist yet: compare where they would be.
+    const [here, there] = await Promise.all([realLocation(root), realLocation(global)]);
+    if (here === undefined || here !== there) return;
+  }
+  throw new Error(
+    `${root} is Portler's global folder, which holds every project's ports, generated secrets and runtimes, so ` +
+      `${projectDir} cannot be a Portler project: its state would mix with them, and "portler clean" would delete ` +
+      'them. Put portler.yml in a folder of its own.',
+  );
+}
+
+async function realLocation(target: string): Promise<string | undefined> {
+  const parent = await fs.realpath(path.dirname(target)).catch(() => undefined);
+  return parent === undefined ? undefined : path.join(parent, path.basename(target));
+}
+
+/**
+ * Throws when `.portler` is the global folder (see assertNotGlobalFolder), when it or anything in it is a symbolic
+ * link, or when it is not a directory. Portler never creates links there; a cloned repository can, and Portler would
+ * then write, chmod or delete the link's target.
+ */
+export async function assertUsablePortlerDir(projectDir: string): Promise<void> {
+  await assertNotGlobalFolder(projectDir);
   const root = portlerDir(projectDir);
   const stat = await fs.lstat(root).catch(ignoreGone);
   if (stat === undefined) return;
@@ -100,7 +126,6 @@ export async function assertNoLinksInPortlerDir(projectDir: string): Promise<voi
     throw linkError(root, ' To keep the state it points to, replace the link with that folder; otherwise remove the link.');
   }
   if (!stat.isDirectory()) throw new Error(`${root} is not a directory. Portler keeps its runtime state there; remove it and run the command again.`);
-  if (await sameFolder(root, globalPortlerDir())) return;
 
   const pending = [root];
   for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {

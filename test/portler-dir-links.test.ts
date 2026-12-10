@@ -1,13 +1,16 @@
 /** A cloned repository can ship `.portler`, or entries in it, as symbolic links. */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { main } from '../src/cli/index.ts';
-import { assertNoLinksInPortlerDir, portlerDir, runtimeEnvPath, writeRuntimeEnv } from '../src/state/index.ts';
+import { assertUsablePortlerDir, portlerDir, runtimeEnvPath, writeRuntimeEnv } from '../src/state/index.ts';
 import { withDirLock } from '../src/util/lock.ts';
 
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const CONFIG = ['services:', '  web:', '    image: nginx:alpine', '    port: 80'].join('\n');
 
 let root: string;
@@ -67,13 +70,13 @@ describe('symbolic links in .portler/', () => {
   });
 
   it('finds links in nested folders, and accepts a plain or missing .portler', async () => {
-    await assertNoLinksInPortlerDir(projectDir);
+    await assertUsablePortlerDir(projectDir);
     await fs.mkdir(path.join(portlerDir(projectDir), 'logs'), { recursive: true });
     await fs.writeFile(path.join(portlerDir(projectDir), 'logs', 'web.log'), '');
-    await assertNoLinksInPortlerDir(projectDir);
+    await assertUsablePortlerDir(projectDir);
 
     await fs.symlink(root, path.join(portlerDir(projectDir), 'logs', 'other'));
-    await assert.rejects(assertNoLinksInPortlerDir(projectDir), /logs\/other" is a symbolic link/);
+    await assert.rejects(assertUsablePortlerDir(projectDir), /logs\/other" is a symbolic link/);
   });
 
   it('writeRuntimeEnv replaces a link at runtime.env, never writing its target', async () => {
@@ -115,14 +118,14 @@ describe('symbolic links in .portler/', () => {
       }
     })();
     try {
-      for (let i = 0; i < 300; i += 1) await assertNoLinksInPortlerDir(projectDir);
+      for (let i = 0; i < 300; i += 1) await assertUsablePortlerDir(projectDir);
     } finally {
       running = false;
       await churn;
     }
   });
 
-  it('leaves alone a .portler that is the global folder, and commands that do not use .portler', async () => {
+  it('leaves alone commands that do not use .portler', async () => {
     await fs.mkdir(path.join(portlerDir(projectDir), 'runtimes', 'node', 'bin'), { recursive: true });
     await fs.symlink('../lib/npm.js', path.join(portlerDir(projectDir), 'runtimes', 'node', 'bin', 'npm'));
     await assert.rejects(silenced(() => main(['ports'])), /npm" is a symbolic link/);
@@ -131,8 +134,47 @@ describe('symbolic links in .portler/', () => {
     await silenced(() => main(['compose', 'render']));
     await silenced(() => main(['k8s', 'render', '--prod']));
 
+  });
+});
+
+describe('a folder whose .portler is the global folder', () => {
+  function portlerCli(cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) {
+    return spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd, env, encoding: 'utf8' });
+  }
+
+  it('is no project: clean in the home folder leaves ~/.portler alone, with or without portler.yml', async () => {
+    const home = path.join(root, 'home');
+    const secret = path.join(home, '.portler', 'secrets', 'shop-abc', 'DB_PASSWORD');
+    await fs.mkdir(path.dirname(secret), { recursive: true });
+    await fs.writeFile(secret, 'keep\n');
+    await fs.writeFile(path.join(home, '.portler', 'ports.json'), '{"version":1,"ports":{}}\n');
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, PORTLER_NO_UPDATE_CHECK: '1' };
+    delete env.PORTLER_GLOBAL_DIR;
+
+    for (const withConfig of [false, true]) {
+      if (withConfig) await fs.writeFile(path.join(home, 'portler.yml'), CONFIG);
+      for (const args of [['clean'], ['clean', '--force'], ['down'], ['ps'], ['env'], ['k8s', 'render'], ['init']]) {
+        const result = portlerCli(home, env, ...args);
+        if (args[0] === 'init' && withConfig) continue;
+        assert.notEqual(result.status, 0, `${args.join(' ')}: ${result.stdout}`);
+        assert.match(result.stderr, /is Portler's global folder/, args.join(' '));
+      }
+      assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
+    }
+    assert.equal(portlerCli(home, env, 'clean', '--global').status, 0, 'the global registry can still be pruned from there');
+    assert.equal(await fs.readFile(secret, 'utf8'), 'keep\n');
+  });
+
+  it('is refused also when PORTLER_GLOBAL_DIR names it, by its own spelling or through a link', async () => {
     process.env.PORTLER_GLOBAL_DIR = portlerDir(projectDir);
-    await assertNoLinksInPortlerDir(projectDir);
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is Portler's global folder/, 'before the folder exists');
+    await fs.mkdir(portlerDir(projectDir));
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is Portler's global folder/);
+    await fs.symlink(projectDir, path.join(root, 'linked'));
+    process.env.PORTLER_GLOBAL_DIR = path.join(root, 'linked', '.portler');
+    await assert.rejects(assertUsablePortlerDir(projectDir), /is Portler's global folder/);
+    process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
+    await assertUsablePortlerDir(projectDir);
   });
 });
 
