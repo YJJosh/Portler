@@ -4,8 +4,8 @@
  * update. The notice reads a cache; a stale cache is refreshed by a detached `__update-check` process, so no command
  * ever waits on the network for it.
  */
-import { execFile, spawn } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
+import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,23 +18,56 @@ import { extractFileFromTarGz } from '../runtime/tar.ts';
 import { standalone } from '../standalone.ts';
 import { writeJsonFile } from '../util/json-file.ts';
 
-/** `binary`: the standalone executable. `npm`: a package under node_modules (global, project or npx). `source`: a checkout. */
-export type InstallKind = 'binary' | 'npm' | 'source';
+/**
+ * `binary`: the standalone executable. `npm`: a global npm install. `project`: a dependency in a project's
+ * node_modules, which that project pins. `npx`: a throwaway npx copy. `source`: a checkout.
+ */
+export type InstallKind = 'binary' | 'npm' | 'project' | 'npx' | 'source';
 export type Source = 'github' | 'npm';
 
 const NPM_LATEST_URL = 'https://registry.npmjs.org/portler/latest';
-export const NPM_UPDATE = 'npm install -g portler@latest';
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Lookup timeout of the background check; its process stops for good after twice this. */
+export const CHECK_TIMEOUT_MS = 5_000;
 /** Far larger than the binary (about 120 MB): a broken archive fails instead of filling the disk. */
 const MAX_BINARY_BYTES = 512 * 1024 ** 2;
+const STAGE_PREFIX = '.portler-update-';
+// What fs.mkdtemp makes of STAGE_PREFIX: six letters or digits after it.
+const STAGE_NAME = /^\.portler-update-[A-Za-z0-9]{6}$/;
 
-export function installKind(): InstallKind {
+/** How Portler was installed, from where `file` (this module) lies. */
+export function installKind(file?: string): InstallKind {
+  // The binary's CommonJS bundle has no import.meta.url.
   if (standalone) return 'binary';
-  return fileURLToPath(import.meta.url).split(path.sep).includes('node_modules') ? 'npm' : 'source';
+  const parts = (file ?? fileURLToPath(import.meta.url)).split(path.sep);
+  const outermost = parts.indexOf('node_modules');
+  if (outermost < 0) return 'source';
+  if (parts.includes('_npx')) return 'npx';
+  // npm's global node_modules (<prefix>/lib/node_modules) has no package.json beside it; a project's has. pnpm nests
+  // further node_modules, so the outermost one decides. pnpm, Yarn and Bun globals have one too, so they count as project.
+  const owner = parts.slice(0, outermost).join(path.sep) || path.sep;
+  return existsSync(path.join(owner, 'package.json')) ? 'project' : 'npm';
 }
 
 export function sourceOf(kind: InstallKind): Source {
-  return kind === 'npm' ? 'npm' : 'github';
+  return kind === 'binary' || kind === 'source' ? 'github' : 'npm';
+}
+
+/** The command that updates an install of `kind`, as the user types it. */
+export function updateCommandFor(kind: InstallKind): string {
+  switch (kind) {
+    case 'binary':
+      return 'portler update';
+    case 'npm':
+      return 'npm install -g portler@latest';
+    case 'project':
+      return 'npm install portler@latest in the project that depends on it, or your package manager\'s global update';
+    case 'npx':
+      return 'npx portler@latest';
+    case 'source':
+      // A checkout runs its TypeScript directly unless it runs the build in dist/ (`npm run dev:link`).
+      return import.meta.url.endsWith('.ts') ? 'git pull' : 'git pull && npm run build';
+  }
 }
 
 // A stable release, as prepare-release.yml allows. Versions end up in URLs, files and the terminal.
@@ -86,14 +119,15 @@ export function checksumFor(sums: string, file: string): string {
   return found[0]![1]!;
 }
 
-function runVersion(binary: string): Promise<string> {
+function runVersion(binary: string, started: (child: ChildProcess) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const options = { timeout: 30_000, killSignal: 'SIGKILL' as const, env: { ...process.env, PORTLER_NO_UPDATE_CHECK: '1' } };
-    execFile(binary, ['--version'], options, (error, stdout) => {
+    const child = execFile(binary, ['--version'], options, (error, stdout) => {
       if (!error) resolve(stdout.trim());
       else if (error.killed) reject(new Error('the downloaded binary did not print its version within 30 s; nothing was installed'));
       else reject(new Error(`the downloaded binary does not run on this system${process.platform === 'linux' ? ' (Linux needs glibc 2.28 or newer)' : ''}: ${error.message}`));
     });
+    started(child);
   });
 }
 
@@ -102,12 +136,18 @@ export async function replaceProblem(target: string): Promise<string | undefined
   if (/^\/nix\/store\/|\/Cellar\/|^\/opt\/homebrew\/|^\/home\/linuxbrew\//.test(target)) {
     return 'a package manager installed it; update it with that package manager';
   }
-  const { uid } = await fs.stat(target);
-  if (process.getuid && uid !== process.getuid()) {
-    if (uid === 0) return 'it belongs to root; run "sudo portler update"';
-    return underSudo() ? `it belongs to uid ${uid}; run "portler update" without sudo` : `it belongs to another user (uid ${uid})`;
-  }
   const dir = path.dirname(target);
+  const owners = [(await fs.stat(target)).uid, (await fs.stat(dir)).uid];
+  const uid = process.getuid?.();
+  // Root would leave a root-owned binary in a folder a user owns, as install.sh refuses to do under sudo.
+  if (uid === 0 && owners.some((owner) => owner !== 0)) {
+    return `it or its folder belongs to another user (uid ${owners.find((owner) => owner !== 0)}); run "portler update" as that user, not as root`;
+  }
+  // A rename over the file needs only its folder: a user replaces a root-owned binary in a folder they own.
+  if (uid !== undefined && owners[0] !== uid && owners[1] !== uid) {
+    if (owners[0] === 0 && owners[1] === 0) return 'it belongs to root; run "sudo portler update"';
+    return `it belongs to another user (uid ${owners[0]})`;
+  }
   try {
     await fs.access(dir, fs.constants.W_OK);
   } catch {
@@ -123,12 +163,16 @@ export async function replaceProblem(target: string): Promise<string | undefined
  */
 const INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
-export async function replaceBinary(target: string, version: string): Promise<void> {
+export async function replaceBinary(target: string, version: string, say: (line: string) => void = () => undefined): Promise<void> {
   const archive = `portler-${process.platform}-${process.arch}.tar.gz`;
   const base = `${releasesUrl()}/download/v${version}`;
-  const tmp = await fs.mkdtemp(path.join(path.dirname(target), '.portler-update-'));
+  await removeStaleStages(path.dirname(target));
+  const tmp = await fs.mkdtemp(path.join(path.dirname(target), STAGE_PREFIX));
+  // The staged binary's `--version` run: our own child, still held, so an interrupt may end it.
+  let versionRun: ChildProcess | undefined;
   // Node exits on these without running `finally`, which would leave a large download next to the binary.
   const interrupted = (signal: NodeJS.Signals): void => {
+    if (versionRun && versionRun.exitCode === null && versionRun.signalCode === null) versionRun.kill('SIGKILL');
     rmSync(tmp, { recursive: true, force: true });
     process.exit(128 + os.constants.signals[signal]);
   };
@@ -136,16 +180,29 @@ export async function replaceBinary(target: string, version: string): Promise<vo
   try {
     const sha256 = checksumFor(await fetchText(`${base}/SHA256SUMS`), archive);
     await downloadVerified(`${base}/${archive}`, path.join(tmp, archive), sha256);
+    say(`Verified sha256 ${sha256}`);
     const staged = path.join(tmp, 'portler');
     await extractFileFromTarGz(path.join(tmp, archive), 'portler', staged, MAX_BINARY_BYTES);
     await fs.chmod(staged, 0o755);
-    const reported = await runVersion(staged);
+    const reported = await runVersion(staged, (child) => (versionRun = child));
     if (reported !== version) throw new Error(`the v${version} download contains portler ${JSON.stringify(reported)}; nothing was installed`);
     // Renamed, never written in place: macOS kills a signed binary whose file changed under it.
     await fs.rename(staged, target);
   } finally {
     for (const signal of INTERRUPTS) process.off(signal, interrupted);
     await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+// An update cut short by SIGKILL or a power loss leaves its staging folder; an hour is far past any live update.
+async function removeStaleStages(dir: string): Promise<void> {
+  const names = await fs.readdir(dir).catch(() => []);
+  for (const name of names) {
+    if (!STAGE_NAME.test(name)) continue;
+    const stage = path.join(dir, name);
+    const stat = await fs.lstat(stage).catch(() => undefined);
+    const stale = stat?.isDirectory() && stat.uid === process.getuid?.() && Date.now() - stat.mtimeMs > 60 * 60 * 1000;
+    if (stale) await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
@@ -164,8 +221,13 @@ export function sourceUrl(source: Source): string {
   return source === 'npm' ? NPM_LATEST_URL : releasesUrl();
 }
 
+// A FIFO would block every command and a huge file slow each one down, so only a small regular file is read.
+const MAX_CACHE_BYTES = 64 * 1024;
+
 function readCache(): Record<string, unknown> {
   try {
+    const stat = lstatSync(cachePath());
+    if (!stat.isFile() || stat.size > MAX_CACHE_BYTES) return {};
     const value = JSON.parse(readFileSync(cachePath(), 'utf8')) as unknown;
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
   } catch {
@@ -185,50 +247,67 @@ function readCheck(cache: Record<string, unknown>, source: Source): Check | unde
   };
 }
 
-function underSudo(): boolean {
-  return process.getuid?.() === 0 && process.env.SUDO_UID !== undefined;
-}
-
-/** Merges `change` into the cached check of `source`. Never fails, and never writes as root under sudo, which could
- * leave the user a `~/.portler` they cannot write to. */
-export async function saveCheck(source: Source, change: Partial<Check>): Promise<void> {
-  if (underSudo()) return;
+/** Merges `change` into the cached check of `source`; false when it was not written. Never throws, and never writes as
+ * root, which could leave the user a `~/.portler` they cannot write to. */
+export async function saveCheck(source: Source, change: Partial<Check>): Promise<boolean> {
+  if (process.getuid?.() === 0) return false;
   const cache = readCache();
   cache[sourceUrl(source)] = { ...readCheck(cache, source), ...change };
-  await writeJsonFile(cachePath(), cache).catch(() => undefined);
+  return writeJsonFile(cachePath(), cache).then(
+    () => true,
+    () => false,
+  );
 }
 
-export function available(latest: string): string {
-  return `portler ${latest} is available (you have ${VERSION}). Run: portler update`;
+export function available(latest: string, kind: InstallKind): string {
+  return `portler ${latest} is available (you have ${VERSION}). Run: ${updateCommandFor(kind)}`;
 }
 
 /** Commands people read the output of. Others print for scripts (env, ports, run, render) or run as an entrypoint (start). */
 const NOTICE_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'logs', 'setup', 'clean', 'check', 'init', 'volumes']);
 
 function enabled(value: string | undefined): boolean {
-  return value !== undefined && value !== '' && value !== '0' && value !== 'false';
+  return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
 }
 
-/** After a command: tells a person at a terminal about a newer release, from the cache and at most once a day, and
- * refreshes a stale cache in the background. */
-export async function updateNotice(command: string, json: boolean): Promise<void> {
-  if (!NOTICE_COMMANDS.has(command) || json) return;
-  if (!process.stdout.isTTY || !process.stderr.isTTY) return;
-  if (enabled(process.env.CI) || enabled(process.env.PORTLER_NO_UPDATE_CHECK) || underSudo()) return;
-  const kind = installKind();
-  if (kind === 'source') return;
-  const source = sourceOf(kind);
-  const check = readCheck(readCache(), source);
-  const now = Date.now();
-  const recent = (time: number | undefined): boolean => time !== undefined && time <= now && now - time < DAY_MS;
-  if (check?.latest && isNewer(check.latest, VERSION) && !recent(check.notifiedAt)) {
-    process.stderr.write(`[portler] ${available(check.latest)}\n`);
-    await saveCheck(source, { notifiedAt: now });
-  }
-  if (recent(check?.checkedAt)) return;
+export interface NoticeContext {
+  command: string;
+  json: boolean;
+  exitCode: number;
+  env: NodeJS.ProcessEnv;
+  /** Both stdout and stderr are terminals. */
+  terminal: boolean;
+  root: boolean;
+  kind: InstallKind;
+}
+
+/** False wherever a notice could land in output a script reads, or is unwanted. */
+export function noticeAllowed({ command, json, exitCode, env, terminal, root, kind }: NoticeContext): boolean {
+  return (
+    exitCode === 0 &&
+    NOTICE_COMMANDS.has(command) &&
+    !json &&
+    terminal &&
+    !root &&
+    (kind === 'binary' || kind === 'npm') &&
+    !enabled(env.CI) &&
+    !enabled(env.PORTLER_NO_UPDATE_CHECK) &&
+    env.NO_UPDATE_NOTIFIER === undefined
+  );
+}
+
+// A time in the future (a clock set back) counts as long ago, so a bad clock cannot silence the check for good.
+function due(time: number | undefined, now: number): boolean {
+  return time === undefined || time > now || now - time >= DAY_MS;
+}
+
+function startBackgroundCheck(source: Source): void {
   try {
     const self = selfCommand('__update-check', [source]);
-    const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore' });
+    // cwd: the check must not keep the user's folder busy (an unmount) while it runs.
+    // A relative PORTLER_GLOBAL_DIR would name another folder from there.
+    const env = { ...process.env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
+    const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore', cwd: os.tmpdir(), env });
     child.on('error', () => undefined);
     child.unref();
   } catch {
@@ -236,15 +315,37 @@ export async function updateNotice(command: string, json: boolean): Promise<void
   }
 }
 
+/** After a command: tells a person at a terminal about a newer release, from the cache and at most once a day, and
+ * refreshes a stale cache in the background. */
+export async function updateNotice(command: string, json: boolean, exitCode: number): Promise<void> {
+  const kind = installKind();
+  const terminal = Boolean(process.stdout.isTTY && process.stderr.isTTY);
+  if (!noticeAllowed({ command, json, exitCode, env: process.env, terminal, root: process.getuid?.() === 0, kind })) return;
+  await noticeFromCache(kind);
+}
+
+/** The notice and the daily lookup for `kind`, once allowed. `start` runs the lookup. */
+export async function noticeFromCache(kind: InstallKind, start: (source: Source) => void = startBackgroundCheck): Promise<void> {
+  const source = sourceOf(kind);
+  const check = readCheck(readCache(), source);
+  const now = Date.now();
+  const notify = Boolean(check?.latest && isNewer(check.latest, VERSION) && due(check.notifiedAt, now));
+  const lookup = due(check?.checkedAt, now);
+  if (!notify && !lookup) return;
+  // Claimed first: a cache that cannot be written means no notice and no lookup, not one after every command. The
+  // claimed checkedAt also keeps an offline machine at one lookup a day.
+  if (!(await saveCheck(source, { ...(notify ? { notifiedAt: now } : {}), ...(lookup ? { checkedAt: now } : {}) }))) return;
+  if (notify) process.stderr.write(`[portler] ${available(check!.latest!, kind)}\n`);
+  if (lookup) start(source);
+}
+
 /** The hidden `__update-check <source>` process: looks up the newest release and caches it. */
 export async function runUpdateCheck(source: string | undefined): Promise<void> {
   if (source !== 'github' && source !== 'npm') return;
-  // Stamped first, so an offline machine does not start a check after every command.
-  await saveCheck(source, { checkedAt: Date.now() });
   try {
-    const latest = await latestVersion(source, AbortSignal.timeout(10_000));
+    const latest = await latestVersion(source, AbortSignal.timeout(CHECK_TIMEOUT_MS));
     await saveCheck(source, { checkedAt: Date.now(), latest });
   } catch {
-    // Tried again a day later.
+    // Offline or blocked: the checkedAt the notice claimed waits a day before the next try.
   }
 }
