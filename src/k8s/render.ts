@@ -4,7 +4,7 @@ import { loadBaseEnv } from '../config/index.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { portlerDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
-import { containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests } from './manifests.ts';
+import { checkDevVolumes, containerEnvEntries, k8sServiceNames, namespaceManifest, serviceManifests } from './manifests.ts';
 import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
 export function k8sManifestDir(projectDir: string): string {
@@ -30,6 +30,9 @@ export async function renderManifests(
   assignments: Assignments,
 ): Promise<RenderedManifests> {
   const names = k8sServiceNames(selectedNames);
+  for (const warning of checkDevVolumes(config, selectedNames, k8sServiceNames(Object.keys(config.services)))) {
+    process.stderr.write(`[portler] warning: ${warning}\n`);
+  }
   const generatedEnv = buildGeneratedEnv(assignments);
   const baseEnv = await loadBaseEnv(config);
   // Top-level setup never runs in Kubernetes mode.

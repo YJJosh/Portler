@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { loadConfig } from '../src/config/index.ts';
+import { configForRunMode, loadConfig } from '../src/config/index.ts';
 import {
   checkEndpointLocality,
   classifyApiEndpoint,
@@ -29,7 +29,7 @@ import {
   portForwardPidInfo,
   readNamespace,
 } from '../src/k8s/kubectl.ts';
-import { containerEnvEntries, k8sServiceNames, MANAGED_BY_LABEL, PROJECT_LABEL, projectLabels } from '../src/k8s/manifests.ts';
+import { checkDevVolumes, containerEnvEntries, k8sServiceNames, MANAGED_BY_LABEL, PROJECT_LABEL, projectLabels, serviceManifests } from '../src/k8s/manifests.ts';
 import { validateK8sMode } from '../src/cli/commands/up-k8s.ts';
 import type { CommandResult, CommandRunner } from '../src/util/exec.ts';
 import type { PortlerConfig, ServiceConfig } from '../src/types/index.ts';
@@ -471,5 +471,50 @@ describe('k8s.env array form', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('managed volumes in up k8s', () => {
+  async function manifestsFor(yml: string): Promise<{ config: PortlerConfig; byService: (name: string) => Array<Record<string, any>> }> {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-k8s-pvc-'));
+    await fs.writeFile(path.join(dir, 'portler.yml'), yml);
+    const config = configForRunMode(await loadConfig(dir), 'k8s');
+    await fs.rm(dir, { recursive: true, force: true });
+    return { config, byService: (name) => serviceManifests(config, config.services[name]!, name, []) as Array<Record<string, any>> };
+  }
+
+  it('gives each @name volume a PVC, sized by k8s.volume.size when it is the only one, else 1Gi', async () => {
+    const { byService } = await manifestsFor(
+      'services:\n  db:\n    use: postgres@18\n    k8s: {volume: {size: 5Gi}}\n  files:\n    image: alpine:3.20\n    volumes: ["@uploads:/srv/uploads", "@cache:/srv/cache:ro"]\n',
+    );
+    const db = byService('db');
+    const pvc = db.find((manifest) => manifest.kind === 'PersistentVolumeClaim')!;
+    assert.equal(pvc.metadata.name, 'db-data');
+    assert.equal(pvc.spec.resources.requests.storage, '5Gi');
+    const deployment = db.find((manifest) => manifest.kind === 'Deployment')!;
+    assert.equal(deployment.spec.strategy.type, 'Recreate');
+    const pod = deployment.spec.template.spec;
+    assert.deepEqual(pod.containers[0].volumeMounts, [{ name: 'data-0', mountPath: '/var/lib/postgresql', subPath: 'db-data' }]);
+    assert.deepEqual(pod.volumes, [{ name: 'data-0', persistentVolumeClaim: { claimName: 'db-data' } }]);
+
+    const files = byService('files');
+    assert.deepEqual(files.filter((manifest) => manifest.kind === 'PersistentVolumeClaim').map((pvc) => [pvc.metadata.name, pvc.spec.resources.requests.storage]), [['uploads', '1Gi'], ['cache', '1Gi']]);
+    const mounts = files.find((manifest) => manifest.kind === 'Deployment')!.spec.template.spec.containers[0].volumeMounts;
+    assert.deepEqual(mounts[1], { name: 'data-1', mountPath: '/srv/cache', subPath: 'cache', readOnly: true });
+  });
+
+  it('suffixes PVC names with the volume set, refuses one volume in two services, and warns about volumes it does not mount', async () => {
+    const { config } = await manifestsFor('services:\n  api:\n    image: alpine:3.20\n    volumes: ["@data:/data", "./src:/app", "named:/named"]\n');
+    const names = k8sServiceNames(Object.keys(config.services));
+    assert.deepEqual(checkDevVolumes(config, ['api'], names), [
+      'service "api": volume "./src:/app" is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist',
+      'service "api": volume "named:/named" is not mounted in Kubernetes mode; use an "@name" volume or k8s.volume for data that must persist',
+    ]);
+    const withSet = { ...config, volumeSet: 'feature' };
+    const pvc = serviceManifests(withSet, withSet.services.api!, 'api', []).find((manifest) => manifest.kind === 'PersistentVolumeClaim') as Record<string, any>;
+    assert.equal(pvc.metadata.name, 'data--feature');
+
+    const shared = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@data:/data"]\n  b:\n    image: alpine:3.20\n    volumes: ["@data:/data"]\n');
+    assert.throws(() => checkDevVolumes(shared.config, ['a'], k8sServiceNames(['a', 'b'])), /services "a" and "b" both use PVC "data"/);
   });
 });
