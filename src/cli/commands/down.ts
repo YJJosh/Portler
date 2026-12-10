@@ -277,19 +277,20 @@ async function downFromRecord(projectDir: string, args: ParsedArgs): Promise<num
     const result = await stopServices(projectDir, undefined, { force: args.force });
     // Also what `env` or `ports` reserved without starting it: only a service still running keeps its port.
     await releasePorts(projectDir, undefined, new Set(result.remaining));
-    if (Object.values(pids?.services ?? {}).some((info) => info.runMode === 'k8s')) {
-      process.stderr.write('[portler] warning: what "portler up k8s" deployed stays in the cluster; fix portler.yml and run "portler down k8s"\n');
+    if (await leftInCluster(projectDir, pids, undefined)) {
+      process.stderr.write('[portler] warning: what "portler up k8s" deployed may still run in the cluster; fix portler.yml and run "portler down k8s"\n');
     }
     return reportStop(result, false);
   });
 }
 
-// Plain `down` stops only port-forwards. A port-less Kubernetes service has no entry, so a whole-project
-// `down` also warns while `up k8s` has a launch record.
+// Plain `down` stops only port-forwards. A port-less Kubernetes service has no entry, so while `up k8s` has a
+// launch record, a selected service without an entry may run there too.
 async function leftInCluster(projectDir: string, recorded: PidsFile | null, selectedNames: string[] | undefined): Promise<boolean> {
   const entries = Object.entries(recorded?.services ?? {}).filter(([name]) => !selectedNames || selectedNames.includes(name));
   if (entries.some(([, info]) => info.runMode === 'k8s')) return true;
-  return selectedNames === undefined && (await readLaunchContext(projectDir)) !== null;
+  if ((await readLaunchContext(projectDir).catch(() => null)) === null) return false;
+  return selectedNames === undefined || selectedNames.some((name) => recorded?.services[name] === undefined);
 }
 
 export async function commandDown(args: ParsedArgs): Promise<number> {
@@ -312,7 +313,7 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
     const before = selectedNames ? recorded : null;
     const result = await stopServices(config.projectDir, selectedNames, { force: args.force });
     if (mode !== 'k8s' && (await leftInCluster(config.projectDir, recorded, selectedNames))) {
-      process.stderr.write(`[portler] warning: what "portler up k8s" deployed stays in the cluster; "portler down k8s${selectedNames ? ` ${selectedNames.join(' ')}` : ''}" deletes it\n`);
+      process.stderr.write(`[portler] warning: what "portler up k8s" deployed may still run in the cluster; "portler down k8s${selectedNames ? ` ${selectedNames.join(' ')}` : ''}" deletes it\n`);
     }
 
     // Cluster deletes need a recognized local context: the one `up k8s` recorded, not the active one,

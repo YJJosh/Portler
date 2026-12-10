@@ -102,7 +102,7 @@ async function runningImagePins(
   return pins;
 }
 
-function upCommand(mode: RunMode, prod: boolean): string {
+export function upCommand(mode: RunMode, prod: boolean): string {
   return `portler up${mode === 'local' ? '' : ` ${mode}`}${prod ? ' --prod' : ''}`;
 }
 

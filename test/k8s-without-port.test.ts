@@ -1,6 +1,7 @@
 /** Kubernetes services without a port have no port-forward and no pids.json entry: commands ask the cluster. */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,8 +13,8 @@ import { projectHash } from '../src/util/hash.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 
-// Remembers applied Deployments, honours `delete --selector`, and logs every call.
-// FAKE_KUBECTL_FAIL_APPLY makes every apply fail.
+// Remembers applied Deployments and their run label, honours `delete --selector`, and logs every call.
+// FAKE_KUBECTL_FAIL_<APPLY|GET|LOGS> makes those calls fail; FAKE_KUBECTL_UNLABELLED names a Deployment without our labels.
 const kubectl = `#!/usr/bin/env node
 const fs = require('node:fs');
 const net = require('node:net');
@@ -23,6 +24,8 @@ const args = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify(args) + '\\n');
 const stateFile = path.join(dir, 'deployed.json');
 const deployed = () => (fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : []);
+const runsFile = path.join(dir, 'runs.json');
+const runs = () => (fs.existsSync(runsFile) ? JSON.parse(fs.readFileSync(runsFile, 'utf8')) : {});
 if (args.includes('current-context') || args.includes('get-contexts')) {
   console.log('docker-desktop');
 } else if (args.includes('config') && args.includes('view')) {
@@ -43,19 +46,31 @@ if (args.includes('current-context') || args.includes('get-contexts')) {
 } else if (args.includes('get') && args.includes('pods')) {
   console.log(JSON.stringify({items: [{status: {phase: 'Running', conditions: [{type: 'Ready', status: 'True'}], containerStatuses: [{restartCount: 0}]}}]}));
 } else if (args.includes('get') && args.includes('deployment')) {
+  if (process.env.FAKE_KUBECTL_FAIL_GET) { console.error('cluster unreachable'); process.exit(1); }
   for (const name of deployed()) console.log('deployment.apps/' + name);
+  if (process.env.FAKE_KUBECTL_UNLABELLED && !args.includes('--selector')) console.log('deployment.apps/' + process.env.FAKE_KUBECTL_UNLABELLED);
 } else if (args.includes('apply')) {
   if (process.env.FAKE_KUBECTL_FAIL_APPLY) { console.error('apply refused'); process.exit(1); }
   const names = new Set(deployed());
-  args.forEach((arg, index) => { if (arg === '-f') names.add(path.basename(args[index + 1], '.yml')); });
+  const runOf = runs();
+  args.forEach((arg, index) => {
+    if (arg !== '-f') return;
+    const name = path.basename(args[index + 1], '.yml');
+    names.add(name);
+    const run = fs.readFileSync(args[index + 1], 'utf8').match(/portler\\.dev\\/run: .?(\\w+)/);
+    if (run) runOf[name] = run[1];
+  });
   fs.writeFileSync(stateFile, JSON.stringify([...names]));
+  fs.writeFileSync(runsFile, JSON.stringify(runOf));
 } else if (args.includes('delete')) {
   const selector = args[args.indexOf('--selector') + 1] || '';
   const match = selector.match(/app in \\(([^)]+)\\)/);
-  const removed = deployed().filter((name) => !match || match[1].split(',').includes(name));
+  const run = selector.match(/portler\\.dev\\/run=(\\w+)/);
+  const removed = deployed().filter((name) => (!match || match[1].split(',').includes(name)) && (!run || runs()[name] === run[1]));
   fs.writeFileSync(stateFile, JSON.stringify(deployed().filter((name) => !removed.includes(name))));
   for (const name of removed) console.log('deployment.apps/' + name);
 } else if (args[2] === 'logs') {
+  if (process.env.FAKE_KUBECTL_FAIL_LOGS) { console.error('no pods'); process.exit(1); }
   console.log('pod says hello');
 }
 `;
@@ -116,6 +131,26 @@ async function deployed(): Promise<string[]> {
   return JSON.parse(await fs.readFile(path.join(tempDir, 'deployed.json'), 'utf8').catch(() => '[]')) as string[];
 }
 
+function foregroundUp(args: string[]) {
+  const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', 'k8s', ...args], { cwd: projectDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk) => (output += chunk));
+  child.stderr.on('data', (chunk) => (output += chunk));
+  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  const waitFor = async (text: string): Promise<void> => {
+    const deadline = Date.now() + 60_000;
+    while (!output.includes(text)) {
+      assert.equal(child.exitCode, null, `foreground run exited early:\n${output}`);
+      assert.ok(Date.now() < deadline, `foreground run never printed ${JSON.stringify(text)}:\n${output}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+  const kill = () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  };
+  return { child, exited, waitFor, kill, output: () => output };
+}
+
 async function deletes(): Promise<string[][]> {
   const log = await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8').catch(() => '');
   return log.split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).filter((call) => call.includes('delete'));
@@ -131,6 +166,13 @@ describe('Kubernetes services already in the cluster', () => {
     assert.deepEqual(await deletes(), []);
   });
 
+  it('a failed start leaves a same-named Deployment without our labels, which apply would take over', async () => {
+    const result = portler(['up', 'k8s', 'api', '-d'], { FAKE_KUBECTL_FAIL_APPLY: '1', FAKE_KUBECTL_UNLABELLED: 'api' });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /left api in the cluster: it was deployed before this run/);
+    assert.deepEqual(await deletes(), []);
+  });
+
   it('a failed start leaves a Deployment an earlier run made', async () => {
     await fs.writeFile(path.join(tempDir, 'deployed.json'), JSON.stringify(['api']));
     const result = portler(['up', 'k8s', 'api', '-d'], { FAKE_KUBECTL_FAIL_APPLY: '1' });
@@ -143,23 +185,11 @@ describe('Kubernetes services already in the cluster', () => {
 
 describe('a foreground up k8s of a service without a port', () => {
   it('stays until Ctrl-C and shows the pod logs, while ps, run and logs see the service in the cluster', async () => {
-    const foreground = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', 'k8s', 'worker'], { cwd: projectDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    foreground.stdout.on('data', (chunk) => (output += chunk));
-    foreground.stderr.on('data', (chunk) => (output += chunk));
-    const exited = new Promise<number | null>((resolve) => foreground.once('exit', resolve));
+    const foreground = foregroundUp(['worker']);
     try {
-      const deadline = Date.now() + 60_000;
-      while (!output.includes('press Ctrl+C')) {
-        assert.equal(foreground.exitCode, null, `foreground run exited early:\n${output}`);
-        assert.ok(Date.now() < deadline, `foreground run never became ready:\n${output}`);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      while (!output.includes('[worker] pod says hello')) {
-        assert.ok(Date.now() < deadline, `foreground run never showed the pod's logs:\n${output}`);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      assert.equal(foreground.exitCode, null, `foreground run exited without Ctrl-C:\n${output}`);
+      await foreground.waitFor('press Ctrl+C');
+      await foreground.waitFor('[worker] pod says hello');
+      assert.equal(foreground.child.exitCode, null, `foreground run exited without Ctrl-C:\n${foreground.output()}`);
       assert.match(await fs.readFile(path.join(projectDir, '.portler', 'k8s', 'worker.yml'), 'utf8'), /args:\n\s+- sh\n\s+- '-lc'\n\s+- '\.\/work'/);
 
       const ps = portler(['ps']);
@@ -181,12 +211,50 @@ describe('a foreground up k8s of a service without a port', () => {
       assert.ok(logCall.includes('--tail=-1'), JSON.stringify(logCall));
       assert.match(logCall[logCall.indexOf('--selector') + 1]!, /,app in \(worker\)$/);
 
-      foreground.kill('SIGINT');
-      assert.equal(await exited, 130, output);
+      const failedLogs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_LOGS: '1' });
+      assert.equal(failedLogs.status, 1, failedLogs.stdout + failedLogs.stderr);
+      assert.match(failedLogs.stderr, /\[worker\] no pods/);
+
+      const unreachableRun = portler(['run', 'worker', '--', 'printenv', 'MODE'], { FAKE_KUBECTL_FAIL_GET: '1' });
+      assert.equal(unreachableRun.status, 0, unreachableRun.stderr);
+      assert.equal(unreachableRun.stdout.trim(), 'local');
+      assert.match(unreachableRun.stderr, /could not ask the cluster whether worker runs there; using the local environment/);
+
+      const unreachableLogs = portler(['logs', 'worker'], { FAKE_KUBECTL_FAIL_GET: '1' });
+      assert.match(unreachableLogs.stderr, /could not list the Deployments "portler up k8s" started; showing local logs only/);
+      assert.match(unreachableLogs.stdout, /stale local line/);
+
+      const down = portler(['down', 'worker']);
+      assert.equal(down.status, 0, down.stderr);
+      assert.match(down.stderr, /may still run in the cluster; "portler down k8s worker" deletes it/);
+      assert.deepEqual(await deployed(), ['worker']);
+
+      foreground.child.kill('SIGINT');
+      assert.equal(await foreground.exited, 130, foreground.output());
     } finally {
-      if (foreground.exitCode === null && foreground.signalCode === null) foreground.kill('SIGKILL');
+      foreground.kill();
     }
     assert.deepEqual(await deployed(), []);
+  });
+
+  it('on Ctrl-C deletes nothing a later run deployed in its place', async () => {
+    const foreground = foregroundUp(['worker']);
+    try {
+      await foreground.waitFor('press Ctrl+C');
+      const downK8s = portler(['down', 'k8s', 'worker']);
+      assert.equal(downK8s.status, 0, downK8s.stdout + downK8s.stderr);
+      assert.deepEqual(await deployed(), []);
+      const again = portler(['up', 'k8s', 'worker', '-d']);
+      assert.equal(again.status, 0, again.stdout + again.stderr);
+      assert.deepEqual(await deployed(), ['worker']);
+
+      foreground.child.kill('SIGINT');
+      assert.equal(await foreground.exited, 130, foreground.output());
+    } finally {
+      foreground.kill();
+    }
+    assert.deepEqual(await deployed(), ['worker']);
+    assert.ok(existsSync(path.join(projectDir, '.portler', 'k8s-context.json')), 'the launch record of the later run is kept');
   });
 });
 
@@ -197,11 +265,21 @@ describe('down and clean on a Kubernetes stack', () => {
 
     const down = portler(['down']);
     assert.equal(down.status, 0, down.stderr);
-    assert.match(down.stderr, /what "portler up k8s" deployed stays in the cluster; "portler down k8s" deletes it/);
+    assert.match(down.stderr, /what "portler up k8s" deployed may still run in the cluster; "portler down k8s" deletes it/);
     assert.deepEqual(await deployed(), ['api']);
 
     const clean = portler(['clean']);
     assert.equal(clean.status, 0, clean.stderr);
     assert.match(clean.stderr, /forgot kubectl context "docker-desktop", where "portler up k8s" started this project/);
+  });
+
+  it('plain down works with a broken launch record', async () => {
+    const up = portler(['up', 'k8s', 'api', '-d']);
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    assert.equal(portler(['down']).status, 0);
+    await fs.writeFile(path.join(projectDir, '.portler', 'k8s-context.json'), '{');
+
+    const down = portler(['down']);
+    assert.equal(down.status, 0, down.stdout + down.stderr);
   });
 });

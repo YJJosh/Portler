@@ -11,7 +11,7 @@ import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
-import { deployedInCluster, ensureAssignments } from './env.ts';
+import { deployedInCluster, ensureAssignments, upCommand } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
 
 function listTasks(config: PortlerConfig): number {
@@ -58,13 +58,24 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     let recordedProd = recorded?.prod === true;
     // As in `env`: a Kubernetes service without a port is never recorded, so unless an entry still runs, ask the cluster.
     const recordRuns = recorded !== undefined && (await serviceLiveness(loadedConfig.projectDir, recorded)).status !== 'dead';
-    if (serviceName && !recordRuns && !modeExplicit && (await deployedInCluster(loadedConfig, serviceName))) {
-      recordedMode = 'k8s';
-      recordedProd = false;
+    if (serviceName && !recordRuns && !modeExplicit) {
+      const inCluster = await deployedInCluster(loadedConfig, serviceName);
+      if (inCluster) {
+        recordedMode = 'k8s';
+        recordedProd = false;
+      }
+      if (inCluster === undefined) {
+        const used = recordedMode ? `the environment of its last "${upCommand(recordedMode, recordedProd)}" launch` : 'the local environment';
+        process.stderr.write(
+          `[portler] could not ask the cluster whether ${serviceName} runs there; using ${used} ("portler run k8s ${serviceName} -- ..." uses its Kubernetes one)\n`,
+        );
+      }
     }
     const mode: RunMode = modeExplicit ? requestedMode : recordedMode ?? 'local';
     const prod = args.prod === true || (!modeExplicit && recordedProd);
-    if (mode === 'k8s' && prod) throw new Error('--prod does not apply to k8s mode');
+    if (mode === 'k8s' && prod) {
+      throw new Error(`--prod does not apply to k8s mode${modeExplicit ? '' : `, and ${serviceName} was started with "portler up k8s"`}`);
+    }
     const runConfig = applyProduction(configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode), prod);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: prod });

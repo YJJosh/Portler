@@ -25,7 +25,8 @@ async function ownedContainerId(containerName: string, projectDir: string): Prom
   return ownershipVerdict(inspected.labels, projectDir) === 'owned' ? inspected.id : undefined;
 }
 
-function streamCommandLogs(serviceName: string, command: string, args: string[]): Promise<void> {
+// Resolves to 1 when the command fails, so `portler logs` fails with it.
+function streamCommandLogs(serviceName: string, command: string, args: string[]): Promise<number> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -33,8 +34,11 @@ function streamCommandLogs(serviceName: string, command: string, args: string[])
 
     if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
     if (child.stderr) prefixStream(serviceName, child.stderr, process.stderr);
-    child.on('error', () => resolve());
-    child.on('exit', () => resolve());
+    child.on('error', (error) => {
+      process.stderr.write(`[portler] could not run ${command} for "${serviceName}": ${error.message}\n`);
+      resolve(1);
+    });
+    child.on('exit', (code) => resolve(code === 0 ? 0 : 1));
   });
 }
 
@@ -112,6 +116,9 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     if (k8s === null) {
       k8s = await k8sLogTarget(config);
       deployed = k8s && (await deployedK8sServices(k8s.cluster, { ...config, k8sNamespace: k8s.namespace }));
+      if (k8s && deployed === undefined) {
+        process.stderr.write('[portler] warning: could not list the Deployments "portler up k8s" started; showing local logs only\n');
+      }
     }
     return k8s;
   };
@@ -123,7 +130,7 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const filePath = serviceLogPath(projectDir, serviceName);
 
     const containerId = containerName ? await ownedContainerId(containerName, projectDir) : undefined;
-    const inCluster = entry?.runMode === 'k8s' || (!containerId && hasLaunchRecord && (await cluster()) && deployed?.includes(serviceName));
+    const inCluster = entry?.runMode === 'k8s' || (!entry && hasLaunchRecord && (await cluster()) && deployed?.includes(serviceName));
     if (inCluster) {
       const target = await cluster();
       if (target) sources.push({ serviceName, kind: 'k8s', args: podLogsArgs(target.cluster, config, target.namespace, serviceName, follow) });
@@ -166,21 +173,22 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
 
   if (args.follow) {
     // File followers never resolve; Ctrl+C ends the stream.
-    await Promise.all(
-      sources.map((source) => {
+    const codes = await Promise.all(
+      sources.map((source): Promise<number | void> => {
         if (source.kind === 'docker') return streamCommandLogs(source.serviceName, 'docker', ['logs', '--follow', source.containerName]);
         if (source.kind === 'k8s') return streamCommandLogs(source.serviceName, 'kubectl', source.args);
         return followLogFile(source.serviceName, source.filePath);
       }),
     );
-    return 0;
+    return codes.some((code) => code === 1) ? 1 : 0;
   }
 
+  let failed = 0;
   for (const source of sources) {
-    if (source.kind === 'docker') await streamCommandLogs(source.serviceName, 'docker', ['logs', source.containerName]);
-    else if (source.kind === 'k8s') await streamCommandLogs(source.serviceName, 'kubectl', source.args);
+    if (source.kind === 'docker') failed |= await streamCommandLogs(source.serviceName, 'docker', ['logs', source.containerName]);
+    else if (source.kind === 'k8s') failed |= await streamCommandLogs(source.serviceName, 'kubectl', source.args);
     else await printLogFile(source.serviceName, source.filePath);
   }
 
-  return 0;
+  return failed;
 }
