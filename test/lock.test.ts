@@ -432,7 +432,8 @@ describe('withDirLock', () => {
 
   it('follows a live holder no longer than followMaxMs, and takes no future mtime for a heartbeat', { timeout: 10_000 }, async () => {
     // A loaded CI runner can delay the in-process heartbeat timer by a few hundred ms: 3 × 200 ms covers that.
-    const options = { staleMs: 30_000, waitMs: 200, heartbeatMs: 200, description: 'test' };
+    // waitMs gives the first heartbeat time to land: a lock written within the same ms can look dated in the future.
+    const options = { staleMs: 30_000, waitMs: 700, heartbeatMs: 200, description: 'test' };
     const write = process.stderr.write;
     process.stderr.write = (() => true) as typeof process.stderr.write;
     try {
@@ -443,8 +444,8 @@ describe('withDirLock', () => {
       const holder = withDirLock(held, options, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
       await holding;
       let started = Date.now();
-      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 1_500 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
-      assert.ok(Date.now() - started < 4_000, 'a holder still at work is followed up to followMaxMs');
+      await assert.rejects(withDirLock(held, { ...options, followMaxMs: 2_000 }, async () => undefined), /which is still at work\. Run the command again once it is done/);
+      assert.ok(Date.now() - started < 4_500, 'a holder still at work is followed up to followMaxMs');
       release();
       await holder;
 
@@ -455,7 +456,7 @@ describe('withDirLock', () => {
       await fs.utimes(future, later, later);
       started = Date.now();
       await assert.rejects(withDirLock(future, options, async () => undefined), LockTimeoutError);
-      assert.ok(Date.now() - started < 2_000, 'an mtime that never changes is no heartbeat');
+      assert.ok(Date.now() - started < 2_500, 'an mtime that never changes is no heartbeat');
     } finally {
       process.stderr.write = write;
     }
