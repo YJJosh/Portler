@@ -5,6 +5,11 @@
   "description": "Portler configuration. See https://github.com/YJJosh/Portler/blob/main/docs/reference/configuration.md",
   "type": "object",
   "properties": {
+    "min_portler_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$",
+      "description": "The oldest Portler release this project works with, e.g. 0.7.0. An older Portler refuses the project and says to update."
+    },
     "name": {
       "type": "string",
       "description": "Stable project name used under --prod."
@@ -55,6 +60,17 @@
     },
     "k8s_namespace": {
       "type": "string"
+    },
+    "worktrees": {
+      "type": "object",
+      "description": "How a linked git worktree or Workler clone gets its managed @ volumes in development.",
+      "properties": {
+        "volumes": {
+          "enum": ["fork", "empty", "share"],
+          "description": "fork (default): copy the source checkout's data on first use; empty: start empty; share: a git worktree uses the main checkout's volumes."
+        }
+      },
+      "additionalProperties": false
     },
     "use_env": {
       "oneOf": [
@@ -362,6 +378,27 @@
           "items": {
             "type": "string",
             "pattern": "^[^=]+=.*$"
+          }
+        }
+      ]
+    },
+    "buildArgs": {
+      "description": "Docker build args: KEY: value pairs, or a list of KEY=value strings. Keys are variable names other than those the docker command reads itself: PATH, HOME, BUILDX_* and DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG and the like.",
+      "oneOf": [
+        {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(?!(?:PATH|HOME|BUILDX_\\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\\w*|CLI_\\w*|CUSTOM_HEADERS))$)[A-Za-z_][A-Za-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/envValue"
+          }
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(?!(?:PATH|HOME|BUILDX_\\w*|DOCKER_(?:HOST|CONTEXT|CONFIG|CERT_PATH|TLS\\w*|API_VERSION|BUILDKIT|DEFAULT_PLATFORM|CONTENT_TRUST\\w*|CLI_\\w*|CUSTOM_HEADERS))=)[A-Za-z_][A-Za-z0-9_]*=.*$"
           }
         }
       ]
@@ -709,7 +746,7 @@
                   "type": "string"
                 },
                 "args": {
-                  "$ref": "#/$defs/env"
+                  "$ref": "#/$defs/buildArgs"
                 }
               },
               "additionalProperties": false,
@@ -777,7 +814,7 @@
                           "type": "string"
                         },
                         "args": {
-                          "$ref": "#/$defs/env"
+                          "$ref": "#/$defs/buildArgs"
                         }
                       },
                       "additionalProperties": false,

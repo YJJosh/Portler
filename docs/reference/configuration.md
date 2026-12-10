@@ -24,6 +24,7 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `min_portler_version` | string | — | The oldest Portler release the project works with, such as `0.7.0`. An older Portler refuses the project before it reads anything else and says to update, so a team gets one clear error instead of a failure on a key the old version doesn't know. Portler 0.6 doesn't know the key and fails on it as an unknown key; 0.5 and older ignore it, so a team that still has those needs another way to require the version |
 | `setup` | string \| list of commands and steps | — | Host shell commands run from the project root; a step object adds `if_missing`, `always` or `watch`. See [Setup and prod](#setup-and-prod) |
 | `runtime` | string \| list | — | Node.js and Go versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
@@ -41,6 +42,7 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 | `docker_network` | string | `portler-<project>-<hash>` | Docker network shared by the project's containers |
 | `k8s_namespace` | string | `portler-<project>-<hash>` | Namespace for [Kubernetes mode](/guide/kubernetes); must be a valid Kubernetes name |
 | `proxy` | object | — | Reverse proxy block; see [Proxy](#proxy) |
+| `worktrees` | `{volumes}` | `{volumes: fork}` | What a linked git worktree or Workler clone starts its [managed `@` volumes](/guide/volumes#git-worktrees-and-clones) from, in development: `fork` copies the data of the checkout it was made from on its first `up`, `empty` starts empty, `share` lets a git worktree use the main checkout's volumes (a Workler clone then starts empty) |
 
 ## Service options
 
@@ -158,7 +160,7 @@ A key the deployment must supply (`prod.require`, `required: prod`, `generate: t
 
 ### Generated values
 
-A generated value lives in `~/.portler/secrets/<project>-<hash>/<KEY>` (`<key>.<hash>` for a key with lowercase letters, so they stay apart on macOS; `PORTLER_GLOBAL_DIR` moves the directory), keyed by the same root as [managed volumes](#volumes): git worktrees of one repository share it, and [`portler clean`](/reference/cli/clean) keeps it, so a database volume keeps working with the password it was created with. [`portler env --reveal`](/reference/cli/env) shows it. To use your own value, write it into that file as one line (Portler makes the file readable only by you, and uses it as written, so it must not contain `${`; a value that is exactly a reference such as `db.port` is resolved like one written in portler.yml), or set the key in a `use_env` file; to get a new one, delete the file. A database stores its password in its volume when it first starts, so a new value does not reach an existing volume: when you add `generate: true` to a database that already has data, write its current password into that file. With a [preset](#use-presets), the preset's `default` (`postgres`) stays in development, and only the deployment's value changes.
+A generated value lives in `~/.portler/secrets/<project>-<hash>/<KEY>` (`<key>.<hash>` for a key with lowercase letters, so they stay apart on macOS; `PORTLER_GLOBAL_DIR` moves the directory), keyed by the project directory; a git worktree uses the main checkout's, and a Workler clone reads the source's before it generates its own (see [git worktrees and clones](/guide/volumes#git-worktrees-and-clones)), and [`portler clean`](/reference/cli/clean) keeps it, so a database volume keeps working with the password it was created with. [`portler env --reveal`](/reference/cli/env) shows it. To use your own value, write it into that file as one line (Portler makes the file readable only by you, and uses it as written, so it must not contain `${`; a value that is exactly a reference such as `db.port` is resolved like one written in portler.yml), or set the key in a `use_env` file; to get a new one, delete the file. A database stores its password in its volume when it first starts, so a new value does not reach an existing volume: when you add `generate: true` to a database that already has data, write its current password into that file. With a [preset](#use-presets), the preset's `default` (`postgres`) stays in development, and only the deployment's value changes.
 
 Portler 0.5 and older refuse `generate:`, so everyone working on the project needs a Portler that knows it.
 
@@ -282,6 +284,8 @@ build:                        # object form
 ```
 
 A `dockerfile:` on the service itself takes precedence over `build.dockerfile`. Built images default to the name `portler-<project>-<hash>-<service>`.
+
+Build arg names must be variable names (letters, digits and `_`, not starting with a digit), and not a name the `docker` command reads itself: `PATH`, `HOME`, `BUILDX_*`, and `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_TLS*`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CONTENT_TRUST*`, `DOCKER_CLI_*` and `DOCKER_CUSTOM_HEADERS`. Portler hands their values to `docker build` through its environment, never on the command line, so `ps` never shows them. A value still ends up in the image's history, so don't pass a real secret as a build arg.
 
 ## volumes
 

@@ -23,7 +23,7 @@ import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.t
 import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import { missingManagedVolumes, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
+import { assertVolumesFree, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
 import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
@@ -330,6 +330,8 @@ export async function startPhase(
 
   const config = applyShare(launched, share);
   checkLaunch(config, mode, selectedNames);
+  // Before ports and setup: a worktree's setup must not run while another checkout's database holds the shared volume.
+  await assertVolumesFree(config, selectedNames);
 
   // A proxy that is already running keeps its port, and takes its targets' new ports from state.json;
   // only start (and later stop) it when it is not up yet.
@@ -512,6 +514,8 @@ export async function startPhase(
       await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
       await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv);
     }
+    // Before setup, which then runs against this checkout's copy.
+    await seedCheckoutVolumes(config, selectedNames, options.signal);
 
     const setupMode = setupModeKey(config, mode, options.prod);
     // Receipts are reconciled even with --no-setup: a step removed while setup was skipped
@@ -593,20 +597,22 @@ export async function startPhase(
         options.signal?.throwIfAborted();
         let childExited = false;
         const logFilePath = options.detach ? serviceLogPath(config.projectDir, serviceName) : undefined;
-        const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
-        child.once('exit', () => {
-          childExited = true;
-        });
-        children.set(serviceName, child);
-        if (options.detach) child.unref();
+        await startWithVolumesLocked(config, serviceName, async () => {
+          const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
+          child.once('exit', () => {
+            childExited = true;
+          });
+          children.set(serviceName, child);
+          if (options.detach) child.unref();
 
-        const info = await pidInfoFor(config, service, child, assignments[serviceName], {
-          runMode: mode,
-          ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
-          ...(options.setup === false ? { setup: false } : {}),
-        });
-        startedEntries.set(serviceName, info);
-        await recordPidEntry(config, serviceName, info);
+          const info = await pidInfoFor(config, service, child, assignments[serviceName], {
+            runMode: mode,
+            ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
+            ...(options.setup === false ? { setup: false } : {}),
+          });
+          startedEntries.set(serviceName, info);
+          await recordPidEntry(config, serviceName, info);
+        }, () => childExited, options.signal);
         if (readinessNames.has(serviceName)) {
           readinessWaits.push(() =>
             waitForServiceReady(

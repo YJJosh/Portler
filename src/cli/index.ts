@@ -17,6 +17,7 @@ import { commandRestart } from './commands/restart.ts';
 import { commandRun } from './commands/run.ts';
 import { commandStart } from './commands/start.ts';
 import { commandSetup } from './commands/setup.ts';
+import { unpauseLeftovers } from '../volumes/index.ts';
 import { commandUp } from './commands/up.ts';
 import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
@@ -59,6 +60,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.volumes ? ['--volumes'] : []),
     ...(args.json ? ['--json'] : []),
     ...(args.check ? ['--check'] : []),
+    ...(args.yes ? ['--yes'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.share !== undefined ? ['--share'] : []),
     ...(args.file !== undefined ? ['--file'] : []),
@@ -88,7 +90,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ports: new Set(['--file', '--json']),
     env: new Set(['--file', '--prod', '--reveal', '--json']),
     run: new Set(['--file', '--prod', '--volume-set']),
-    volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json']),
+    volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes']),
     compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
     k8s: new Set([
       '--file',
@@ -158,10 +160,14 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
 
+  if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
   await updateNotice(command, args.json, exitCode);
   return exitCode;
 }
+
+// Commands that work with this project's containers; any of them unpauses one an interrupted volume copy left paused.
+const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 'start', 'logs']);
 
 async function runCommand(command: string, args: ParsedArgs): Promise<number> {
   switch (command) {

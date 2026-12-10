@@ -36,6 +36,8 @@ build:
     NODE_VERSION: 22
 ```
 
+Build arg values reach `docker build` through its environment, not its command line, so other users on the machine can't read them with `ps`. They still end up in the image's history: don't put a real secret in one.
+
 A top-level `dockerfile:` on the service (without `build:`) is shorthand for `build: { context: ., dockerfile: ... }`.
 
 ## Ports in Docker services
