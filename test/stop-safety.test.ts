@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { globalPortlerDir } from '../src/ports/locations.ts';
-import { readPids } from '../src/process/pids.ts';
+import { isPidAlive, readPids } from '../src/process/pids.ts';
 import { projectStatePath } from '../src/state/index.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
@@ -57,6 +57,32 @@ describe('stopping safely', () => {
     const down = portler('down');
     assert.equal(down.status, 0, down.stderr);
     assert.equal(await fs.readFile(path.join(projectDir, 'shutdown.txt'), 'utf8'), 'clean\n');
+  });
+});
+
+describe('up -d', () => {
+  it('keeps its services when the process group of the shell that started it is killed, as an agent turn ends', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), ['services:', '  api:', '    command: "while :; do sleep 0.1; done"', ''].join('\n'));
+    // Its own group, which only this test started: the signal below reaches nothing else.
+    const shell = spawn('/bin/sh', ['-c', '"$0" --experimental-strip-types --disable-warning=ExperimentalWarning "$1" up -d && echo hunt-up-done && sleep 30', process.execPath, cli], {
+      cwd: projectDir, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const exited = new Promise((resolve) => shell.once('exit', resolve));
+    assert.ok(shell.pid !== undefined && shell.pid > 1);
+    await new Promise<void>((resolve, reject) => {
+      shell.stdout!.on('data', (chunk: Buffer) => { if (String(chunk).includes('hunt-up-done')) resolve(); });
+      shell.once('exit', () => reject(new Error('up -d failed')));
+    });
+    process.kill(-shell.pid, 'SIGTERM');
+    await exited;
+
+    const service = (await readPids(projectDir)).services.api;
+    assert.ok(service && isPidAlive(service.pid), 'the service outlives the group kill');
+    const ps = portler('ps', '--json');
+    assert.equal(ps.status, 0, ps.stderr);
+    assert.match(ps.stdout, /"api"/);
+    assert.equal(portler('down').status, 0);
+    assert.equal(isPidAlive(service.pid), false);
   });
 });
 
