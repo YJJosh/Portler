@@ -19,7 +19,7 @@ What it does depends on how Portler was [installed](/guide/install):
 | --- | --- | --- |
 | Standalone binary | Downloads the newest release and replaces the binary | `portler update` |
 | npm, installed globally | Prints the command to run and exits 1 | `npm install -g portler@latest` |
-| npm, a project dependency | Prints the command to run and exits 1 | `npm install portler@latest` (or your package manager's update) in that project |
+| A project dependency, or a pnpm, Yarn or Bun global install | Prints the command to run and exits 1 | `npm install portler@latest` in the project, or your package manager's global update |
 | `npx` | Prints the command to run and exits 1 | `npx portler@latest` |
 | Source checkout | Prints the command to run and exits 1 | `git pull` (`git pull && npm run build` when it runs the build in `dist/`) |
 
