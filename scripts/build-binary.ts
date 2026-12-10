@@ -46,7 +46,14 @@ function output(file: string, args: string[]): Buffer {
 
 /** Seconds since 1970 that every file in the archive and the SBOM carry. */
 function sourceDateEpoch(): number {
-  const text = process.env.SOURCE_DATE_EPOCH ?? output('git', ['-C', root, 'log', '-1', '--format=%ct']).toString().trim();
+  let text = process.env.SOURCE_DATE_EPOCH;
+  if (text === undefined) {
+    try {
+      text = output('git', ['-C', root, 'log', '-1', '--format=%ct']).toString().trim();
+    } catch {
+      throw new Error('no commit time to give the files: build from a git checkout, or set SOURCE_DATE_EPOCH');
+    }
+  }
   if (!/^\d+$/.test(text)) throw new Error(`SOURCE_DATE_EPOCH must be whole seconds since 1970, got "${text}"`);
   return Number(text);
 }
