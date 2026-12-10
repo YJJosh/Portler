@@ -565,6 +565,9 @@ describe('runtime tools: images', () => {
   });
 });
 
+// macOS tar adds `._` entries for extended attributes, a second top entry beside the archive's folder.
+const NO_MAC_METADATA = { ...process.env, COPYFILE_DISABLE: '1' };
+
 describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
   const sha = (body: Buffer | string) => createHash('sha256').update(body).digest('hex');
 
@@ -686,7 +689,7 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     try {
       await fs.mkdir(path.join(dir, 'tool-1.2.3', 'bin'), { recursive: true });
       await fs.writeFile(path.join(dir, 'tool-1.2.3', 'bin', 'tool'), '#!/bin/sh\necho tool\n', { mode: 0o755 });
-      execFileSync('tar', ['-cf', path.join(dir, 'a.tar'), '-C', dir, 'tool-1.2.3']);
+      execFileSync('tar', ['-cf', path.join(dir, 'a.tar'), '-C', dir, 'tool-1.2.3'], { env: NO_MAC_METADATA });
       const archive = gzipSync(await fs.readFile(path.join(dir, 'a.tar')));
       const asset = 'https://github.com/acme/tool/releases/download/v1.2.3/tool-1.2.3-linux-amd64.tar.gz';
       serve(asset, archive);
@@ -763,7 +766,7 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
       await fs.writeFile(path.join(dir, 'tool-2.0.0', 'bin', 'tool'), 'x', { mode: 0o755 });
       // Inside the archive's folder, but outside the install once that folder is the install.
       await fs.symlink('../tool-2.0.0/bin/tool', path.join(dir, 'tool-2.0.0', 'tool'));
-      execFileSync('tar', ['-cf', path.join(dir, 'a.tar'), '-C', dir, 'tool-2.0.0']);
+      execFileSync('tar', ['-cf', path.join(dir, 'a.tar'), '-C', dir, 'tool-2.0.0'], { env: NO_MAC_METADATA });
       const archive = gzipSync(await fs.readFile(path.join(dir, 'a.tar')));
       const url = 'https://github.com/acme/links/releases/download/v2.0.0/tool-2.0.0-linux-amd64.tar.gz';
       serve(url, archive);
