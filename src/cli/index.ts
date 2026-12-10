@@ -76,7 +76,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   ];
   const allowed: Record<string, ReadonlySet<string>> = {
     up: new Set(['--detach', '--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image', '--share']),
-    setup: new Set(['--file', '--prod']),
+    setup: new Set(['--volume-set', '--file', '--prod']),
     start: new Set(['--file', '--prod', '--drain-ms']),
     down: new Set(['--force', '--volumes', '--file']),
     restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
@@ -85,7 +85,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     logs: new Set(['--follow', '--file']),
     ports: new Set(['--file', '--json']),
     env: new Set(['--file', '--prod', '--reveal', '--json']),
-    run: new Set(['--file', '--prod', '--volume-set']),
+    run: new Set(['--file', '--prod']),
     volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json']),
     compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
     k8s: new Set([

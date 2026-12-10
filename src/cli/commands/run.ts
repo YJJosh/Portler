@@ -35,7 +35,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const named = args.passthrough ? args.positionals.slice(0, args.positionals.length - args.passthrough.length) : args.positionals;
   const { mode: requestedMode, requested } = parseRunMode(named);
   const modeExplicit = requested.length < named.length;
-  const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
+  const loadedConfig = await loadConfig(process.cwd(), args.file);
   if (requested.length === 0) {
     if (args.passthrough !== undefined) throw new UsageError('usage: portler run <task|service> [-- <command>...]');
     return listTasks(loadedConfig);

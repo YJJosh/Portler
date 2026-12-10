@@ -11,6 +11,7 @@ import { commandUp, StartSetChangedError, startPhase } from '../src/cli/commands
 import { commandDown } from '../src/cli/commands/down.ts';
 import { commandRestart } from '../src/cli/commands/restart.ts';
 import { commandSetup } from '../src/cli/commands/setup.ts';
+import { main } from '../src/cli/index.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { readPids, writePids } from '../src/process/pids.ts';
 import { readProcessStartToken } from '../src/process/identity.ts';
@@ -131,6 +132,14 @@ services: {db: {image: postgres, volumes: ['@data:/var/lib/postgresql']}}`);
     await pruneSetupReceipts({ ...withVolumes, setup: [] }, 'local:dev');
     const state = await setupState();
     assert.deepEqual(Object.keys(state.steps), ['local:dev@feature:project']);
+  });
+
+  it('setup --volume-set records receipts for that set', async () => {
+    await config(`setup: echo migrate >> steps
+services: {db: {image: postgres, volumes: ['@data:/var/lib/postgresql']}}`);
+    assert.equal(await main(['setup', '--volume-set', 'feature']), 0);
+    assert.deepEqual(await lines(), ['migrate']);
+    assert.deepEqual(Object.keys((await setupState()).steps), ['local:dev@feature:project']);
   });
 
   it('allows shared self references when no project setup reads them, or setup is skipped', async () => {

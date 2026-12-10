@@ -12,7 +12,7 @@ import { ensureAssignments } from './env.ts';
 export async function commandSetup(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
   if (mode === 'k8s') throw new UsageError('setup does not support k8s mode; run setup on the host before building images');
-  const rawConfig = productionServices(await loadConfig(process.cwd(), args.file), args.prod, requested);
+  const rawConfig = productionServices(await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet }), args.prod, requested);
   const config = applyProduction(configForRunMode(rawConfig, mode), args.prod);
   const names = expandAndOrderServices(config, requested);
   if (mode === 'docker') validateDockerMode(config, names);
