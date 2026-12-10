@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { withDirLock } from '../util/lock.ts';
-import { portlerDir } from './index.ts';
+import { portlerDir, preparePortlerDir } from './index.ts';
 
 // These bound how long a crashed holder blocks the next run; a live holder is never taken
 // over, whatever its age (see util/lock.ts).
@@ -25,6 +25,7 @@ function lifecycleLockDir(projectDir: string): string {
  * and orphan its process. The inner lock: per file update, never around taking the lifecycle lock.
  */
 export async function withProjectLock<T>(projectDir: string, fn: () => Promise<T>): Promise<T> {
+  await preparePortlerDir(projectDir);
   return withDirLock(
     projectLockDir(projectDir),
     { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state' },
@@ -42,6 +43,7 @@ export async function withLifecycleLock<T>(
   fn: () => Promise<T>,
   options: { signal?: AbortSignal } = {},
 ): Promise<T> {
+  await preparePortlerDir(projectDir);
   return withDirLock(
     lifecycleLockDir(projectDir),
     {

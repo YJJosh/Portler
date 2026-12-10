@@ -103,6 +103,10 @@ On `portler up`:
 
 Portler verifies resource ownership before stopping processes or removing managed resources.
 
+## Security
+
+Portler sends no telemetry. [Network access](https://yjjosh.github.io/Portler/reference/network) lists every host it contacts; report vulnerabilities as [SECURITY.md](SECURITY.md) explains.
+
 ## License
 
 [MIT](LICENSE)

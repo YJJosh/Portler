@@ -56,7 +56,7 @@ Once a day, `up`, `down`, `restart`, `ps`, `logs`, `setup`, `clean`, `check`, `i
 [portler] portler 0.7.0 is available (you have 0.6.0). Run: portler update
 ```
 
-A global npm install names `npm install -g portler@latest` instead. The lookup never slows down or fails a command: it runs in a separate process that gives up after 5 seconds. Its result is kept in `~/.portler/update-check.json`, one entry per releases page. The command records the day's lookup there before it starts one, so an offline machine tries once a day, and when that file cannot be written there is no notice and no lookup. An npm install asks the npm registry, so the notice waits until npm has the new version.
+A global npm install names `npm install -g portler@latest` instead. The lookup never slows down or fails a command: it runs in a separate process that gives up after 5 seconds. Its result is kept in `~/.portler/update-check.json`, one entry per releases page. The command records the day's lookup there before it starts one, so an offline machine tries once a day, and when that file cannot be written there is no notice and no lookup. An npm install asks the npm registry (`PORTLER_NPM_REGISTRY` points it at a mirror), so the notice waits until npm has the new version.
 
 There is no notice, and no lookup:
 

@@ -293,7 +293,7 @@ describe('docker run with UDP', () => {
       [undefined, '-p 127.0.0.1:52001:19132 game:1'],
     ] as const) {
       const service = makeService({ port: 19132, docker, ...(transport ? { transport } : {}) });
-      const command = dockerShellCommand(makeConfig('/project', [service]), service, {}, new Set(), assignments.game, assignments);
+      const command = dockerShellCommand(makeConfig('/project', [service]), service, {}, new Set(), assignments.game);
       assert.ok(command.endsWith(expected), `${transport}: ${command}`);
     }
   });
