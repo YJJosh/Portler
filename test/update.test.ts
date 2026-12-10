@@ -240,7 +240,7 @@ describe('portler update', () => {
 
   it('fails with a usage error for --check --force, and with exit 1 when the lookup fails', async () => {
     const both = await cli('update', '--check', '--force');
-    assert.equal(both.code, 1);
+    assert.equal(both.code, 2);
     assert.match(both.stderr, /usage: portler update \[--check \| --force\]/);
     const failed = await cli('update', '--check');
     assert.equal(failed.code, 1);

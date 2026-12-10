@@ -13,6 +13,7 @@ import { pathExists } from '../util/fs.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 import { noCommandForImage } from './services.ts';
+import { UsageError } from './args.ts';
 
 export interface LoadedRenderInput {
   config: PortlerConfig;
@@ -53,7 +54,7 @@ export async function loadRenderInput(
 
     if (release.portler.config !== undefined) {
       if (options.file !== undefined) {
-        throw new Error(`--file cannot be combined with --release "${releaseLabel}" because the release manifest already embeds portler.config`);
+        throw new UsageError(`--file cannot be combined with --release "${releaseLabel}" because the release manifest already embeds portler.config`);
       }
       const releaseDir = path.dirname(loaded.path);
       const virtualPath = path.resolve(releaseDir, release.portler.path ?? 'portler.yml');
