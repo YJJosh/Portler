@@ -138,8 +138,9 @@ function parseReference(reference: string): { serviceName: string; property: str
   return { serviceName, property };
 }
 
-function missingAssignment(reference: string, serviceName: string, assignments: Assignments): Error {
-  return new UnknownReferenceError(
+function missingAssignment(reference: string, serviceName: string, assignments: Assignments, config: PortlerConfig | undefined): Error {
+  // A service of this config is meant as one: its reference is no text to keep.
+  return new (serviceOf(config, serviceName) ? Error : UnknownReferenceError)(
     `cannot resolve "${reference}": service "${serviceName}" has no assigned port` +
       `${didYouMean(serviceName, Object.keys(assignments))}. ` +
       'Check that the service exists in portler.yml and declares a "port".',
@@ -160,14 +161,14 @@ function addressOf(reference: string, serviceName: string, assignments: Assignme
   const viewer = config ? options.viewer ?? 'host' : 'host';
   const service = serviceOf(config, serviceName);
   if (viewer === 'cluster' || (viewer === 'container' && service?.docker)) {
-    if (!service) throw missingAssignment(reference, serviceName, assignments);
+    if (!service) throw missingAssignment(reference, serviceName, assignments, options.config);
     if (service.port === undefined) {
       throw new Error(`cannot resolve "${reference}": service "${serviceName}" declares no port, so nothing can reach it`);
     }
     return { host: viewer === 'cluster' ? k8sName(serviceName) : serviceName, port: service.port };
   }
   const assignment = assignmentOf(assignments, serviceName);
-  if (!assignment) throw missingAssignment(reference, serviceName, assignments);
+  if (!assignment) throw missingAssignment(reference, serviceName, assignments, options.config);
   return { host: viewer === 'container' ? 'host.docker.internal' : (assignment.localUrlHost ?? assignment.urlHost), port: assignment.port };
 }
 
@@ -181,7 +182,7 @@ function propertyValue(reference: string, serviceName: string, property: Referen
   // A service's name needs no port.
   if (property === 'name' && serviceOf(options.config, serviceName)) return serviceName;
   const assignment = assignmentOf(assignments, serviceName);
-  if (!assignment) throw missingAssignment(reference, serviceName, assignments);
+  if (!assignment) throw missingAssignment(reference, serviceName, assignments, options.config);
   return assignmentValue(assignment, property);
 }
 
@@ -270,7 +271,7 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
     const { serviceName, property } = parseReference(value);
     if (isBareReference(serviceName, property, assignments, options)) {
       return orSayHowToKeepText(() => resolveReference(value, assignments, options),
-        ` A value that is exactly "${value}" is read as a reference; portler.yml cannot hold it as text, so give an env value like it through a use_env file or your shell.`);
+        ` A value that is exactly "${value}" is read as a reference; portler.yml cannot hold it as text (an env value can come from a use_env file or your shell instead).`);
     }
   }
 

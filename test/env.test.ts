@@ -107,6 +107,10 @@ describe('resolveEnvValue', () => {
     assert.match(nested, /write "\$\$\{spring\.profile\}"\.$/);
     // A reference that is one, but cannot resolve here, is not text.
     assert.doesNotMatch(message('${self.port}'), /itself, write/);
+    const withWorker = { services: { worker: { name: 'worker' } } } as unknown as PortlerConfig;
+    assert.match(message('${worker.port}', { config: withWorker }), /service "worker" has no assigned port/);
+    assert.doesNotMatch(message('${worker.port}', { config: withWorker }), /itself, write/);
+    assert.doesNotMatch(message('worker.port', { config: withWorker }), /read as a reference/);
   });
 });
 
