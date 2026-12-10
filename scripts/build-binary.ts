@@ -138,6 +138,15 @@ const nodeLibraries = Object.entries(nodeVersions)
   .filter(([name, version]) => version !== '' && !notLibraries.has(name))
   .sort(([a], [b]) => (a < b ? -1 : 1));
 
+// What vulnerability scanners match on, for the libraries that have a known one.
+const NPM_LIBRARIES = new Set(['acorn', 'amaro', 'cjs_module_lexer', 'undici']);
+
+function libraryIds(name: string, version: string): { purl?: string; cpe?: string } {
+  if (NPM_LIBRARIES.has(name)) return { purl: `pkg:npm/${name.replaceAll('_', '-')}@${version}` };
+  if (name === 'openssl') return { cpe: `cpe:2.3:a:openssl:openssl:${version}:*:*:*:*:*:*:*` };
+  return {};
+}
+
 /** A CycloneDX 1.6 SBOM for one archive: the executable, the Node.js release it is built on, and Node's libraries. */
 function sbom(target: string, files: Array<{ name: string; data: Buffer }>): string {
   const portlerRef = `pkg:npm/portler@${pkg.version}`;
@@ -176,9 +185,10 @@ function sbom(target: string, files: Array<{ name: string; data: Buffer }>): str
         description: 'Node.js runtime built into the portler executable',
         licenses: [{ license: { id: 'MIT' } }],
         purl: nodeRef,
+        cpe: `cpe:2.3:a:nodejs:node.js:${pinned.version}:*:*:*:*:*:*:*`,
         hashes: [{ alg: 'SHA-256', content: pinned.sha256[target]! }],
         externalReferences: [{ type: 'distribution', url: `https://nodejs.org/dist/v${pinned.version}/${nodeName}` }],
-        components: nodeLibraries.map(([name, version]) => ({ type: 'library', 'bom-ref': `node:${name}`, name, version })),
+        components: nodeLibraries.map(([name, version]) => ({ type: 'library', 'bom-ref': `node:${name}`, name, version, ...libraryIds(name, version) })),
       },
     ],
     dependencies: [

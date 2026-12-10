@@ -188,8 +188,8 @@ out any breaking change in the PR description so it reaches the release notes.
   opens the version bump, then after it is merged **prepare release** tags
   `main` and drafts the notes, and publishing that draft runs **npm publish**
   and **deploy docs**. **prepare release** builds and smoke-tests the four
-  binaries before it tags, and creates the draft with them, `install.sh` and
-  `SHA256SUMS`; **npm publish** checks those files against their build
+  binaries before it tags, and creates the draft with them, their SBOMs,
+  `install.sh` and `SHA256SUMS`; **npm publish** checks those files against their build
   provenance (`scripts/verify-release-assets.sh`) before it publishes.
   Feature PRs don't change the version in `package.json`.
 - `test/workflows.test.ts` holds the rules for these workflows: actions pinned
