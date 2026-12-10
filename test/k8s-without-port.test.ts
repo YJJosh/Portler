@@ -57,7 +57,7 @@ if (args.includes('current-context') || args.includes('get-contexts')) {
     if (arg !== '-f') return;
     const name = path.basename(args[index + 1], '.yml');
     names.add(name);
-    const run = fs.readFileSync(args[index + 1], 'utf8').match(/portler\\.dev\\/run: .?(\\w+)/);
+    const run = fs.readFileSync(args[index + 1], 'utf8').match(/portler\\.dev\\/run: '?(\\w+)/);
     if (run) runOf[name] = run[1];
   });
   fs.writeFileSync(stateFile, JSON.stringify([...names]));
@@ -164,6 +164,7 @@ describe('Kubernetes services already in the cluster', () => {
     assert.match(result.stderr, /already running in Kubernetes: worker\. Use "portler down k8s worker" first/);
     assert.deepEqual(await deployed(), ['worker']);
     assert.deepEqual(await deletes(), []);
+    assert.ok(existsSync(path.join(projectDir, '.portler', 'k8s-context.json')), '"down k8s worker" finds it through the launch record');
   });
 
   it('a failed start leaves a same-named Deployment without our labels, which apply would take over', async () => {

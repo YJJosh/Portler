@@ -404,7 +404,8 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
     child = spawn('kubectl', since ? [...args, `--since-time=${since}`] : args, { stdio: ['ignore', 'pipe', 'ignore'] });
     if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
     child.on('error', () => undefined);
-    child.on('exit', () => {
+    // `close` also follows a failed spawn, so a missing kubectl is tried again too.
+    child.on('close', () => {
       child = undefined;
       if (stopped) return;
       since = new Date().toISOString();
@@ -415,7 +416,7 @@ export function followPodLogs(cluster: ClusterInfo, config: PortlerConfig, servi
   return () => {
     stopped = true;
     clearTimeout(retry);
-    child?.kill('SIGTERM');
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
   };
 }
 

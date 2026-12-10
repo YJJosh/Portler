@@ -34,11 +34,16 @@ function streamCommandLogs(serviceName: string, command: string, args: string[])
 
     if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
     if (child.stderr) prefixStream(serviceName, child.stderr, process.stderr);
+    // Set at once: under --follow a closed output pipe exits before every stream has ended.
+    const fail = (): void => {
+      process.exitCode = 1;
+      resolve(1);
+    };
     child.on('error', (error) => {
       process.stderr.write(`[portler] could not run ${command} for "${serviceName}": ${error.message}\n`);
-      resolve(1);
+      fail();
     });
-    child.on('exit', (code) => resolve(code === 0 ? 0 : 1));
+    child.on('exit', (code) => (code === 0 ? resolve(0) : fail()));
   });
 }
 

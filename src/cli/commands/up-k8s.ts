@@ -173,12 +173,17 @@ async function verifyForwards(
 }
 
 /**
- * The selected services that already have a Deployment. Throws for one without a port, which counts as running
- * the way a live port-forward does, and when kubectl cannot list them.
+ * The selected services that already have a Deployment, and those of ours without a port, which count as running the
+ * way a live port-forward does. Throws when kubectl cannot list them.
  */
-async function deployedBeforeThisRun(cluster: ClusterInfo, config: PortlerConfig, selectedNames: string[], run: CommandRunner): Promise<Set<string>> {
+async function deployedBeforeThisRun(
+  cluster: ClusterInfo,
+  config: PortlerConfig,
+  selectedNames: string[],
+  run: CommandRunner,
+): Promise<{ before: Set<string>; running: string[] }> {
   // Left Terminating by `down k8s --volumes`: what is in it goes with it before this run applies.
-  if ((await getNamespacePhase(cluster, config.k8sNamespace, run)) === 'Terminating') return new Set();
+  if ((await getNamespacePhase(cluster, config.k8sNamespace, run)) === 'Terminating') return { before: new Set(), running: [] };
   // Same-named Deployments without our labels count too (apply takes them over), but only ours can be `down k8s`-ed.
   const [deployed, labelled] = [await deployedK8sServices(cluster, config, run, true), await deployedK8sServices(cluster, config, run)];
   if (deployed === undefined || labelled === undefined) {
@@ -187,10 +192,7 @@ async function deployedBeforeThisRun(cluster: ClusterInfo, config: PortlerConfig
   const selected = new Set(selectedNames);
   const before = new Set(deployed.filter((serviceName) => selected.has(serviceName)));
   const running = labelled.filter((serviceName) => selected.has(serviceName) && config.services[serviceName]!.port === undefined);
-  if (running.length > 0) {
-    throw new Error(`already running in Kubernetes: ${running.join(', ')}. Use "portler down k8s ${running.join(' ')}" first.`);
-  }
-  return before;
+  return { before, running };
 }
 
 interface K8sStack {
@@ -226,12 +228,15 @@ async function startK8sPhase(
   // A service without a port has no port-forward, so pids.json cannot say it runs: ask the cluster.
   // Deployments from an earlier run are never this run's to delete, even after a failed start.
   let deployedBefore: Set<string>;
+  let running: string[];
   try {
-    deployedBefore = await deployedBeforeThisRun(cluster, config, selectedNames, run);
+    ({ before: deployedBefore, running } = await deployedBeforeThisRun(cluster, config, selectedNames, run));
   } catch (error) {
     await forgetOwnRecord();
     throw error;
   }
+  // The record stays: it is how `down k8s` finds what runs there.
+  if (running.length > 0) throw new Error(`already running in Kubernetes: ${running.join(', ')}. Use "portler down k8s ${running.join(' ')}" first.`);
 
   const reserveNames = servicesWithPorts(config, selectedNames);
   const startProxy = config.proxy !== undefined && !runningNames.has(PROXY_SERVICE_NAME);
@@ -462,7 +467,8 @@ async function startK8sPhase(
 }
 
 export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promise<number> {
-  const rawConfig = await loadConfig(process.cwd(), args.file);
+  // Dev PVCs are named without a volume set; --volume-set is refused for up k8s.
+  const rawConfig = await loadConfig(process.cwd(), args.file, { volumeSetEnv: false });
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   const selectedNames = expandAndOrderServices(rawConfig, requestedRootNames);
   const modeConfig = configForRunMode(rawConfig, 'k8s');
