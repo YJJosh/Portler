@@ -234,7 +234,8 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   if (fallback !== undefined) return plan(fallback);
   if (matching.length > 0) {
     const latest = newest(scheme, matching.map((release) => release.version))!;
-    throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}`);
+    const why = tool.noBuild?.(target);
+    throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}${why ? `: ${why}` : ''}`);
   }
   throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}; ${tool.name} versions are ${tool.selectorHelp}`);
 }

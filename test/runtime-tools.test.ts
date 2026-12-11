@@ -218,7 +218,7 @@ describe('runtime tools: Swift', () => {
     const dir = await fs.mkdtemp(path.join(globalDir, 'os-'));
     const read = async (text: string, env: NodeJS.ProcessEnv = {}) => {
       await fs.writeFile(path.join(dir, 'os-release'), text);
-      return hostPlatform(env, path.join(dir, 'os-release'));
+      return hostPlatform(env, [path.join(dir, 'missing'), path.join(dir, 'os-release')]);
     };
     assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n'), 'ubuntu24.04');
     assert.equal(await read('ID=debian\nVERSION_ID="12"\n'), 'debian12');
@@ -227,10 +227,11 @@ describe('runtime tools: Swift', () => {
     assert.equal(await read('ID=centos\nVERSION_ID="7"\n'), 'centos7');
     assert.equal(await read('ID=centos\nVERSION_ID="9"\n'), 'ubi9');
     assert.equal(await read('ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="22"\nUBUNTU_CODENAME=noble\n'), 'ubuntu24.04');
+    assert.equal(await read('ID=raspbian\nID_LIKE=debian\nVERSION_ID="11"\n'), 'debian11');
     assert.equal(await read('ID=arch\n'), undefined);
     assert.equal(await read('ID=arch\n', { PORTLER_SWIFT_PLATFORM: 'debian12' }), 'debian12');
     assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n', { PORTLER_SWIFT_PLATFORM: '../ubuntu' }), undefined);
-    assert.equal(await hostPlatform({}, path.join(dir, 'missing')), undefined);
+    assert.equal(await hostPlatform({}, [path.join(dir, 'missing')]), undefined);
     await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet/);
   });
 
@@ -249,6 +250,14 @@ describe('runtime tools: Swift', () => {
     process.env.PORTLER_SWIFT_PLATFORM = 'ubuntu24.04';
     try {
       const swift = release('swift', LIST, '6.0.3');
+      // Signed by a key Swift does not use: refused before the large download.
+      serve(url, good);
+      serve(`${url}.sig`, await fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', 'node-v24.11.0-SHASUMS256.txt.sig')));
+      const before = requests.length;
+      await assert.rejects(installRelease(tool('swift'), swift, LINUX_X64), /is signed by C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C, a key this Portler does not know/);
+      assert.deepEqual(requests.slice(before).map((request) => request.endsWith('.sig')), [true]);
+
+      serve(`${url}.sig`, signDetached(good));
       const [artifact] = await swift.artifacts(LINUX_X64);
       assert.equal(artifact!.url, url);
       assert.equal(artifact!.checksum, undefined, 'swift.org publishes no checksum');
@@ -279,6 +288,11 @@ describe('runtime tools: Swift', () => {
       assert.equal(lockMismatch('swift@6', { version: '5.10.1' }), '5.10.1 is not a swift 6 release');
       assert.equal((await lockedPlan('swift@6', lock, LINUX_X64)).installed, true);
 
+      process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
+      await assert.rejects(planVersion('swift', '6', LINUX_X64), /swift 6\.0\.3 \(swift@6\) has no download for linux-x64: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM/);
+      await assert.rejects(lockEntry('swift@6'), /has no build of it for debian99/, 'no version of another machine');
+      process.env.PORTLER_SWIFT_PLATFORM = 'Ubuntu-24';
+      await assert.rejects(planVersion('swift', '6', LINUX_X64), /PORTLER_SWIFT_PLATFORM is "Ubuntu-24", not a build name such as ubuntu24\.04/);
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
       assert.equal((await lockedPlan('swift@6', lock, LINUX_X64).catch((error: Error) => error.message)), 'swift@6: the swift release list has no 6.0.3 for linux-x64, which portler.lock names');
       await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);

@@ -52,8 +52,8 @@ Each name listed in a service's `port_env:` is set to the service's port:
 | `NETRC` | The netrc file with [mirror logins](/guide/mirrors#logins). Defaults to `~/.netrc` |
 | `PORTLER_RELEASES_URL`, `PORTLER_OSV_API`, `PORTLER_ENDOFLIFE_API` | See below. Their hosts count as mirrors for netrc logins |
 | `PORTLER_NODE_MIRROR` | A mirror rule for `https://nodejs.org/dist`, the site [`runtime: node@…`](/guide/runtimes) downloads from |
-| `PORTLER_SWIFT_PLATFORM` | The swift.org Linux build [`runtime: swift@…`](/guide/runtimes) installs, such as `ubuntu24.04` or `ubi9`, instead of the one `/etc/os-release` says |
 | `PORTLER_GO_MIRROR` | A mirror rule for `https://go.dev/dl` and `https://dl.google.com/go`, where `runtime: go@…` reads its release list and downloads from |
+| `PORTLER_SWIFT_PLATFORM` | The swift.org Linux build [`runtime: swift@…`](/guide/runtimes) installs, such as `ubuntu24.04` or `ubi9`, instead of the one `/etc/os-release` says |
 | `PORTLER_OSV_API` | The OSV.dev API [`portler check`](/reference/cli/check) asks. Defaults to `https://api.osv.dev` |
 | `PORTLER_ENDOFLIFE_API` | The endoflife.date API `portler check` asks. Defaults to `https://endoflife.date/api/v1` |
 | `PORTLER_NPM_REGISTRY` | The npm registry the npm package asks for its newest version, in [`portler update`](/reference/cli/update) and the new release notice. Defaults to `https://registry.npmjs.org`. Use `https://` (plain `http://` only to `localhost`). It must answer without a login: Portler does not read `.npmrc`, and refuses a URL with a login in it |

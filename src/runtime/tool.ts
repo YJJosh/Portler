@@ -92,6 +92,8 @@ export interface RuntimeTool {
   /** Installs `version` into `dir` itself, for a tool another program installs (mise), instead of the release's
    * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
   install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
+  /** Why no release has a build for `target`, when the tool can say more than that (Swift's Linux distribution). */
+  noBuild?(target: RuntimeTarget): string | undefined;
   /** Which of several builds of a version this machine takes (Swift's Linux distribution), kept in a folder of its own. */
   variant?(target: RuntimeTarget): string | undefined;
   /** Its files have no checksum, only a signature checked on this machine (Swift): a lock holds just the version. */

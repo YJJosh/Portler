@@ -14,7 +14,10 @@ const sumLists = new Map<string, Promise<Map<string, string>>>();
 async function signedSums(url: string, file: string, signal?: AbortSignal): Promise<string | undefined> {
   const read = async (refresh: boolean): Promise<Map<string, string>> => {
     const text = await keptText('node', url, signal, refresh);
-    const signature = await keptBytes('node', `${url}.sig`, signal, refresh);
+    const signature = await keptBytes('node', `${url}.sig`, signal, refresh).catch((error: Error) => {
+      if (!/ answered 404\b/.test(error.message)) throw error;
+      throw new Error(`${error.message}: this Node.js release is not signed (as none before 6.9 is), and Portler does not install it`);
+    });
     keys ??= pinnedKeys(NODE_RELEASE_KEYS);
     await verifyDetached(Buffer.from(text, 'utf8'), signature, keys, url);
     return parseSums(text);

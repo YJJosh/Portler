@@ -185,7 +185,10 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
   let plan: Plan | undefined;
   let failure: unknown;
   const own = targetName(hostTarget());
-  for (const target of [...ALL_TARGETS].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own))) {
+  // A tool that can say why this machine has no build (Swift: one per Linux distribution) takes no other's version.
+  const ownOnly = tool.noBuild?.(hostTarget()) !== undefined;
+  const targets = [...ALL_TARGETS].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
+  for (const target of ownOnly ? targets.slice(0, 1) : targets) {
     try {
       plan = await planVersion(name, selector, target, signal);
       break;

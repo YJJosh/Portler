@@ -154,7 +154,7 @@ Linux (glibc, and musl where the project publishes a build) and macOS are suppor
 
 The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Three tools are signed, and Portler checks the signature against keys written into Portler itself, so a mirror or a compromised site cannot forge it:
 
-- **Node.js:** `SHASUMS256.txt` counts only with a valid `SHASUMS256.txt.sig` from one of the Node.js releasers' keys ([nodejs/release-keys](https://github.com/nodejs/release-keys); RSA and Ed25519 keys). Some very old releases (such as 6.0.0) have no `.sig` and are refused.
+- **Node.js:** `SHASUMS256.txt` counts only with a valid `SHASUMS256.txt.sig` from one of the Node.js releasers' keys ([nodejs/release-keys](https://github.com/nodejs/release-keys); RSA and Ed25519 keys). Releases before 6.9 have no `.sig` and are refused. A Node.js mirror must serve the `.sig` too, so unofficial-builds.nodejs.org, which has none, cannot be one.
 - **Swift:** swift.org publishes no checksum, only an OpenPGP signature of each file, checked against [Swift's release keys](https://www.swift.org/keys/all-keys.asc): only the key of that major version counts. The folder in the archive must also name the build asked for, since a signature does not cover a file's name.
 - **Zig:** each file's minisign signature, against the Zig project's key.
 

@@ -81,8 +81,8 @@ interface Fixture {
   newSecurityRelease?: boolean;
   /** Break the connection in the middle of every archive. */
   cut: boolean;
-  /** Sign Node.js checksum lists with something else in them. */
-  badSignature?: boolean;
+  /** Sign Node.js checksum lists with something else in them, or (`missing`) not at all. */
+  badSignature?: boolean | 'missing';
   env: Record<string, string>;
 }
 
@@ -137,6 +137,7 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
         const version = match[1]!;
         const lines = await Promise.all(NODE_FILES.map(async (listed) => `${sha(await archive(nodeFile(version, listed), 'node', version))}  ${nodeFile(version, listed)}.tar.gz`));
         const sums = Buffer.from(`${lines.join('\n')}\n`);
+        if (match[2] && fixture.badSignature === 'missing') return send(404, 'not found');
         if (match[2]) return send(200, fixture.badSignature ? signDetached(Buffer.from('other')) : signDetached(sums), 'application/pgp-signature');
         return send(200, sums, 'text/plain');
       }
@@ -432,6 +433,10 @@ describe('runtime: commands on this machine', () => {
       assert.equal(result.status, 1);
       assert.match(result.stderr, /the signature of https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt does not match it; nothing was installed/);
       assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'no archive is downloaded');
+      upstream.badSignature = 'missing';
+      const unsigned = await portler(dir, ['run', 't']);
+      assert.equal(unsigned.status, 1);
+      assert.match(unsigned.stderr, /SHASUMS256\.txt\.sig answered 404 Not Found: this Node\.js release is not signed \(as none before 6\.9 is\), and Portler does not install it/);
     } finally {
       upstream.badSignature = false;
     }

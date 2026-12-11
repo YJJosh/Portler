@@ -214,9 +214,8 @@ function digestValid(signature: Signature, key: PgpKey, digest: Buffer): boolean
   return decoded.equals(Buffer.concat([Buffer.from(signature.hash.digestInfo, 'hex'), digest]));
 }
 
-/** The key of `keys` that made `signature` over `document` (a Buffer, or a file path read as a stream); throws when
- * none did. `name` is how errors name the document. */
-export async function verifyDetached(document: Buffer | string, signature: Buffer, keys: readonly PgpKey[], name: string): Promise<PgpKey> {
+/** The signature and the keys of `keys` it names as its signer; throws when it is not readable or names none. */
+function signers(signature: Buffer, keys: readonly PgpKey[], name: string): { parsed: Signature; candidates: PgpKey[] } {
   let parsed: Signature;
   try {
     parsed = parseSignature(signature);
@@ -229,6 +228,18 @@ export async function verifyDetached(document: Buffer | string, signature: Buffe
     const issuer = fingerprints[0] ?? keyIds[0] ?? 'an unnamed key';
     throw new Error(`${name} is signed by ${issuer}, a key this Portler does not know; a newer Portler may know it. Nothing was installed`);
   }
+  return { parsed, candidates };
+}
+
+/** Throws unless `signature` is readable and names a key of `keys`: worth checking before a large download. */
+export function assertKnownSigner(signature: Buffer, keys: readonly PgpKey[], name: string): void {
+  signers(signature, keys, name);
+}
+
+/** The key of `keys` that made `signature` over `document` (a Buffer, or a file path read as a stream); throws when
+ * none did. `name` is how errors name the document. */
+export async function verifyDetached(document: Buffer | string, signature: Buffer, keys: readonly PgpKey[], name: string): Promise<PgpKey> {
+  const { parsed, candidates } = signers(signature, keys, name);
   const hash = createHash(parsed.hash.name);
   if (Buffer.isBuffer(document)) hash.update(document);
   else for await (const chunk of createReadStream(document)) hash.update(chunk as Buffer);

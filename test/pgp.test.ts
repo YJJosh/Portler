@@ -1,6 +1,7 @@
 /** OpenPGP signatures (src/runtime/pgp.ts): real Node.js signatures against the pinned keys, and ones made wrong. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parsePublicKey, pinnedKeys, verifyDetached } from '../src/runtime/pgp.ts';
@@ -29,7 +30,7 @@ describe('OpenPGP signatures', () => {
   it('reads every pinned key, and a file by stream', async () => {
     assert.ok(pinnedKeys(NODE_RELEASE_KEYS).length > 20);
     assert.ok(pinnedKeys(SWIFT_RELEASE_KEYS['6']!).some((key) => key.fingerprint === '52BB7E3DE28A71BE22EC05FFEF80A866B47A981F'));
-    const dir = await fs.mkdtemp(path.join(import.meta.dirname, '.pgp-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-pgp-'));
     try {
       await fs.writeFile(path.join(dir, 'file'), data);
       assert.equal((await verifyDetached(path.join(dir, 'file'), signDetached(data), test, 'file')).keyId, '344CEB09244D4208');
