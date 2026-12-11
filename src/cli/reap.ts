@@ -4,6 +4,7 @@
 // the watcher runs the same teardown under the lifecycle lock.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import type { Readable, Writable } from 'node:stream';
 import { isPidServiceInfo } from '../process/pids.ts';
 import { selfCommand } from '../process/self.ts';
@@ -163,7 +164,8 @@ export function startWatcher(projectDir: string, spawnWatcher = spawnReaper): Ru
 function spawnReaper(projectDir: string): Writable {
   const { file, args } = selfCommand('__reap', [projectDir]);
   // Its own session: a Ctrl-C, a closed terminal or a signal to this process group does not reach it.
-  const child = spawn(file, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  // Not the project folder as its working folder: it would keep that folder busy (a drive to unmount, on Windows a delete).
+  const child = spawn(file, args, { cwd: os.tmpdir(), detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
   child.on('error', () => {});
   child.unref();
   const pipe = child.stdin!;
