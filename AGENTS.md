@@ -132,6 +132,11 @@ path in the PR description.
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
     exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`).
+    The same check runs on the copy of a project's `pids.json` in
+    `~/.portler/runs/` (`src/process/pids.ts`), a second record of what it
+    started: `clean --global` stops a project whose folder is gone by it
+    (`src/cli/gone-projects.ts`). It is written next to `pids.json` under the
+    project lock, not under the registry lock.
     Under `up --share` the recorded leader is the share wrapper
     (`src/share/daemon.ts`), which runs the service shell as its child in the
     same group and only signals itself, to end with the shell's signal.
