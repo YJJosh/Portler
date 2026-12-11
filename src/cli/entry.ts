@@ -7,6 +7,10 @@ export async function runPortler(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   if (command === '__proxy') return runProxyDaemon(args[0]);
   if (command === '__share') return runShareWrapper(args);
+  if (command === '__reap') {
+    const { runReaper } = await import('./reap.ts');
+    return runReaper(args[0]);
+  }
   if (command === '__update-check') {
     const update = await import('../update/index.ts');
     // A hard stop: a DNS lookup can hang past the request's timeout.

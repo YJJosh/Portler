@@ -1,4 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
+import { processGroupAlive, processGroupAliveAfterKill } from './pids.ts';
+import { signalOwnedProcessGroup } from './shell.ts';
 
 function childExitCode(code: number | null, signal: NodeJS.Signals | null): number {
   if (typeof code === 'number') return code;
@@ -191,4 +193,60 @@ export function waitForForegroundServices(
       });
     }
   });
+}
+
+const OWN_CHILD_GRACE_MS = 10_000;
+const OWN_CHILD_KILL_MS = 2_000;
+const OWN_CHILD_OUTPUT_MS = 2_000;
+
+/**
+ * Stops the process groups of children this process spawned and still holds, without pids.json: SIGTERM, then SIGKILL
+ * after `graceMs`. A child not yet reaped keeps its pid, and so its group id, from being reused, so the first signal goes only
+ * to a child that has not exited; a group signalled then is followed while it lives on, as `down` follows a group it
+ * proved its own. A child that had already exited is never signalled. The output of every child
+ * given, exited or not, is read to the end when it can be, then closed, so a leftover holding it cannot keep this
+ * process alive. Returns no kept services.
+ */
+export async function stopOwnChildren(children: Map<string, ChildProcess>, graceMs = OWN_CHILD_GRACE_MS): Promise<string[]> {
+  const all = [...children.values()];
+  const exited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
+  const outputClosed = (child: ChildProcess): boolean => child.stdio.every((stream) => !stream || stream.closed || stream.destroyed);
+  // Resolves once `done` holds for each of `targets`, checked on `event`, or after `ms`.
+  const settle = (targets: ChildProcess[], event: 'exit' | 'close', done: (child: ChildProcess) => boolean, ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const waiting = targets.filter((child) => !done(child));
+      let left = waiting.length;
+      if (left === 0) return resolve();
+      const timer = setTimeout(resolve, ms);
+      for (const child of waiting) {
+        child.once(event, () => {
+          if (--left > 0) return;
+          clearTimeout(timer);
+          resolve();
+        });
+      }
+    });
+  const running = [...children].filter(([, child]) => child.pid !== undefined && !exited(child));
+  // As `provenOurs` in stop.ts: a group signalled while its leader was unreaped stays this run's while it lives on, so
+  // what outlives the leader is followed to the end.
+  const groupLeft = (child: ChildProcess, afterKill: boolean): boolean =>
+    !exited(child) || (afterKill ? processGroupAliveAfterKill(child.pid!) : processGroupAlive(child.pid!));
+  const waitGroups = async (targets: ChildProcess[], ms: number, afterKill: boolean): Promise<void> => {
+    const deadline = Date.now() + ms;
+    await settle(targets, 'exit', exited, ms);
+    while (targets.some((child) => groupLeft(child, afterKill)) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  };
+  const targets = running.map(([, child]) => child);
+  if (targets.length > 0) {
+    process.stderr.write(`[portler] pids.json no longer records this run; stopping ${running.map(([name]) => name).join(', ')} directly\n`);
+    for (const child of targets) signalOwnedProcessGroup(child.pid!, 'SIGTERM');
+    await waitGroups(targets, graceMs, false);
+    for (const child of targets) if (groupLeft(child, false)) signalOwnedProcessGroup(child.pid!, 'SIGKILL');
+    await waitGroups(targets, OWN_CHILD_KILL_MS, true);
+  }
+  await settle(all, 'close', outputClosed, OWN_CHILD_OUTPUT_MS);
+  for (const child of all) for (const stream of child.stdio) stream?.destroy();
+  const left = running.filter(([, child]) => groupLeft(child, true)).map(([name]) => name);
+  if (left.length > 0) throw new Error(`still running after SIGKILL: ${left.join(', ')}`);
+  return [];
 }

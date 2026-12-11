@@ -19,7 +19,7 @@ import { isShareSettings } from '../share/settings.ts';
 import { startIdentity } from './identity.ts';
 import type { PidsFile, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
-function isPidServiceInfo(value: unknown): value is PidServiceInfo {
+export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
   return (
     isObject(value) &&
     // Never 1: kill(-1) reaches every process the user owns.

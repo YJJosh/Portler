@@ -14,6 +14,7 @@ import {
   serviceLogPath,
   serviceLiveness,
   spawnService,
+  stopOwnChildren,
   stopServices,
   updatePids,
   waitForForegroundServices,
@@ -33,6 +34,7 @@ import { shareForwardSpec } from '../../share/command.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { restartAccepts, type RestartRequest } from './restart.ts';
+import { portlerDirGone, startWatcher, type RunWatcher } from '../reap.ts';
 import { commandUpK8s } from './up-k8s.ts';
 import { printPortTable } from '../table.ts';
 import {
@@ -174,6 +176,8 @@ export interface StartOptions {
   /** up: the `restart` a refusal over running services suggests; undefined when that restart would not
    * do what was asked. */
   restartHint?: (serviceNames: string[], pidsBefore: PidsFile | null, runningNames: ReadonlySet<string>) => Promise<string | undefined>;
+  /** Foreground up: told what this run plans and records, so it can tear the run down if this process dies. */
+  watcher?: RunWatcher;
 }
 
 /** Carries this invocation's mode, file and launch options: a service with no PID entry has nothing
@@ -225,32 +229,145 @@ async function entryLiveness(projectDir: string, serviceName: string, info: PidS
   return { status: 'dead' };
 }
 
-// As each entry recorded at start, whichever portler.yml its run read. An entry without a record
-// uses the config on disk now; a file that no longer loads means none.
-async function recordedDependencyClosure(config: PortlerConfig, pids: PidsFile, roots: string[]): Promise<Set<string>> {
-  let fallback: PortlerConfig | null | undefined;
-  const dependenciesOf = async (serviceName: string): Promise<string[]> => {
-    const recorded = pids.services[serviceName]?.dependsOn;
-    if (recorded) return recorded;
-    if (fallback === undefined) {
-      try {
-        fallback = await loadConfig(config.projectDir, config.filePath, { volumeSet: config.volumeSet });
-      } catch {
-        fallback = null;
-      }
-    }
-    return fallback?.services[serviceName]?.dependsOn.map((dependency) => dependency.service) ?? [];
-  };
+// As each entry recorded at start, whichever portler.yml its run read; `unrecorded` answers for an entry without one.
+async function recordedDependencyClosure(
+  pids: PidsFile,
+  roots: string[],
+  unrecorded: (serviceName: string) => Promise<string[]>,
+): Promise<Set<string>> {
   const closure = new Set<string>();
   const queue = [...roots];
   for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    for (const dependency of await dependenciesOf(next)) {
+    for (const dependency of pids.services[next]?.dependsOn ?? (await unrecorded(next))) {
       if (closure.has(dependency)) continue;
       closure.add(dependency);
       queue.push(dependency);
     }
   }
   return closure;
+}
+
+// An entry without a record uses the config on disk now; a file that no longer loads means none.
+function configDependencies(config: PortlerConfig): (serviceName: string) => Promise<string[]> {
+  let fallback: Promise<PortlerConfig | null> | undefined;
+  return async (serviceName) => {
+    fallback ??= loadConfig(config.projectDir, config.filePath, { volumeSet: config.volumeSet }).catch(() => null);
+    return (await fallback)?.services[serviceName]?.dependsOn.map((dependency) => dependency.service) ?? [];
+  };
+}
+
+/** Whether `entry` is still the one a run recorded. startedAt too: two entries without a captured start identity would
+ * otherwise match on the pid alone. */
+export function sameEntry(entry: PidServiceInfo | undefined, recorded: PidServiceInfo): boolean {
+  return (
+    entry !== undefined &&
+    entry.pid === recorded.pid &&
+    entry.startToken === recorded.startToken &&
+    entry.startTime === recorded.startTime &&
+    entry.startedAt === recorded.startedAt
+  );
+}
+
+/** What a foreground run started: enough to tear it down here or from its watcher (`portler __reap`). */
+export interface ForegroundRun {
+  projectDir: string;
+  /** The services this run selected, and those it reserved a port for (the proxy too). */
+  selected: readonly string[];
+  reserve: readonly string[];
+  /** The entries it recorded, by service. */
+  started: ReadonlyMap<string, PidServiceInfo>;
+  /** The dependencies of another run's entry that recorded none. */
+  unrecordedDependencies: (serviceName: string) => Promise<string[]>;
+}
+
+export interface ForeignRoot {
+  name: string;
+  info: PidServiceInfo;
+}
+
+/**
+ * Stops a foreground run's services and releases its ports; the caller holds the lifecycle lock. Returns the services
+ * kept because another run's service depends on them (`keepAdopted: false` stops those too); `onForeignRoots` gets the
+ * other runs' live services. An incomplete teardown is an error, as in `down`: a foreground `up` exiting 0 while its
+ * service still holds a port misleads scripts. Safe reservations are still released first.
+ */
+export async function teardownRun(
+  run: ForegroundRun,
+  keepAdopted: boolean,
+  onForeignRoots: (roots: ForeignRoot[]) => void = () => {},
+): Promise<string[]> {
+  // The lifecycle lock is held here, but restart may have replaced an entry
+  // while this foreground run was waiting. Names alone do not prove ownership.
+  const current = await readPids(run.projectDir);
+  const stopNames: string[] = [];
+  const replaced = new Set<string>();
+  // Every selected service is examined, port or not: a stale portless entry is this run's to prune too.
+  // A Docker entry is alive while its labelled container runs, even with the shell's pid gone, since
+  // stopServices removes a selected service's container by label. Each entry is inspected once.
+  const liveness = new Map<string, Promise<EntryLiveness>>();
+  const livenessOf = (serviceName: string, info: PidServiceInfo): Promise<EntryLiveness> => {
+    let pending = liveness.get(serviceName);
+    if (!pending) {
+      pending = entryLiveness(run.projectDir, serviceName, info);
+      liveness.set(serviceName, pending);
+    }
+    return pending;
+  };
+  for (const serviceName of new Set([...run.selected, ...run.reserve, ...run.started.keys()])) {
+    const info = current?.services[serviceName];
+    if (!info) continue;
+    const started = run.started.get(serviceName);
+    if (started && sameEntry(info, started)) {
+      stopNames.push(serviceName);
+      continue;
+    }
+    const alive = await livenessOf(serviceName, info);
+    if (alive.status === 'dead') {
+      // A dead entry is nobody's (a stale one this run never spawned, or a restart's exited replacement):
+      // prune it. A live entry with another identity, or an uninspectable container, is left alone.
+      stopNames.push(serviceName);
+    } else {
+      replaced.add(serviceName);
+      process.stderr.write(`[portler] leaving service "${serviceName}" alone: ${alive.reason}.\n`);
+    }
+  }
+  // What a later run adopted stays up: `restart api` keeps this run's db and proxy for the new api.
+  // Walk the dependencies each entry recorded, not this config (the restart may have read a newer
+  // portler.yml). What a live foreign service depends on, and the proxy while one remains, stays.
+  const foreignLive: string[] = [];
+  for (const [serviceName, info] of Object.entries(current?.services ?? {})) {
+    if (serviceName === PROXY_SERVICE_NAME || stopNames.includes(serviceName)) continue;
+    if ((await livenessOf(serviceName, info)).status !== 'dead') foreignLive.push(serviceName);
+  }
+  onForeignRoots(foreignLive.map((serviceName) => ({ name: serviceName, info: current!.services[serviceName]! })));
+  let toStop = stopNames;
+  let kept: string[] = [];
+  if (keepAdopted && foreignLive.length > 0) {
+    const adopted = await recordedDependencyClosure(current!, foreignLive, run.unrecordedDependencies);
+    if (run.started.has(PROXY_SERVICE_NAME)) adopted.add(PROXY_SERVICE_NAME);
+    // Only a live entry is kept: one of this run's that died (db crashed) is pruned and
+    // its port released.
+    for (const serviceName of stopNames) {
+      if (!adopted.has(serviceName)) continue;
+      if ((await livenessOf(serviceName, current!.services[serviceName]!)).status !== 'dead') kept.push(serviceName);
+    }
+    toStop = stopNames.filter((serviceName) => !kept.includes(serviceName));
+    for (const serviceName of kept) {
+      replaced.add(serviceName);
+      process.stderr.write(`[portler] leaving service "${serviceName}" alone: a service another run started depends on it.\n`);
+    }
+  }
+  const result = await stopServices(run.projectDir, toStop);
+  const incomplete = reportIncompleteTeardown(result);
+  // Also release what was stopped or pruned: a restart can give a portless service of this
+  // run a port, and a dead replacement's reservation would block it until the next prune.
+  const remaining = new Set([...result.remaining, ...replaced]);
+  await releasePorts(
+    run.projectDir,
+    [...new Set([...run.reserve, ...toStop])].filter((serviceName) => !remaining.has(serviceName)),
+  );
+  if (incomplete) throw new IncompleteTeardownError(result);
+  return kept;
 }
 
 /** Applies prod.services, the run mode, pinned images and production overrides, in that order. `raw`
@@ -343,6 +460,7 @@ export async function startPhase(
   const state = await readState(config.projectDir);
   const reserveNames = servicesWithPorts(config, selectedNames);
   if (startProxy) reserveNames.push(PROXY_SERVICE_NAME);
+  options.watcher?.plan(selectedNames, reserveNames);
   const readinessNames = servicesNeedingReadiness(config, selectedNames, requestedRootNames);
   // Before any port is reserved: a missing use_env file must not leave one behind.
   const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
@@ -382,82 +500,29 @@ export async function startPhase(
   const children = new Map<string, ReturnType<typeof spawnService>>();
   // The live services of other runs the last teardown pass found, as their
   // entries read then: what it kept, it kept for them.
-  let foreignRoots: Array<{ name: string; info: PidServiceInfo }> = [];
+  let foreignRoots: ForeignRoot[] = [];
   // An incomplete teardown is an error, as in `down`: a foreground `up` exiting 0 while its service
   // still holds a port misleads scripts. Safe reservations are still released first.
   const teardown = async ({ keepAdopted = true }: ForegroundTeardownOptions = {}): Promise<string[]> => {
-    // The lifecycle lock is held here, but restart may have replaced an entry
-    // while this foreground run was waiting. Names alone do not prove ownership.
-    const current = await readPids(config.projectDir);
-    const stopNames: string[] = [];
-    const replaced = new Set<string>();
-    // Every selected service is examined, port or not: a stale portless entry is this run's to prune too.
-    // A Docker entry is alive while its labelled container runs, even with the shell's pid gone, since
-    // stopServices removes a selected service's container by label. Each entry is inspected once.
-    const liveness = new Map<string, Promise<EntryLiveness>>();
-    const livenessOf = (serviceName: string, info: PidServiceInfo): Promise<EntryLiveness> => {
-      let pending = liveness.get(serviceName);
-      if (!pending) {
-        pending = entryLiveness(config.projectDir, serviceName, info);
-        liveness.set(serviceName, pending);
-      }
-      return pending;
+    const run: ForegroundRun = {
+      projectDir: config.projectDir,
+      selected: selectedNames,
+      reserve: reserveNames,
+      started: startedEntries,
+      // Read again on each pass, as portler.yml may have changed in between.
+      unrecordedDependencies: configDependencies(config),
     };
-    for (const serviceName of new Set([...selectedNames, ...reserveNames, ...startedEntries.keys()])) {
-      const info = current?.services[serviceName];
-      if (!info) continue;
-      const started = startedEntries.get(serviceName);
-      if (started && info.pid === started.pid && info.startToken === started.startToken && info.startTime === started.startTime) {
-        stopNames.push(serviceName);
-        continue;
-      }
-      const alive = await livenessOf(serviceName, info);
-      if (alive.status === 'dead') {
-        // A dead entry is nobody's (a stale one this run never spawned, or a restart's exited replacement):
-        // prune it. A live entry with another identity, or an uninspectable container, is left alone.
-        stopNames.push(serviceName);
-      } else {
-        replaced.add(serviceName);
-        process.stderr.write(`[portler] leaving service "${serviceName}" alone: ${alive.reason}.\n`);
-      }
-    }
-    // What a later run adopted stays up: `restart api` keeps this run's db and proxy for the new api.
-    // Walk the dependencies each entry recorded, not this config (the restart may have read a newer
-    // portler.yml). What a live foreign service depends on, and the proxy while one remains, stays.
-    const foreignLive: string[] = [];
-    for (const [serviceName, info] of Object.entries(current?.services ?? {})) {
-      if (serviceName === PROXY_SERVICE_NAME || stopNames.includes(serviceName)) continue;
-      if ((await livenessOf(serviceName, info)).status !== 'dead') foreignLive.push(serviceName);
-    }
-    foreignRoots = foreignLive.map((serviceName) => ({ name: serviceName, info: current!.services[serviceName]! }));
-    let toStop = stopNames;
-    let kept: string[] = [];
-    if (keepAdopted && foreignLive.length > 0) {
-      const adopted = await recordedDependencyClosure(config, current!, foreignLive);
-      if (startedEntries.has(PROXY_SERVICE_NAME)) adopted.add(PROXY_SERVICE_NAME);
-      // Only a live entry is kept: one of this run's that died (db crashed) is pruned and
-      // its port released.
-      for (const serviceName of stopNames) {
-        if (!adopted.has(serviceName)) continue;
-        if ((await livenessOf(serviceName, current!.services[serviceName]!)).status !== 'dead') kept.push(serviceName);
-      }
-      toStop = stopNames.filter((serviceName) => !kept.includes(serviceName));
-      for (const serviceName of kept) {
-        replaced.add(serviceName);
-        process.stderr.write(`[portler] leaving service "${serviceName}" alone: a service another run started depends on it.\n`);
-      }
-    }
-    const result = await stopServices(config.projectDir, toStop);
-    const incomplete = reportIncompleteTeardown(result);
-    // Also release what was stopped or pruned: a restart can give a portless service of this
-    // run a port, and a dead replacement's reservation would block it until the next prune.
-    const remaining = new Set([...result.remaining, ...replaced]);
-    await releasePorts(
-      config.projectDir,
-      [...new Set([...reserveNames, ...toStop])].filter((serviceName) => !remaining.has(serviceName)),
-    );
-    if (incomplete) throw new IncompleteTeardownError(result);
-    return kept;
+    // What pids.json no longer records of this run (`.portler` deleted, maybe made again, the folder moved, or the file
+    // unreadable) the teardown cannot find, but the children this process holds are still its own. Stop them directly
+    // first, or this process waits on them forever; only then does the teardown release their ports. Nothing unlisted can
+    // be kept for another run, which only keeps what is listed.
+    const listed = await readPids(config.projectDir).catch(() => null);
+    const recordLost = ![...startedEntries].some(([serviceName, info]) => sameEntry(listed?.services[serviceName], info));
+    const unlisted = [...children].filter(([serviceName]) => recordLost || listed?.services[serviceName] === undefined);
+    if (unlisted.length > 0) await stopOwnChildren(new Map(unlisted));
+    return teardownRun(run, keepAdopted, (roots) => {
+      foreignRoots = roots;
+    });
   };
 
   // False once any root is gone, so api's exit frees db while worker still keeps cache. A replaced
@@ -467,7 +532,7 @@ export async function startPhase(
     const now = await readPids(config.projectDir);
     for (const { name, info } of foreignRoots) {
       const entry = now?.services[name];
-      if (!entry || entry.pid !== info.pid || entry.startToken !== info.startToken || entry.startTime !== info.startTime) return false;
+      if (!sameEntry(entry, info)) return false;
       if ((await entryLiveness(config.projectDir, name, info)).status === 'dead') return false;
     }
     return true;
@@ -630,6 +695,8 @@ export async function startPhase(
             ...(options.setup === false ? { setup: false } : {}),
           });
           startedEntries.set(serviceName, info);
+          // Before the entry: the watcher acts only on entries pids.json still holds.
+          await options.watcher?.record(serviceName, info);
           await recordPidEntry(config, serviceName, info);
         }, () => childExited, options.signal);
         if (readinessNames.has(serviceName)) {
@@ -683,6 +750,7 @@ export async function startPhase(
 
       const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
       startedEntries.set(PROXY_SERVICE_NAME, info);
+      await options.watcher?.record(PROXY_SERVICE_NAME, info);
       await recordPidEntry(config, PROXY_SERVICE_NAME, info);
       await listening;
       // The synthetic config gives the default TCP wait, so the project URL prints only once
@@ -785,12 +853,15 @@ export async function startServices(
 ): Promise<number> {
   const cancellation = listenForStartupCancellation(options.detach);
   const { signal } = cancellation;
+  // A foreground run's services outlive it in their own sessions: its watcher stops them if this process dies first.
+  const watcher = options.detach ? undefined : startWatcher(rawConfig.projectDir);
   try {
     // The signal also ends a wait for a lock another command holds.
     const stack = await withLifecycleLock(rawConfig.projectDir, async () => {
       const stack = await startPhase(rawConfig, mode, requestedRootNames, {
         ...options,
         ...(signal ? { signal } : {}),
+        ...(watcher ? { watcher } : {}),
       });
       // A signal that arrived after the last startup check still rolls back under this lock.
       if (signal?.aborted) {
@@ -801,25 +872,29 @@ export async function startServices(
     }, { signal });
 
     if (stack.detached) return 0;
+    // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is
+    // listed then, so the teardown stops the children this process holds directly.
+    const foregroundTeardown = async (teardownOptions?: ForegroundTeardownOptions): Promise<string[]> =>
+      (await portlerDirGone(rawConfig.projectDir))
+        ? stack.teardown(teardownOptions)
+        : withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown(teardownOptions));
     if (signal?.aborted) {
       // A signal during the lock's release still belongs to startup; tear down under the lock.
-      await withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown({ keepAdopted: false }));
+      await foregroundTeardown({ keepAdopted: false });
       return cancellation.exitCode()!;
     }
 
     // No await between removing our handlers and the supervisor installing its own.
     cancellation.unlisten();
-    return waitForForegroundServices(
-      stack.children,
-      (teardownOptions) => withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown(teardownOptions)),
-      { dependentsAlive: stack.dependentsAlive },
-    );
+    return await waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive });
   } catch (error) {
     const exitCode = cancellation.exitCode();
     if (exitCode !== undefined) return exitCode;
     throw error;
   } finally {
     cancellation.unlisten();
+    // This run's own teardown is over, whatever it did: the watcher leaves the rest to `down`.
+    await watcher?.done();
   }
 }
 
