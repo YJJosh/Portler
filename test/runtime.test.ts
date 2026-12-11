@@ -1275,13 +1275,16 @@ describe('portler lock', () => {
       const run = await portler(dir, ['run', 't']);
       assert.equal(run.status, 0, run.stderr);
       assert.equal(run.stdout, 'node 24.2.0\n');
-      const check = await portler(dir, ['check', '--json']);
-      assert.equal((JSON.parse(check.stdout) as { runtimes: Array<{ entry: string; version: string }> }).runtimes.find((entry) => entry.entry === 'node@24')!.version, '24.2.0');
       const kept = await portler(dir, ['lock']);
       assert.equal(kept.status, 0, kept.stderr);
       assert.match(kept.stdout, /^ {2}node@24 +24\.2\.0 +kept$/m);
       assert.equal(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8'), text);
 
+      const check = await portler(dir, ['check', '--json']);
+      assert.equal((JSON.parse(check.stdout) as { runtimes: Array<{ entry: string; version: string }> }).runtimes.find((entry) => entry.entry === 'node@24')!.version, '24.2.0');
+    });
+    // The release list the runs above kept is from before 24.3.0: an upgrade reads it again.
+    await withNewRelease(async () => {
       const upgraded = await portler(dir, ['lock', '--upgrade']);
       assert.equal(upgraded.status, 0, upgraded.stderr);
       assert.match(upgraded.stdout, /^ {2}node@24 +24\.3\.0 \(was 24\.2\.0\) /m);
@@ -1323,8 +1326,13 @@ describe('portler lock', () => {
     });
     const installed = await portler(dir, ['run', 't']);
     assert.equal(installed.status, 1);
-    assert.match(installed.stderr, /node@24: the node 24\.2\.0 installed in \S+ is not the download portler\.lock names; it is left as it is/);
-    await fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`, '.portler-runtime.json'));
+    assert.match(installed.stderr, /node@24: the node 24\.2\.0 installed in \S+ is not the download portler\.lock names; it is left as it is, since other projects may use it\. Remove that folder to install the locked one/);
+    const marker = path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`, '.portler-runtime.json');
+    await fs.access(marker);
+    // Portler 0.6 wrote markers without the list of downloads.
+    await fs.writeFile(path.join(dir, 'portler.lock'), good);
+    await fs.writeFile(marker, JSON.stringify({ tool: 'node', version: '24.2.0', target: HOST, lts: true, url: 'https://nodejs.org/dist/x', sha256: '0'.repeat(64) }));
+    assert.match((await portler(dir, ['run', 't'])).stderr, /node 24\.2\.0 installed in \S+ is not the download portler\.lock names/);
 
     await edit((lock) => {
       delete lock.runtimes['node@24']!.downloads![HOST];
@@ -1346,16 +1354,38 @@ describe('portler lock', () => {
     await edit((lock) => {
       lock.runtimes['node@24']!.version = '../24.2.0';
     });
-    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock: runtimes\["node@24"\]\.version is not a version/);
+    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock: runtimes\["node@24"\]\.version is not a version\. Fix the file, or remove it and run "portler lock"/);
+    await edit((lock) => {
+      lock.runtimes['node@24']!.downloads = {};
+    });
+    assert.match((await portler(dir, ['run', 't'])).stderr, /runtimes\["node@24"\]\.downloads names no machine/);
     await edit((lock) => {
       lock.portlerLock = 2;
     });
-    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock was written by a newer Portler/);
-    const broken = await portler(dir, ['lock']);
-    assert.equal(broken.status, 1);
-    assert.match(broken.stderr, /"portler lock --upgrade" writes a new one/);
-    assert.equal((await portler(dir, ['lock', '--upgrade'])).status, 0);
+    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock was written by a newer Portler; update Portler\n/);
+    for (const args of [['lock'], ['lock', '--upgrade']]) {
+      const broken = await portler(dir, args);
+      assert.equal(broken.status, 1, 'a file Portler cannot read as its lock is never overwritten');
+      assert.match(broken.stderr, /written by a newer Portler/);
+    }
     assert.notEqual(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8'), lockText);
+
+    // A lock that names a release the entry does not ask for, with that release's real downloads.
+    await fs.writeFile(path.join(dir, 'portler.lock'), good);
+    const older = JSON.parse(good) as Awaited<ReturnType<typeof readLockFile>>;
+    const node22 = await project(['runtime: node@22', 'services:', '  x:', '    command: x']);
+    assert.equal((await portler(node22, ['lock'])).status, 0);
+    older.runtimes['node@24'] = (await readLockFile(node22)).runtimes['node@22']!;
+    await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(older));
+    const downgraded = await portler(dir, ['run', 't']);
+    assert.equal(downgraded.status, 1);
+    assert.match(downgraded.stderr, /node@24: portler\.lock does not fit it, as 22\.5\.0 is not a node 24 release; run "portler lock" to resolve it again/);
+    const mismatch = await portler(dir, ['lock', '--check']);
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /node@24: portler\.lock does not fit it, as 22\.5\.0 is not a node 24 release/);
+    const fixed = await portler(dir, ['lock']);
+    assert.equal(fixed.status, 0, fixed.stderr);
+    assert.match(fixed.stdout, /^ {2}node@24 +24\.2\.0 \(was 22\.5\.0\) /m);
 
     await fs.rm(path.join(dir, 'portler.lock'));
     const none = await portler(dir, ['lock', '--check']);
@@ -1363,6 +1393,27 @@ describe('portler lock', () => {
     assert.match(none.stderr, /portler\.lock does not exist; run "portler lock" to write it/);
     assert.equal((await portler(dir, ['lock', '--check', '--upgrade'])).status, 2);
     assert.equal((await portler(dir, ['lock', 'api'])).status, 2);
+  });
+
+  it('names the lock after the config without taking another program\'s, refuses mirror URLs, and checks this machine\'s download in check', async () => {
+    const dir = await project([], { 'yarn.yml': ['runtime: node@24', 'services:', '  x:', '    command: x', ''].join('\n'), 'yarn.lock': 'yarn lock\n' });
+    const locked = await portler(dir, ['lock', '--file', 'yarn.yml']);
+    assert.equal(locked.status, 0, locked.stderr);
+    assert.match(locked.stdout, /wrote yarn\.portler\.lock/);
+    assert.equal(await fs.readFile(path.join(dir, 'yarn.lock'), 'utf8'), 'yarn lock\n');
+    assert.equal((await portler(dir, ['lock', '--check', '--file', 'yarn.yml'])).status, 0);
+
+    // A rule that sends some other host to nodejs.org makes nodejs.org a mirror here.
+    const mirrored = await portler(await project(YAML), ['lock'], { env: { PORTLER_URL_REPLACEMENTS: JSON.stringify({ 'https://elsewhere.example/': 'https://nodejs.org/' }) } });
+    assert.equal(mirrored.status, 1);
+    assert.match(mirrored.stderr, /node@24: the release names a download on the mirror nodejs\.org, not upstream; a lock holds only upstream URLs/);
+
+    const lock = JSON.parse(await fs.readFile(path.join(dir, 'yarn.portler.lock'), 'utf8')) as Awaited<ReturnType<typeof readLockFile>>;
+    delete lock.runtimes['node@24']!.downloads![HOST];
+    await fs.writeFile(path.join(dir, 'yarn.portler.lock'), JSON.stringify(lock));
+    const check = await portler(dir, ['check', '--file', 'yarn.yml']);
+    assert.equal(check.status, 3, check.stdout + check.stderr);
+    assert.match(check.stdout, new RegExp(`node@24 +not checked: node@24: node 24\\.2\\.0 in yarn\\.portler\\.lock has no download for ${HOST}`));
   });
 
   it('builds the image from the locked downloads, and refuses one that differs', async () => {

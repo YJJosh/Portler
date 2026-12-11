@@ -5,9 +5,9 @@
 import { tagCommit } from './git.ts';
 import { fetchText } from './http.ts';
 import { hostTarget } from './platform.ts';
-import { lockedVersion, type RuntimeLock } from './lock.ts';
-import { installDir, planVersion, releaseIndex, type Plan } from './store.ts';
-import { runtimeTool, splitEntry, type OsvPackage } from './tools.ts';
+import { lockedPlan, type RuntimeLock } from './lock.ts';
+import { planVersion, releaseIndex, type Plan } from './store.ts';
+import { splitEntry, type OsvPackage } from './tools.ts';
 import { compareVersions, NUMERIC } from './versions.ts';
 import { isObject } from '../util/guards.ts';
 
@@ -164,13 +164,7 @@ async function endOfLife({ product, cycle }: { product: string; cycle: string },
 export async function auditRuntime(entry: string, lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeAudit> {
   let plan: Plan;
   try {
-    if (lock) {
-      const tool = runtimeTool(splitEntry(entry)[0]);
-      const version = lockedVersion(lock, entry);
-      plan = { tool, version, dir: installDir(tool.name, version, hostTarget()), installed: false };
-    } else {
-      plan = await planVersion(...splitEntry(entry), hostTarget(), signal);
-    }
+    plan = lock ? await lockedPlan(entry, lock, hostTarget(), signal) : await planVersion(...splitEntry(entry), hostTarget(), signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     return { entry, error: (error as Error).message };

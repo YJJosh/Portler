@@ -34,6 +34,7 @@ case "$1" in
       java@lts) echo '25.0.5.1+2.0.LTS' ;;
       java@kona-17) echo 'kona-17.0.21.1.b1' ;;
       *@9.9) ;;
+      *@1.7.0) echo 1.7.0 ;;
       *) echo 1.7.1 ;;
     esac ;;
   install)
@@ -281,7 +282,15 @@ describe('mise: entries', () => {
     const runtime = await resolveRuntime(['mise:locked@1.7'], lock);
     assert.deepEqual(runtime.paths, [`${installDir('mise:locked', '1.7.0', hostTarget())}/bin`]);
     const log = await calls();
-    assert.doesNotMatch(log, /ARGS latest/);
+    assert.match(log, /ARGS latest locked@1\.7\.0\n/, 'mise is asked whether it knows the exact version');
     assert.match(log, /ARGS install locked@1\.7\.0\n/);
+    await fs.rm(path.join(miseDir, 'calls.log'), { force: true });
+    await resolveRuntime(['mise:locked@1.7'], { ...lock, file: path.join(globalDir, 'again.lock') });
+    assert.equal(await calls(), '', 'an installed locked version runs without mise');
+
+    const fuzzy = { file: lock.file, runtimes: new Map([['mise:fuzzy@1.7', { version: '1.7' }]]) };
+    await assert.rejects(resolveRuntime(['mise:fuzzy@1.7'], fuzzy), /mise:fuzzy does not know the version 1\.7 portler\.lock names \(it picks 1\.7\.1\)/);
+    const word = { file: lock.file, runtimes: new Map([['mise:word@latest', { version: 'latest' }]]) };
+    await assert.rejects(resolveRuntime(['mise:word@latest'], word), /portler\.lock does not fit it, as latest is not a version/);
   });
 });

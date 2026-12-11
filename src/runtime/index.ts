@@ -35,7 +35,8 @@ async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, sig
     const plan = await lockedPlan(entry, lock, target, signal);
     if (plan.installed) return plan;
     await installRelease(plan.tool, plan.release!, target, signal);
-    return { ...plan, installed: true };
+    // Another process may have installed the version first, from another download.
+    return lockedPlan(entry, lock, target, signal);
   }
   const plan = await planVersion(tool, selector, target, signal);
   if (plan.installed || !plan.release) return plan;

@@ -1,13 +1,8 @@
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
-import { lockEntry, lockPath, readLock, writeLock, type LockedRuntime, type RuntimeLock } from '../../runtime/lock.ts';
-import { runtimeTool, splitEntry } from '../../runtime/tools.ts';
+import { lockEntry, lockMismatch, lockPath, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printable } from '../../util/terminal.ts';
-
-function usable(entry: string, locked: LockedRuntime): boolean {
-  return Boolean(runtimeTool(splitEntry(entry)[0]).install || locked.downloads);
-}
 
 function machines(locked: LockedRuntime): string {
   return locked.downloads ? Object.keys(locked.downloads).join(', ') : 'version only (mise checks its downloads)';
@@ -32,7 +27,10 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
     }
     const problems = [
       ...entries.filter((entry) => !lock.runtimes.has(entry)).map((entry) => `${entry}: in ${configName}, not in ${name}`),
-      ...entries.filter((entry) => lock.runtimes.has(entry) && !usable(entry, lock.runtimes.get(entry)!)).map((entry) => `${entry}: ${name} has no downloads for it`),
+      ...entries.flatMap((entry) => {
+        const mismatch = lock.runtimes.has(entry) ? lockMismatch(entry, lock.runtimes.get(entry)!) : undefined;
+        return mismatch ? [`${entry}: ${name} does not fit it, as ${mismatch}`] : [];
+      }),
       ...[...lock.runtimes.keys()].filter((entry) => !entries.includes(entry)).map((entry) => `${entry}: in ${name}, not in ${configName}`),
     ];
     if (problems.length > 0) {
@@ -43,17 +41,12 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
     return 0;
   }
 
-  let old: RuntimeLock | undefined;
-  try {
-    old = await readLock(file);
-  } catch (error) {
-    // --upgrade replaces every entry, so a lock it cannot read is no reason to stop.
-    if (!args.upgrade) throw new Error(`${(error as Error).message}; "portler lock --upgrade" writes a new one`);
-  }
+  // A file that is not a lock Portler can read is never overwritten.
+  const old = await readLock(file);
   const runtimes = new Map<string, LockedRuntime>();
   for (const entry of entries) {
     const kept = old?.runtimes.get(entry);
-    if (kept && !args.upgrade && usable(entry, kept)) {
+    if (kept && !args.upgrade && !lockMismatch(entry, kept)) {
       runtimes.set(entry, kept);
       process.stdout.write(printable(`  ${entry}  ${kept.version}  kept\n`));
       continue;

@@ -7,9 +7,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Checksum } from './http.ts';
 import { ALL_TARGETS, hostTarget, targetName, type RuntimeTarget } from './platform.ts';
-import { exactRelease, installDir, installedReleases, planVersion, type Plan } from './store.ts';
+import { exactRelease, installDir, installedReleases, planVersion, releaseIndex, type Plan } from './store.ts';
 import { NoDownloadError, type Artifact } from './tool.ts';
 import { runtimeTool, splitEntry } from './tools.ts';
+import { NUMERIC } from './versions.ts';
+import { mirrorHosts } from '../net/mirrors.ts';
 import { isObject } from '../util/guards.ts';
 import { writeFileAtomic } from '../util/json-file.ts';
 
@@ -35,9 +37,11 @@ export interface RuntimeLock {
   runtimes: Map<string, LockedRuntime>;
 }
 
-/** `portler.lock` for `portler.yml`, `staging.lock` for `staging.yml`: next to the config file. */
+/** `portler.lock` for `portler.yml`, `staging.portler.lock` for `staging.yml`: next to the config file, and never
+ * another program's lock (`yarn.lock` for `--file yarn.yml`). */
 export function lockPath(configFile: string): string {
-  return path.join(path.dirname(configFile), `${path.basename(configFile).replace(/\.ya?ml$/i, '')}.lock`);
+  const base = path.basename(configFile).replace(/\.ya?ml$/i, '');
+  return path.join(path.dirname(configFile), base === 'portler' ? 'portler.lock' : `${base}.portler.lock`);
 }
 
 function parseDownload(value: unknown, where: string): LockedDownload {
@@ -49,16 +53,18 @@ function parseDownload(value: unknown, where: string): LockedDownload {
   return { url, algorithm: algorithm as Checksum['algorithm'], checksum };
 }
 
+class NewerLockError extends Error {}
+
 function parseLock(file: string, text: string): RuntimeLock {
   const name = path.basename(file);
   let root: unknown;
   try {
     root = JSON.parse(text);
   } catch (error) {
-    throw new Error(`${name} is not valid JSON (${(error as Error).message}); run "portler lock" to write it again`);
+    throw new Error(`${name} is not valid JSON (${(error as Error).message})`);
   }
   if (!isObject(root)) throw new Error(`${name} must hold a JSON object`);
-  if (typeof root.portlerLock === 'number' && root.portlerLock > FORMAT) throw new Error(`${name} was written by a newer Portler; update Portler`);
+  if (typeof root.portlerLock === 'number' && root.portlerLock > FORMAT) throw new NewerLockError(`${name} was written by a newer Portler; update Portler`);
   if (root.portlerLock !== FORMAT) throw new Error(`${name} must have "portlerLock": ${FORMAT}`);
   if (!isObject(root.runtimes)) throw new Error(`${name} must have a "runtimes" object`);
   const runtimes = new Map<string, LockedRuntime>();
@@ -70,6 +76,7 @@ function parseLock(file: string, text: string): RuntimeLock {
     const locked: LockedRuntime = { version: value.version };
     if (value.downloads !== undefined) {
       if (!isObject(value.downloads)) throw new Error(`${where}.downloads must be an object by machine`);
+      if (Object.keys(value.downloads).length === 0) throw new Error(`${where}.downloads names no machine`);
       locked.downloads = {};
       for (const [target, list] of Object.entries(value.downloads)) {
         if (!TARGET_NAMES.has(target)) throw new Error(`${where}.downloads has an unknown machine "${target}"`);
@@ -91,7 +98,12 @@ export async function readLock(file: string): Promise<RuntimeLock | undefined> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new Error(`could not read ${file}: ${(error as Error).message}`);
   }
-  return parseLock(file, text);
+  try {
+    return parseLock(file, text);
+  } catch (error) {
+    if (error instanceof NewerLockError) throw error;
+    throw new Error(`${(error as Error).message}. Fix the file, or remove it and run "portler lock"`);
+  }
 }
 
 /** The lock of the project whose config is `config.filePath`. */
@@ -116,16 +128,48 @@ function sameDownloads(a: readonly LockedDownload[], b: readonly LockedDownload[
   return a.length === b.length && a.every((item, index) => item.url === b[index]!.url && item.algorithm === b[index]!.algorithm && item.checksum === b[index]!.checksum.toLowerCase());
 }
 
+/** Why `locked` cannot be what `entry` asks for; undefined when it can. */
+export function lockMismatch(entry: string, locked: LockedRuntime): string | undefined {
+  const [name, selector] = splitEntry(entry);
+  const tool = runtimeTool(name);
+  if (!tool.install && !locked.downloads) return 'it has no downloads';
+  // mise reads a word such as `latest` or `lts` as a different version on each machine.
+  if (tool.install) return /\d/.test(locked.version) ? undefined : `${locked.version} is not a version`;
+  const scheme = tool.versions ?? NUMERIC;
+  if (tool.named?.(selector, []) !== undefined) return scheme.isStable(locked.version) ? undefined : `${locked.version} is not a stable release`;
+  return scheme.matches(locked.version, selector) ? undefined : `${locked.version} is not a ${tool.name} ${selector} release`;
+}
+
 function lockedEntry(lock: RuntimeLock, entry: string): LockedRuntime {
   const locked = lock.runtimes.get(entry);
   if (!locked) throw new Error(`${entry} is not in ${path.basename(lock.file)}; run "portler lock" to add it`);
+  const mismatch = lockMismatch(entry, locked);
+  if (mismatch) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${mismatch}; run "portler lock" to resolve it again`);
   return locked;
+}
+
+/** Throws unless `url` can go into a lock: an upstream URL, not a mirror's (a forge's API through a mirror may name
+ * the mirror), and without a login in it. */
+function assertUpstream(entry: string, url: string): void {
+  const parsed = new URL(url);
+  if (parsed.username || parsed.password) throw new Error(`${entry}: the release names a download with a login in its URL; a lock cannot hold it`);
+  const host = parsed.hostname.replace(/^\[(.*)\]$/, '$1').toLowerCase();
+  if (mirrorHosts().has(host)) throw new Error(`${entry}: the release names a download on the mirror ${host}, not upstream; a lock holds only upstream URLs`);
 }
 
 /** Resolves `entry` for every machine: what `portler lock` records. Needs the network. */
 export async function lockEntry(entry: string, signal?: AbortSignal): Promise<LockedRuntime> {
   const [name, selector] = splitEntry(entry);
   const tool = runtimeTool(name);
+  // Fresh lists, read once each: a kept one may predate a release, and one that cannot be read must not look like a
+  // machine without a build.
+  const lists = new Set<string>();
+  for (const target of ALL_TARGETS) {
+    if (lists.has(tool.indexUrl(target))) continue;
+    lists.add(tool.indexUrl(target));
+    const read = await releaseIndex(tool, target, signal, true, selector);
+    if (read.stale) throw new Error(`could not read the ${tool.name} release list: ${read.stale}`);
+  }
   // The version this machine would run; when it has no build of it, the first machine's that has one.
   let plan: Plan | undefined;
   let failure: unknown;
@@ -145,11 +189,15 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
   for (const target of ALL_TARGETS) {
     const release = await exactRelease(tool, plan.version, target, signal);
     if (!release?.has(target)) continue;
+    let artifacts: Artifact[];
     try {
-      downloads[targetName(target)] = downloadsOf(await release.artifacts(target, signal));
+      artifacts = await release.artifacts(target, signal);
     } catch (error) {
-      if (!(error instanceof NoDownloadError)) throw error;
+      if (error instanceof NoDownloadError) continue;
+      throw new Error(`${tool.name} ${plan.version} for ${targetName(target)}: ${(error as Error).message}`);
     }
+    for (const artifact of artifacts) assertUpstream(entry, artifact.url);
+    downloads[targetName(target)] = downloadsOf(artifacts);
   }
   if (Object.keys(downloads).length === 0) throw new Error(`${tool.name} ${plan.version} has no download for any machine`);
   return { version: plan.version, downloads };
@@ -167,15 +215,20 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
   const dir = installDir(tool.name, version, target);
   const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === version);
   if (tool.install) {
-    const release = tool.parseIndex(version).find((candidate) => candidate.version === version);
-    if (!release) throw new Error(`${entry}: ${path.basename(lock.file)} names ${tool.name} ${version}, which is not a version`);
-    return { tool, version, dir, release, installed: marker !== undefined };
+    if (marker) return { tool, version, dir, installed: true };
+    // The tool would read a version it does not know as a prefix and install another; it has to name this one.
+    const answer = tool.listVersions ? tool.parseIndex(await tool.listVersions(version, signal))[0] : undefined;
+    if (answer?.version !== version) throw new Error(`${entry}: ${tool.name} does not know the version ${version} ${path.basename(lock.file)} names${answer ? ` (it picks ${answer.version})` : ''}`);
+    return { tool, version, dir, release: answer, installed: false };
   }
   const want = locked.downloads?.[targetName(target)];
   if (!want) throw new Error(`${entry}: ${tool.name} ${version} in ${path.basename(lock.file)} has no download for ${targetName(target)}`);
   if (marker) {
-    if (!sameDownloads(want, marker.artifacts as LockedDownload[])) {
-      throw new Error(`${entry}: the ${tool.name} ${version} installed in ${dir} is not the download ${path.basename(lock.file)} names; it is left as it is`);
+    // A marker of Portler 0.6 has no list of downloads.
+    if (!Array.isArray(marker.artifacts) || !sameDownloads(want, marker.artifacts as LockedDownload[])) {
+      throw new Error(
+        `${entry}: the ${tool.name} ${version} installed in ${dir} is not the download ${path.basename(lock.file)} names; it is left as it is, since other projects may use it. Remove that folder to install the locked one`,
+      );
     }
     return { tool, version, dir, installed: true };
   }
@@ -201,7 +254,7 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   return artifacts;
 }
 
-/** The locked version of `entry`, for `portler check`. */
+/** The locked version of `entry`, for an image. */
 export function lockedVersion(lock: RuntimeLock, entry: string): string {
   return lockedEntry(lock, entry).version;
 }
