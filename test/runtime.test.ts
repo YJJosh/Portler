@@ -22,8 +22,13 @@ import { installRelease } from '../src/runtime/store.ts';
 import { RUNTIME_TOOLS } from '../src/runtime/tools.ts';
 import { checkUrl, displayUrl } from '../src/runtime/http.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
+import { trustTestKey } from '../src/runtime/pgp.ts';
+import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 
 const cli = path.resolve(import.meta.dirname, '../bin/portler.ts');
+// The fake nodejs.org signs with the test key; this process and each Portler it starts accept that key.
+trustTestKey(TEST_KEY);
+const trustFixtureKey = path.resolve(import.meta.dirname, 'fixtures/trust-test-key.ts');
 const cleanup: Array<() => Promise<void>> = [];
 const HOST = targetName(hostTarget());
 
@@ -76,6 +81,8 @@ interface Fixture {
   newSecurityRelease?: boolean;
   /** Break the connection in the middle of every archive. */
   cut: boolean;
+  /** Sign Node.js checksum lists with something else in them, or (`missing`) not at all. */
+  badSignature?: boolean | 'missing';
   env: Record<string, string>;
 }
 
@@ -126,10 +133,13 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
         const releases = fixture.newRelease ? [{ version: 'v24.3.0', lts: 'Krypton', security: fixture.newSecurityRelease === true }, ...NODE_RELEASES] : NODE_RELEASES;
         return send(200, JSON.stringify(releases.map((release) => ({ ...release, files: NODE_FILES }))));
       }
-      if ((match = /^\/node\/v([^/]+)\/SHASUMS256\.txt$/.exec(url.pathname))) {
+      if ((match = /^\/node\/v([^/]+)\/SHASUMS256\.txt(\.sig)?$/.exec(url.pathname))) {
         const version = match[1]!;
         const lines = await Promise.all(NODE_FILES.map(async (listed) => `${sha(await archive(nodeFile(version, listed), 'node', version))}  ${nodeFile(version, listed)}.tar.gz`));
-        return send(200, `${lines.join('\n')}\n`, 'text/plain');
+        const sums = Buffer.from(`${lines.join('\n')}\n`);
+        if (match[2] && fixture.badSignature === 'missing') return send(404, 'not found');
+        if (match[2]) return send(200, fixture.badSignature ? signDetached(Buffer.from('other')) : signDetached(sums), 'application/pgp-signature');
+        return send(200, sums, 'text/plain');
       }
       if ((match = /^\/node\/v([^/]+)\/(node-v[^/]+)\.tar\.gz$/.exec(url.pathname))) {
         const data = await archive(match[2]!, 'node', match[1]!);
@@ -230,7 +240,7 @@ interface Run {
 
 /** Runs the CLI without blocking this process, which serves the fake upstreams. */
 function portler(projectDir: string, args: string[], options: { pathDirs?: string[]; env?: Record<string, string> } = {}): Promise<Run> {
-  const child = spawn(process.execPath, ['--experimental-strip-types', cli, ...args], {
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--import', trustFixtureKey, cli, ...args], {
     cwd: projectDir,
     env: {
       PATH: [...(options.pathDirs ?? []), '/usr/bin', '/bin'].join(path.delimiter),
@@ -313,7 +323,7 @@ describe('runtime: commands on this machine', () => {
     assert.match(first.stderr, new RegExp(`installed node 24\\.2\\.0 in ${dir}/\\.global/runtimes/node/24\\.2\\.0-${HOST}`));
     assert.deepEqual(
       upstream.requests.slice(before).map((request) => request.replace(/node-v24\.2\.0-.*/, 'node-v24.2.0-…')),
-      ['GET /node/index.json', 'GET /node/v24.2.0/SHASUMS256.txt', 'GET /node/v24.2.0/node-v24.2.0-…'],
+      ['GET /node/index.json', 'GET /node/v24.2.0/SHASUMS256.txt', 'GET /node/v24.2.0/SHASUMS256.txt.sig', 'GET /node/v24.2.0/node-v24.2.0-…'],
     );
 
     const settled = upstream.requests.length;
@@ -412,6 +422,30 @@ describe('runtime: commands on this machine', () => {
     } finally {
       upstream.corrupt = false;
     }
+  });
+
+  it('installs no Node.js whose checksum list a Node.js releaser did not sign', async () => {
+    const dir = await project(['runtime: node@22', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
+    upstream.badSignature = true;
+    const before = upstream.requests.length;
+    try {
+      const result = await portler(dir, ['run', 't']);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /the signature of https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt does not match it; nothing was installed/);
+      assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'no archive is downloaded');
+      upstream.badSignature = 'missing';
+      const asked = upstream.requests.length;
+      const unsigned = await portler(dir, ['run', 't']);
+      assert.equal(upstream.requests.slice(asked).filter((request) => request.endsWith('.sig')).length, 1, 'a missing signature is asked for once');
+      assert.equal(unsigned.status, 1);
+      assert.match(unsigned.stderr, /SHASUMS256\.txt\.sig answered 404 Not Found: this Node\.js release is not signed \(as none before 6\.9 is\), and Portler does not install it/);
+    } finally {
+      upstream.badSignature = false;
+    }
+    // The kept copies that failed are read again, and the signed ones count.
+    const fixed = await portler(dir, ['run', 't']);
+    assert.equal(fixed.status, 0, fixed.stderr);
+    assert.equal(fixed.stdout, 'node 22.5.0\n');
   });
 
   it('runs an older install when the connection breaks during a download, and reads a kept checksum file again when it lacks the build', async () => {

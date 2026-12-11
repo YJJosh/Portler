@@ -155,7 +155,7 @@ checksum and put first on PATH for a service's command, setup steps and tasks. "
 from it for a service without Docker config; its setup steps then run in that build.
 "lock" writes portler.lock: each entry's version and, for every machine, the upstream URL
 and checksum of its downloads. With that file, every command installs exactly that and
-refuses anything else; only "lock" writes it.
+refuses anything else; only "lock" writes it. mise: and swift entries are locked to their version only.
 
 Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rules
 ("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a
@@ -167,7 +167,7 @@ the images Docker pulls to a registry mirror.
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed. A
-source with nothing for a tool (OSV.dev for java, rust, dotnet, elixir, zig) says "not
+source with nothing for a tool (OSV.dev for java, rust, dotnet, elixir, zig, swift) says "not
 covered" and does not fail it.
 "ps" and "logs" also exit 3 when the cluster "up k8s" deployed to cannot be asked: "ps"
 then lists the services it deployed there as "unknown (cluster unreachable)".

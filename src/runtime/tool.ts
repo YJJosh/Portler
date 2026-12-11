@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ArchiveFormat } from './archive.ts';
-import { fetchText, type Checksum } from './http.ts';
+import { fetchBytes, fetchText, type Checksum } from './http.ts';
 import type { RuntimeTarget } from './platform.ts';
 import type { VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
@@ -16,7 +16,8 @@ import type { EnvMap } from '../types/index.ts';
 /** One published file of a release. A release may need several, unpacked into one folder (Rust's components). */
 export interface Artifact {
   url: string;
-  checksum: Checksum;
+  /** Not set for a file only `verify` checks (Swift's signature); such a file cannot go into a generated image. */
+  checksum?: Checksum;
   /** `file` for a bare program, written into the install as `root`. */
   format: ArchiveFormat | 'file';
   /** The folder in the archive that becomes the install folder, `/`-separated; '' for the archive's top. For a `file`,
@@ -28,7 +29,7 @@ export interface Artifact {
   /** Paths below `root` to leave out: files that several artifacts of one release all have (Rust's `manifest.in`). */
   skip?: readonly string[];
   /** A further check of the downloaded file on this machine, after its checksum: Zig's minisign signature. A
-   * generated image build relies on the checksum alone. */
+   * generated image build relies on the checksum alone. Required without a checksum. */
   verify?(file: string, signal?: AbortSignal): Promise<void>;
 }
 
@@ -91,6 +92,14 @@ export interface RuntimeTool {
   /** Installs `version` into `dir` itself, for a tool another program installs (mise), instead of the release's
    * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
   install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
+  /** Why no release has a build for `target`, when the tool can say more than that (Swift's Linux distribution). */
+  noBuild?(target: RuntimeTarget): string | undefined;
+  /** Which of several builds of a version this machine takes (Swift's Linux distribution), kept in a folder of its own. */
+  variant?(target: RuntimeTarget): string | undefined;
+  /** Its files have no checksum, only a signature checked on this machine (Swift): a lock holds just the version. */
+  signedOnly?: boolean;
+  /** Why a generated image cannot install the tool; not set when it can. */
+  imageLimit?: string;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
   aptPackages?: readonly string[];
   env(installDir: string): ToolEnv;
@@ -118,7 +127,7 @@ export function fail(tool: string, version: string, target: RuntimeTarget): Erro
 
 /** Keeps `text` in `file` for later runs. Best effort: a global dir that cannot be written (read-only, full) only
  * means the next run fetches it again. Folders are owner-only and files not writable by others, whatever the umask. */
-export async function keepFile(file: string, text: string): Promise<void> {
+export async function keepFile(file: string, text: string | Buffer): Promise<void> {
   const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -144,6 +153,18 @@ export async function keptText(tool: string, url: string, signal: AbortSignal | 
   const text = await fetchText(url, signal);
   await keepFile(file, text);
   return text;
+}
+
+/** keptText for a binary file, such as a signature. */
+export async function keptBytes(tool: string, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<Buffer> {
+  const file = globalStatePath('runtimes', ...toolFolder(tool).split('/'), `kept-${fnv1aBase36(rewriteUrl(url))}.bin`);
+  if (!refresh) {
+    const data = await fs.readFile(file).catch(() => undefined);
+    if (data !== undefined) return data;
+  }
+  const data = await fetchBytes(url, signal);
+  await keepFile(file, data);
+  return data;
 }
 
 /** What `use` makes of a kept file. When the kept copy gives nothing, or is not readable as one (a mirror's error page

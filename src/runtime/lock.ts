@@ -121,7 +121,10 @@ export async function writeLock(file: string, runtimes: ReadonlyMap<string, Lock
 }
 
 function downloadsOf(artifacts: ReadonlyArray<Pick<Artifact, 'url' | 'checksum'>>): LockedDownload[] {
-  return artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex.toLowerCase() }));
+  return artifacts.map((artifact) => {
+    if (!artifact.checksum) throw new Error(`${artifact.url} has no checksum a lock could hold`);
+    return { url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex.toLowerCase() };
+  });
 }
 
 function sameDownloads(a: readonly LockedDownload[], b: readonly LockedDownload[]): boolean {
@@ -132,7 +135,7 @@ function sameDownloads(a: readonly LockedDownload[], b: readonly LockedDownload[
 export function lockMismatch(entry: string, locked: LockedRuntime): string | undefined {
   const [name, selector] = splitEntry(entry);
   const tool = runtimeTool(name);
-  if (!tool.install && !locked.downloads) return 'it has no downloads';
+  if (!tool.install && !tool.signedOnly && !locked.downloads) return 'it has no downloads';
   // mise reads a word such as `latest` or `lts` as a different version on each machine.
   if (tool.install) return /\d/.test(locked.version) ? undefined : `${locked.version} is not a version`;
   const scheme = tool.versions ?? NUMERIC;
@@ -182,7 +185,10 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
   let plan: Plan | undefined;
   let failure: unknown;
   const own = targetName(hostTarget());
-  for (const target of [...ALL_TARGETS].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own))) {
+  // A tool that can say why this machine has no build (Swift: one per Linux distribution) takes no other's version.
+  const ownOnly = tool.noBuild?.(hostTarget()) !== undefined;
+  const targets = [...ALL_TARGETS].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
+  for (const target of ownOnly ? targets.slice(0, 1) : targets) {
     try {
       plan = await planVersion(name, selector, target, signal);
       break;
@@ -196,7 +202,7 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
   if (!VERSION.test(plan.version) || plan.version.includes('..') || (tool.install && !/\d/.test(plan.version))) {
     throw new Error(`${entry} resolves to ${JSON.stringify(plan.version)}, which a lock cannot hold`);
   }
-  if (tool.install) return { version: plan.version };
+  if (tool.install || tool.signedOnly) return { version: plan.version };
   const downloads: Record<string, LockedDownload[]> = {};
   for (const target of ALL_TARGETS) {
     const release = await exactRelease(tool, plan.version, target, signal);
@@ -232,6 +238,16 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
     const answer = tool.listVersions ? tool.parseIndex(await tool.listVersions(version, signal))[0] : undefined;
     if (answer?.version !== version) throw new Error(`${entry}: ${tool.name} does not know the version ${version} ${path.basename(lock.file)} names${answer ? ` (it picks ${answer.version})` : ''}`);
     return { tool, version, dir, release: answer, installed: false };
+  }
+  if (tool.signedOnly) {
+    // The signature, checked when installing, is what ties the file to the release.
+    if (marker) return { tool, version, dir, installed: true };
+    const release = await exactRelease(tool, version, target, signal);
+    if (!release?.has(target)) {
+      const why = release && tool.noBuild?.(target);
+      throw new Error(`${entry}: the ${tool.name} release list has no ${version} for ${targetName(target)}, which ${path.basename(lock.file)} names${why ? `: ${why}` : ''}`);
+    }
+    return { tool, version, dir, release, installed: false };
   }
   const want = locked.downloads?.[targetName(target)];
   if (!want) throw new Error(`${entry}: ${tool.name} ${version} in ${path.basename(lock.file)} has no download for ${targetName(target)}`);

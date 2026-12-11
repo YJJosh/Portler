@@ -28,7 +28,7 @@ With `portler.lock` next to `portler.yml`, `up`, `run`, `setup`, `start`, the im
 
 The lock holds the upstream URLs (`https://nodejs.org/dist/…`), never a mirror's: [mirror rules](/guide/mirrors) still apply when downloading, so the same lock works inside and outside a company network. When a release names a download on a mirror (a forge's API read through a mirror can), or one with a login in its URL, `portler lock` stops instead of writing it. Only `portler lock` writes the file. Other commands only read it.
 
-A [`mise:` entry](/guide/runtimes#any-tool-mise-installs) is locked to its version only, since mise downloads and checks the tool itself. Before installing it, Portler asks mise whether it knows exactly that version, so a lock cannot make mise pick another.
+A [`mise:` entry](/guide/runtimes#any-tool-mise-installs) is locked to its version only, since mise downloads and checks the tool itself. Before installing it, Portler asks mise whether it knows exactly that version, so a lock cannot make mise pick another. A `swift` entry is locked to its version only too: swift.org publishes no checksum, and each install checks the file's signature instead.
 
 A `github:`, `gitlab:` or `forgejo:` entry can only be installed while its release is among the newest 100 (50 on Forgejo) the forge lists; a lock does not change that.
 
