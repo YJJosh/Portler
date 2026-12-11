@@ -18,7 +18,9 @@ Clean **refuses to run while services are running**; pass `--force` to stop them
 
 ## Projects whose folder is gone
 
-When a project's folder is deleted or moved while its services run, no command in that folder can stop them any more. Portler keeps a copy of each project's `pids.json` in the global folder (`~/.portler/runs/`), and `portler clean --global` uses it: for each project whose folder no longer exists, it stops what the copy records, the same way `down` does, after the same checks that each process is still the one Portler started. A process it cannot prove is that project's (no start time was recorded, or it cannot be read) is named and left running, never signalled, and `clean --global` exits 1; `--force` does not change that. A copy of a folder that still exists is left alone while anything it records runs.
+When a project's folder is deleted or moved while its services run, no command in that folder can stop them any more. Portler keeps a copy of each project's `pids.json` in the global folder (`~/.portler/runs/`), and `portler clean --global` uses it: for each project whose folder no longer exists, it stops what the copy records, the same way `down` does, after the same checks that each process is still the one Portler started. A process it cannot prove is that project's (no start time was recorded, or it cannot be read) is named and left running, never signalled, and `clean --global` exits 1; `--force` does not change that. A copy of a folder that still exists is left alone while that folder's own `pids.json` exists or anything the copy records runs.
+
+A folder on a drive or network share that is not mounted right now counts as gone too: `clean --global` then stops its services and releases its ports. Mount it first if they should keep running.
 
 This happens only when you run `clean --global`, never by itself. After moving a folder, you can also move it back and run `portler down` there instead.
 

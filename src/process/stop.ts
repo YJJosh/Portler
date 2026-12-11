@@ -87,6 +87,8 @@ export interface StopHooks {
   confirmMs?: number;
   /** Where the entries are read and updated; default the project's pids.json. */
   store?: PidStore;
+  /** The command that retries this stop, for the messages; default "portler down", which also offers --force. */
+  rerun?: string;
 }
 
 interface Probes {
@@ -98,6 +100,7 @@ interface Probes {
   sendSignal: (pid: number, signal: NodeJS.Signals) => SignalOutcome;
   graceMs: number;
   confirmMs: number;
+  rerun: string | undefined;
 }
 
 function resolveHooks(hooks: StopHooks): Probes {
@@ -110,6 +113,7 @@ function resolveHooks(hooks: StopHooks): Probes {
     sendSignal: hooks.sendSignal ?? realSendSignal,
     graceMs: hooks.graceMs ?? SIGTERM_GRACE_MS,
     confirmMs: hooks.confirmMs ?? SIGKILL_CONFIRM_MS,
+    rerun: hooks.rerun,
   };
 }
 
@@ -172,7 +176,7 @@ function warnReused(name: string, pid: number): void {
   );
 }
 
-function warnUnverifiable(name: string, pid: number, forced: boolean): void {
+function warnUnverifiable(name: string, pid: number, forced: boolean, rerun?: string): void {
   if (forced) {
     process.stderr.write(
       `[portler] warning: --force: signalling pid ${pid} ("${name}") even though its identity cannot be verified. ` +
@@ -185,8 +189,8 @@ function warnUnverifiable(name: string, pid: number, forced: boolean): void {
     `[portler] warning: pid ${pid} recorded for service "${name}" is running, but Portler cannot prove it is still ` +
       'the process it started (the entry predates start-token recording, or the token could not be captured). ' +
       'It will NOT be signalled: the pid may have been recycled onto an unrelated process. ' +
-      `Check it with "ps -o pid,ppid,lstart,command -p ${pid}", then stop it yourself, or re-run with ` +
-      '"portler down --force" to signal it anyway. The PID entry is kept so it stays visible.\n',
+      `Check it with "ps -o pid,ppid,lstart,command -p ${pid}", then stop it yourself` +
+      `${rerun ? '' : ', or re-run with "portler down --force" to signal it anyway'}. The PID entry is kept so it stays visible.\n`,
   );
 }
 
@@ -204,6 +208,7 @@ function warnOrphanGroup(name: string, pid: number): void {
 async function removeDockerContainers(
   projectDir: string,
   targets: Target[],
+  rerun: string | undefined,
 ): Promise<{ keep: Set<string>; failures: string[]; removed: Set<string> }> {
   const byContainer = new Map<string, string[]>();
   for (const target of targets) {
@@ -222,7 +227,7 @@ async function removeDockerContainers(
       if (outcome.status === 'removed' && outcome.running === true) {
         for (const service of services) if (outcome.service === undefined || outcome.service === service) removed.add(service);
       }
-      handleRemoval('container', container, services, outcome, keep, failures);
+      handleRemoval('container', container, services, outcome, keep, failures, rerun);
     }),
   );
 
@@ -236,6 +241,7 @@ function handleRemoval(
   outcome: RemovalOutcome,
   keep: Set<string>,
   failures: string[],
+  rerun = 'portler down',
 ): void {
   if (outcome.status === 'foreign') {
     warnForeignResource(kind, name, outcome.service);
@@ -247,7 +253,7 @@ function handleRemoval(
     process.stderr.write(`[portler] warning: ${message}\n`);
     process.stderr.write(
       `[portler] keeping the PID entries for ${services.join(', ')} so the ${kind} is still recorded; ` +
-        're-run "portler down" once Docker is reachable.\n',
+        `re-run "${rerun}" once Docker is reachable.\n`,
     );
     failures.push(message);
     // Keep the entries: they are the only record of the resource left behind.
@@ -259,6 +265,7 @@ function handleRemoval(
 async function removeDockerNetworks(
   projectDir: string,
   targets: Target[],
+  rerun: string | undefined,
 ): Promise<{ keep: Set<string>; failures: string[] }> {
   const byNetwork = new Map<string, string[]>();
   for (const target of targets) {
@@ -273,7 +280,7 @@ async function removeDockerNetworks(
   await Promise.all(
     [...byNetwork].map(async ([network, services]) => {
       const outcome = await removeOwnedNetwork(network, projectDir);
-      handleRemoval('network', network, services, outcome, keep, failures);
+      handleRemoval('network', network, services, outcome, keep, failures, rerun);
     }),
   );
 
@@ -311,7 +318,7 @@ async function signalRound(
         const deferred = deferRefusal(target, verdict);
         const warn = warnOnRefusal && !deferred;
         if (warn && verdict === 'reused') warnReused(target.name, target.info.pid);
-        if (warn && verdict === 'unverifiable') warnUnverifiable(target.name, target.info.pid, false);
+        if (warn && verdict === 'unverifiable') warnUnverifiable(target.name, target.info.pid, false, probes.rerun);
         if (warn && verdict === 'gone' && group === 'alive') warnOrphanGroup(target.name, target.info.pid);
         results.set(target, { status: 'refused', verdict, group, deferred });
         return;
@@ -451,7 +458,7 @@ export async function stopServices(
   }
 
   if (fullTeardown && networkTargets.length > 0) {
-    const networkCleanup = await removeDockerNetworks(projectDir, networkTargets);
+    const networkCleanup = await removeDockerNetworks(projectDir, networkTargets, hooks.rerun);
     total.failures.push(...networkCleanup.failures);
     // A network not removed keeps the entries naming it: they are its only record.
     const restore = total.completed.filter((name) => networkCleanup.keep.has(name));
@@ -499,7 +506,7 @@ async function stopLevel(
 
   // Containers first: a `docker run` container can outlive its shell pid, and ownership comes
   // from its label, not the pid.
-  const containerCleanup = await removeDockerContainers(projectDir, targets);
+  const containerCleanup = await removeDockerContainers(projectDir, targets, probes.rerun);
   for (const name of containerCleanup.keep) keep.add(name);
   failures.push(...containerCleanup.failures);
 
@@ -594,7 +601,7 @@ async function stopLevel(
     }
     const result = termRound.get(target)!;
     if (result.status === 'refused' && result.verdict === 'unverifiable') {
-      warnUnverifiable(target.name, target.info.pid, false);
+      warnUnverifiable(target.name, target.info.pid, false, probes.rerun);
     } else {
       warnOrphanGroup(target.name, target.info.pid);
     }
@@ -679,7 +686,7 @@ async function stopLevel(
   const isFullTeardown = targets.length === Object.keys(pids.services).length;
 
   if (cleanNetworks && isFullTeardown) {
-    const networkCleanup = await removeDockerNetworks(projectDir, targets);
+    const networkCleanup = await removeDockerNetworks(projectDir, targets, probes.rerun);
     for (const name of networkCleanup.keep) keep.add(name);
     failures.push(...networkCleanup.failures);
   }

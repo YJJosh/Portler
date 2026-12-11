@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { isPidAlive, isPidRunning, writePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
+import './own-global-dir.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const cleanup: Array<() => Promise<void>> = [];

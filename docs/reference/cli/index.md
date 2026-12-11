@@ -52,7 +52,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--image <service>=<image>` | `up`, `restart`, `compose render`, `k8s render` | Run or render that Docker service from this image instead of building it (repeatable) |
 | `--volumes` | `down k8s` | Also delete the project's PersistentVolumeClaims |
 | `--ports` | `clean` | Only release this project's ports |
-| `--global` | `clean` | Prune stale entries from the global registry |
+| `--global` | `clean` | Stop the services of projects whose folder is gone, then prune stale entries from the global registry |
 | `--force` | `clean`, `volumes remove`, `volumes fork`, `down`, `update` | Stop running services first (or, with `clean --global`, reset a corrupt registry) / remove or copy a volume in use / **dangerous last resort:** signal a pid `down` cannot identify ([PID safety](/reference/cli/down#pid-safety)) / reinstall when this version is the latest |
 | `--volume-set <name>` | `setup`, `up`, `restart`, `volumes`, `compose render`, `k8s render` | Use the `<volume>--<name>` variants of managed `@` volumes (env fallback: `PORTLER_VOLUME_SET`, ignored by `compose render` and `k8s render`) |
 | `--namespace <name>` | `k8s render` | Set `metadata.namespace` on rendered production manifests |

@@ -5,19 +5,21 @@ import path from 'node:path';
 import { releasePorts } from '../ports/index.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { serviceLiveness, stopServices } from '../process/index.ts';
-import { isPidsFile, runCopyPath, runCopyStore } from '../process/pids.ts';
+import { isPidsFile, pidsPath, runCopyPath, runCopyStore } from '../process/pids.ts';
 import { portlerDir } from '../state/index.ts';
 import { withProjectLock } from '../state/lock.ts';
 import type { PidsFile } from '../types/index.ts';
+import { CorruptStateFileError } from '../util/json-file.ts';
 
-async function readCopy(file: string): Promise<{ pids: PidsFile; text: string } | null> {
+/** 'missing': removed since the folder was listed, by its project's own `down` or `clean`. */
+async function readCopy(file: string): Promise<{ pids: PidsFile; text: string } | 'missing' | null> {
   try {
     if (!(await fs.lstat(file)).isFile()) return null;
     const text = await fs.readFile(file, 'utf8');
     const value = JSON.parse(text) as unknown;
     return isPidsFile(value) ? { pids: value, text } : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : null;
   }
 }
 
@@ -33,13 +35,16 @@ async function folderState(dir: string): Promise<'present' | 'gone' | Error> {
 }
 
 /** Drops the copy only while it is still the one checked: its project's commands write it under the project lock, and
- * one may have recorded a new service meanwhile. Without `.portler` there is no lock to take, and none is made. */
+ * one may have recorded a new service meanwhile. Without `.portler` there is no lock to take, and none is made; a link
+ * or a file in its place is nothing Portler made, so it is never followed, and the copy stays. */
 async function dropCopyIfUnchanged(file: string, project: string, checked: string): Promise<void> {
   const drop = async (): Promise<void> => {
     if ((await fs.readFile(file, 'utf8').catch(() => null)) === checked) await fs.rm(file, { force: true });
   };
-  if ((await folderState(portlerDir(project))) === 'present') await withProjectLock(project, drop);
-  else await drop();
+  const dir = await fs.lstat(portlerDir(project)).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!dir) return drop();
+  if (!dir.isDirectory()) return;
+  await withProjectLock(project, drop, { existing: true }).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? drop() : Promise.reject(error)));
 }
 
 async function allEnded(pids: PidsFile): Promise<boolean> {
@@ -53,6 +58,7 @@ async function allEnded(pids: PidsFile): Promise<boolean> {
 async function handleCopy(file: string, force: boolean): Promise<number> {
   let code = 0;
   const copy = await readCopy(file);
+  if (copy === 'missing') return 0;
   const pids = copy?.pids;
   // A copy that does not belong where its name says is nobody's record: never acted on.
   if (!copy || !pids || runCopyPath(pids.project) !== file) {
@@ -65,16 +71,24 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
     return 1;
   }
   if (folder === 'present') {
-    if (await allEnded(pids)) await dropCopyIfUnchanged(file, pids.project, copy.text);
+    // It mirrors the folder's own pids.json, which may still list what is left of a service (a network): kept with it.
+    if ((await fs.lstat(pidsPath(pids.project)).catch(() => null)) === null && (await allEnded(pids))) {
+      await dropCopyIfUnchanged(file, pids.project, copy.text);
+    }
     return code;
   }
-  const result = await stopServices(pids.project, undefined, {}, { store: runCopyStore(file, copy) });
+  if (Object.keys(pids.services).length === 0) {
+    await dropCopyIfUnchanged(file, pids.project, copy.text);
+    return code;
+  }
+  const result = await stopServices(pids.project, undefined, {}, { store: runCopyStore(file, copy), rerun: 'portler clean --global' });
   const gone = `${pids.project} is gone`;
   if (result.stopped.length > 0) process.stdout.write(`[portler] ${gone}: stopped ${result.stopped.join(', ')}\n`);
   if (result.unverified.length > 0) {
+    const one = result.unverified.length === 1;
     process.stderr.write(
-      `[portler] ${gone}, but ${result.unverified.join(', ')} could not be proven to be its own, so ${result.unverified.length === 1 ? 'it was' : 'they were'} ` +
-        'left running. Check them with "ps" and stop them yourself.\n',
+      `[portler] warning: ${gone}, but ${result.unverified.join(', ')} could not be proven to be its own, so ${one ? 'it was' : 'they were'} ` +
+        `left running. Check ${one ? 'it' : 'them'} with "ps" and stop ${one ? 'it' : 'them'} yourself.\n`,
     );
     code = 1;
   }
@@ -86,7 +100,7 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
   if (result.remaining.length === 0 && (await folderState(pids.project)) === 'gone') {
     // An unreadable registry is the prune's to report, and with --force the prune that follows resets it.
     await releasePorts(pids.project).catch((error: Error) => {
-      if (force) return;
+      if (force && error instanceof CorruptStateFileError) return;
       process.stderr.write(`[portler] warning: could not release the ports of ${pids.project}: ${error.message}\n`);
       code = 1;
     });
@@ -106,7 +120,15 @@ export async function stopGoneProjects(force = false): Promise<number> {
     process.stderr.write(`[portler] warning: ${dir} is a symbolic link, not Portler's; nothing was stopped by it. Remove the link.\n`);
     return 1;
   }
-  const names = await fs.readdir(dir).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
+  let names: string[];
+  try {
+    names = await fs.readdir(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    // The prune and its --force reset still run.
+    process.stderr.write(`[portler] warning: cannot read ${dir} (${(error as Error).message}); nothing was stopped by it.\n`);
+    return 1;
+  }
   let code = 0;
   for (const name of names.filter((entry) => entry.endsWith('.json')).sort()) {
     const file = path.join(dir, name);

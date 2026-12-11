@@ -187,8 +187,9 @@ export function runCopyStore(file: string, snapshot: { pids: PidsFile; text: str
       seen = null;
       return;
     }
-    seen = `${JSON.stringify(current, null, 2)}\n`;
-    await writeFileAtomic(file, seen, 0o600);
+    const next = `${JSON.stringify(current, null, 2)}\n`;
+    await writeFileAtomic(file, next, 0o600);
+    seen = next;
   };
   return {
     read: async () => structuredClone(current),

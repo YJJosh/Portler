@@ -107,7 +107,7 @@ describe('clean --global and gone projects', () => {
     await fs.rm(runCopyPath(dir));
   });
 
-  it('leaves the copy of an existing folder while its services run, and drops it once they ended', { timeout: 30_000 }, async () => {
+  it('leaves the copy of an existing folder with its pids.json, and while its services run', { timeout: 30_000 }, async () => {
     const dir = await project('present');
     const { child, info } = await service();
     await record(dir, { web: info });
@@ -117,7 +117,39 @@ describe('clean --global and gone projects', () => {
     child.kill('SIGKILL');
     await once(child, 'exit');
     assert.equal(await stopGoneProjects(), 0);
-    assert.equal(await exists(runCopyPath(dir)), false);
+    assert.equal(await exists(runCopyPath(dir)), true, 'it mirrors pids.json, which may still list a network');
+    await fs.rm(path.join(dir, '.portler'), { recursive: true });
+    assert.equal(await stopGoneProjects(), 0);
+    assert.equal(await exists(runCopyPath(dir)), false, 'without pids.json and with nothing running it goes');
+  });
+
+  it('never follows a link in place of an existing folder\'s .portler', { timeout: 30_000 }, async () => {
+    const dir = await project('linked');
+    const outside = await project('linked-target');
+    const { child, info } = await service();
+    await record(dir, { web: info });
+    child.kill('SIGKILL');
+    await once(child, 'exit');
+    await fs.rm(path.join(dir, '.portler'), { recursive: true });
+    await fs.symlink(outside, path.join(dir, '.portler'));
+    assert.equal(await stopGoneProjects(), 0);
+    assert.deepEqual(await fs.readdir(outside), [], 'nothing written through the link');
+    assert.equal(await exists(runCopyPath(dir)), true, 'the copy stays');
+    await fs.rm(runCopyPath(dir));
+  });
+
+  it('goes on when the runs folder cannot be read', async () => {
+    const runs = path.join(process.env.PORTLER_GLOBAL_DIR!, 'runs');
+    const aside = `${runs}.aside`;
+    const had = await exists(runs);
+    if (had) await fs.rename(runs, aside);
+    await fs.writeFile(runs, 'not a folder');
+    try {
+      assert.equal(await stopGoneProjects(), 1);
+    } finally {
+      await fs.rm(runs);
+      if (had) await fs.rename(aside, runs);
+    }
   });
 
   it('never acts on a copy it cannot read, or one under another project\'s name', async () => {
@@ -136,7 +168,7 @@ describe('clean --global and gone projects', () => {
     }
   });
 
-  it('leaves a folder it cannot look into alone, and says so', { timeout: 30_000 }, async () => {
+  it('leaves a folder it cannot look into alone, and says so', { timeout: 30_000, skip: process.getuid?.() === 0 && 'root reads any folder' }, async () => {
     const locked = await project('locked');
     const dir = path.join(locked, 'inside');
     await fs.mkdir(dir);

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { afterEach, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isPidAlive, pidsPath, readPids, writePids } from '../src/process/pids.ts';
+import './own-global-dir.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const cleanup: Array<() => Promise<void>> = [];

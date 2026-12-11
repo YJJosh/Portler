@@ -24,11 +24,15 @@ function lifecycleLockDir(projectDir: string): string {
  * Serializes read-modify-write of `.portler/` files, or two `up` runs drop one's pids.json entry
  * and orphan its process. The inner lock: per file update, never around taking the lifecycle lock.
  */
-export async function withProjectLock<T>(projectDir: string, fn: () => Promise<T>): Promise<T> {
-  await preparePortlerDir(projectDir);
+export async function withProjectLock<T>(
+  projectDir: string,
+  fn: () => Promise<T>,
+  options: { /** Never create `.portler`: a missing one is an error. */ existing?: boolean } = {},
+): Promise<T> {
+  if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     projectLockDir(projectDir),
-    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state' },
+    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state', existingParent: options.existing },
     fn,
   );
 }

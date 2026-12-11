@@ -43,8 +43,10 @@ user documentation lives in [`docs/`](docs/).
   so those starts reuse compiled code instead of stripping the TypeScript
   again, which halves the suite's CPU time on Node 24 and newer. Node 22
   writes the cache but gets no speedup for TypeScript files.
-- Tests that touch the port registry set `PORTLER_GLOBAL_DIR` to a temp
-  directory. New tests must do the same, so they never touch `~/.portler`.
+- Tests that touch the port registry or write `pids.json` set
+  `PORTLER_GLOBAL_DIR` to a temp directory (in-process: import
+  `test/own-global-dir.ts`). New tests must do the same, so they never touch
+  `~/.portler`, even when a file runs alone.
 - Three zombie-process tests in `pids.test.ts` and `stop.test.ts` only run on
   Linux. On macOS, run them in a container (`--init` reaps orphans, which a
   plain PID 1 does not):
