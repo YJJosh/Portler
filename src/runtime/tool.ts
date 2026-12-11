@@ -5,7 +5,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ArchiveFormat } from './archive.ts';
-import { fetchText, type Checksum } from './http.ts';
+import { fetchBytes, fetchText, type Checksum } from './http.ts';
 import type { RuntimeTarget } from './platform.ts';
 import type { VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
@@ -118,7 +118,7 @@ export function fail(tool: string, version: string, target: RuntimeTarget): Erro
 
 /** Keeps `text` in `file` for later runs. Best effort: a global dir that cannot be written (read-only, full) only
  * means the next run fetches it again. Folders are owner-only and files not writable by others, whatever the umask. */
-export async function keepFile(file: string, text: string): Promise<void> {
+export async function keepFile(file: string, text: string | Buffer): Promise<void> {
   const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   try {
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -144,6 +144,18 @@ export async function keptText(tool: string, url: string, signal: AbortSignal | 
   const text = await fetchText(url, signal);
   await keepFile(file, text);
   return text;
+}
+
+/** keptText for a binary file, such as a signature. */
+export async function keptBytes(tool: string, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<Buffer> {
+  const file = globalStatePath('runtimes', ...toolFolder(tool).split('/'), `kept-${fnv1aBase36(rewriteUrl(url))}.bin`);
+  if (!refresh) {
+    const data = await fs.readFile(file).catch(() => undefined);
+    if (data !== undefined) return data;
+  }
+  const data = await fetchBytes(url, signal);
+  await keepFile(file, data);
+  return data;
 }
 
 /** What `use` makes of a kept file. When the kept copy gives nothing, or is not readable as one (a mirror's error page
