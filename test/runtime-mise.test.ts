@@ -195,6 +195,10 @@ describe('mise: entries', () => {
     await fs.writeFile(kept, '1.7.0\n');
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     await fs.utimes(kept, twoDaysAgo, twoDaysAgo);
+    // A newer install that also starts with 1.7 does not replace mise's answer.
+    const newer = installDir('mise:offline', '1.7.1', hostTarget());
+    await fs.mkdir(newer, { recursive: true });
+    await fs.writeFile(path.join(newer, '.portler-runtime.json'), JSON.stringify({ tool: 'mise:offline', version: '1.7.1', target: HOST, lts: false, artifacts: [] }));
     process.env.FAKE_MISE_OFFLINE = '1';
     assert.equal((await planVersion('mise:offline', '1.7', hostTarget())).version, '1.7.0');
     assert.equal(await fs.readFile(kept, 'utf8'), '1.7.0\n', 'the answer from earlier is kept');

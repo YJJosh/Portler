@@ -207,8 +207,8 @@ export async function planVersion(toolName: string, selector: string, target: Ru
     }
   }
   const fallback = await installedMatch(tool, selector, target);
-  // An old list may not know a release installed since.
-  if (best && !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0)) return plan(best.version, best);
+  // An old list may not know a release installed since; an answer from the tool itself (listVersions) names the version.
+  if (best && (tool.listVersions || !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0))) return plan(best.version, best);
 
   if (fallback !== undefined) return plan(fallback);
   if (matching.length > 0) {
