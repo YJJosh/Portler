@@ -18,6 +18,7 @@ import { findTool } from '../src/runtime/tools.ts';
 import { MISE_VERSION } from '../src/runtime/tools/mise.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import { isPidAlive } from '../src/process/pids.ts';
+import { fnv1aBase36 } from '../src/util/hash.ts';
 
 // `latest` answers as mise would (nothing for 9.9); `install` writes a program `<tool>-tool` that prints the version. FAKE_MISE_BIN_PATH sends
 // bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
@@ -26,6 +27,8 @@ log="$(dirname "$0")/../calls.log"
 { echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
 case "$1" in
   latest)
+    echo "mise WARN  deprecated [setting.python.default_packages_file]: Default python package files are deprecated." >&2
+    if [ -n "\${FAKE_MISE_OFFLINE:-}" ]; then echo "mise WARN  Remote versions cannot be fetched for $2" >&2; exit 0; fi
     case "$2" in
       java@lts) echo '25.0.5.1+2.0.LTS' ;;
       java@kona-17) echo 'kona-17.0.21.1.b1' ;;
@@ -52,7 +55,7 @@ let server: http.Server;
 const saved: Record<string, string | undefined> = {};
 const VARIABLES = [
   'PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'GITHUB_TOKEN', 'GH_TOKEN',
-  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
 ];
 
 function setEnv(name: string, value: string | undefined): void {
@@ -182,6 +185,20 @@ describe('mise: entries', () => {
     await resolveRuntime(['mise:plain@1.7']);
     const rules = JSON.parse([...(await calls()).matchAll(/ENV MISE_URL_REPLACEMENTS=(.*)/g)].at(-1)![1]!) as Record<string, string>;
     assert.deepEqual(Object.values(rules), ['http://localhost/', 'http://localhost', 'http://localhost/', 'http://localhost']);
+  });
+
+  it('uses the answer from earlier when mise cannot read the list, and says why when there is none', async () => {
+    await placeFakeMise();
+    const tool = findTool('mise:offline')!;
+    const kept = path.join(globalDir, 'runtimes', 'mise', 'offline', `index-${fnv1aBase36(`${tool.indexUrl(hostTarget())}#1.7`)}.json`);
+    await fs.mkdir(path.dirname(kept), { recursive: true });
+    await fs.writeFile(kept, '1.7.0\n');
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    await fs.utimes(kept, twoDaysAgo, twoDaysAgo);
+    process.env.FAKE_MISE_OFFLINE = '1';
+    assert.equal((await planVersion('mise:offline', '1.7', hostTarget())).version, '1.7.0');
+    assert.equal(await fs.readFile(kept, 'utf8'), '1.7.0\n', 'the answer from earlier is kept');
+    await assert.rejects(planVersion('mise:offline', '2', hostTarget()), (error: Error) => /cannot be fetched/.test(error.message) && !/deprecated/.test(error.message));
   });
 
   it('never installs into a folder that holds another tool', async () => {

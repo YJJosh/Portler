@@ -191,9 +191,15 @@ async function removeDeadRuns(): Promise<void> {
   }
 }
 
+interface MiseOutput {
+  stdout: string;
+  /** What mise said on stderr, without its notes on the deprecated default package settings Portler sets. */
+  said: string[];
+}
+
 /** Runs mise in a process group of its own, so a cancel also stops what it started before the install is rolled
- * back. Resolves with stdout; rejects with the end of stderr. */
-function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
+ * back. Rejects with the end of what mise said. */
+function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<MiseOutput> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     // Without a signal nothing could stop the group, so it stays in Portler's and gets its Ctrl-C.
@@ -205,23 +211,24 @@ function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.Proces
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-8192);
     });
+    const said = (): string[] => stderr.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]/.test(line));
     const finish = (error: Error | undefined): void => {
       void cleanup().then(() => {
         if (signal?.aborted) reject(signal.reason);
         else if (error) reject(error);
-        else resolve(Buffer.concat(stdout).toString('utf8'));
+        else resolve({ stdout: Buffer.concat(stdout).toString('utf8'), said: said() });
       }, reject);
     };
     child.on('error', (error) => finish(error));
     child.on('close', (code, killed) => {
-      const said = stderr.trim().split('\n').slice(-5).join('\n');
-      finish(code === 0 ? undefined : new Error(`mise ${args.join(' ')} failed: ${said || (killed ? `ended by ${killed}` : `exit code ${code}`)}`));
+      const tail = said().slice(-5).join('\n');
+      finish(code === 0 ? undefined : new Error(`mise ${args.join(' ')} failed: ${tail || (killed ? `ended by ${killed}` : `exit code ${code}`)}`));
     });
   });
 }
 
-/** Runs the mise binary with `args`; its stdout. `dataDir` is where mise keeps installs. */
-async function runMise(mise: string, dataDir: string, args: string[], signal?: AbortSignal): Promise<string> {
+/** Runs the mise binary with `args`. `dataDir` is where mise keeps installs. */
+async function runMise(mise: string, dataDir: string, args: string[], signal?: AbortSignal): Promise<MiseOutput> {
   await removeDeadRuns();
   await fs.mkdir(miseHome('runs'), { recursive: true, mode: 0o700 });
   const runDir = await fs.mkdtemp(path.join(miseHome('runs'), `run-${process.pid}-`));
@@ -287,7 +294,11 @@ export function miseTool(name: string): RuntimeTool | undefined {
     indexUrl: () => `mise:${short}@${MISE_VERSION}#${fnv1aBase36(JSON.stringify(miseRules()))}`,
     // mise's own rules decide (a listed version itself first, vendor prefixes, aliases such as lts); empty for none.
     async listVersions(selector, signal) {
-      return runMise(await binary(signal), miseHome('data'), ['latest', `${short}@${selector}`], signal);
+      const { stdout, said } = await runMise(await binary(signal), miseHome('data'), ['latest', `${short}@${selector}`], signal);
+      // mise answers nothing both for a version it does not have and when it could not read the list; only the
+      // second says why. Thrown, so an answer from earlier is used and the cause is named.
+      if (stdout.trim() === '' && said.length > 0) throw new Error(said.slice(-3).join('\n'));
+      return stdout;
     },
     validSelector: (selector) => selector === 'latest' || (VERSION.test(selector) && !selector.includes('..')),
     selectorHelp: 'a version as mise reads it (mise latest <tool>@<version>), such as 1, 1.2, temurin-21, lts or latest',
@@ -299,7 +310,7 @@ export function miseTool(name: string): RuntimeTool | undefined {
       const mise = await binary(signal);
       const data = path.join(dir, 'mise');
       await runMise(mise, data, ['install', `${short}@${version}`], signal);
-      const paths = (await runMise(mise, data, ['bin-paths', `${short}@${version}`], signal)).split('\n').map((line) => line.trim()).filter(Boolean);
+      const paths = (await runMise(mise, data, ['bin-paths', `${short}@${version}`], signal)).stdout.split('\n').map((line) => line.trim()).filter(Boolean);
       if ((await linkPrograms(dir, paths)) === 0) throw new Error(`mise installed ${short} ${version} without any program`);
     },
     bins: [],
