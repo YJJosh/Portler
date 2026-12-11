@@ -127,6 +127,8 @@ export function waitForForegroundServices(
       }
 
       phase = 'attached';
+      // Before the prompt: a Ctrl-C right after it must find the handler.
+      listen();
       const names = attachedNames.join(', ');
       if (names !== announced) {
         announced = names;
@@ -137,7 +139,6 @@ export function waitForForegroundServices(
             `(portler down ${attachedNames.join(' ')}). Press Ctrl+C to stop ${one ? 'it' : 'them'} now.\n`,
         );
       }
-      listen();
       startRecheck();
     };
 

@@ -806,13 +806,16 @@ export interface StartupCancellation {
   signal: AbortSignal | undefined;
   /** 130, 143 or 129 once a signal arrived. */
   exitCode: () => number | undefined;
-  /** Remove the handlers; call it right before the foreground supervisor installs its own. */
+  /** Remove the handlers. */
   unlisten: () => void;
+  /** Starts the foreground supervisor, then removes these handlers: never none at all, or a Ctrl-C in between would
+   * kill this process outright (the default action) and skip the teardown. `supervise` must add its own at once. */
+  handOff: <T>(supervise: () => Promise<T>) => Promise<T>;
 }
 
 /** Detached startup installs no handlers; foreground ones exist before startup can spawn anything. */
 export function listenForStartupCancellation(detach: boolean): StartupCancellation {
-  if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {} };
+  if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {}, handOff: (supervise) => supervise() };
   const cancellation = new AbortController();
   let signalCode: number | undefined;
   const cancel = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP'): void => {
@@ -839,7 +842,12 @@ export function listenForStartupCancellation(detach: boolean): StartupCancellati
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', terminate);
   process.on('SIGHUP', hangUp);
-  return { signal: cancellation.signal, exitCode: () => signalCode, unlisten };
+  const handOff = <T>(supervise: () => Promise<T>): Promise<T> => {
+    const supervising = supervise();
+    unlisten();
+    return supervising;
+  };
+  return { signal: cancellation.signal, exitCode: () => signalCode, unlisten, handOff };
 }
 
 /** startPhase under the lifecycle lock. The foreground wait runs outside it, or it would block every
@@ -884,9 +892,7 @@ export async function startServices(
       return cancellation.exitCode()!;
     }
 
-    // No await between removing our handlers and the supervisor installing its own.
-    cancellation.unlisten();
-    return await waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive });
+    return await cancellation.handOff(() => waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive }));
   } catch (error) {
     const exitCode = cancellation.exitCode();
     if (exitCode !== undefined) return exitCode;
