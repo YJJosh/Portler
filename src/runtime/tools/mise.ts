@@ -10,7 +10,7 @@ import { hostTarget, type RuntimeTarget } from '../platform.ts';
 import { compareVersions, type VersionScheme } from '../versions.ts';
 import type { Release, RuntimeTool } from '../tool.ts';
 import { extraCaFiles, trustedCertificates } from '../../net/ca.ts';
-import { loginFor, mirrorHosts, mirrorRules, rewriteUrl } from '../../net/mirrors.ts';
+import { loginFor, mirrorHosts, mirrorRules } from '../../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv } from '../../net/proxy.ts';
 import { isPidAlive } from '../../process/pids.ts';
 import { fnv1aBase36 } from '../../util/hash.ts';
@@ -130,11 +130,23 @@ function netrcText(): string {
 // Variables mise reads a forge token from. A token goes only to the host it is for: see githubToken.
 const TOKEN_VARIABLES = /^(GITHUB_TOKEN|GH_TOKEN|GITHUB_API_TOKEN|GITLAB_TOKEN|GL_TOKEN|FORGEJO_TOKEN|GITEA_TOKEN)$/i;
 
-/** A token login for api.github.com from the user config, when no mirror rule sends GitHub's API elsewhere. */
+// URLs mise sends a GitHub token with; a plain rule key found in one may move such a request to a mirror.
+const GITHUB_URLS = ['https://api.github.com/repos/owner/repo/releases?per_page=100', 'https://github.com/owner/repo/releases/download/v1/file.tar.gz'];
+
+/** A token login for api.github.com from the user config, when no mirror rule could send a GitHub request elsewhere:
+ * mise attaches the token to the request it rewrote, and a regular expression may match any GitHub path. */
 function githubToken(): string | undefined {
   const login = userNetwork().logins.get('api.github.com');
   if (!login || login.username !== undefined) return undefined;
-  return rewriteUrl('https://api.github.com/') === 'https://api.github.com/' && rewriteUrl('https://github.com/') === 'https://github.com/' ? login.password : undefined;
+  const moves = mirrorRules().some((rule) => rule.from.startsWith('regex:') || GITHUB_URLS.some((url) => url.includes(rule.from)));
+  return moves ? undefined : login.password;
+}
+
+/** NO_PROXY with this machine added, as Portler's own downloads never send it through a proxy: a mirror on localhost
+ * would else be asked through the proxy. `*` already means every host. */
+function noProxy(env: NodeJS.ProcessEnv): string {
+  const listed = env.no_proxy ?? env.NO_PROXY ?? '';
+  return listed.trim() === '*' ? '*' : ['localhost', '127.0.0.1', '::1', ...listed.split(',').map((host) => host.trim()).filter(Boolean)].join(',');
 }
 
 /** The environment of a mise run: this one without mise settings or forge tokens, plus the folders and network
@@ -142,6 +154,7 @@ function githubToken(): string | undefined {
 async function miseEnv(dataDir: string, runDir: string): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(proxyEnv())) if (!/^(MISE|RTX)_/i.test(name) && !TOKEN_VARIABLES.test(name)) env[name] = value;
+  env.no_proxy = env.NO_PROXY = noProxy(env);
   const netrc = path.join(runDir, 'netrc');
   await fs.writeFile(netrc, netrcText(), { mode: 0o600 });
   if (extraCaFiles().length > 0) {

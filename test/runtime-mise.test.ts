@@ -24,7 +24,7 @@ import { fnv1aBase36 } from '../src/util/hash.ts';
 // bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
 const FAKE_MISE = `#!/bin/sh
 log="$(dirname "$0")/../calls.log"
-{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
+{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|no_proxy=|NO_PROXY=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
 case "$1" in
   latest)
     echo "mise WARN  deprecated [setting.python.default_packages_file]: Default python package files are deprecated." >&2
@@ -143,6 +143,9 @@ describe('mise: entries', () => {
     assert.doesNotMatch(Object.keys(rules).join(' '), /\(\?=/);
     assert.doesNotMatch(log, /GITHUB_TOKEN/);
     assert.match(log, /ENV https_proxy=http:\/\/proxy\.example:3128/);
+    // A mirror on this machine is never asked through the proxy, as for Portler's own downloads.
+    assert.match(log, /ENV no_proxy=localhost,127\.0\.0\.1,::1\n/);
+    assert.match(log, /ENV NO_PROXY=localhost,127\.0\.0\.1,::1\n/);
     // A password login for the mirror; a token has no netrc form.
     assert.match(log, /NETRC machine mirror\.example login me password secret;/);
     assert.doesNotMatch(log, /tokens\.example/);
@@ -170,6 +173,11 @@ describe('mise: entries', () => {
     await fs.writeFile(path.join(globalDir, 'config.yml'), ['logins:', '  api.github.com:', '    token: from-config', ''].join('\n'));
     await resolveRuntime(['mise:tokened@1.7']);
     assert.match(await calls(), /ENV GITHUB_TOKEN=from-config/);
+    // A rule for part of GitHub's API would take the token along to the mirror.
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://api.github.com/repos/': 'https://mirror.example/gh-api/' });
+    await resolveRuntime(['mise:pathrule@1.7']);
+    const lastRun = (await calls()).split('ARGS ').at(-1)!;
+    assert.doesNotMatch(lastRun, /GITHUB_TOKEN/);
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://example\\.org(?=/)': 'https://mirror.example' });
     try {
       await assert.rejects(resolveRuntime(['mise:lookahead@1.7']), /lookahead or lookbehind/);
