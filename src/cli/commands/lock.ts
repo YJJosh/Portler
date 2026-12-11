@@ -5,7 +5,7 @@ import type { ParsedArgs } from '../args.ts';
 import { printable } from '../../util/terminal.ts';
 
 function machines(locked: LockedRuntime): string {
-  return locked.downloads ? Object.keys(locked.downloads).join(', ') : 'version only (mise checks its downloads)';
+  return locked.downloads ? Object.keys(locked.downloads).join(', ') : 'version only';
 }
 
 /**

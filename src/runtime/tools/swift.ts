@@ -112,6 +112,7 @@ export const swift: RuntimeTool = {
   },
   marksSecurityReleases: false,
   bins: ['usr/bin/swift'],
+  signedOnly: true,
   imageLimit: 'a generated image cannot install swift yet, as swift.org publishes no checksum an image build could check; give the service its own image (such as swift:6), or run it without Docker or Kubernetes mode',
   env: (dir) => ({ paths: [`${dir}/usr/bin`], env: {}, defaults: {} }),
 };

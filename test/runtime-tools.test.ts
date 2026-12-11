@@ -30,6 +30,7 @@ import { resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.ts';
 import { hostPlatform } from '../src/runtime/tools/swift.ts';
+import { lockedPlan, lockEntry, lockMismatch } from '../src/runtime/lock.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 
 trustTestKey(TEST_KEY);
@@ -253,6 +254,14 @@ describe('runtime tools: Swift', () => {
       assert.equal(execFileSync(path.join(dir, 'usr', 'bin', 'swift'), { encoding: 'utf8' }), 'swift\n');
       const marker = JSON.parse(await fs.readFile(path.join(dir, '.portler-runtime.json'), 'utf8')) as { artifacts: unknown };
       assert.deepEqual(marker.artifacts, [{ url, algorithm: 'sha256', checksum: createHash('sha256').update(good).digest('hex') }], 'the marker records what was downloaded');
+
+      // A lock holds only the version: there is no checksum to hold.
+      serve('https://www.swift.org/api/v1/install/releases.json', LIST);
+      assert.deepEqual(await lockEntry('swift@6'), { version: '6.0.3' });
+      const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['swift@6', { version: '6.0.3' }]]) };
+      assert.equal(lockMismatch('swift@6', { version: '6.0.3' }), undefined);
+      assert.equal(lockMismatch('swift@6', { version: '5.10.1' }), '5.10.1 is not a swift 6 release');
+      assert.equal((await lockedPlan('swift@6', lock, LINUX_X64)).installed, true);
 
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
       await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);

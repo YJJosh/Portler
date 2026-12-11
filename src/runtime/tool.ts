@@ -92,6 +92,8 @@ export interface RuntimeTool {
   /** Installs `version` into `dir` itself, for a tool another program installs (mise), instead of the release's
    * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
   install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
+  /** Its files have no checksum, only a signature checked on this machine (Swift): a lock holds just the version. */
+  signedOnly?: boolean;
   /** Why a generated image cannot install the tool; not set when it can. */
   imageLimit?: string;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
