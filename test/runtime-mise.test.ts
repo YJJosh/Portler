@@ -27,6 +27,7 @@ log="$(dirname "$0")/../calls.log"
 case "$1" in
   ls-remote)
     if [ "$2" = java ]; then printf '21.0.2+13.0.LTS\\n21.0.13+9.0.LTS\\n21.0.13.1+2.0.LTS\\n27.0.0-rc1+3\\ntemurin-21.0.13+9.0.LTS\\ntemurin-21.0.13.1+2.0.LTS\\nzulu-musl-27.0.1\\n'
+    elif [ "$2" = python ]; then printf '3.15.2\\n3.15.3\\n3.16.0a2\\n3.16-dev\\n'
     elif [ "$2" = ruby ]; then printf '3.4.13\\n4.0.0a2\\ntruffleruby-40.1.1\\ntruffleruby+graalvm-40.1.1\\n'
     else printf '1.6.0\\n1.7.0\\n1.7.1\\n1.8.0-rc1\\nbad/version\\n'; fi ;;
   install)
@@ -110,7 +111,7 @@ describe('mise: entries', () => {
     process.env.MISE_EXPERIMENTAL = '1';
     process.env.GITHUB_TOKEN = 'from-the-shell';
     process.env.PORTLER_NODE_MIRROR = 'https://mirror.example/node/';
-    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://mirror.example/gh/', 'http://deb.debian.org/debian/': 'http://apt.example/debian/', 'https://pypi.org/': 'http://apt.example/pypi/' });
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://mirror.example/gh/', 'http://deb.debian.org/debian/': 'http://apt.example/debian/', 'https://pypi.org/': 'http://apt.example/pypi/', 'regex:^https://(\\w+)\\.example\\.org/': 'http://$1.apt.example/' });
     // A run a killed Portler left: its pid is gone.
     await fs.mkdir(path.join(globalDir, 'runtimes', '.mise', 'runs', 'run-999999999-left'), { recursive: true });
     await fs.writeFile(
@@ -142,6 +143,8 @@ describe('mise: entries', () => {
     assert.doesNotMatch(log, /tokens\.example/);
     assert.doesNotMatch(log, /apt\.example login/, 'no login for a host reached over plain http');
     assert.match(log, /ENV MISE_PYTHON_DEFAULT_PACKAGES_FILE=.*no-default-packages/);
+    assert.match(log, /ENV MISE_GITLAB_GLAB_CLI_TOKENS=false/);
+    assert.match(log, /ENV MISE_FORGEJO_FJ_CLI_TOKENS=false/);
     // The run's folder, with the netrc in it, is gone after.
     assert.deepEqual(await fs.readdir(path.join(globalDir, 'runtimes', '.mise', 'runs')), []);
   });
@@ -153,6 +156,9 @@ describe('mise: entries', () => {
     assert.equal(await pick('21.0.2'), '21.0.2+13.0.LTS');
     assert.equal(await pick('temurin-21'), 'temurin-21.0.13.1+2.0.LTS');
     assert.equal(await pick('latest'), '21.0.13.1+2.0.LTS');
+    const python = async (selector: string) => (await planVersion('mise:python', selector, hostTarget())).version;
+    assert.equal(await python('3'), '3.15.3');
+    assert.equal(await python('3.16.0a2'), '3.16.0a2');
     const ruby = async (selector: string) => (await planVersion('mise:ruby', selector, hostTarget())).version;
     assert.equal(await ruby('latest'), '3.4.13');
     assert.equal(await ruby('truffleruby'), 'truffleruby-40.1.1');

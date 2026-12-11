@@ -196,7 +196,8 @@ export function mirrorHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const hosts = new Set<string>();
   const targets = [...mirrorRules(env).map((rule) => rule.to), ...ENDPOINTS.map((name) => env[name]?.trim() ?? '')];
   for (const target of targets) {
-    const host = /^[a-z][a-z0-9+.-]*:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#]|$)/i.exec(target)?.[1];
+    // A `$` after the host starts a group the rule fills in (`https://mirror.corp${1}`).
+    const host = /^[a-z][a-z0-9+.-]*:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#$]|$)/i.exec(target)?.[1];
     if (host) hosts.add(bare(host));
   }
   return hosts;

@@ -88,8 +88,12 @@ function miseVersions(order: Map<string, number>): VersionScheme {
     },
     isExact: (selector) => /^\d/.test(selector) && isExact(selector),
     isStable: (version) => !PRERELEASE.test(version) && !PRERELEASE_SUFFIX.test(version),
+    // A prerelease only as its exact version, as mise leaves prereleases out of a prefix.
     matches: (version, selector) =>
-      new RegExp(`^${escapeRegExp(selector)}([-.].+)?$`).test(version) || (/^\d/.test(selector) && version.startsWith(`${selector}+`)),
+      version === selector ||
+      (!PRERELEASE.test(version) &&
+        !PRERELEASE_SUFFIX.test(version) &&
+        (new RegExp(`^${escapeRegExp(selector)}([-.].+)?$`).test(version) || (/^\d/.test(selector) && version.startsWith(`${selector}+`)))),
   };
 }
 
@@ -98,12 +102,15 @@ function miseHome(...rest: string[]): string {
   return globalStatePath('runtimes', '.mise', ...rest);
 }
 
-const PLAIN_HTTP = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)/i;
+/** Whether a rule sends to plain http on another machine; a host made by the rule (`http://$1.example/`) counts. */
+function plainHttpElsewhere(target: string): boolean {
+  if (!/^http:\/\//i.test(target)) return false;
+  const host = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#]|$)/i.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1');
+  return host === undefined || !isLoopbackHost(host.toLowerCase());
+}
 
-/** The host a rule sends to over plain http, when that is not this machine. */
 function plainHttpHost(target: string): string | undefined {
-  const host = PLAIN_HTTP.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1').toLowerCase();
-  return host !== undefined && !isLoopbackHost(host) ? host : undefined;
+  return plainHttpElsewhere(target) ? /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)/i.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1').toLowerCase() : undefined;
 }
 
 /** The mirror rules as mise's url_replacements. Portler downloads plain http only from this machine, so a rule to a
@@ -111,7 +118,7 @@ function plainHttpHost(target: string): string | undefined {
 function miseRules(): Record<string, string> {
   const rules: Record<string, string> = {};
   for (const rule of mirrorRules()) {
-    if (plainHttpHost(rule.to) !== undefined) continue;
+    if (plainHttpElsewhere(rule.to)) continue;
     if (rule.from.startsWith('regex:') && /\(\?<?[=!]/.test(rule.from)) {
       throw new Error(`mise cannot use the mirror rule "${rule.from}": it has a lookahead or lookbehind, which mise's regular expressions lack`);
     }
@@ -177,8 +184,10 @@ async function miseEnv(dataDir: string, runDir: string): Promise<NodeJS.ProcessE
     MISE_YES: '1',
     // Plugins of these backends are code from a git repository, run without a checksum.
     MISE_DISABLE_BACKENDS: 'asdf,vfox',
-    // gh's own login (~/.config/gh) is a token for whatever host mise sends it to.
+    // The gh, glab and fj logins in the home folder are tokens the user gave those tools, not Portler.
     MISE_GITHUB_GH_CLI_TOKENS: 'false',
+    MISE_GITLAB_GLAB_CLI_TOKENS: 'false',
+    MISE_FORGEJO_FJ_CLI_TOKENS: 'false',
     // Portler keeps the version list itself, per set of mirror rules.
     MISE_FETCH_REMOTE_VERSIONS_CACHE: '0',
     // mise would otherwise report each install to mise-versions.jdx.dev.
@@ -205,7 +214,8 @@ async function removeDeadRuns(): Promise<void> {
 function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const child = spawn(mise, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    // Without a signal nothing could stop the group, so it stays in Portler's and gets its Ctrl-C.
+    const child = spawn(mise, args, { cwd, env, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] });
     const cleanup = stopChildOnAbort(child, signal);
     const stdout: Buffer[] = [];
     let stderr = '';
