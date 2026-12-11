@@ -74,8 +74,9 @@ export interface RuntimeTool {
   /** How versions compare and what a selector matches; plain numbers (versions.ts) when not set. */
   versions?: VersionScheme;
   parseIndex(text: string): Release[];
-  /** The release list's text, for a tool whose list is no URL (`mise ls-remote`); indexUrl is then only its name. */
-  listVersions?(signal?: AbortSignal): Promise<string>;
+  /** For a tool that picks the version itself (`mise latest`): the release list's text holding just the release
+   * `selector` means, or none. indexUrl is then only a cache key, kept per selector. */
+  listVersions?(selector: string, signal?: AbortSignal): Promise<string>;
   /** `lts` and other named selectors; undefined when the selector is a version or prefix. */
   named?(selector: string, releases: readonly Release[]): Release[] | undefined;
   /** Files an install must have, relative to its home, each runnable: what tells a broken download from the tool. */

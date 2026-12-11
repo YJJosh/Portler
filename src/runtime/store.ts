@@ -106,7 +106,7 @@ export interface IndexRead {
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
-async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
+async function readIndex(tool: RuntimeTool, url: string, selector: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
   const file = path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
   let cached: { releases: Release[]; age: number } | undefined;
@@ -120,7 +120,7 @@ async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | u
   if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: cached.releases, cached: true };
 
   try {
-    const text = tool.listVersions ? await tool.listVersions(signal) : (await fetchBytes(url, signal)).toString('utf8');
+    const text = tool.listVersions ? await tool.listVersions(selector, signal) : (await fetchBytes(url, signal)).toString('utf8');
     const releases = tool.parseIndex(text);
     await keepFile(file, text);
     return { releases };
@@ -132,12 +132,12 @@ async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | u
 }
 
 /** The tool's releases for `target`: the cached index while under a day old (unless `refresh`), else a fresh one,
- * else the old copy. Once per process and list. */
-export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false): Promise<IndexRead> {
-  const key = tool.indexUrl(target);
+ * else the old copy. Once per process and list. `selector` matters only to a tool with listVersions. */
+export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false, selector = ''): Promise<IndexRead> {
+  const key = tool.listVersions ? `${tool.indexUrl(target)}#${selector}` : tool.indexUrl(target);
   let pending = refresh ? undefined : indexes.get(key);
   if (!pending) {
-    pending = readIndex(tool, key, signal, refresh);
+    pending = readIndex(tool, key, selector, signal, refresh);
     indexes.set(key, pending);
     pending.catch(() => indexes.delete(key));
   }
@@ -179,7 +179,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
 
   let index: IndexRead;
   try {
-    index = await releaseIndex(tool, target, signal);
+    index = await releaseIndex(tool, target, signal, false, selector);
   } catch (error) {
     if (signal?.aborted) throw error;
     const fallback = await installedMatch(tool, selector, target);
@@ -200,7 +200,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   // A release published since the list was kept: ask once more.
   if (!best && index.cached) {
     try {
-      index = await releaseIndex(tool, target, signal, true);
+      index = await releaseIndex(tool, target, signal, true, selector);
       ({ matching, best } = pick(index.releases));
     } catch (error) {
       if (signal?.aborted) throw error;

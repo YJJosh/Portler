@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hostTarget, type RuntimeTarget } from '../platform.ts';
-import { compareVersions, isExact, type VersionScheme } from '../versions.ts';
+import { compareVersions, type VersionScheme } from '../versions.ts';
 import type { Release, RuntimeTool } from '../tool.ts';
 import { extraCaFiles, trustedCertificates } from '../../net/ca.ts';
 import { loginFor, mirrorHosts, mirrorRules, rewriteUrl } from '../../net/mirrors.ts';
@@ -69,33 +69,14 @@ export const miseRelease: Release = {
 const NAME = /^mise:((?:[a-z][a-z0-9-]*:)?[A-Za-z0-9@_][A-Za-z0-9._@/-]*)$/;
 // A version goes into a folder name: no `/`, nothing a shell or Dockerfile reads.
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]*$/;
-// What mise 2026.12.6 counts as a prerelease when it resolves a prefix or `latest` (two checks: `-rc1`, `3.16.0a2`).
-const PRERELEASE = /(^Available versions:|-src|[-.]dev|-latest|-stm|[-.]rc|-milestone|-alpha|-beta|[-.]pre|-next|-test|-nightly|-canary|-experimental|-insider|-edge|snapshot|master|\d(?:alpha|beta|rc)\d*\b)/i;
-const PRERELEASE_SUFFIX = /[0-9][-_.]?(?:alpha|beta|preview|pre|rc|a|b|c|dev)[-_.]?[0-9]*(?:$|[^a-z0-9])/i;
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-}
-
-/** Versions as mise resolves them: a prefix matches `<prefix>`, `<prefix>.…` and `<prefix>-…` (and `<prefix>+…` after a
- * number), and the last match in mise's own list order wins (`ls-remote` prints that order). `order` is filled from it. */
-function miseVersions(order: Map<string, number>): VersionScheme {
-  return {
-    compare: (a, b) => {
-      const left = order.get(a);
-      const right = order.get(b);
-      return left !== undefined && right !== undefined ? left - right : compareVersions(a, b);
-    },
-    isExact: (selector) => /^\d/.test(selector) && isExact(selector),
-    isStable: (version) => !PRERELEASE.test(version) && !PRERELEASE_SUFFIX.test(version),
-    // A prerelease only as its exact version, as mise leaves prereleases out of a prefix.
-    matches: (version, selector) =>
-      version === selector ||
-      (!PRERELEASE.test(version) &&
-        !PRERELEASE_SUFFIX.test(version) &&
-        (new RegExp(`^${escapeRegExp(selector)}([-.].+)?$`).test(version) || (/^\d/.test(selector) && version.startsWith(`${selector}+`)))),
-  };
-}
+/** mise picks the version (listVersions), so these only serve the installs on this machine when mise cannot be asked:
+ * a selector then means itself, or a version that starts with it and a `.`, `-` or `+`. */
+const MISE_VERSIONS: VersionScheme = {
+  compare: (a, b) => (/^\d/.test(a) && /^\d/.test(b) ? compareVersions(a, b) : a.localeCompare(b, 'en', { numeric: true })),
+  isExact: () => false,
+  isStable: () => true,
+  matches: (version, selector) => version === selector || ['.', '-', '+'].some((separator) => version.startsWith(`${selector}${separator}`)),
+};
 
 /** Where mise keeps what is not one install: its download cache, state, and the files a run gets. */
 function miseHome(...rest: string[]): string {
@@ -105,7 +86,7 @@ function miseHome(...rest: string[]): string {
 /** Whether a rule sends to plain http on another machine; a host made by the rule (`http://$1.example/`) counts. */
 function plainHttpElsewhere(target: string): boolean {
   if (!/^http:\/\//i.test(target)) return false;
-  const host = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#]|$)/i.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1');
+  const host = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#$]|$)/i.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1');
   return host === undefined || !isLoopbackHost(host.toLowerCase());
 }
 
@@ -297,26 +278,22 @@ export function miseTool(name: string): RuntimeTool | undefined {
   const known = tools.get(name);
   if (known) return known;
   const short = match[1]!;
-  const order = new Map<string, number>();
   const release = (version: string): Release => ({ version, lts: false, security: false, has: () => true, artifacts: async () => [] });
   const tool: RuntimeTool = {
     name,
     source: () => `mise ${MISE_VERSION}`,
     // The list differs by mirror: keyed by the rules mise gets, as other lists are by their URL after the rules.
     indexUrl: () => `mise:${short}@${MISE_VERSION}#${fnv1aBase36(JSON.stringify(miseRules()))}`,
-    async listVersions(signal) {
-      return runMise(await binary(signal), miseHome('data'), ['ls-remote', short], signal);
+    // mise's own rules decide (a listed version itself first, vendor prefixes, aliases such as lts); empty for none.
+    async listVersions(selector, signal) {
+      return runMise(await binary(signal), miseHome('data'), ['latest', `${short}@${selector}`], signal);
     },
     validSelector: (selector) => selector === 'latest' || (VERSION.test(selector) && !selector.includes('..')),
-    selectorHelp: 'a version mise lists for it (mise ls-remote), a prefix such as 1, 1.2 or temurin-21, or latest',
-    versions: miseVersions(order),
-    parseIndex(text) {
-      const versions = [...new Set(text.split('\n').map((line) => line.trim()))].filter((version) => VERSION.test(version) && !version.includes('..'));
-      for (const [index, version] of versions.entries()) order.set(version, index);
-      return versions.map(release);
-    },
-    // As mise reads `latest`: the last stable version that starts with a digit.
-    named: (selector, releases) => (selector === 'latest' ? releases.filter((candidate) => /^\d/.test(candidate.version)) : undefined),
+    selectorHelp: 'a version as mise reads it (mise latest <tool>@<version>), such as 1, 1.2, temurin-21, lts or latest',
+    versions: MISE_VERSIONS,
+    parseIndex: (text) => [...new Set(text.split('\n').map((line) => line.trim()))].filter((version) => VERSION.test(version) && !version.includes('..')).map(release),
+    // The list holds only what mise picked for the selector.
+    named: (_selector, releases) => [...releases],
     async install(dir, version, signal) {
       const mise = await binary(signal);
       const data = path.join(dir, 'mise');

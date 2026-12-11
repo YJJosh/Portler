@@ -19,17 +19,19 @@ import { MISE_VERSION } from '../src/runtime/tools/mise.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import { isPidAlive } from '../src/process/pids.ts';
 
-// ls-remote lists these; `install` writes a program `<tool>-tool` that prints the version. FAKE_MISE_BIN_PATH sends
+// `latest` answers as mise would (nothing for 9.9); `install` writes a program `<tool>-tool` that prints the version. FAKE_MISE_BIN_PATH sends
 // bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
 const FAKE_MISE = `#!/bin/sh
 log="$(dirname "$0")/../calls.log"
 { echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
 case "$1" in
-  ls-remote)
-    if [ "$2" = java ]; then printf '21.0.2+13.0.LTS\\n21.0.13+9.0.LTS\\n21.0.13.1+2.0.LTS\\n27.0.0-rc1+3\\ntemurin-21.0.13+9.0.LTS\\ntemurin-21.0.13.1+2.0.LTS\\nzulu-musl-27.0.1\\n'
-    elif [ "$2" = python ]; then printf '3.15.2\\n3.15.3\\n3.16.0a2\\n3.16-dev\\n'
-    elif [ "$2" = ruby ]; then printf '3.4.13\\n4.0.0a2\\ntruffleruby-40.1.1\\ntruffleruby+graalvm-40.1.1\\n'
-    else printf '1.6.0\\n1.7.0\\n1.7.1\\n1.8.0-rc1\\nbad/version\\n'; fi ;;
+  latest)
+    case "$2" in
+      java@lts) echo '25.0.5.1+2.0.LTS' ;;
+      java@kona-17) echo 'kona-17.0.21.1.b1' ;;
+      *@9.9) ;;
+      *) echo 1.7.1 ;;
+    esac ;;
   install)
     if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool" >&2; exit 1; fi
     if [ "$2" = "slow@1.7.1" ]; then sleep 60 & echo $! > "$(dirname "$0")/../helper.pid"; mkdir -p "$MISE_DATA_DIR/partial"; wait; fi
@@ -126,7 +128,7 @@ describe('mise: entries', () => {
     assert.deepEqual(await fs.readdir(path.join(dir, 'bin')), ['aqua-owner-hello-tool']);
     assert.ok((await fs.realpath(path.join(dir, 'bin', 'aqua-owner-hello-tool'))).startsWith(path.join(dir, 'mise')));
     const log = await calls();
-    assert.match(log, /ARGS ls-remote aqua:owner\/hello/);
+    assert.match(log, /ARGS latest aqua:owner\/hello@1\.7\n/);
     assert.match(log, /ARGS install aqua:owner\/hello@1\.7\.1/);
     assert.match(log, /ENV MISE_NO_CONFIG=1/);
     assert.match(log, /ENV MISE_DISABLE_BACKENDS=asdf,vfox/);
@@ -149,20 +151,15 @@ describe('mise: entries', () => {
     assert.deepEqual(await fs.readdir(path.join(globalDir, 'runtimes', '.mise', 'runs')), []);
   });
 
-  it('picks versions as mise does: by prefix, in mise\'s order, and latest only among numbered stable ones', async () => {
+  it('takes the version mise picks, keeps its answer for a day, and names a version mise does not have', async () => {
     await placeFakeMise();
     const pick = async (selector: string) => (await planVersion('mise:java', selector, hostTarget())).version;
-    assert.equal(await pick('21'), '21.0.13.1+2.0.LTS');
-    assert.equal(await pick('21.0.2'), '21.0.2+13.0.LTS');
-    assert.equal(await pick('temurin-21'), 'temurin-21.0.13.1+2.0.LTS');
-    assert.equal(await pick('latest'), '21.0.13.1+2.0.LTS');
-    const python = async (selector: string) => (await planVersion('mise:python', selector, hostTarget())).version;
-    assert.equal(await python('3'), '3.15.3');
-    assert.equal(await python('3.16.0a2'), '3.16.0a2');
-    const ruby = async (selector: string) => (await planVersion('mise:ruby', selector, hostTarget())).version;
-    assert.equal(await ruby('latest'), '3.4.13');
-    assert.equal(await ruby('truffleruby'), 'truffleruby-40.1.1');
-    assert.equal(await ruby('truffleruby+graalvm'), 'truffleruby+graalvm-40.1.1');
+    assert.equal(await pick('lts'), '25.0.5.1+2.0.LTS');
+    assert.equal(await pick('kona-17'), 'kona-17.0.21.1.b1');
+    await assert.rejects(pick('9.9'), /no mise:java release matches mise:java@9\.9/);
+    const asked = (await calls()).match(/ARGS latest java@lts/g)?.length;
+    assert.equal(await pick('lts'), '25.0.5.1+2.0.LTS');
+    assert.equal((await calls()).match(/ARGS latest java@lts/g)?.length, asked, 'the second plan reads the kept answer');
   });
 
   it('gives mise a GitHub token only from the user config, and refuses a rule mise cannot read', async () => {
