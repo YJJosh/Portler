@@ -258,7 +258,7 @@ function configDependencies(config: PortlerConfig): (serviceName: string) => Pro
 
 /** Whether `entry` is still the one a run recorded. startedAt too: two entries without a captured start identity would
  * otherwise match on the pid alone. */
-function sameEntry(entry: PidServiceInfo | undefined, recorded: PidServiceInfo): boolean {
+export function sameEntry(entry: PidServiceInfo | undefined, recorded: PidServiceInfo): boolean {
   return (
     entry !== undefined &&
     entry.pid === recorded.pid &&

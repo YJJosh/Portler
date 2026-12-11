@@ -117,6 +117,31 @@ describe('runReaper', () => {
   });
 });
 
+describe('runReaper and a .portler made again', () => {
+  it('stops and releases nothing when none of the run\'s entries is listed', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-reap-remade-')));
+    const previous = process.env.PORTLER_GLOBAL_DIR;
+    process.env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
+    try {
+      const dir = path.join(root, 'project');
+      await fs.mkdir(path.join(dir, '.portler'), { recursive: true });
+      await fs.mkdir(process.env.PORTLER_GLOBAL_DIR, { recursive: true });
+      const registry = { version: 1, ports: { '45998': { project: dir, service: 'web', port: 45998, host: '127.0.0.1', assignedAt: new Date().toISOString() } } };
+      const registryFile = path.join(process.env.PORTLER_GLOBAL_DIR, 'ports.json');
+      await fs.writeFile(registryFile, JSON.stringify(registry));
+      const input = new PassThrough();
+      const reaping = runReaper(dir, input);
+      input.end(`{"plan":{"selected":["web"],"reserve":["web"]}}\n{"record":{"name":"web","info":${JSON.stringify(info(4242))}}}\n`);
+      await reaping;
+      assert.deepEqual(JSON.parse(await fs.readFile(registryFile, 'utf8')), registry, 'its reservation stays');
+    } finally {
+      if (previous === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+      else process.env.PORTLER_GLOBAL_DIR = previous;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('watcher pipe', () => {
   it('record waits until the message is written, and a stuck watcher costs at most a second', { timeout: 10_000 }, async () => {
     const pipe = new PassThrough({ highWaterMark: 1 });
@@ -127,6 +152,22 @@ describe('watcher pipe', () => {
     await watcher.done();
     assert.ok(Date.now() - started < 3_000);
     assert.equal(pipe.destroyed, true, 'a done that could not be written does not keep the process alive');
+  });
+});
+
+describe('stopOwnChildren groups', () => {
+  it('follows a group signalled while its leader lived: a member that ignores SIGTERM gets SIGKILL after it', { timeout: 20_000 }, async () => {
+    // The shell leader dies on SIGTERM; node, in the same group, ignores it and prints its pid once it does.
+    const member = `"${process.execPath}" -e "process.on('SIGTERM', () => {}); console.log(process.pid); setInterval(() => {}, 1000)"`;
+    const leader = spawn(`${member}; true`, { shell: true, detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      const memberPid = Number(String((await once(leader.stdout!, 'data'))[0]).trim());
+      leader.stdout!.resume();
+      await stopOwnChildren(new Map([['leader', leader]]), 1_000);
+      assert.equal(isPidAlive(memberPid), false, 'the member that outlived its leader was stopped');
+    } finally {
+      if (leader.exitCode === null && leader.signalCode === null) process.kill(-leader.pid!, 'SIGKILL');
+    }
   });
 });
 
