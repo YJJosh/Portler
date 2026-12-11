@@ -12,7 +12,7 @@ import { displayUrl, downloadVerified, fetchBytes } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
 import { keepFile } from './tool.ts';
-import { runtimeTool, toolFolder, type Release, type RuntimeTool } from './tools.ts';
+import { runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
 import { globalStatePath } from '../ports/locations.ts';
@@ -79,7 +79,7 @@ export async function installedReleases(tool: string, target: RuntimeTarget): Pr
   const markers = await Promise.all(
     names.filter((name) => name.endsWith(suffix)).map((name) => readMarker(path.join(runtimesDir(), ...toolFolder(tool).split('/'), name))),
   );
-  return markers.filter((marker): marker is Marker => marker !== undefined && marker.target === targetName(target));
+  return markers.filter((marker): marker is Marker => marker !== undefined && marker.tool === tool && marker.target === targetName(target));
 }
 
 /** The newest install of `tool` for `target` that `selector` matches. */
@@ -106,7 +106,7 @@ export interface IndexRead {
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
-async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
+async function readIndex(tool: RuntimeTool, url: string, selector: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
   // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
   const file = path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
   let cached: { releases: Release[]; age: number } | undefined;
@@ -120,7 +120,7 @@ async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | u
   if (!refresh && cached && cached.age >= 0 && cached.age < INDEX_MAX_AGE_MS) return { releases: cached.releases, cached: true };
 
   try {
-    const text = (await fetchBytes(url, signal)).toString('utf8');
+    const text = tool.listVersions ? await tool.listVersions(selector, signal) : (await fetchBytes(url, signal)).toString('utf8');
     const releases = tool.parseIndex(text);
     await keepFile(file, text);
     return { releases };
@@ -132,12 +132,12 @@ async function readIndex(tool: RuntimeTool, url: string, signal: AbortSignal | u
 }
 
 /** The tool's releases for `target`: the cached index while under a day old (unless `refresh`), else a fresh one,
- * else the old copy. Once per process and list. */
-export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false): Promise<IndexRead> {
-  const key = tool.indexUrl(target);
+ * else the old copy. Once per process and list. `selector` matters only to a tool with listVersions. */
+export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false, selector = ''): Promise<IndexRead> {
+  const key = tool.listVersions ? `${tool.indexUrl(target)}#${selector}` : tool.indexUrl(target);
   let pending = refresh ? undefined : indexes.get(key);
   if (!pending) {
-    pending = readIndex(tool, key, signal, refresh);
+    pending = readIndex(tool, key, selector, signal, refresh);
     indexes.set(key, pending);
     pending.catch(() => indexes.delete(key));
   }
@@ -179,7 +179,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
 
   let index: IndexRead;
   try {
-    index = await releaseIndex(tool, target, signal);
+    index = await releaseIndex(tool, target, signal, false, selector);
   } catch (error) {
     if (signal?.aborted) throw error;
     const fallback = await installedMatch(tool, selector, target);
@@ -200,15 +200,15 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   // A release published since the list was kept: ask once more.
   if (!best && index.cached) {
     try {
-      index = await releaseIndex(tool, target, signal, true);
+      index = await releaseIndex(tool, target, signal, true, selector);
       ({ matching, best } = pick(index.releases));
     } catch (error) {
       if (signal?.aborted) throw error;
     }
   }
   const fallback = await installedMatch(tool, selector, target);
-  // An old list may not know a release installed since.
-  if (best && !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0)) return plan(best.version, best);
+  // An old list may not know a release installed since; an answer from the tool itself (listVersions) names the version.
+  if (best && (tool.listVersions || !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0))) return plan(best.version, best);
 
   if (fallback !== undefined) return plan(fallback);
   if (matching.length > 0) {
@@ -243,10 +243,47 @@ async function isRunnable(file: string): Promise<boolean> {
   return stat !== undefined && stat.isFile() && (await fs.access(file, fsConstants.X_OK).then(() => true, () => false));
 }
 
+function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[]): string {
+  const marker: Marker = {
+    tool: tool.name,
+    version: release.version,
+    target: targetName(target),
+    lts: release.lts,
+    artifacts: artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex })),
+  };
+  return `${JSON.stringify(marker, null, 2)}\n`;
+}
+
+/** RuntimeTool.install: the tool writes the install folder itself, as its paths must not move after. */
+async function installInPlace(tool: RuntimeTool, release: Release, target: RuntimeTarget, dir: string, signal?: AbortSignal): Promise<string> {
+  // A folder without the marker is a leftover from an install that did not finish; it is not in use.
+  await fs.rm(dir, { recursive: true, force: true });
+  await fs.mkdir(dir, { mode: 0o755 });
+  try {
+    await tool.install!(dir, release.version, signal);
+    for (const bin of tool.bins) {
+      if (!(await isRunnable(path.join(dir, ...bin.split('/'))))) throw new Error(`the install has no ${bin}; nothing was installed`);
+    }
+    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, []), { mode: 0o644 });
+  } catch (error) {
+    await fs.rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  log(`installed ${tool.name} ${release.version} in ${dir}`);
+  return dir;
+}
+
+/** Whether `dir` holds a complete install of `tool`. Throws when it holds another tool's, which it must not replace. */
+async function installedIn(dir: string, tool: RuntimeTool): Promise<boolean> {
+  const marker = await readMarker(dir);
+  if (marker && marker.tool !== tool.name) throw new Error(`${dir} holds ${marker.tool}, not ${tool.name}`);
+  return marker !== undefined;
+}
+
 /** Downloads, checks and unpacks `release` unless it is installed already, and returns its folder. */
 export async function installRelease(tool: RuntimeTool, release: Release, target: RuntimeTarget, signal?: AbortSignal): Promise<string> {
   const dir = installDir(tool.name, release.version, target);
-  if (await readMarker(dir)) return dir;
+  if (await installedIn(dir, tool)) return dir;
   const artifacts = await release.artifacts(target, signal);
   await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
 
@@ -257,7 +294,8 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
     { staleMs: INSTALL_STALE_MS, waitMs: INSTALL_WAIT_MS, description: `${tool.name} ${release.version} install`, signal },
     async () => {
       // Another process may have finished it while this one waited.
-      if (await readMarker(dir)) return dir;
+      if (await installedIn(dir, tool)) return dir;
+      if (tool.install) return installInPlace(tool, release, target, dir, signal);
       const stagingRoot = path.join(runtimesDir(), '.staging');
       await removeOldStaging(stagingRoot);
       const staging = path.join(stagingRoot, `${toolFolder(tool.name).replaceAll('/', '-')}-${release.version}-${targetName(target)}-${process.pid}-${Date.now().toString(36)}`);
@@ -297,14 +335,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         for (const bin of tool.bins) {
           if (!(await isRunnable(path.join(home, ...bin.split('/'))))) throw new Error(`${artifacts[0]!.url} has no ${bin}; nothing was installed`);
         }
-        const marker: Marker = {
-          tool: tool.name,
-          version: release.version,
-          target: targetName(target),
-          lts: release.lts,
-          artifacts: artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex })),
-        };
-        await fs.writeFile(path.join(unpacked, MARKER), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o644 });
+        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts), { mode: 0o644 });
         // A folder without the marker is a leftover from before the marker was written; it is not in use.
         await fs.rm(dir, { recursive: true, force: true });
         await fs.rename(unpacked, dir);

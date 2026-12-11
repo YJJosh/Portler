@@ -74,6 +74,9 @@ export interface RuntimeTool {
   /** How versions compare and what a selector matches; plain numbers (versions.ts) when not set. */
   versions?: VersionScheme;
   parseIndex(text: string): Release[];
+  /** For a tool that picks the version itself (`mise latest`): the release list's text holding just the release
+   * `selector` means, or none. indexUrl is then only a cache key, kept per selector. */
+  listVersions?(selector: string, signal?: AbortSignal): Promise<string>;
   /** `lts` and other named selectors; undefined when the selector is a version or prefix. */
   named?(selector: string, releases: readonly Release[]): Release[] | undefined;
   /** Files an install must have, relative to its home, each runnable: what tells a broken download from the tool. */
@@ -85,6 +88,9 @@ export interface RuntimeTool {
   /** A command an install runs once in its folder after unpacking, as `[program, ...args]` with the program relative to
    * the folder; an argument `{dir}` stands for the folder the install ends up in (Erlang's `Install`, which writes its paths). */
   setup?(target: RuntimeTarget): readonly string[] | undefined;
+  /** Installs `version` into `dir` itself, for a tool another program installs (mise), instead of the release's
+   * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
+  install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
   aptPackages?: readonly string[];
   env(installDir: string): ToolEnv;
@@ -97,9 +103,10 @@ export interface RuntimeTool {
   endOfLife?(version: string): { product: string; cycle: string } | undefined;
 }
 
-/** The tool's folder below a runtimes folder: `github/owner/repo` for `github:owner/repo`, as a `:` cannot be in PATH. */
+/** The tool's folder below a runtimes folder, as a `:` cannot be in PATH: `github/owner/repo` for `github:owner/repo`,
+ * `mise/aqua+cli/cli` for `mise:aqua:cli/cli`. */
 export function toolFolder(name: string): string {
-  return name.replace(':', '/');
+  return name.replace(':', '/').replaceAll(':', '+');
 }
 
 /** A release has no build for a machine, as opposed to a list that could not be read. */

@@ -47,7 +47,7 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 - **Bun** on x64 is the baseline build, which runs on every x64 CPU.
 - **Python** is a full CPython with pip. `pip install` without a virtual environment writes into the shared install; use `python -m venv`.
 - **Erlang** on Linux is built for Ubuntu 22.04 and runs on that, Debian 12 and anything newer.
-- Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile, unless they publish release files; see the next section.
+- Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile, unless they publish release files or mise installs them; see the next sections.
 
 ### Tools from a project's releases
 
@@ -63,6 +63,24 @@ runtime: [node@24, github:cli/cli@2, github:jqlang/jq@1.7, gitlab:gitlab-org/cli
 - **The check:** the SHA-256 GitHub states for each release file, or a checksum file in the same release (`<file>.sha256`, `checksums.txt`, `SHA256SUMS`, …). A file with neither is refused. Both come from the forge, like the file itself.
 - **The install:** an archive with one folder at its top installs that folder; a bare program keeps its file name up to the version, system or machine part (`jq-linux-amd64` becomes `jq`, `forgejo-runner-13.3.0-linux-amd64` becomes `forgejo-runner`). Both the install and its `bin` folder go first on `PATH`.
 - GitHub's API allows 60 requests an hour without a login; Portler asks once a day per project. With a token in [`logins:`](/guide/mirrors#logins) for `api.github.com`, the limit is GitHub's for that token. A [mirror rule](/guide/mirrors) for `https://api.github.com/` and `https://github.com/` sends both to a mirror.
+
+### Any tool mise installs
+
+`mise:<tool>` installs any tool [mise](https://mise.jdx.dev) knows, by mise's own name for it, with or without its backend:
+
+```yaml
+runtime: [node@24, mise:jq@1.7, mise:aqua:cli/cli@2, mise:npm:prettier@3, mise:java@temurin-21]
+```
+
+- **mise itself:** Portler downloads mise 2026.12.6 the first time an entry needs it and checks the download against the SHA-256 written into Portler before it runs it, so a changed or swapped download never runs. Like every install, it is not checked again later. It lives in `~/.portler/runtimes/mise/` and is never on `PATH`. A new Portler release brings a new mise.
+- **Versions** mean what they mean to mise: Portler asks `mise latest <tool>@<version>` and keeps the answer for a day. A listed version is taken as it is (`jq@1.7` is 1.7), a prefix takes the newest stable match (`java@21`, `java@temurin-21`), and mise's aliases work (`java@lts`, `latest`). When mise cannot reach the network, Portler uses mise's answer from earlier, however old, and says so. With no answer from earlier, it runs the newest installed version that is the one asked for or starts with it and a `.`, `-` or `+`; an alias such as `lts` then fails.
+- **The install:** mise installs the tool into the entry's own folder (`~/.portler/runtimes/mise/<tool>/<version>-<os>-<arch>/`, with a `+` for each further `:` in the name), and Portler links each program from mise's bin folders into its `bin` folder, which goes first on `PATH`. Only `PATH` is set: variables mise would set for a tool (such as `JAVA_HOME`) are not. Prefer Portler's own entry where there is one (`java@21` sets `JAVA_HOME`).
+- **Apart from your mise:** this mise reads no `mise.toml`, `.tool-versions` or mise config of the project or your home, no default package list (`~/.default-python-packages`, `~/.default-gems`, `~/.default-go-packages`, `~/.default-npm-packages`), no `MISE_*` variable from the environment, and keeps its cache under `~/.portler/runtimes/.mise/`. It gets no forge token from the environment (`GITHUB_TOKEN`, `GH_TOKEN`, `GITLAB_TOKEN`, …) and does not read the logins of `gh`, `glab` or `fj`: a `token` login for `api.github.com` in the user config's [`logins:`](/guide/mirrors#logins) reaches it as `GITHUB_TOKEN`, unless a mirror rule is a regular expression or could change a GitHub URL, as mise would send the token to the mirror.
+- **Backends:** `asdf` and `vfox` plugins are turned off, as they run code from a plugin's git repository that nothing checks. Every other backend works. `npm:`, `pipx:`, `cargo:`, `go:` and `gem:` need their language on `PATH` while they install, from the shell, not from Portler's other entries.
+- **The check** is mise's own, which differs by backend: aqua's checksums and signatures, GitHub's attestations, a release's checksum file. Portler checks only the mise binary.
+- **Network:** mise gets your [mirror rules](/guide/mirrors) (they have the same format as mise's `url_replacements`), proxy and CA settings; as for Portler's own downloads, this machine is never reached through the proxy. A rule to a plain `http` mirror other than this machine is left out, as Portler downloads nothing over plain `http` from elsewhere, and a rule with a lookahead or lookbehind (`(?=`, `(?<!`) stops the install, as mise cannot read it. mise also asks `mise-versions.jdx.dev` for versions and `api.github.com` for release files, so a mirror setup needs rules for those as well.
+- **Logins:** of the [logins](/guide/mirrors#logins), mise gets the username and password ones for the hosts Portler would send them to, in a netrc file (only your user can read it) that is removed when mise ends. What mise runs while it installs (an npm `postinstall` script, a cargo `build.rs`) can read that file too, and the GitHub token above. A host a rule reaches over plain `http` gets no login. If Portler is killed while mise runs, the next `mise:` install removes it. A login with a space or a quote in it cannot go in a netrc: Portler says so, and mise goes without it. A bearer `token` login reaches mise only as the GitHub token above.
+- `up docker` and `up k8s` cannot build an image with a `mise:` entry yet: give that service its own `image` or `dockerfile`.
 
 A service gets the top-level entries plus its own. An entry of its own replaces a top-level entry for the same tool, so `runtime: node@22` on one service keeps the rest of the project on the top-level Node.
 
@@ -97,6 +115,8 @@ A missing version is downloaded before anything starts, with a `[portler] runtim
 2. It picks the newest release that matches the entry and has a build for this machine.
 3. It downloads the archive (`.tar.gz`, `.tar.xz` or `.zip`) over HTTPS and compares it with the checksum the project publishes (SHA-256, or SHA-512 for .NET; some Java vendors publish only SHA-1). A mismatch installs nothing.
 4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder. Erlang's Linux builds then run their own `Install` script, which writes the paths of the install into it.
+
+A [`mise:` entry](#any-tool-mise-installs) is the exception: mise reads the list and installs the tool.
 
 | Tool | Release list | Checksums |
 | --- | --- | --- |
@@ -179,6 +199,7 @@ The project's own `.dockerignore` applies (with Podman, its `.containerignore` w
 - With Docker, the build needs BuildKit (the default of current Docker), because only BuildKit reads the ignore file Portler writes next to the Dockerfile; Portler sets `DOCKER_BUILDKIT=1` for it, so a Docker without BuildKit fails the build instead of copying env files in. Podman reads that file itself.
 - The image is built on `docker.io/library/debian:13-slim` with `git`, `curl` and CA certificates, plus what a tool needs to run: `gcc` and `libc6-dev` for Rust (it links with them), `libicu76` for .NET, `libatomic1` for Node.js, and `unzip` or `xz-utils` to unpack. Any other compiler or system library a step needs is not there; use your own `dockerfile` then. The base image and apt's packages can come from your mirrors: see [Proxies and mirrors](/guide/mirrors#in-docker-and-kubernetes-mode).
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
+- A `mise:` entry cannot be built into the image yet.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
 
@@ -200,3 +221,4 @@ Not every tool is covered by each source. Where one is not, `check` says "not co
 | `rust`, `dotnet`, `elixir` | Not covered | No | Yes |
 | `zig` | Not covered | No | Not covered |
 | `github:`, `gitlab:`, `forgejo:` | By the release's tag, on github.com, gitlab.com and codeberg.org | No | Not covered |
+| `mise:` | Not covered | No | Not covered |

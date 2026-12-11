@@ -1,0 +1,273 @@
+/**
+ * `mise:` entries. A fake mise (a shell script) stands in for the real one, placed where Portler keeps its checked
+ * mise; the download of the real one is only tried against a local server that serves the wrong file.
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, beforeEach, describe, it } from 'node:test';
+import { normalizeRuntime } from '../src/config/runtime.ts';
+import { resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
+import { resolveRuntime } from '../src/runtime/index.ts';
+import { hostTarget, targetName } from '../src/runtime/platform.ts';
+import { installDir, planVersion } from '../src/runtime/store.ts';
+import { findTool } from '../src/runtime/tools.ts';
+import { MISE_VERSION } from '../src/runtime/tools/mise.ts';
+import { resetNetworkSettings } from '../src/net/settings.ts';
+import { isPidAlive } from '../src/process/pids.ts';
+import { fnv1aBase36 } from '../src/util/hash.ts';
+
+// `latest` answers as mise would (nothing for 9.9); `install` writes a program `<tool>-tool` that prints the version. FAKE_MISE_BIN_PATH sends
+// bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
+const FAKE_MISE = `#!/bin/sh
+log="$(dirname "$0")/../calls.log"
+{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|no_proxy=|NO_PROXY=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
+case "$1" in
+  latest)
+    echo "mise WARN  deprecated [setting.python.default_packages_file]: Default python package files are deprecated." >&2
+    if [ -n "\${FAKE_MISE_OFFLINE:-}" ]; then echo "mise WARN  Remote versions cannot be fetched for $2" >&2; exit 0; fi
+    case "$2" in
+      java@lts) echo '25.0.5.1+2.0.LTS' ;;
+      java@kona-17) echo 'kona-17.0.21.1.b1' ;;
+      *@9.9) ;;
+      *) echo 1.7.1 ;;
+    esac ;;
+  install)
+    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool" >&2; exit 1; fi
+    if [ "$2" = "slow@1.7.1" ]; then sleep 60 & echo $! > "$(dirname "$0")/../helper.pid"; mkdir -p "$MISE_DATA_DIR/partial"; wait; fi
+    tool="\${2%@*}"; version="\${2##*@}"; dir="$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin"
+    mkdir -p "$dir" && printf '#!/bin/sh\\necho %s\\n' "$version" > "$dir/$(echo "$tool" | tr ':/' '--')-tool" && chmod 755 "$dir"/*
+    : > "$dir/not-a-program"; ln -s /bin/sh "$dir/outside-program" ;;
+  bin-paths)
+    tool="\${2%@*}"; version="\${2##*@}"
+    echo "\${FAKE_MISE_BIN_PATH:-$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin}" ;;
+  *) exit 2 ;;
+esac
+`;
+
+const HOST = targetName(hostTarget());
+let globalDir: string;
+let miseDir: string;
+let server: http.Server;
+const saved: Record<string, string | undefined> = {};
+const VARIABLES = [
+  'PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'GITHUB_TOKEN', 'GH_TOKEN',
+  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+];
+
+function setEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
+
+/** Puts the fake mise where Portler keeps its checked mise, with the marker that says it is installed. */
+async function placeFakeMise(): Promise<void> {
+  await fs.mkdir(path.join(miseDir, 'bin'), { recursive: true });
+  await fs.writeFile(path.join(miseDir, 'bin', 'mise'), FAKE_MISE, { mode: 0o755 });
+  const marker = { tool: 'mise', version: MISE_VERSION, target: HOST, lts: false, artifacts: [] };
+  await fs.writeFile(path.join(miseDir, '.portler-runtime.json'), JSON.stringify(marker));
+}
+
+async function calls(): Promise<string> {
+  return fs.readFile(path.join(miseDir, 'calls.log'), 'utf8').catch(() => '');
+}
+
+before(async () => {
+  for (const name of VARIABLES) saved[name] = process.env[name];
+  for (const name of VARIABLES) delete process.env[name];
+  server = http.createServer((_request, response) => response.writeHead(200).end('not the mise archive'));
+  server.on('clientError', (_error, socket) => socket.destroy());
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  globalDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-mise-')));
+  process.env.PORTLER_GLOBAL_DIR = globalDir;
+  miseDir = installDir('mise', MISE_VERSION, hostTarget());
+});
+
+beforeEach(async () => {
+  for (const name of VARIABLES) if (name !== 'PORTLER_GLOBAL_DIR') delete process.env[name];
+  resetNetworkSettings();
+  await fs.rm(path.join(globalDir, 'config.yml'), { force: true });
+});
+
+after(async () => {
+  for (const name of VARIABLES) setEnv(name, saved[name]);
+  resetNetworkSettings();
+  await new Promise((resolve) => server.close(resolve));
+  await fs.rm(globalDir, { recursive: true, force: true });
+});
+
+describe('mise: entries', () => {
+  it('runs nothing from a mise download that does not match the pinned checksum', async () => {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://(.*)$': `${base}/$1` });
+    try {
+      await assert.rejects(resolveRuntime(['mise:checked@1.7']), /checksum/i);
+      await assert.rejects(fs.access(path.join(miseDir, 'bin', 'mise')));
+    } finally {
+      delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
+  });
+
+  it('installs a tool with the checked mise, isolated from the user\'s mise settings, and puts its programs on PATH', async () => {
+    await placeFakeMise();
+    process.env.MISE_EXPERIMENTAL = '1';
+    process.env.GITHUB_TOKEN = 'from-the-shell';
+    process.env.PORTLER_NODE_MIRROR = 'https://mirror.example/node/';
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://mirror.example/gh/', 'http://deb.debian.org/debian/': 'http://apt.example/debian/', 'https://pypi.org/': 'http://apt.example/pypi/', 'regex:^https://(\\w+)\\.example\\.org/': 'http://$1.apt.example/' });
+    // A run a killed Portler left: its pid is gone.
+    await fs.mkdir(path.join(globalDir, 'runtimes', '.mise', 'runs', 'run-999999999-left'), { recursive: true });
+    await fs.writeFile(
+      path.join(globalDir, 'config.yml'),
+      ['logins:', '  mirror.example:', '    username: me', '    password: secret', '  apt.example:', '    username: plain', '    password: text', '  tokens.example:', '    token: abc', 'proxy:', '  https: http://proxy.example:3128', ''].join('\n'),
+    );
+    const runtime = await resolveRuntime(['mise:aqua:owner/hello@1.7']);
+    const dir = installDir('mise:aqua:owner/hello', '1.7.1', hostTarget());
+    assert.deepEqual(runtime.paths, [`${dir}/bin`]);
+    assert.ok(dir.includes(`${path.sep}mise${path.sep}aqua+owner${path.sep}hello${path.sep}`), dir);
+    // Programs only, linked from mise's bin folder inside the install; not one that leads out of it.
+    assert.deepEqual(await fs.readdir(path.join(dir, 'bin')), ['aqua-owner-hello-tool']);
+    assert.ok((await fs.realpath(path.join(dir, 'bin', 'aqua-owner-hello-tool'))).startsWith(path.join(dir, 'mise')));
+    const log = await calls();
+    assert.match(log, /ARGS latest aqua:owner\/hello@1\.7\n/);
+    assert.match(log, /ARGS install aqua:owner\/hello@1\.7\.1/);
+    assert.match(log, /ENV MISE_NO_CONFIG=1/);
+    assert.match(log, /ENV MISE_DISABLE_BACKENDS=asdf,vfox/);
+    assert.doesNotMatch(log, /MISE_EXPERIMENTAL/);
+    assert.ok(log.includes(`ENV MISE_DATA_DIR=${dir}/mise\n`));
+    // Rules mise's regular expressions can read; none to a plain http mirror elsewhere.
+    const rules = JSON.parse(/ENV MISE_URL_REPLACEMENTS=(.*)/.exec(log)![1]!) as Record<string, string>;
+    assert.deepEqual(Object.values(rules), ['https://mirror.example/gh/', 'https://mirror.example/node/', 'https://mirror.example/node']);
+    assert.doesNotMatch(Object.keys(rules).join(' '), /\(\?=/);
+    assert.doesNotMatch(log, /GITHUB_TOKEN/);
+    assert.match(log, /ENV https_proxy=http:\/\/proxy\.example:3128/);
+    // A mirror on this machine is never asked through the proxy, as for Portler's own downloads.
+    assert.match(log, /ENV no_proxy=localhost,127\.0\.0\.1,::1\n/);
+    assert.match(log, /ENV NO_PROXY=localhost,127\.0\.0\.1,::1\n/);
+    // A password login for the mirror; a token has no netrc form.
+    assert.match(log, /NETRC machine mirror\.example login me password secret;/);
+    assert.doesNotMatch(log, /tokens\.example/);
+    assert.doesNotMatch(log, /apt\.example login/, 'no login for a host reached over plain http');
+    assert.match(log, /ENV MISE_PYTHON_DEFAULT_PACKAGES_FILE=.*no-default-packages/);
+    assert.match(log, /ENV MISE_GITLAB_GLAB_CLI_TOKENS=false/);
+    assert.match(log, /ENV MISE_FORGEJO_FJ_CLI_TOKENS=false/);
+    // The run's folder, with the netrc in it, is gone after.
+    assert.deepEqual(await fs.readdir(path.join(globalDir, 'runtimes', '.mise', 'runs')), []);
+  });
+
+  it('takes the version mise picks, keeps its answer for a day, and names a version mise does not have', async () => {
+    await placeFakeMise();
+    const pick = async (selector: string) => (await planVersion('mise:java', selector, hostTarget())).version;
+    assert.equal(await pick('lts'), '25.0.5.1+2.0.LTS');
+    assert.equal(await pick('kona-17'), 'kona-17.0.21.1.b1');
+    await assert.rejects(pick('9.9'), /no mise:java release matches mise:java@9\.9/);
+    const asked = (await calls()).match(/ARGS latest java@lts/g)?.length;
+    assert.equal(await pick('lts'), '25.0.5.1+2.0.LTS');
+    assert.equal((await calls()).match(/ARGS latest java@lts/g)?.length, asked, 'the second plan reads the kept answer');
+  });
+
+  it('gives mise a GitHub token only from the user config, and refuses a rule mise cannot read', async () => {
+    await placeFakeMise();
+    await fs.writeFile(path.join(globalDir, 'config.yml'), ['logins:', '  api.github.com:', '    token: from-config', ''].join('\n'));
+    await resolveRuntime(['mise:tokened@1.7']);
+    assert.match(await calls(), /ENV GITHUB_TOKEN=from-config/);
+    // A rule for part of GitHub's API would take the token along to the mirror.
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://api.github.com/repos/': 'https://mirror.example/gh-api/' });
+    await resolveRuntime(['mise:pathrule@1.7']);
+    const lastRun = (await calls()).split('ARGS ').at(-1)!;
+    assert.doesNotMatch(lastRun, /GITHUB_TOKEN/);
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://example\\.org(?=/)': 'https://mirror.example' });
+    try {
+      await assert.rejects(resolveRuntime(['mise:lookahead@1.7']), /lookahead or lookbehind/);
+    } finally {
+      delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
+  });
+
+  it('gives mise a mirror on this machine over plain http, and no rule that turns https into plain http', async () => {
+    await placeFakeMise();
+    process.env.PORTLER_GO_MIRROR = 'http://localhost';
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https:': 'http:' });
+    await resolveRuntime(['mise:plain@1.7']);
+    const rules = JSON.parse([...(await calls()).matchAll(/ENV MISE_URL_REPLACEMENTS=(.*)/g)].at(-1)![1]!) as Record<string, string>;
+    assert.deepEqual(Object.values(rules), ['http://localhost/', 'http://localhost', 'http://localhost/', 'http://localhost']);
+  });
+
+  it('uses the answer from earlier when mise cannot read the list, and says why when there is none', async () => {
+    await placeFakeMise();
+    const tool = findTool('mise:offline')!;
+    const kept = path.join(globalDir, 'runtimes', 'mise', 'offline', `index-${fnv1aBase36(`${tool.indexUrl(hostTarget())}#1.7`)}.json`);
+    await fs.mkdir(path.dirname(kept), { recursive: true });
+    await fs.writeFile(kept, '1.7.0\n');
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    await fs.utimes(kept, twoDaysAgo, twoDaysAgo);
+    // A newer install that also starts with 1.7 does not replace mise's answer.
+    const newer = installDir('mise:offline', '1.7.1', hostTarget());
+    await fs.mkdir(newer, { recursive: true });
+    await fs.writeFile(path.join(newer, '.portler-runtime.json'), JSON.stringify({ tool: 'mise:offline', version: '1.7.1', target: HOST, lts: false, artifacts: [] }));
+    process.env.FAKE_MISE_OFFLINE = '1';
+    assert.equal((await planVersion('mise:offline', '1.7', hostTarget())).version, '1.7.0');
+    assert.equal(await fs.readFile(kept, 'utf8'), '1.7.0\n', 'the answer from earlier is kept');
+    await assert.rejects(planVersion('mise:offline', '2', hostTarget()), (error: Error) => /cannot be fetched/.test(error.message) && !/deprecated/.test(error.message));
+  });
+
+  it('never installs into a folder that holds another tool', async () => {
+    await placeFakeMise();
+    const dir = installDir('mise:taken', '1.7.1', hostTarget());
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, '.portler-runtime.json'), JSON.stringify({ tool: 'mise:other', version: '1.7.1', target: HOST, lts: false, artifacts: [] }));
+    await assert.rejects(resolveRuntime(['mise:taken@1.7']), /holds mise:other/);
+    assert.ok(await fs.stat(path.join(dir, '.portler-runtime.json')));
+  });
+
+  it('removes a failed install and says what mise said', async () => {
+    await placeFakeMise();
+    process.env.FAKE_MISE_FAIL = '1';
+    try {
+      await assert.rejects(resolveRuntime(['mise:failing@1.7.0']), /no such tool/);
+    } finally {
+      delete process.env.FAKE_MISE_FAIL;
+    }
+    await assert.rejects(fs.access(installDir('mise:failing', '1.7.0', hostTarget())));
+  });
+
+  it('stops mise and what it started on cancel, before it removes the install', async () => {
+    await placeFakeMise();
+    const pidFile = path.join(miseDir, 'helper.pid');
+    await fs.rm(pidFile, { force: true });
+    const controller = new AbortController();
+    const install = resolveRuntime(['mise:slow@1.7'], controller.signal);
+    let helper = 0;
+    for (let tries = 0; helper === 0 && tries < 200; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      helper = Number(await fs.readFile(pidFile, 'utf8').catch(() => '0'));
+    }
+    assert.ok(helper > 0, 'the fake mise started its helper');
+    controller.abort();
+    await assert.rejects(install);
+    // The helper is this test's own grandchild; a zombie waiting for its reaper counts as stopped.
+    assert.equal(isPidAlive(helper), false);
+    await assert.rejects(fs.access(installDir('mise:slow', '1.7.1', hostTarget())));
+  });
+
+  it('refuses a bin folder outside the install', async () => {
+    await placeFakeMise();
+    process.env.FAKE_MISE_BIN_PATH = '/usr/bin';
+    try {
+      await assert.rejects(resolveRuntime(['mise:outside@1.7']), /outside the install/);
+    } finally {
+      delete process.env.FAKE_MISE_BIN_PATH;
+    }
+    await assert.rejects(fs.access(installDir('mise:outside', '1.7.1', hostTarget())));
+  });
+
+  it('reads mise tool names and versions that are safe as folders, and keeps them out of generated images', async () => {
+    for (const name of ['mise:jq', 'mise:aqua:cli/cli', 'mise:npm:@scope/name', 'mise:cargo:ripgrep']) assert.ok(findTool(name), name);
+    for (const name of ['mise:', 'mise:../x', 'mise:a/../b', 'mise:a::b', 'mise:a b', 'mise:a/', 'mise:-x']) assert.equal(findTool(name), undefined, name);
+    assert.deepEqual(normalizeRuntime(['mise:jq@latest', 'mise:java@temurin-21'], 'runtime'), ['mise:jq@latest', 'mise:java@temurin-21']);
+    assert.throws(() => normalizeRuntime(['mise:jq@1/2'], 'runtime'), /no version Portler understands/);
+    await assert.rejects(resolveImageRuntimes(['mise:jq@1.7']), /generated image cannot install mise: entries/);
+  });
+});

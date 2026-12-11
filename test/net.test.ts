@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { extraCaFiles } from '../src/net/ca.ts';
-import { authorizationHeader, loginFor, mirrorRules, parseNetrc, resetNetrcCache, rewriteUrl } from '../src/net/mirrors.ts';
+import { authorizationHeader, loginFor, mirrorHosts, mirrorRules, parseNetrc, resetNetrcCache, rewriteUrl } from '../src/net/mirrors.ts';
 import { parseUserNetwork, resetNetworkSettings } from '../src/net/settings.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { proxyEnv, proxyFor } from '../src/net/proxy.ts';
@@ -112,6 +112,11 @@ describe('mirror rules', () => {
     assert.equal(rewriteUrl('https://go.dev/dl/?mode=json&include=all', rules), 'https://art.corp/go/?mode=json&include=all');
     assert.equal(rewriteUrl('https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz', rules), 'https://art.corp/go/go1.27.1.linux-amd64.tar.gz', 'where go.dev sends the downloads');
     assert.equal(rewriteUrl('https://nodejs.org/distribution', rules), 'https://nodejs.org/distribution');
+    // A mirror named by host alone still counts as one, for its netrc login.
+    assert.deepEqual([...mirrorHosts({ PORTLER_NODE_MIRROR: 'https://nodejs.mirror.corp' } as NodeJS.ProcessEnv)], ['nodejs.mirror.corp']);
+    // A host the rule builds is no host: no netrc login goes to its first part.
+    const built = JSON.stringify({ 'regex:^https://([^.]+)\\.example\\.org/': 'https://github.com$1.mirror.corp/' });
+    assert.deepEqual([...mirrorHosts({ PORTLER_URL_REPLACEMENTS: built } as NodeJS.ProcessEnv)], []);
   });
 
   it('refuses rules that are not a JSON object of strings or not a regular expression', () => {
