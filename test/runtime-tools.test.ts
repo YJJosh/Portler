@@ -209,7 +209,8 @@ describe('runtime tools: Swift', () => {
       // On this machine only a build for its distribution counts.
       process.env.PORTLER_SWIFT_PLATFORM = 'debian12';
       assert.equal(swift.has(hostTarget()), false);
-      assert.equal(tool('swift').variant!(hostTarget()), 'debian12');
+      const linux = hostTarget().os === 'linux' && hostTarget().libc !== 'musl';
+      assert.equal(tool('swift').variant!(hostTarget()), linux ? 'debian12' : undefined);
       assert.equal(tool('swift').variant!(MAC_ARM64), undefined);
     } finally {
       if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;
