@@ -16,7 +16,8 @@ import type { EnvMap } from '../types/index.ts';
 /** One published file of a release. A release may need several, unpacked into one folder (Rust's components). */
 export interface Artifact {
   url: string;
-  checksum: Checksum;
+  /** Not set for a file only `verify` checks (Swift's signature); such a file cannot go into a generated image. */
+  checksum?: Checksum;
   /** `file` for a bare program, written into the install as `root`. */
   format: ArchiveFormat | 'file';
   /** The folder in the archive that becomes the install folder, `/`-separated; '' for the archive's top. For a `file`,
@@ -28,7 +29,7 @@ export interface Artifact {
   /** Paths below `root` to leave out: files that several artifacts of one release all have (Rust's `manifest.in`). */
   skip?: readonly string[];
   /** A further check of the downloaded file on this machine, after its checksum: Zig's minisign signature. A
-   * generated image build relies on the checksum alone. */
+   * generated image build relies on the checksum alone. Required without a checksum. */
   verify?(file: string, signal?: AbortSignal): Promise<void>;
 }
 
@@ -91,6 +92,8 @@ export interface RuntimeTool {
   /** Installs `version` into `dir` itself, for a tool another program installs (mise), instead of the release's
    * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
   install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
+  /** Why a generated image cannot install the tool; not set when it can. */
+  imageLimit?: string;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
   aptPackages?: readonly string[];
   env(installDir: string): ToolEnv;

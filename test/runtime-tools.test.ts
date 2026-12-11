@@ -27,6 +27,12 @@ import { provenanceDigests } from '../src/runtime/tools/ruby.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import { rewriteUrl } from '../src/net/mirrors.ts';
 import { resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
+import { trustTestKey } from '../src/runtime/pgp.ts';
+import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.ts';
+import { hostPlatform } from '../src/runtime/tools/swift.ts';
+import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
+
+trustTestKey(TEST_KEY);
 
 const LINUX_X64: RuntimeTarget = { os: 'linux', arch: 'x64', libc: 'glibc' };
 const LINUX_ARM64: RuntimeTarget = { os: 'linux', arch: 'arm64', libc: 'glibc' };
@@ -99,7 +105,7 @@ describe('runtime tools: Bun, Deno, Zig, .NET', () => {
       },
     ]);
     assert.equal((await bun.artifacts({ os: 'linux', arch: 'arm64', libc: 'musl' }))[0]!.root, 'bun-linux-aarch64-musl');
-    assert.equal((await bun.artifacts(MAC_ARM64))[0]!.checksum.hex, sum('c'));
+    assert.equal((await bun.artifacts(MAC_ARM64))[0]!.checksum!.hex, sum('c'));
     // No sum for this machine: no download, after reading the list once more.
     await assert.rejects(bun.artifacts(MUSL_X64), NoDownloadError);
     assert.deepEqual(tool('bun').links, { bunx: 'bun' });
@@ -114,7 +120,7 @@ describe('runtime tools: Bun, Deno, Zig, .NET', () => {
     const deno = release('deno', list, '2.1.0');
     const [artifact] = await deno.artifacts(MAC_ARM64);
     assert.equal(artifact!.url, 'https://github.com/denoland/deno/releases/download/v2.1.0/deno-aarch64-apple-darwin.zip');
-    assert.equal(artifact!.checksum.hex, sum('d'));
+    assert.equal(artifact!.checksum!.hex, sum('d'));
     assert.equal(deno.has(MUSL_X64), false);
     // Left out of the list, so `check` cannot pick a version `up` would refuse.
     assert.deepEqual(tool('deno').parseIndex(list).map((entry) => entry.version), ['2.1.0']);
@@ -175,9 +181,85 @@ describe('runtime tools: Bun, Deno, Zig, .NET', () => {
     });
     await assert.rejects(release('dotnet', list, '10.0.100').artifacts(MAC_ARM64), NoDownloadError);
     serve(url, notes(['10.0.101', '10.0.100']));
-    assert.equal((await release('dotnet', list, '10.0.101').artifacts({ os: 'linux', arch: 'arm64', libc: 'musl' }))[0]!.checksum.hex, sum('b', 128));
+    assert.equal((await release('dotnet', list, '10.0.101').artifacts({ os: 'linux', arch: 'arm64', libc: 'musl' }))[0]!.checksum!.hex, sum('b', 128));
     assert.deepEqual(tool('dotnet').endOfLife!('10.0.101'), { product: 'dotnet', cycle: '10' });
     assert.deepEqual(tool('dotnet').endOfLife!('3.1.426'), { product: 'dotnet', cycle: '3.1' });
+  });
+});
+
+describe('runtime tools: Swift', () => {
+  const LIST = JSON.stringify([
+    { name: '6.0.3', tag: 'swift-6.0.3-RELEASE', platforms: [
+      { name: 'Ubuntu 24.04', platform: 'Linux', archs: ['x86_64', 'aarch64'] },
+      { name: 'Red Hat Universal Base Image 9', platform: 'Linux', dir: 'ubi9', archs: ['x86_64'] },
+      { name: 'Windows 10', platform: 'Windows', archs: ['x86_64'] },
+      { name: 'Static SDK', platform: 'static-sdk', archs: ['x86_64'] },
+    ] },
+    { name: '6.1-dev', platforms: [] },
+  ]);
+
+  it('reads the builds per Linux distribution, none for musl or macOS, and this machine\'s distribution', async () => {
+    assert.deepEqual(tool('swift').parseIndex(LIST).map((entry) => entry.version), ['6.0.3']);
+    const swift = release('swift', LIST, '6.0.3');
+    assert.deepEqual([LINUX_X64, LINUX_ARM64, MUSL_X64, MAC_ARM64].map((target) => swift.has(target)), [true, true, false, false]);
+    const dir = await fs.mkdtemp(path.join(globalDir, 'os-'));
+    const read = async (text: string, env: NodeJS.ProcessEnv = {}) => {
+      await fs.writeFile(path.join(dir, 'os-release'), text);
+      return hostPlatform(env, path.join(dir, 'os-release'));
+    };
+    assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n'), 'ubuntu24.04');
+    assert.equal(await read('ID=debian\nVERSION_ID="12"\n'), 'debian12');
+    assert.equal(await read('ID="rocky"\nVERSION_ID="9.4"\n'), 'ubi9');
+    assert.equal(await read('ID=amzn\nVERSION_ID="2023"\n'), 'amazonlinux2023');
+    assert.equal(await read('ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="22"\nUBUNTU_CODENAME=noble\n'), 'ubuntu24.04');
+    assert.equal(await read('ID=arch\n'), undefined);
+    assert.equal(await read('ID=arch\n', { PORTLER_SWIFT_PLATFORM: 'debian12' }), 'debian12');
+    assert.equal(await hostPlatform({}, path.join(dir, 'missing')), undefined);
+    await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet/);
+  });
+
+  it('installs a build signed with a Swift release key, and refuses another signature or another build in the file', { skip: targetNameOf(hostTarget()) !== 'linux-x64' && 'needs Linux x64 with glibc' }, async () => {
+    const stem = 'swift-6.0.3-RELEASE-ubuntu24.04';
+    const url = `https://download.swift.org/swift-6.0.3-release/ubuntu2404/swift-6.0.3-RELEASE/${stem}.tar.gz`;
+    const tarball = async (top: string) => {
+      const dir = await fs.mkdtemp(path.join(globalDir, 'swift-'));
+      await fs.mkdir(path.join(dir, top, 'usr', 'bin'), { recursive: true });
+      await fs.writeFile(path.join(dir, top, 'usr', 'bin', 'swift'), '#!/bin/sh\necho swift\n', { mode: 0o755 });
+      execFileSync('tar', ['-czf', path.join(dir, 'out.tar.gz'), '-C', dir, top]);
+      return fs.readFile(path.join(dir, 'out.tar.gz'));
+    };
+    const good = await tarball(stem);
+    const previous = process.env.PORTLER_SWIFT_PLATFORM;
+    process.env.PORTLER_SWIFT_PLATFORM = 'ubuntu24.04';
+    try {
+      const swift = release('swift', LIST, '6.0.3');
+      const [artifact] = await swift.artifacts(LINUX_X64);
+      assert.equal(artifact!.url, url);
+      assert.equal(artifact!.checksum, undefined, 'swift.org publishes no checksum');
+      assert.equal(artifact!.root, stem);
+
+      serve(url, good);
+      serve(`${url}.sig`, signDetached(Buffer.from('another file')));
+      await assert.rejects(installRelease(tool('swift'), swift, LINUX_X64), new RegExp(`the signature of ${stem}\\.tar\\.gz does not match it; nothing was installed`));
+      // Another signed Swift file under this name: its folder says what it is.
+      const other = await tarball('swift-5.10-RELEASE-ubuntu22.04');
+      serve(url, other);
+      serve(`${url}.sig`, signDetached(other));
+      await assert.rejects(installRelease(tool('swift'), swift, LINUX_X64), /swift-6\.0\.3-RELEASE-ubuntu24\.04/);
+
+      serve(url, good);
+      serve(`${url}.sig`, Buffer.from(`-----BEGIN PGP SIGNATURE-----\nVersion: GnuPG v2\n\n${signDetached(good).toString('base64').replace(/(.{64})/g, '$1\n')}\n=abcd\n-----END PGP SIGNATURE-----\n`));
+      const dir = await installRelease(tool('swift'), swift, LINUX_X64);
+      assert.equal(execFileSync(path.join(dir, 'usr', 'bin', 'swift'), { encoding: 'utf8' }), 'swift\n');
+      const marker = JSON.parse(await fs.readFile(path.join(dir, '.portler-runtime.json'), 'utf8')) as { artifacts: unknown };
+      assert.deepEqual(marker.artifacts, [{ url, algorithm: 'sha256', checksum: createHash('sha256').update(good).digest('hex') }], 'the marker records what was downloaded');
+
+      process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
+      await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);
+    } finally {
+      if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;
+      else process.env.PORTLER_SWIFT_PLATFORM = previous;
+    }
   });
 });
 
@@ -311,7 +393,7 @@ describe('runtime tools: Python, Java, Rust', () => {
     const rust = release('rust', '1.83.0\nstable\n', '1.83.0');
     const artifacts = await rust.artifacts(LINUX_X64);
     assert.deepEqual(
-      artifacts.map((artifact) => [artifact.format, artifact.root, artifact.checksum.hex === sum('2'), artifact.skip]),
+      artifacts.map((artifact) => [artifact.format, artifact.root, artifact.checksum!.hex === sum('2'), artifact.skip]),
       [
         ['tar.xz', 'rustc-1.83.0-x86_64-unknown-linux-gnu/rustc', true, ['manifest.in']],
         ['tar.xz', 'cargo-1.83.0-x86_64-unknown-linux-gnu/cargo', true, ['manifest.in']],
@@ -344,7 +426,7 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.deepEqual(await ruby.artifacts(LINUX_ARM64), [
       { url: 'https://github.com/jdx/ruby/releases/download/3.4.4-2/ruby-3.4.4.arm64_linux.tar.gz', checksum: { algorithm: 'sha256', hex: sum('7') }, format: 'tar.gz', root: '*' },
     ]);
-    assert.equal((await ruby.artifacts(MAC_ARM64))[0]!.checksum.hex, sum('8'));
+    assert.equal((await ruby.artifacts(MAC_ARM64))[0]!.checksum!.hex, sum('8'));
     assert.equal(ruby.has(MUSL_X64), false);
     assert.equal(ruby.has(MAC_X64), false);
     // One file with two checksums: neither is trusted.
@@ -749,14 +831,14 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     const files = (name: string, ...lists: string[]) =>
       forge.parseIndex(JSON.stringify([{ tag_name: '1.0.0', assets: [asset(name), ...lists.map(asset)] }]))[0]!.artifacts(LINUX_X64);
     await assert.rejects(files('a-linux-amd64.tar.gz', 'a-linux-amd64.tar.gz.sha256'), /has no checksum/, 'a line for another file');
-    assert.equal((await files('b-linux-amd64.tar.gz', 'b-linux-amd64.tar.gz.sha256'))[0]!.checksum.hex, sum('2'));
-    assert.equal((await files('c-linux-amd64.tar.gz', 'checksums.sha256'))[0]!.checksum.hex, sum('3'), 'a list in .sha256 form');
+    assert.equal((await files('b-linux-amd64.tar.gz', 'b-linux-amd64.tar.gz.sha256'))[0]!.checksum!.hex, sum('2'));
+    assert.equal((await files('c-linux-amd64.tar.gz', 'checksums.sha256'))[0]!.checksum!.hex, sum('3'), 'a list in .sha256 form');
     serve(`${base}/sha256.txt`, `${sum('4')}  ./d-linux-amd64.tar.gz\n`);
-    assert.equal((await files('d-linux-amd64.tar.gz', 'sha256.txt'))[0]!.checksum.hex, sum('4'), 'a name with ./ in front');
+    assert.equal((await files('d-linux-amd64.tar.gz', 'sha256.txt'))[0]!.checksum!.hex, sum('4'), 'a name with ./ in front');
     serve(`${base}/SHA256SUMS`, `${sum('5')}  e-linux-amd64.tar.gz\n`);
     // e-darwin-arm64.tar.gz.sha256 and f-darwin-arm64.sha256 are not served: they belong to other files (even one not
     // in the release) and are not read.
-    assert.equal((await files('e-linux-amd64.tar.gz', 'e-darwin-arm64.tar.gz', 'e-darwin-arm64.tar.gz.sha256', 'f-darwin-arm64.sha256', 'SHA256SUMS'))[0]!.checksum.hex, sum('5'));
+    assert.equal((await files('e-linux-amd64.tar.gz', 'e-darwin-arm64.tar.gz', 'e-darwin-arm64.tar.gz.sha256', 'f-darwin-arm64.sha256', 'SHA256SUMS'))[0]!.checksum!.hex, sum('5'));
   });
 
   it('unpacks the one folder of an archive as the install, and checks its links where they end up', async () => {

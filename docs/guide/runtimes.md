@@ -39,6 +39,7 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 | `zig` | `0.14`, `0.14.1` | [ziglang.org](https://ziglang.org/download/) | Yes | Yes |
 | `erlang` | `28`, `28.1`, `28.1.2` | [Hex.pm builds](https://builds.hex.pm) on Linux, [erlef/otp_builds](https://github.com/erlef/otp_builds) on macOS | No | Yes |
 | `elixir` | `1.18`, `1.18.4`, `1.18.4-otp-27` | [Hex.pm builds](https://builds.hex.pm) | Yes | Yes |
+| `swift` | `6`, `6.0`, `6.0.3` | [swift.org](https://www.swift.org/install/linux/), a build per Linux distribution | No | No: use Xcode's |
 
 - The version is required, as with [presets](/guide/databases#versions). A prefix (`24`, `1.27`) means the newest release in that line, and `lts` the newest Node.js LTS release. A full version (three numbers) pins one release: `erlang@27.3.4` is OTP 27.3.4, not 27.3.4.21. A prerelease (`1.28rc1`) only works as an exact version.
 - **Java:** `java@21` is Eclipse Temurin. For another vendor, put its name first: `corretto`, `zulu`, `liberica`, `microsoft`, `oracle`, `sapmachine`, `semeru`, `graalvm-community` and the others mise-java lists. The number after the vendor is the vendor's own, as mise matches it: `zulu-17` is Zulu 17.x (Java 17), `corretto-8` takes the newest Corretto 8. Portler installs the plain JDK (no JavaFX or CRaC build), and only builds with a SHA-256, SHA-512 or SHA-1 checksum. `JAVA_HOME` points at it.
@@ -47,6 +48,7 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 - **Bun** on x64 is the baseline build, which runs on every x64 CPU.
 - **Python** is a full CPython with pip. `pip install` without a virtual environment writes into the shared install; use `python -m venv`.
 - **Erlang** on Linux is built for Ubuntu 22.04 and runs on that, Debian 12 and anything newer.
+- **Swift** has a build per Linux distribution. Portler picks it from `/etc/os-release`: Ubuntu, Debian, Fedora and Amazon Linux by their version, Red Hat-like systems (RHEL, Rocky, Alma, CentOS, Oracle Linux) as UBI, and Ubuntu-based ones such as Linux Mint as their Ubuntu release. On any other distribution, or to use another build, set [`PORTLER_SWIFT_PLATFORM`](/reference/environment#variables-portler-reads) to a build swift.org lists, such as `ubuntu24.04`. Swift needs the system packages swift.org lists for the distribution (a C library and linker, libcurl, libxml2 and the like). On macOS, Swift comes with Xcode.
 - Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile, unless they publish release files or mise installs them; see the next sections.
 
 ### Tools from a project's releases
@@ -120,7 +122,7 @@ A [`mise:` entry](#any-tool-mise-installs) is the exception: mise reads the list
 
 | Tool | Release list | Checksums |
 | --- | --- | --- |
-| `node` | `nodejs.org/dist/index.json` | `SHASUMS256.txt` of the release |
+| `node` | `nodejs.org/dist/index.json` | `SHASUMS256.txt` of the release, signed by a Node.js releaser (`SHASUMS256.txt.sig`) |
 | `go` | `go.dev/dl/?mode=json&include=all` | The release list |
 | `python` | `mise-versions.jdx.dev/tools/python-precompiled-<machine>.gz` | `SHA256SUMS` of the build |
 | `java` | `mise-java.jdx.dev/jvm/ga/<os>/<arch>.json` | The release list (from each vendor) |
@@ -132,6 +134,7 @@ A [`mise:` entry](#any-tool-mise-installs) is the exception: mise reads the list
 | `zig` | `ziglang.org/download/index.json` | The release list, and the file's minisign signature |
 | `erlang` | `builds.hex.pm/builds/otp/<…>/builds.txt`; on macOS the git tags of `github.com/erlef/otp_builds` | The release list; on macOS the file's sigstore bundle |
 | `elixir` | `builds.hex.pm/builds/elixir/builds.txt` | The release list |
+| `swift` | `www.swift.org/api/v1/install/releases.json` | None: the file's OpenPGP signature (`.sig`) |
 
 `mise-versions.jdx.dev` and `mise-java.jdx.dev` are the lists [mise](https://mise.jdx.dev) itself reads. They only name the versions (and, for Java, each vendor's download and checksum); the files come from each project.
 
@@ -149,7 +152,13 @@ Linux (glibc, and musl where the project publishes a build) and macOS are suppor
 
 ### What is checked, and what is not
 
-The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Zig is the exception: Portler also checks each file's minisign signature against the Zig project's key, on this machine (an image build relies on the checksum). Portler does not check GPG signatures (Node.js) or sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
+The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Three tools are signed, and Portler checks the signature against keys written into Portler itself, so a mirror or a compromised site cannot forge it:
+
+- **Node.js:** `SHASUMS256.txt` counts only with a valid `SHASUMS256.txt.sig` from one of the Node.js releasers' keys ([nodejs/release-keys](https://github.com/nodejs/release-keys); RSA and Ed25519 keys). Some very old releases (such as 6.0.0) have no `.sig` and are refused.
+- **Swift:** swift.org publishes no checksum, only an OpenPGP signature of each file, checked against [Swift's release keys](https://www.swift.org/keys/all-keys.asc). The folder in the archive must also name the build asked for, since a signature does not cover a file's name.
+- **Zig:** each file's minisign signature, against the Zig project's key.
+
+The Node.js and Zig checks run on this machine; an image build relies on the checksum. A release signed with a key newer than your Portler is refused until Portler is updated. Portler does not check sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
 
 Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies and mirrors](/guide/mirrors).
 
@@ -205,7 +214,7 @@ The project's own `.dockerignore` applies (with Podman, its `.containerignore` w
 - With Docker, the build needs BuildKit (the default of current Docker), because only BuildKit reads the ignore file Portler writes next to the Dockerfile; Portler sets `DOCKER_BUILDKIT=1` for it, so a Docker without BuildKit fails the build instead of copying env files in. Podman reads that file itself.
 - The image is built on `docker.io/library/debian:13-slim` with `git`, `curl` and CA certificates, plus what a tool needs to run: `gcc` and `libc6-dev` for Rust (it links with them), `libicu76` for .NET, `libatomic1` for Node.js, and `unzip` or `xz-utils` to unpack. Any other compiler or system library a step needs is not there; use your own `dockerfile` then. The base image and apt's packages can come from your mirrors: see [Proxies and mirrors](/guide/mirrors#in-docker-and-kubernetes-mode).
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
-- A `mise:` entry cannot be built into the image yet.
+- A `mise:` or `swift` entry cannot be built into the image yet.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
 
@@ -225,6 +234,6 @@ Not every tool is covered by each source. Where one is not, `check` says "not co
 | `bun`, `deno` | Yes, as far as OSV.dev has them | No | Yes |
 | `java` | Not covered | No | Temurin, Corretto, Zulu, Microsoft, Red Hat, SapMachine, Liberica, Oracle, Semeru, Dragonwell, OpenJDK |
 | `rust`, `dotnet`, `elixir` | Not covered | No | Yes |
-| `zig` | Not covered | No | Not covered |
+| `zig`, `swift` | Not covered | No | Not covered |
 | `github:`, `gitlab:`, `forgejo:` | By the release's tag, on github.com, gitlab.com and codeberg.org | No | Not covered |
 | `mise:` | Not covered | No | Not covered |

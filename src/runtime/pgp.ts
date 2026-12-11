@@ -145,9 +145,20 @@ function subpackets(data: Buffer, hashed: boolean, into: Signature['issuers']): 
   }
 }
 
-/** One v4 signature of a binary document. */
+const ARMOR = /^-----BEGIN PGP SIGNATURE-----\r?\n(?:[^\r\n]+\r?\n)*?\r?\n([A-Za-z0-9+/=\r\n]+?)(?:\r?\n=[A-Za-z0-9+/]{4})?\r?\n-----END PGP SIGNATURE-----\s*$/;
+
+/** The packets of a signature file: binary, or ASCII-armored as newer Swift signatures are. */
+function signatureBytes(data: Buffer): Buffer {
+  const text = data.subarray(0, 40).toString('latin1');
+  if (!text.startsWith('-----BEGIN PGP SIGNATURE-----')) return data;
+  const match = ARMOR.exec(data.toString('latin1'));
+  if (!match) throw new Error('an ASCII-armored signature Portler cannot read');
+  return Buffer.from(match[1]!.replace(/\s+/g, ''), 'base64');
+}
+
+/** One v4 signature of a binary document, binary or ASCII-armored. */
 export function parseSignature(data: Buffer): Signature {
-  const packets = readPackets(data);
+  const packets = readPackets(signatureBytes(data));
   if (packets.length !== 1 || packets[0]!.tag !== 2) throw new Error('not a single OpenPGP signature');
   const body = packets[0]!.body;
   if (body[0] !== 4) throw new Error('not a v4 OpenPGP signature');

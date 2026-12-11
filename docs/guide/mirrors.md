@@ -113,6 +113,7 @@ For each upstream site, create a **generic remote repository** whose URL is that
 | Erlang and Elixir | `https://builds.hex.pm/` | `"https://builds.hex.pm/": "https://<artifactory>/artifactory/hex-builds/"` |
 | .NET | `https://builds.dotnet.microsoft.com/` | `"https://builds.dotnet.microsoft.com/": "https://<artifactory>/artifactory/dotnet/"` |
 | Zig | `https://ziglang.org/` | `"https://ziglang.org/": "https://<artifactory>/artifactory/zig/"` |
+| Swift's list and downloads | `https://www.swift.org/`, `https://download.swift.org/` | `"https://www.swift.org/": "https://<artifactory>/artifactory/swift-org/"`, `"https://download.swift.org/": "https://<artifactory>/artifactory/swift-download/"` |
 
 [Runtimes](/guide/runtimes#downloads-and-the-cache) lists where each tool's list and checksums come from. A Java JDK comes from its vendor's own site (`corretto.aws`, `cdn.azul.com`, …): give each vendor you use a remote repository and a rule.
 

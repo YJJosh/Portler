@@ -426,11 +426,12 @@ describe('runtime: commands on this machine', () => {
   it('installs no Node.js whose checksum list a Node.js releaser did not sign', async () => {
     const dir = await project(['runtime: node@22', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
     upstream.badSignature = true;
+    const before = upstream.requests.length;
     try {
       const result = await portler(dir, ['run', 't']);
       assert.equal(result.status, 1);
       assert.match(result.stderr, /the signature of https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt does not match it; nothing was installed/);
-      assert.ok(!downloads().some((request) => request.includes('v22.5.0/node-')), 'no archive is downloaded');
+      assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'no archive is downloaded');
     } finally {
       upstream.badSignature = false;
     }

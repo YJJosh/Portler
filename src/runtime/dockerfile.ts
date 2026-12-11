@@ -220,6 +220,8 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
   const artifacts = Object.values(runtime.downloads).flat();
   const get = (artifact: Artifact): string => {
     const secret = secretOf(artifact.url);
+    // resolveImageRuntimes refuses a tool whose files have no checksum (RuntimeTool.imageLimit).
+    if (!artifact.checksum) throw new Error(`${artifact.url} has no checksum an image build could check`);
     const { algorithm, hex } = artifact.checksum;
     // The checks this machine makes: no login in a URL a rule made, no plain http but to localhost.
     const url = reachableFromBuild(checkUrl(rewriteUrl(artifact.url))).href;
@@ -372,6 +374,8 @@ export function renderDockerfile(
 export async function resolveImageRuntimes(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
   for (const entry of new Set(entries)) {
+    const limit = runtimeTool(splitEntry(entry)[0]).imageLimit;
+    if (limit) throw new Error(`${entry}: ${limit}`);
     if (runtimeTool(splitEntry(entry)[0]).install) {
       throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
     }

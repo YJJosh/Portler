@@ -17,6 +17,7 @@ import { node } from './tools/node.ts';
 import { python } from './tools/python.ts';
 import { ruby } from './tools/ruby.ts';
 import { rust } from './tools/rust.ts';
+import { swift } from './tools/swift.ts';
 import { zig } from './tools/zig.ts';
 
 export { NoDownloadError, toolFolder, type Artifact, type OsvPackage, type Release, type RuntimeTool, type ToolEnv } from './tool.ts';
@@ -27,7 +28,7 @@ export function splitEntry(entry: string): [string, string] {
   return [entry.slice(0, at), entry.slice(at + 1)];
 }
 
-export const RUNTIME_TOOLS: Readonly<Record<string, RuntimeTool>> = { node, go, python, java, rust, ruby, bun, deno, dotnet, zig, erlang, elixir };
+export const RUNTIME_TOOLS: Readonly<Record<string, RuntimeTool>> = { node, go, python, java, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, swift };
 
 /** What Portler installs: the tools above, any `github:`, `gitlab:` or `forgejo:` project's release files, and what mise installs. */
 export const SUPPORTED_TOOLS = `${Object.keys(RUNTIME_TOOLS).join(', ')}, release files of github:owner/repo, gitlab:group/project or forgejo:owner/repo, and mise:<tool> for any tool mise installs`;

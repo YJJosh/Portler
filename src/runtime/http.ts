@@ -202,11 +202,19 @@ export interface Checksum {
   hex: string;
 }
 
-/** Streams `url` into `file` and throws unless it matches `checksum`. `onSize` gets the length once the server says it. */
-export async function downloadVerified(url: string, file: string, checksum: Checksum, signal?: AbortSignal, onSize?: (bytes: number | undefined, from: string) => void): Promise<void> {
+/** Streams `url` into `file` and throws unless it matches `checksum`; returns the checksum (SHA-256 when none is given,
+ * for a file the caller checks otherwise). `onSize` gets the length once the server says it. */
+export async function downloadVerified(
+  url: string,
+  file: string,
+  checksum: Checksum | undefined,
+  signal?: AbortSignal,
+  onSize?: (bytes: number | undefined, from: string) => void,
+): Promise<Checksum> {
   const handle = await fs.open(file, 'w');
   const idle = idleController(signal, url);
-  const hash = createHash(checksum.algorithm);
+  const algorithm = checksum?.algorithm ?? 'sha256';
+  const hash = createHash(algorithm);
   let from = url;
   try {
     const opened = await open(url, idle.signal);
@@ -231,7 +239,8 @@ export async function downloadVerified(url: string, file: string, checksum: Chec
     await handle.close();
   }
   const actual = hash.digest('hex');
-  if (actual !== checksum.hex.toLowerCase()) {
+  if (checksum && actual !== checksum.hex.toLowerCase()) {
     throw new Error(`${displayUrl(from)} does not match its published checksum (expected ${checksum.algorithm} ${checksum.hex}, got ${actual}); nothing was installed`);
   }
+  return { algorithm, hex: actual };
 }

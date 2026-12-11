@@ -167,7 +167,7 @@ the images Docker pulls to a registry mirror.
 
 "check" looks up "runtime:" entries on OSV.dev and endoflife.date and reports
 "end_of_life" dates; it exits 1 when it finds something, and 3 when only a lookup failed. A
-source with nothing for a tool (OSV.dev for java, rust, dotnet, elixir, zig) says "not
+source with nothing for a tool (OSV.dev for java, rust, dotnet, elixir, zig, swift) says "not
 covered" and does not fail it.
 "ps" and "logs" also exit 3 when the cluster "up k8s" deployed to cannot be asked: "ps"
 then lists the services it deployed there as "unknown (cluster unreachable)".

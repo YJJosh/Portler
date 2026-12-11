@@ -8,7 +8,7 @@ import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { displayUrl, downloadVerified, fetchBytes } from './http.ts';
+import { displayUrl, downloadVerified, fetchBytes, type Checksum } from './http.ts';
 import { targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
 import { keepFile } from './tool.ts';
@@ -258,13 +258,13 @@ async function isRunnable(file: string): Promise<boolean> {
   return stat !== undefined && stat.isFile() && (await fs.access(file, fsConstants.X_OK).then(() => true, () => false));
 }
 
-function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[]): string {
+function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[], checksums: readonly Checksum[]): string {
   const marker: Marker = {
     tool: tool.name,
     version: release.version,
     target: targetName(target),
     lts: release.lts,
-    artifacts: artifacts.map((artifact) => ({ url: artifact.url, algorithm: artifact.checksum.algorithm, checksum: artifact.checksum.hex })),
+    artifacts: artifacts.map((artifact, index) => ({ url: artifact.url, algorithm: checksums[index]!.algorithm, checksum: checksums[index]!.hex })),
   };
   return `${JSON.stringify(marker, null, 2)}\n`;
 }
@@ -279,7 +279,7 @@ async function installInPlace(tool: RuntimeTool, release: Release, target: Runti
     for (const bin of tool.bins) {
       if (!(await isRunnable(path.join(dir, ...bin.split('/'))))) throw new Error(`the install has no ${bin}; nothing was installed`);
     }
-    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, []), { mode: 0o644 });
+    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, [], []), { mode: 0o644 });
   } catch (error) {
     await fs.rm(dir, { recursive: true, force: true });
     throw error;
@@ -300,6 +300,8 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
   const dir = installDir(tool.name, release.version, target);
   if (await installedIn(dir, tool)) return dir;
   const artifacts = await release.artifacts(target, signal);
+  const unchecked = artifacts.find((artifact) => !artifact.checksum && !artifact.verify);
+  if (unchecked) throw new Error(`${unchecked.url} has neither a checksum nor a signature to check; nothing was installed`);
   await fs.mkdir(path.dirname(dir), { recursive: true, mode: 0o700 });
 
   const lock = `${dir}.lock`;
@@ -320,10 +322,13 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         // Explicit modes: what the umask allows is not what a shared install should be.
         await fs.mkdir(unpacked, { mode: 0o755 });
         const shared = unpackState();
+        const checksums: Checksum[] = [];
         for (const [index, artifact] of artifacts.entries()) {
           const archive = path.join(staging, `download-${index}.${artifact.format}`);
-          await downloadVerified(artifact.url, archive, artifact.checksum, signal, (bytes, from) =>
-            log(`downloading ${tool.name} ${release.version} (${targetName(target)}${megabytes(bytes)}) from ${displayUrl(from)}`),
+          checksums.push(
+            await downloadVerified(artifact.url, archive, artifact.checksum, signal, (bytes, from) =>
+              log(`downloading ${tool.name} ${release.version} (${targetName(target)}${megabytes(bytes)}) from ${displayUrl(from)}`),
+            ),
           );
           await artifact.verify?.(archive, signal);
           signal?.throwIfAborted();
@@ -350,7 +355,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         for (const bin of tool.bins) {
           if (!(await isRunnable(path.join(home, ...bin.split('/'))))) throw new Error(`${artifacts[0]!.url} has no ${bin}; nothing was installed`);
         }
-        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts), { mode: 0o644 });
+        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts, checksums), { mode: 0o644 });
         // A folder without the marker is a leftover from before the marker was written; it is not in use.
         await fs.rm(dir, { recursive: true, force: true });
         await fs.rename(unpacked, dir);
