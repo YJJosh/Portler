@@ -13,7 +13,8 @@ const sumLists = new Map<string, Promise<Map<string, string>>>();
  * once more from the network. */
 async function signedSums(url: string, file: string, signal?: AbortSignal): Promise<string | undefined> {
   const read = async (refresh: boolean): Promise<Map<string, string>> => {
-    const [text, signature] = await Promise.all([keptText('node', url, signal, refresh), keptBytes('node', `${url}.sig`, signal, refresh)]);
+    const text = await keptText('node', url, signal, refresh);
+    const signature = await keptBytes('node', `${url}.sig`, signal, refresh);
     keys ??= pinnedKeys(NODE_RELEASE_KEYS);
     await verifyDetached(Buffer.from(text, 'utf8'), signature, keys, url);
     return parseSums(text);

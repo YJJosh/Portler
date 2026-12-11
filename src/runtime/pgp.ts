@@ -223,7 +223,14 @@ export async function verifyDetached(document: Buffer | string, signature: Buffe
   return key;
 }
 
+const testKeys: string[] = [];
+
+/** For Portler's own tests: a key their fake release servers sign with (test/fixtures/pgp.ts). Portler never calls it. */
+export function trustTestKey(body: string): void {
+  testKeys.push(body);
+}
+
 /** Parses pinned keys: each a base64 public key or subkey packet body. */
 export function pinnedKeys(bodies: readonly string[]): PgpKey[] {
-  return bodies.map((body) => parsePublicKey(Buffer.from(body, 'base64')));
+  return [...bodies, ...testKeys].map((body) => parsePublicKey(Buffer.from(body, 'base64')));
 }
