@@ -136,7 +136,7 @@ describe('mise: entries', () => {
     assert.ok(log.includes(`ENV MISE_DATA_DIR=${dir}/mise\n`));
     // Rules mise's regular expressions can read; none to a plain http mirror elsewhere.
     const rules = JSON.parse(/ENV MISE_URL_REPLACEMENTS=(.*)/.exec(log)![1]!) as Record<string, string>;
-    assert.deepEqual(Object.values(rules), ['https://mirror.example/gh/', 'https://mirror.example/node${1}']);
+    assert.deepEqual(Object.values(rules), ['https://mirror.example/gh/', 'https://mirror.example/node/', 'https://mirror.example/node']);
     assert.doesNotMatch(Object.keys(rules).join(' '), /\(\?=/);
     assert.doesNotMatch(log, /GITHUB_TOKEN/);
     assert.match(log, /ENV https_proxy=http:\/\/proxy\.example:3128/);
@@ -173,6 +173,15 @@ describe('mise: entries', () => {
     } finally {
       delete process.env.PORTLER_URL_REPLACEMENTS;
     }
+  });
+
+  it('gives mise a mirror on this machine over plain http, and no rule that turns https into plain http', async () => {
+    await placeFakeMise();
+    process.env.PORTLER_GO_MIRROR = 'http://localhost';
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https:': 'http:' });
+    await resolveRuntime(['mise:plain@1.7']);
+    const rules = JSON.parse([...(await calls()).matchAll(/ENV MISE_URL_REPLACEMENTS=(.*)/g)].at(-1)![1]!) as Record<string, string>;
+    assert.deepEqual(Object.values(rules), ['http://localhost/', 'http://localhost', 'http://localhost/', 'http://localhost']);
   });
 
   it('never installs into a folder that holds another tool', async () => {

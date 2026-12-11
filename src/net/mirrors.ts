@@ -37,8 +37,8 @@ function envRules(env: NodeJS.ProcessEnv): MirrorRule[] {
   }
   for (const [variable, upstream] of LEGACY) {
     const value = env[variable]?.trim().replace(/\/+$/, '');
-    // A group, not a lookahead: mise (Rust's regex crate) skips a rule with a lookahead.
-    if (value) rules.push(...normalizeRules({ [`regex:^${escapeRegExp(upstream)}(/|$)`]: `${value}\${1}` }, variable));
+    // Two rules, not a lookahead: mise (Rust's regex crate) skips a rule with one.
+    if (value) rules.push(...normalizeRules({ [`regex:^${escapeRegExp(upstream)}/`]: `${value}/`, [`regex:^${escapeRegExp(upstream)}$`]: value }, variable));
   }
   return rules;
 }
@@ -196,8 +196,7 @@ export function mirrorHosts(env: NodeJS.ProcessEnv = process.env): Set<string> {
   const hosts = new Set<string>();
   const targets = [...mirrorRules(env).map((rule) => rule.to), ...ENDPOINTS.map((name) => env[name]?.trim() ?? '')];
   for (const target of targets) {
-    // A `$` after the host starts a group the rule fills in (`https://mirror.corp${1}`).
-    const host = /^[a-z][a-z0-9+.-]*:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#$]|$)/i.exec(target)?.[1];
+    const host = /^[a-z][a-z0-9+.-]*:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#]|$)/i.exec(target)?.[1];
     if (host) hosts.add(bare(host));
   }
   return hosts;

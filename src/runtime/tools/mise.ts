@@ -85,8 +85,8 @@ function miseHome(...rest: string[]): string {
 
 /** Whether a rule sends to plain http on another machine; a host made by the rule (`http://$1.example/`) counts. */
 function plainHttpElsewhere(target: string): boolean {
-  if (!/^http:\/\//i.test(target)) return false;
-  const host = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#$]|$)/i.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1');
+  if (!/^http:/i.test(target)) return false;
+  const host = /^http:\/\/(\[[^\]]+\]|[^/:?#$]+)(?=[/:?#]|$)/i.exec(target)?.[1]?.replace(/^\[(.*)\]$/, '$1');
   return host === undefined || !isLoopbackHost(host.toLowerCase());
 }
 
@@ -173,10 +173,11 @@ async function miseEnv(dataDir: string, runDir: string): Promise<NodeJS.ProcessE
     MISE_FETCH_REMOTE_VERSIONS_CACHE: '0',
     // mise would otherwise report each install to mise-versions.jdx.dev.
     MISE_USE_VERSIONS_HOST_TRACK: '0',
-    // Package lists in the home folder (~/.default-python-packages) that mise installs into a new Python, Ruby or Go.
+    // Package lists in the home folder (~/.default-python-packages) that mise installs into a new Python, Ruby, Go or Node.
     MISE_PYTHON_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
     MISE_RUBY_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
     MISE_GO_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
+    MISE_NODE_DEFAULT_PACKAGES_FILE: miseHome('no-default-packages'),
     MISE_NETRC_FILE: netrc,
     MISE_URL_REPLACEMENTS: JSON.stringify(miseRules()),
   };
