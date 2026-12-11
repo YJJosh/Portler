@@ -140,6 +140,14 @@ export function lockMismatch(entry: string, locked: LockedRuntime): string | und
   return scheme.matches(locked.version, selector) ? undefined : `${locked.version} is not a ${tool.name} ${selector} release`;
 }
 
+/** Throws unless a release that is `lts` or not is one the entry's named selector (`node@lts`) takes; lockMismatch
+ * cannot tell, as the lock does not say. */
+function assertNamedFits(entry: string, lock: RuntimeLock, version: string, lts: boolean): void {
+  const [name, selector] = splitEntry(entry);
+  const named = runtimeTool(name).named?.(selector, [{ version, lts, security: false, has: () => true, artifacts: async () => [] }]);
+  if (named?.length === 0) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${name} ${version} is not a ${selector} release; run "portler lock" to resolve it again`);
+}
+
 function lockedEntry(lock: RuntimeLock, entry: string): LockedRuntime {
   const locked = lock.runtimes.get(entry);
   if (!locked) throw new Error(`${entry} is not in ${path.basename(lock.file)}; run "portler lock" to add it`);
@@ -234,6 +242,7 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
         `${entry}: the ${tool.name} ${version} installed in ${dir} is not the download ${path.basename(lock.file)} names; it is left as it is, since other projects may use it. Remove that folder to install the locked one`,
       );
     }
+    assertNamedFits(entry, lock, version, marker.lts === true);
     return { tool, version, dir, installed: true };
   }
   const artifacts = await lockedArtifacts(entry, lock, target, signal);
@@ -253,6 +262,7 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   if (!release?.has(target)) {
     throw new Error(`${entry}: the ${tool.name} release list has no ${locked.version} for ${targetName(target)}, which ${path.basename(lock.file)} names (or a newer list could not be read)`);
   }
+  assertNamedFits(entry, lock, locked.version, release.lts);
   const artifacts = await release.artifacts(target, signal);
   if (!sameDownloads(want, downloadsOf(artifacts))) {
     throw new Error(`${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names (a different URL or checksum)`);

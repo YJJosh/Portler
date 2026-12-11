@@ -1387,6 +1387,16 @@ describe('portler lock', () => {
     assert.equal(fixed.status, 0, fixed.stderr);
     assert.match(fixed.stdout, /^ {2}node@24 +24\.2\.0 \(was 22\.5\.0\) /m);
 
+    // node@lts locked to a release that is no LTS one: refused before and after it is installed.
+    const lts = await project(['runtime: node@lts', 'tasks:', '  t: node', '  n:', '    run: node', '    service: x', 'services:', '  x:', '    runtime: node@25', '    command: x']);
+    assert.equal((await portler(lts, ['lock'])).status, 0);
+    const ltsLock = await readLockFile(lts);
+    ltsLock.runtimes['node@lts'] = ltsLock.runtimes['node@25']!;
+    await fs.writeFile(path.join(lts, 'portler.lock'), JSON.stringify(ltsLock));
+    assert.match((await portler(lts, ['run', 't'])).stderr, /node@lts: portler\.lock does not fit it, as node 25\.1\.0 is not a lts release/);
+    assert.equal((await portler(lts, ['run', 'n'])).status, 0, 'node@25 installs 25.1.0');
+    assert.match((await portler(lts, ['run', 't'])).stderr, /node 25\.1\.0 is not a lts release/);
+
     await fs.rm(path.join(dir, 'portler.lock'));
     const none = await portler(dir, ['lock', '--check']);
     assert.equal(none.status, 1);
