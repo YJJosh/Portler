@@ -56,7 +56,8 @@ Options:
                           steps built into an image from "runtime:" stay
       --ports             For "clean": only release this project's ports
       --yes               For "volumes prune": delete what it lists
-      --global            For "clean": prune stale entries from the global registry
+      --global            For "clean": stop the services of projects whose folder is
+                          gone, then prune stale entries from the global registry
                           (with --force, reset it if it is corrupt/unreadable)
       --force             For "clean": stop running services first (also recovers
                           from a corrupt .portler/); for "volumes remove": bypass

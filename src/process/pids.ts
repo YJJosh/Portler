@@ -1,8 +1,10 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { managedVolumeName, resolveServiceCwd } from '../config/index.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { projectStatePath } from '../state/index.ts';
 import { withProjectLock } from '../state/lock.ts';
 import {
@@ -14,9 +16,11 @@ import {
   isPositiveInteger,
   isString,
 } from '../util/guards.ts';
-import { CorruptStateFileError, readValidatedJsonFile, readValidatedJsonFileOrNull, writeJsonFile } from '../util/json-file.ts';
+import { CorruptStateFileError, readValidatedJsonFile, readValidatedJsonFileOrNull, writeFileAtomic, writeJsonFile } from '../util/json-file.ts';
 import { isShareSettings } from '../share/settings.ts';
-import { startIdentity } from './identity.ts';
+import { containerEngine } from './engine.ts';
+import { identityVerdict, recordedIdentity, startIdentity } from './identity.ts';
+import { ownedContainerLiveness } from './ownership.ts';
 import type { PidsFile, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
 export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
@@ -44,7 +48,7 @@ export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
   );
 }
 
-function isPidsFile(value: unknown): value is PidsFile {
+export function isPidsFile(value: unknown): value is PidsFile {
   return (
     isObject(value) &&
     value.version === 1 &&
@@ -112,6 +116,165 @@ export async function readPidsOrNull(projectDir: string): Promise<PidsFile | nul
 
 export async function writePids(projectDir: string, pids: PidsFile): Promise<void> {
   await writeJsonFile(pidsPath(projectDir), pids);
+  await copyRun(projectDir, pids);
+}
+
+/**
+ * The copy of a project's pids.json in the global folder, by its path: with the folder deleted or moved, it is the only
+ * record of what still runs there, and `clean --global` stops those services by it.
+ */
+export function runCopyPath(projectDir: string): string {
+  return globalStatePath('runs', `${createHash('sha256').update(projectDir).digest('hex').slice(0, 32)}.json`);
+}
+
+/** 'current': the copy of the project's pids.json; 'earlier': what an earlier run left running (retireOrphanedCopy). */
+export function runCopyKind(file: string, projectDir: string): 'current' | 'earlier' | null {
+  const current = runCopyPath(projectDir);
+  if (file === current) return 'current';
+  const stem = current.slice(0, -'.json'.length);
+  return file.startsWith(`${stem}.`) && /^\d+$/.test(file.slice(stem.length + 1, -'.json'.length)) && file.endsWith('.json') ? 'earlier' : null;
+}
+
+/** As `down` judges an entry: a matching start identity or this service's running container proves it is that run's;
+ * a live pid without a usable identity, a group that outlived its leader, or a container that cannot be inspected
+ * may be. */
+async function entryStanding(projectDir: string, serviceName: string, info: PidServiceInfo): Promise<'proven' | 'maybe' | 'dead'> {
+  const exists = isPidAlive(info.pid);
+  const identity = recordedIdentity(info);
+  const verdict = identityVerdict(identity.token, exists ? await identity.read(info.pid) : null, exists);
+  if (verdict === 'match') return 'proven';
+  if (info.dockerContainer) {
+    const container = await ownedContainerLiveness(info.dockerContainer, projectDir, serviceName);
+    if (container.status === 'running') return 'proven';
+    if (container.status === 'error') return 'maybe';
+  }
+  return verdict === 'unverifiable' || (verdict === 'gone' && processGroupAlive(info.pid)) ? 'maybe' : 'dead';
+}
+
+/**
+ * pids.json is missing, but the copy still records a run of this folder: the folder (or its `.portler`) was deleted
+ * and made again while that run's services ran, and they are tracked nowhere else. Called right before the copy is
+ * replaced or removed. Each service proven to be that run's is named with how to stop it; everything that may still
+ * run moves to a copy of its own, which `clean --global` stops once the folder is gone. Nothing is signalled.
+ */
+async function retireOrphanedCopy(projectDir: string): Promise<void> {
+  // Never fails the write it comes before.
+  await retireOrphanedCopyOrThrow(projectDir).catch((error: Error) => {
+    process.stderr.write(`[portler] warning: could not check what an earlier run of ${projectDir} left running: ${error.message}\n`);
+  });
+}
+
+async function retireOrphanedCopyOrThrow(projectDir: string): Promise<void> {
+  const file = runCopyPath(projectDir);
+  const old = await fs.readFile(file, 'utf8').then((text) => JSON.parse(text) as unknown).catch(() => null);
+  if (!isPidsFile(old) || old.project !== projectDir) return;
+  const kept: PidsFile['services'] = {};
+  const lines: string[] = [];
+  for (const [serviceName, info] of Object.entries(old.services)) {
+    const standing = await entryStanding(projectDir, serviceName, info);
+    if (standing === 'dead') continue;
+    kept[serviceName] = info;
+    if (standing !== 'proven') continue;
+    const engine = containerEngine();
+    lines.push(
+      info.dockerContainer
+        ? `  ${serviceName}: container ${info.dockerContainer} (pid ${info.pid}); stop it yourself with "${engine} rm -f ${info.dockerContainer}" ` +
+            `(a run that starts ${serviceName} here replaces that container itself)`
+        : `  ${serviceName}: pid ${info.pid}; stop it yourself with "kill -TERM -- -${info.pid}"`,
+    );
+  }
+  if (Object.keys(kept).length === 0) return;
+  let keptCopy = true;
+  try {
+    await writeFileAtomic(`${file.slice(0, -'.json'.length)}.${Date.now()}.json`, `${JSON.stringify({ ...old, services: kept }, null, 2)}\n`, 0o600);
+  } catch {
+    keptCopy = false;
+  }
+  if (lines.length === 0) return;
+  process.stderr.write(
+    `[portler] warning: ${projectDir} has no pids.json any more (the folder or its .portler was deleted and made again), ` +
+      `but services of its earlier run still run, and Portler no longer stops them here:\n${lines.join('\n')}\n` +
+      (keptCopy
+        ? '[portler] if this folder is deleted again, "portler clean --global" stops them.\n'
+        : '[portler] they are recorded nowhere else now.\n'),
+  );
+}
+
+let copyWarned = false;
+
+/** Keeps the copy in step, removing it with the last entry. Never fails the write of pids.json itself. */
+async function copyRun(projectDir: string, pids: PidsFile | null): Promise<void> {
+  try {
+    if (pids && Object.keys(pids.services).length > 0) await writeFileAtomic(runCopyPath(projectDir), `${JSON.stringify(pids, null, 2)}\n`, 0o600);
+    else await fs.rm(runCopyPath(projectDir), { force: true });
+  } catch (error) {
+    if (copyWarned) return;
+    copyWarned = true;
+    process.stderr.write(
+      `[portler] warning: could not update the copy of pids.json in the global folder (${(error as Error).message}); ` +
+        `if ${projectDir} is deleted or moved while its services run, "portler clean --global" cannot stop them\n`,
+    );
+  }
+}
+
+/** `clean` removed pids.json with the rest of `.portler/`: the copy goes too, after what still runs of it is kept. */
+export async function forgetRunCopy(projectDir: string): Promise<void> {
+  await retireOrphanedCopy(projectDir);
+  await copyRun(projectDir, null);
+}
+
+/** Where stopServices reads and updates the entries it stops. */
+export interface PidStore {
+  read(): Promise<PidsFile | null>;
+  update(mutate: (pids: PidsFile) => void): Promise<void>;
+  remove(serviceNames: string[]): Promise<void>;
+}
+
+/** The project's own pids.json, under the project lock. */
+export function projectPidStore(projectDir: string): PidStore {
+  return {
+    read: () => readPids(projectDir),
+    update: (mutate) => updatePids(projectDir, mutate),
+    remove: (serviceNames) => removePidEntries(projectDir, serviceNames),
+  };
+}
+
+/**
+ * The copy of a gone project's pids.json, as `clean --global` read it (`text`). Reads answer from that snapshot, never
+ * from the file again, so a new run in a folder that came back (with a new copy) is never what is stopped. Each update
+ * is written back only while the file still holds what this store last saw there; otherwise another writer owns it
+ * now and it is left alone. A copy removed with its last entry is written again when an entry is put back (a Docker
+ * network that could not be removed).
+ */
+export function runCopyStore(file: string, snapshot: { pids: PidsFile; text: string }): PidStore {
+  const current: PidsFile = structuredClone(snapshot.pids);
+  let seen: string | null = snapshot.text;
+  let ownsFile = true;
+  const update = async (mutate: (pids: PidsFile) => void): Promise<void> => {
+    mutate(current);
+    if (!ownsFile) return;
+    const now = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    if (now !== seen) {
+      ownsFile = false;
+      return;
+    }
+    if (Object.keys(current.services).length === 0) {
+      await fs.rm(file, { force: true });
+      seen = null;
+      return;
+    }
+    const next = `${JSON.stringify(current, null, 2)}\n`;
+    await writeFileAtomic(file, next, 0o600);
+    seen = next;
+  };
+  return {
+    read: async () => structuredClone(current),
+    update,
+    remove: (serviceNames) =>
+      update((pids) => {
+        for (const serviceName of serviceNames) delete pids.services[serviceName];
+      }),
+  };
 }
 
 /**
@@ -120,7 +283,9 @@ export async function writePids(projectDir: string, pids: PidsFile): Promise<voi
  */
 export async function updatePids(projectDir: string, mutate: (pids: PidsFile) => void): Promise<void> {
   await withProjectLock(projectDir, async () => {
-    const pids: PidsFile = (await readPids(projectDir)) ?? {
+    const recorded = await readPids(projectDir);
+    if (!recorded) await retireOrphanedCopy(projectDir);
+    const pids: PidsFile = recorded ?? {
       version: 1,
       project: projectDir,
       startedAt: new Date().toISOString(),
@@ -131,6 +296,7 @@ export async function updatePids(projectDir: string, mutate: (pids: PidsFile) =>
 
     if (Object.keys(pids.services).length === 0) {
       await fs.rm(pidsPath(projectDir), { force: true });
+      await copyRun(projectDir, null);
       return;
     }
 
@@ -141,7 +307,9 @@ export async function updatePids(projectDir: string, mutate: (pids: PidsFile) =>
 export async function removePidEntries(projectDir: string, serviceNames?: string[]): Promise<void> {
   if (!serviceNames) {
     await withProjectLock(projectDir, async () => {
+      if (!existsSync(pidsPath(projectDir))) await retireOrphanedCopy(projectDir);
       await fs.rm(pidsPath(projectDir), { force: true });
+      await copyRun(projectDir, null);
     });
     return;
   }

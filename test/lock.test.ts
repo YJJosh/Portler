@@ -12,6 +12,7 @@ import { withLifecycleLock, withLifecycleLockForTeardown, withProjectLock } from
 import { CorruptStateFileError } from '../src/util/json-file.ts';
 import { startIdentitySync } from '../src/process/identity.ts';
 import { isTakeoverAllowed, LockTimeoutError, withDirLock } from '../src/util/lock.ts';
+import './own-global-dir.ts';
 
 const OPTIONS = { staleMs: 30_000, waitMs: 5_000, description: 'test' };
 

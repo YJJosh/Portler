@@ -3,7 +3,8 @@ import path from 'node:path';
 import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
 import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
-import { describeRecorded, recordedPidsFile } from '../../process/pids.ts';
+import { describeRecorded, forgetRunCopy, recordedPidsFile } from '../../process/pids.ts';
+import { stopGoneProjects } from '../gone-projects.ts';
 import { projectStatePath, removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
@@ -43,10 +44,13 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
     throw new UsageError('--file does not apply to "portler clean --global" unless --ports also cleans the named project');
   }
 
+  let globalCode = 0;
   if (args.global) {
+    // First, so the prune finds their ports free.
+    globalCode = await stopGoneProjects(args.force);
     const removed = await pruneGlobalRegistry(args.force);
     process.stdout.write(`[portler] pruned ${removed} stale ${removed === 1 ? 'entry' : 'entries'} from the global registry\n`);
-    if (!args.ports) return 0;
+    if (!args.ports) return globalCode;
   }
 
   const { projectDir } = await loadConfigOrRecord(args.file, 'clean');
@@ -55,7 +59,7 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
   // record a pid in between.
   const code = await withLifecycleLock(projectDir, () => cleanProject(projectDir, args));
   if (!args.ports) await removeEmptyPortlerDir(projectDir);
-  return code;
+  return code || globalCode;
 }
 
 async function cleanProject(projectDir: string, args: ParsedArgs): Promise<number> {
@@ -94,6 +98,7 @@ async function cleanProject(projectDir: string, args: ParsedArgs): Promise<numbe
     // The record is the only way `down k8s` finds the cluster; forgetting it is how a cluster gone for good is dropped.
     const k8sContext = await readLaunchContext(projectDir).catch(() => null);
     const kept = await removeProjectState(projectDir);
+    await forgetRunCopy(projectDir);
     if (k8sContext !== null) {
       process.stderr.write(
         `[portler] warning: forgot kubectl context "${k8sContext}", where "portler up k8s" started this project; what it deployed ` +

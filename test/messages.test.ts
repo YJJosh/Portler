@@ -12,6 +12,7 @@ import { readProcessStartToken, writePids } from '../src/process/index.ts';
 import { pidsPath } from '../src/process/pids.ts';
 import type { PidServiceInfo, ServiceConfig } from '../src/types/index.ts';
 import { projectHash } from '../src/util/hash.ts';
+import './own-global-dir.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const projects: string[] = [];

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { K8S_FORWARD_COMMAND } from '../src/k8s/kubectl.ts';
 import { writePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
+import './own-global-dir.ts';
 
 const CONFIG = `services:
   postgres:

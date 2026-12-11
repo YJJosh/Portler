@@ -24,7 +24,7 @@ portler ports                             # current port allocations
 portler restart [docker] [service...]     # restart local/Docker detached, keeping ports and launch flags
 portler down [docker|k8s] [service...]    # stop services and release ports
 portler setup [docker] [service...]       # run setup steps without starting services
-portler clean [--ports|--global]          # remove .portler/ state and release ports
+portler clean [--ports|--global]          # remove .portler/ state and release ports; --global stops what deleted projects left running
 portler volumes list|fork|remove          # manage "@name" Docker volumes
 portler compose render [--prod] [--release deploy.json]  # render plain Docker Compose YAML
 portler k8s render [--prod] [--release deploy.json]      # render k8s YAML (pure stdout with --prod/--release)
@@ -39,7 +39,7 @@ portler update [--check|--force]          # update the standalone binary (npm, n
 - **Don't start over running services:** `up` (including `up k8s`) refuses running services, surviving process groups (`running (group)`), and dead-supervisor/unverifiable containers (`env` preserves their port assignments). Never delete PID entries or start a duplicate; use `portler restart <service>` to apply changes (for k8s, `down k8s` then `up k8s -d`).
 - **Debug failures:** check `portler ps` (`dead (stale)` = exited, `unknown (cluster unreachable)` = kubectl cannot reach the cluster), inspect `portler logs <service>`, fix, and restart (`portler restart` for local/Docker; `down k8s` + `up k8s -d` for k8s).
 - **Stop only what you started:** check `portler ps` first; stop only yours with `portler down [k8s] <service...>`. Use bare `portler down` only when nothing was running before you (`down <service>` warns on running dependents).
-- **No `--force` without asking:** never pass `--force` to `down`, `clean`, or `volumes fork`/`remove` unless the user asks (`down --force` can signal unverifiable processes; `clean --force` stops running services; `volumes fork --force` risks corrupt DB copies). Plain `clean` refuses running or unverifiable services.
+- **No `--force` without asking:** never pass `--force` to `down`, `clean`, or `volumes fork`/`remove` unless the user asks (`down --force` can signal unverifiable processes; `clean --force` stops running services; `volumes fork --force` risks corrupt DB copies). Plain `clean` refuses running or unverifiable services. `clean --global` stops the services of every project whose folder is gone: run it only when the user asks.
 - **Container engine:** Portler runs `docker`; `PORTLER_CONTAINER_ENGINE=podman` makes it run Podman, and `PORTLER_SELINUX_RELABEL=1` adds `:z` to project bind mounts on SELinux hosts. Use what the user's shell already sets; don't switch engines between `up` and `down`. Portler docs: `guide/container-engines`.
 - **Kubernetes context:** `env` and `down k8s` target the context `up k8s` deployed to — use the same `KUBECONFIG`. `up k8s` refuses another context while Deployments remain (`down k8s` first). Portler docs: `guide/kubernetes`.
 - **Share with other machines:** only when the user asks, `portler up -d --share tailscale` (also `tailscale-dns`, an IP of this machine) listens on the Tailscale address too; printed URLs then work from the tailnet. `${svc.url}` becomes the shared URL; use `${svc.local_url}` or `${svc.address}` between services. `share: false` keeps a service local; built-in database presets stay local unless they set `share: true`. `restart` keeps the share until `down`. Portler docs: `guide/sharing`.

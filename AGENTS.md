@@ -43,8 +43,10 @@ user documentation lives in [`docs/`](docs/).
   so those starts reuse compiled code instead of stripping the TypeScript
   again, which halves the suite's CPU time on Node 24 and newer. Node 22
   writes the cache but gets no speedup for TypeScript files.
-- Tests that touch the port registry set `PORTLER_GLOBAL_DIR` to a temp
-  directory. New tests must do the same, so they never touch `~/.portler`.
+- Tests that touch the port registry or write `pids.json` set
+  `PORTLER_GLOBAL_DIR` to a temp directory (in-process: import
+  `test/own-global-dir.ts`). New tests must do the same, so they never touch
+  `~/.portler`, even when a file runs alone.
 - Three zombie-process tests in `pids.test.ts` and `stop.test.ts` only run on
   Linux. On macOS, run them in a container (`--init` reaps orphans, which a
   plain PID 1 does not):
@@ -130,6 +132,11 @@ path in the PR description.
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
     exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`).
+    The same check runs on the copy of a project's `pids.json` in
+    `~/.portler/runs/` (`src/process/pids.ts`), a second record of what it
+    started: `clean --global` stops a project whose folder is gone by it
+    (`src/cli/gone-projects.ts`). It is written next to `pids.json` under the
+    project lock, not under the registry lock.
     Under `up --share` the recorded leader is the share wrapper
     (`src/share/daemon.ts`), which runs the service shell as its child in the
     same group and only signals itself, to end with the shell's signal.

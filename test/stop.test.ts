@@ -16,8 +16,10 @@ import { signalDecision, stopOrder, stopServices } from '../src/process/stop.ts'
 import type { StopHooks } from '../src/process/stop.ts';
 import type { PidsFile, PidServiceInfo } from '../src/types/index.ts';
 import { startZombieGroup } from './zombie-group.ts';
+import './own-global-dir.ts';
 
 let projectDir: string;
+
 const spawned: ChildProcess[] = [];
 
 beforeEach(async () => {

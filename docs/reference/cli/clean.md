@@ -16,12 +16,22 @@ It works when `portler.yml` cannot be loaded too, as long as `.portler/` exists:
 
 Clean **refuses to run while services are running**; pass `--force` to stop them first. This includes a Docker container that outlives its host supervisor, and a container whose liveness cannot be checked (for example, when the Docker daemon is unavailable). A surviving process group whose leader has exited also counts as running, even though its ownership cannot be verified. The same guard applies to `--ports`.
 
+## Projects whose folder is gone
+
+When a project's folder is deleted or moved while its services run, no command in that folder can stop them any more. Portler keeps a copy of each project's `pids.json` in the global folder (`~/.portler/runs/`), and `portler clean --global` uses it: for each project whose folder no longer exists, it stops what the copy records, the same way `down` does, after the same checks that each process is still the one Portler started. A process it cannot prove is that project's (no start time was recorded, or it cannot be read) is named and left running, never signalled, and `clean --global` exits 1; `--force` does not change that. A copy of a folder that still exists is left alone while that folder's own `pids.json` exists or anything the copy records runs.
+
+A folder on a drive or network share that is not mounted right now counts as gone too: `clean --global` then stops its services and releases its ports. Mount it first if they should keep running.
+
+This happens only when you run `clean --global`, never by itself. After moving a folder, you can also move it back and run `portler down` there instead.
+
+When a folder is deleted and made again while its services run (a fresh clone in the same place, or `.portler/` removed), its new `pids.json` no longer lists them, so `down` there does not stop them. The next command that writes `pids.json` there (usually `up`) warns about each one Portler can still prove is that earlier run's, with how to stop it (`kill -TERM -- -<pid>`, or removing its container), and signals nothing. Portler keeps them in a copy of their own in `~/.portler/runs/`: if the folder is deleted again, `clean --global` stops them like any other gone project's.
+
 ## Options
 
 | Flag | Description |
 | --- | --- |
 | `--ports` | Only release this project's port reservations, keeping `.portler/` |
-| `--global` | Prune stale entries left behind by crashed or deleted projects from the global registry (entries whose port is free again, that are more than five minutes old, and whose service is not running) |
+| `--global` | Stop the services of projects whose folder is gone (see below), then prune stale entries left behind by crashed or deleted projects from the global registry (entries whose port is free again, that are more than five minutes old, and whose service is not running) |
 | `--force` | Stop running services first. With `--global`, explicitly reset an unreadable/corrupt global registry (pending not-yet-bound reservations may be lost). |
 
 ## Examples

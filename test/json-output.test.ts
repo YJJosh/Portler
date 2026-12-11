@@ -8,6 +8,7 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { writePids } from '../src/process/pids.ts';
+import './own-global-dir.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 let dir: string;
