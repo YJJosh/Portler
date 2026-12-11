@@ -531,9 +531,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
     }
 
     process.stdout.write('[portler] services running in Kubernetes; press Ctrl+C to stop them\n');
-    // No await between removing our handlers and the supervisor installing its own.
-    cancellation.unlisten();
-    return waitForForegroundServices(stack.children, () => withLifecycleLockForTeardown(config.projectDir, stack.teardown));
+    return cancellation.handOff(() => waitForForegroundServices(stack.children, () => withLifecycleLockForTeardown(config.projectDir, stack.teardown)));
   } catch (error) {
     const exitCode = cancellation.exitCode();
     if (exitCode !== undefined) return exitCode;
