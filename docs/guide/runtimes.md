@@ -141,7 +141,7 @@ Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by 
 
 Without a network:
 
-- An installed exact version (`node@24.11.0`) needs no network at all.
+- An installed exact version (`node@24.11.0`), or an installed version [`portler.lock`](#locking-versions) names, needs no network at all.
 - For a prefix such as `node@24`, Portler uses the release list from earlier today; when it has none and cannot fetch one, it runs the newest installed match and says so.
 - A version that is not installed needs the network.
 
@@ -152,6 +152,12 @@ Linux (glibc, and musl where the project publishes a build) and macOS are suppor
 The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Zig is the exception: Portler also checks each file's minisign signature against the Zig project's key, on this machine (an image build relies on the checksum). Portler does not check GPG signatures (Node.js) or sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
 
 Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies and mirrors](/guide/mirrors).
+
+### Locking versions
+
+`node@24` runs the newest 24 release, so two machines, or one machine a week apart, can run different versions. [`portler lock`](/reference/cli/lock) writes `portler.lock` next to `portler.yml`. For each entry it records the version, and for every machine the upstream URL and checksum of each download. Commit it. From then on every command installs exactly that and stops with an error on anything else: an entry that is not in the lock, or a download whose URL or checksum differs. `portler lock --upgrade` moves the entries to newer releases, and `portler lock --check` tells CI whether the lock still covers `portler.yml`.
+
+The lock names no mirror, so mirror rules still apply. A `mise:` entry is locked to its version only.
 
 ## In Docker and Kubernetes mode
 

@@ -583,14 +583,14 @@ export async function startPhase(
       const service = config.services[serviceName]!;
       const runsHostSetup = options.setup !== false && (service.setup?.length ?? 0) > 0 && !service.docker?.fromRuntime;
       if (!service.runtime || (service.docker && !runsHostSetup)) continue;
-      const withTools = await withOwnerRuntime(hostEnvs.get(serviceName)!, service.runtime, `service "${serviceName}"`, options.signal);
+      const withTools = await withOwnerRuntime(hostEnvs.get(serviceName)!, service.runtime, `service "${serviceName}"`, config, options.signal);
       setupEnvs.set(serviceName, withTools);
       if (service.docker) continue;
       hostEnvs.set(serviceName, withTools);
       serviceEnvs.set(serviceName, { ...serviceEnvs.get(serviceName)!, env: withTools });
     }
     const projectSetupEnv = options.setup !== false && config.setup?.length
-      ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', options.signal) : projectEnv;
+      ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config, options.signal) : projectEnv;
 
     // Before setup and before anything starts: a failed build then leaves nothing behind.
     const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated);

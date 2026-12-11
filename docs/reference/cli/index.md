@@ -20,6 +20,7 @@ portler volumes [list] [--prod] [--json] [--volume-set <name>]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler check [--json]
+portler lock [--upgrade | --check]
 portler init
 portler update [--check [--json] | --force]
 ```
@@ -44,7 +45,8 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
 | `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
-| `--check` | `update` | Only say whether a newer release exists |
+| `--check` | `update`, `lock` | Only say whether a newer release exists / write nothing and exit 1 unless `portler.lock` covers `portler.yml` |
+| `--upgrade` | `lock` | Resolve every entry again, not only new ones |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--tail <n>` | `logs` | Start at the last `<n>` lines of each service |
 | `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |

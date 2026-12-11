@@ -28,7 +28,7 @@ const INSTALL_WAIT_MS = 30 * 60 * 1000;
 /** A crashed install's lock is taken over once its owner is gone and it is this old. */
 const INSTALL_STALE_MS = 15_000;
 
-interface Marker {
+export interface Marker {
   tool: string;
   version: string;
   target: string;
@@ -142,6 +142,21 @@ export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: 
     pending.catch(() => indexes.delete(key));
   }
   return pending;
+}
+
+/** The index entry of exactly `version` for `target`; a kept list may predate it, so a list from earlier today is
+ * read again once. */
+export async function exactRelease(tool: RuntimeTool, version: string, target: RuntimeTarget, signal?: AbortSignal): Promise<Release | undefined> {
+  const find = (read: IndexRead) => read.releases.find((candidate) => candidate.version === version);
+  const kept = await releaseIndex(tool, target, signal);
+  const found = find(kept);
+  if (found || !kept.cached) return found;
+  try {
+    return find(await releaseIndex(tool, target, signal, true));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return undefined;
+  }
 }
 
 // -------------------------------------------------------------------------------------------------------------- plan

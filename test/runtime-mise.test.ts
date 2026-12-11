@@ -12,6 +12,7 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { normalizeRuntime } from '../src/config/runtime.ts';
 import { resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
 import { resolveRuntime } from '../src/runtime/index.ts';
+import { lockEntry } from '../src/runtime/lock.ts';
 import { hostTarget, targetName } from '../src/runtime/platform.ts';
 import { installDir, planVersion } from '../src/runtime/store.ts';
 import { findTool } from '../src/runtime/tools.ts';
@@ -104,7 +105,7 @@ describe('mise: entries', () => {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://(.*)$': `${base}/$1` });
     try {
-      await assert.rejects(resolveRuntime(['mise:checked@1.7']), /checksum/i);
+      await assert.rejects(resolveRuntime(['mise:checked@1.7'], undefined), /checksum/i);
       await assert.rejects(fs.access(path.join(miseDir, 'bin', 'mise')));
     } finally {
       delete process.env.PORTLER_URL_REPLACEMENTS;
@@ -123,7 +124,7 @@ describe('mise: entries', () => {
       path.join(globalDir, 'config.yml'),
       ['logins:', '  mirror.example:', '    username: me', '    password: secret', '  apt.example:', '    username: plain', '    password: text', '  tokens.example:', '    token: abc', 'proxy:', '  https: http://proxy.example:3128', ''].join('\n'),
     );
-    const runtime = await resolveRuntime(['mise:aqua:owner/hello@1.7']);
+    const runtime = await resolveRuntime(['mise:aqua:owner/hello@1.7'], undefined);
     const dir = installDir('mise:aqua:owner/hello', '1.7.1', hostTarget());
     assert.deepEqual(runtime.paths, [`${dir}/bin`]);
     assert.ok(dir.includes(`${path.sep}mise${path.sep}aqua+owner${path.sep}hello${path.sep}`), dir);
@@ -171,16 +172,16 @@ describe('mise: entries', () => {
   it('gives mise a GitHub token only from the user config, and refuses a rule mise cannot read', async () => {
     await placeFakeMise();
     await fs.writeFile(path.join(globalDir, 'config.yml'), ['logins:', '  api.github.com:', '    token: from-config', ''].join('\n'));
-    await resolveRuntime(['mise:tokened@1.7']);
+    await resolveRuntime(['mise:tokened@1.7'], undefined);
     assert.match(await calls(), /ENV GITHUB_TOKEN=from-config/);
     // A rule for part of GitHub's API would take the token along to the mirror.
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://api.github.com/repos/': 'https://mirror.example/gh-api/' });
-    await resolveRuntime(['mise:pathrule@1.7']);
+    await resolveRuntime(['mise:pathrule@1.7'], undefined);
     const lastRun = (await calls()).split('ARGS ').at(-1)!;
     assert.doesNotMatch(lastRun, /GITHUB_TOKEN/);
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://example\\.org(?=/)': 'https://mirror.example' });
     try {
-      await assert.rejects(resolveRuntime(['mise:lookahead@1.7']), /lookahead or lookbehind/);
+      await assert.rejects(resolveRuntime(['mise:lookahead@1.7'], undefined), /lookahead or lookbehind/);
     } finally {
       delete process.env.PORTLER_URL_REPLACEMENTS;
     }
@@ -190,7 +191,7 @@ describe('mise: entries', () => {
     await placeFakeMise();
     process.env.PORTLER_GO_MIRROR = 'http://localhost';
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https:': 'http:' });
-    await resolveRuntime(['mise:plain@1.7']);
+    await resolveRuntime(['mise:plain@1.7'], undefined);
     const rules = JSON.parse([...(await calls()).matchAll(/ENV MISE_URL_REPLACEMENTS=(.*)/g)].at(-1)![1]!) as Record<string, string>;
     assert.deepEqual(Object.values(rules), ['http://localhost/', 'http://localhost', 'http://localhost/', 'http://localhost']);
   });
@@ -218,7 +219,7 @@ describe('mise: entries', () => {
     const dir = installDir('mise:taken', '1.7.1', hostTarget());
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(path.join(dir, '.portler-runtime.json'), JSON.stringify({ tool: 'mise:other', version: '1.7.1', target: HOST, lts: false, artifacts: [] }));
-    await assert.rejects(resolveRuntime(['mise:taken@1.7']), /holds mise:other/);
+    await assert.rejects(resolveRuntime(['mise:taken@1.7'], undefined), /holds mise:other/);
     assert.ok(await fs.stat(path.join(dir, '.portler-runtime.json')));
   });
 
@@ -226,7 +227,7 @@ describe('mise: entries', () => {
     await placeFakeMise();
     process.env.FAKE_MISE_FAIL = '1';
     try {
-      await assert.rejects(resolveRuntime(['mise:failing@1.7.0']), /no such tool/);
+      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), /no such tool/);
     } finally {
       delete process.env.FAKE_MISE_FAIL;
     }
@@ -238,7 +239,7 @@ describe('mise: entries', () => {
     const pidFile = path.join(miseDir, 'helper.pid');
     await fs.rm(pidFile, { force: true });
     const controller = new AbortController();
-    const install = resolveRuntime(['mise:slow@1.7'], controller.signal);
+    const install = resolveRuntime(['mise:slow@1.7'], undefined, controller.signal);
     let helper = 0;
     for (let tries = 0; helper === 0 && tries < 200; tries += 1) {
       await new Promise((resolve) => setTimeout(resolve, 25));
@@ -256,7 +257,7 @@ describe('mise: entries', () => {
     await placeFakeMise();
     process.env.FAKE_MISE_BIN_PATH = '/usr/bin';
     try {
-      await assert.rejects(resolveRuntime(['mise:outside@1.7']), /outside the install/);
+      await assert.rejects(resolveRuntime(['mise:outside@1.7'], undefined), /outside the install/);
     } finally {
       delete process.env.FAKE_MISE_BIN_PATH;
     }
@@ -268,6 +269,19 @@ describe('mise: entries', () => {
     for (const name of ['mise:', 'mise:../x', 'mise:a/../b', 'mise:a::b', 'mise:a b', 'mise:a/', 'mise:-x']) assert.equal(findTool(name), undefined, name);
     assert.deepEqual(normalizeRuntime(['mise:jq@latest', 'mise:java@temurin-21'], 'runtime'), ['mise:jq@latest', 'mise:java@temurin-21']);
     assert.throws(() => normalizeRuntime(['mise:jq@1/2'], 'runtime'), /no version Portler understands/);
-    await assert.rejects(resolveImageRuntimes(['mise:jq@1.7']), /generated image cannot install mise: entries/);
+    await assert.rejects(resolveImageRuntimes(['mise:jq@1.7'], undefined), /generated image cannot install mise: entries/);
+  });
+
+  it('locks only the version mise picks, and installs that version without asking mise again', async () => {
+    await placeFakeMise();
+    const locked = await lockEntry('mise:locked@1.7');
+    assert.deepEqual(locked, { version: '1.7.1' });
+    await fs.rm(path.join(miseDir, 'calls.log'), { force: true });
+    const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['mise:locked@1.7', { version: '1.7.0' }]]) };
+    const runtime = await resolveRuntime(['mise:locked@1.7'], lock);
+    assert.deepEqual(runtime.paths, [`${installDir('mise:locked', '1.7.0', hostTarget())}/bin`]);
+    const log = await calls();
+    assert.doesNotMatch(log, /ARGS latest/);
+    assert.match(log, /ARGS install locked@1\.7\.0\n/);
   });
 });

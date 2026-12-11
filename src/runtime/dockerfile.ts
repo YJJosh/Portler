@@ -13,7 +13,8 @@ import { loginFor, netrcFile, rewriteUrl } from '../net/mirrors.ts';
 import { userConfigPath } from '../net/settings.ts';
 import { checkUrl, displayUrl } from './http.ts';
 import { isLoopbackHost } from '../net/proxy.ts';
-import { planVersion, releaseIndex, type IndexRead, type Plan } from './store.ts';
+import { lockedArtifacts, lockedVersion, projectLock, type RuntimeLock } from './lock.ts';
+import { exactRelease, planVersion, type Plan } from './store.ts';
 import { NoDownloadError, runtimeTool, splitEntry, toolFolder, type Artifact, type ToolEnv } from './tools.ts';
 import { IMAGE_UID } from '../constants.ts';
 import { projectStatePath } from '../state/index.ts';
@@ -366,42 +367,25 @@ export function renderDockerfile(
   return `${lines.join('\n')}\n`;
 }
 
-/** Resolves each entry as this machine does (so the image gets the same version) and reads its Linux downloads. */
-export async function resolveImageRuntimes(entries: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
+/** Resolves each entry as this machine does (so the image gets the same version), or as `lock` names it, and reads
+ * its Linux downloads. */
+export async function resolveImageRuntimes(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
   for (const entry of new Set(entries)) {
     if (runtimeTool(splitEntry(entry)[0]).install) {
       throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
     }
-    // The version this machine runs; when it has no build of it (musl, an old release on arm64), the image's.
-    const host = hostTarget();
-    let plan: Plan | undefined;
-    let failure: unknown;
-    for (const target of [host, IMAGE_TARGETS[host.arch === 'x64' ? 'amd64' : 'arm64'], IMAGE_TARGETS[host.arch === 'x64' ? 'arm64' : 'amd64']]) {
-      try {
-        plan = await planVersion(...splitEntry(entry), target, signal);
-        break;
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        failure ??= error;
-      }
-    }
-    if (!plan) throw failure;
+    const plan = lock ? { tool: runtimeTool(splitEntry(entry)[0]), version: lockedVersion(lock, entry) } : await hostPlan(entry, signal);
     const { tool, version } = plan;
     const downloads: ImageRuntime['downloads'] = {};
     for (const [arch, target] of Object.entries(IMAGE_TARGETS) as Array<[keyof typeof IMAGE_TARGETS, (typeof IMAGE_TARGETS)[keyof typeof IMAGE_TARGETS]]>) {
-      // A tool with a list per machine has its own release entry for each; a kept list may predate the version.
-      const find = (read: IndexRead) => read.releases.find((candidate) => candidate.version === version);
-      const kept = await releaseIndex(tool, target, signal);
-      const fresh = async () => {
-        try {
-          return find(await releaseIndex(tool, target, signal, true));
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          return undefined;
-        }
-      };
-      const release = find(kept) ?? (kept.cached ? await fresh() : undefined);
+      if (lock) {
+        const locked = await lockedArtifacts(entry, lock, target, signal);
+        if (locked) downloads[arch] = locked;
+        continue;
+      }
+      // A tool with a list per machine has its own release entry for each.
+      const release = await exactRelease(tool, version, target, signal);
       if (!release?.has(target)) continue;
       try {
         downloads[arch] = await release.artifacts(target, signal);
@@ -410,7 +394,7 @@ export async function resolveImageRuntimes(entries: readonly string[], signal?: 
         if (!(error instanceof NoDownloadError)) throw error;
       }
     }
-    if (Object.keys(downloads).length === 0) throw new Error(`${plan.tool.name} ${plan.version} has no Linux download for amd64 or arm64`);
+    if (Object.keys(downloads).length === 0) throw new Error(`${tool.name} ${version} has no Linux download for amd64 or arm64`);
     const formats = new Set(Object.values(downloads).flat().map((artifact) => artifact.format));
     resolved.set(entry, {
       tool: plan.tool.name,
@@ -424,6 +408,21 @@ export async function resolveImageRuntimes(entries: readonly string[], signal?: 
     });
   }
   return resolved;
+}
+
+/** The version this machine runs; when it has no build of it (musl, an old release on arm64), the image's. */
+async function hostPlan(entry: string, signal?: AbortSignal): Promise<Plan> {
+  const host = hostTarget();
+  let failure: unknown;
+  for (const target of [host, IMAGE_TARGETS[host.arch === 'x64' ? 'amd64' : 'arm64'], IMAGE_TARGETS[host.arch === 'x64' ? 'arm64' : 'amd64']]) {
+    try {
+      return await planVersion(...splitEntry(entry), target, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failure ??= error;
+    }
+  }
+  throw failure;
 }
 
 /** `.env` files first, so the project's own `.dockerignore` (next) can bring one back; then Portler's state, `node_modules`,
@@ -459,7 +458,8 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   if (generated.length === 0) return networks;
   // The top-level entries are only used by top-level setup steps, which the image runs too.
   const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
-  const runtimes = await resolveImageRuntimes([...rootTools, ...generated.flatMap((service) => service.runtime ?? [])], signal);
+  const entries = [...rootTools, ...generated.flatMap((service) => service.runtime ?? [])];
+  const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
   // The ignore file written next to the Dockerfile replaces the project's own, which for Podman is .containerignore
   // when there is one.
   let existing: string | undefined;

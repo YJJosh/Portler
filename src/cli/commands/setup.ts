@@ -53,10 +53,10 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     // A reference typo in any step fails before the first step runs.
     setupCommands(config, null, references(null));
     for (const name of hostNames) setupCommands(config, config.services[name]!, references(name));
-    const projectSetupEnv = config.setup?.length ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup') : projectEnv;
+    const projectSetupEnv = config.setup?.length ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config) : projectEnv;
     for (const name of hostNames) {
       const service = config.services[name]!;
-      if (service.setup?.length) serviceEnvs.set(name, await withOwnerRuntime(serviceEnvs.get(name)!, service.runtime, `service "${name}"`));
+      if (service.setup?.length) serviceEnvs.set(name, await withOwnerRuntime(serviceEnvs.get(name)!, service.runtime, `service "${name}"`, config));
     }
     const setupMode = setupModeKey(config, mode, args.prod);
     await pruneSetupReceipts(config, setupMode);

@@ -26,6 +26,7 @@ Usage:
   ${PACKAGE_NAME} volumes remove <volume> [--force] [--prod] [--volume-set <name>]
   ${PACKAGE_NAME} volumes prune [--yes]
   ${PACKAGE_NAME} check [--json]
+  ${PACKAGE_NAME} lock [--upgrade | --check]
   ${PACKAGE_NAME} init
   ${PACKAGE_NAME} update [--check [--json] | --force]
 
@@ -44,7 +45,9 @@ Options:
                           manifest (verifies embedded portler.yml sha256 and pins image digests)
       --json              For "ps", "ports", "env", "check", "update --check" and
                           "volumes [list]": print one JSON value instead of text
-      --check             For "update": only say whether a newer release exists
+      --check             For "update": only say whether a newer release exists. For
+                          "lock": write nothing, exit 1 unless the lock covers portler.yml
+      --upgrade           For "lock": resolve every entry again, not only new ones
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***
       --drain-ms <ms>     For "start": after the shell exits, wait up to <ms> for the rest
@@ -150,6 +153,9 @@ A recorded launch also requires the original KUBECONFIG; names can collide acros
 "runtime:" (node@24, python@3.13, java@21, github:cli/cli@2, mise:jq@1.7, or a list) is downloaded, checked against its published
 checksum and put first on PATH for a service's command, setup steps and tasks. "up docker" and "up k8s" build an image
 from it for a service without Docker config; its setup steps then run in that build.
+"lock" writes portler.lock: each entry's version and, for every machine, the upstream URL
+and checksum of its downloads. With that file, every command installs exactly that and
+refuses anything else; only "lock" writes it.
 
 Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rules
 ("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a

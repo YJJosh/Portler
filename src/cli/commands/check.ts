@@ -1,5 +1,5 @@
 import { loadConfig } from '../../config/index.ts';
-import { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
+import { auditRuntime, projectLock, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
 import { printable } from '../../util/terminal.ts';
@@ -92,6 +92,7 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
   const services = Object.values(config.services);
   const entries = [...new Set([...(config.runtime ?? []), ...services.flatMap((service) => service.runtime ?? [])])];
   const today = new Date().toISOString().slice(0, 10);
+  const lock = entries.length > 0 ? await projectLock(config) : undefined;
   if (!args.json) {
     process.stdout.write('Runtimes (advisories from OSV.dev, end of life from endoflife.date)\n');
     if (entries.length === 0) process.stdout.write('  none: portler.yml has no runtime entries\n');
@@ -99,7 +100,7 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
   const audits: RuntimeAudit[] = [];
   const reports: Array<ReturnType<typeof report>> = [];
   for (const entry of entries) {
-    const audit = await auditRuntime(entry);
+    const audit = await auditRuntime(entry, lock);
     audits.push(audit);
     reports.push(report(audit, today));
     // OSV.dev's and endoflife.date's answers are in these lines.
