@@ -202,7 +202,19 @@ describe('runtime tools: Swift', () => {
   it('reads the builds per Linux distribution, none for musl or macOS, and this machine\'s distribution', async () => {
     assert.deepEqual(tool('swift').parseIndex(LIST).map((entry) => entry.version), ['6.0.3']);
     const swift = release('swift', LIST, '6.0.3');
-    assert.deepEqual([LINUX_X64, LINUX_ARM64, MUSL_X64, MAC_ARM64].map((target) => swift.has(target)), [true, true, false, false]);
+    const previous = process.env.PORTLER_SWIFT_PLATFORM;
+    try {
+      process.env.PORTLER_SWIFT_PLATFORM = 'ubuntu24.04';
+      assert.deepEqual([LINUX_X64, LINUX_ARM64, MUSL_X64, MAC_ARM64].map((target) => swift.has(target)), [true, true, false, false]);
+      // On this machine only a build for its distribution counts.
+      process.env.PORTLER_SWIFT_PLATFORM = 'debian12';
+      assert.equal(swift.has(hostTarget()), false);
+      assert.equal(tool('swift').variant!(hostTarget()), 'debian12');
+      assert.equal(tool('swift').variant!(MAC_ARM64), undefined);
+    } finally {
+      if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;
+      else process.env.PORTLER_SWIFT_PLATFORM = previous;
+    }
     const dir = await fs.mkdtemp(path.join(globalDir, 'os-'));
     const read = async (text: string, env: NodeJS.ProcessEnv = {}) => {
       await fs.writeFile(path.join(dir, 'os-release'), text);
@@ -212,9 +224,12 @@ describe('runtime tools: Swift', () => {
     assert.equal(await read('ID=debian\nVERSION_ID="12"\n'), 'debian12');
     assert.equal(await read('ID="rocky"\nVERSION_ID="9.4"\n'), 'ubi9');
     assert.equal(await read('ID=amzn\nVERSION_ID="2023"\n'), 'amazonlinux2023');
+    assert.equal(await read('ID=centos\nVERSION_ID="7"\n'), 'centos7');
+    assert.equal(await read('ID=centos\nVERSION_ID="9"\n'), 'ubi9');
     assert.equal(await read('ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="22"\nUBUNTU_CODENAME=noble\n'), 'ubuntu24.04');
     assert.equal(await read('ID=arch\n'), undefined);
     assert.equal(await read('ID=arch\n', { PORTLER_SWIFT_PLATFORM: 'debian12' }), 'debian12');
+    assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n', { PORTLER_SWIFT_PLATFORM: '../ubuntu' }), undefined);
     assert.equal(await hostPlatform({}, path.join(dir, 'missing')), undefined);
     await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet/);
   });
@@ -251,6 +266,7 @@ describe('runtime tools: Swift', () => {
       serve(url, good);
       serve(`${url}.sig`, Buffer.from(`-----BEGIN PGP SIGNATURE-----\nVersion: GnuPG v2\n\n${signDetached(good).toString('base64').replace(/(.{64})/g, '$1\n')}\n=abcd\n-----END PGP SIGNATURE-----\n`));
       const dir = await installRelease(tool('swift'), swift, LINUX_X64);
+      assert.equal(path.basename(dir), '6.0.3-linux-x64-ubuntu24.04', 'each distribution has its own folder');
       assert.equal(execFileSync(path.join(dir, 'usr', 'bin', 'swift'), { encoding: 'utf8' }), 'swift\n');
       const marker = JSON.parse(await fs.readFile(path.join(dir, '.portler-runtime.json'), 'utf8')) as { artifacts: unknown };
       assert.deepEqual(marker.artifacts, [{ url, algorithm: 'sha256', checksum: createHash('sha256').update(good).digest('hex') }], 'the marker records what was downloaded');
@@ -264,6 +280,7 @@ describe('runtime tools: Swift', () => {
       assert.equal((await lockedPlan('swift@6', lock, LINUX_X64)).installed, true);
 
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
+      assert.equal((await lockedPlan('swift@6', lock, LINUX_X64).catch((error: Error) => error.message)), 'swift@6: the swift release list has no 6.0.3 for linux-x64, which portler.lock names');
       await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);
     } finally {
       if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;

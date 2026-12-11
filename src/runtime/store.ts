@@ -12,7 +12,7 @@ import { displayUrl, downloadVerified, fetchBytes, type Checksum } from './http.
 import { targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
 import { keepFile } from './tool.ts';
-import { runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
+import { findTool, runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
 import { globalStatePath } from '../ports/locations.ts';
@@ -49,8 +49,14 @@ export function runtimesDir(): string {
   return globalStatePath('runtimes');
 }
 
+/** `-<target>`, plus the build when a tool has several for one target (`-linux-x64-ubuntu24.04`). */
+function folderSuffix(tool: string, target: RuntimeTarget): string {
+  const variant = findTool(tool)?.variant?.(target);
+  return `-${targetName(target)}${variant ? `-${variant}` : ''}`;
+}
+
 export function installDir(tool: string, version: string, target: RuntimeTarget): string {
-  return path.join(runtimesDir(), ...toolFolder(tool).split('/'), `${version}-${targetName(target)}`);
+  return path.join(runtimesDir(), ...toolFolder(tool).split('/'), `${version}${folderSuffix(tool, target)}`);
 }
 
 export function log(message: string): void {
@@ -69,7 +75,7 @@ async function readMarker(dir: string): Promise<Marker | undefined> {
 
 /** Complete installs of `tool` for `target`. */
 export async function installedReleases(tool: string, target: RuntimeTarget): Promise<Marker[]> {
-  const suffix = `-${targetName(target)}`;
+  const suffix = folderSuffix(tool, target);
   let names: string[];
   try {
     names = await fs.readdir(path.join(runtimesDir(), ...toolFolder(tool).split('/')));

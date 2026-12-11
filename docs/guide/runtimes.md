@@ -48,7 +48,7 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 - **Bun** on x64 is the baseline build, which runs on every x64 CPU.
 - **Python** is a full CPython with pip. `pip install` without a virtual environment writes into the shared install; use `python -m venv`.
 - **Erlang** on Linux is built for Ubuntu 22.04 and runs on that, Debian 12 and anything newer.
-- **Swift** has a build per Linux distribution. Portler picks it from `/etc/os-release`: Ubuntu, Debian, Fedora and Amazon Linux by their version, Red Hat-like systems (RHEL, Rocky, Alma, CentOS, Oracle Linux) as UBI, and Ubuntu-based ones such as Linux Mint as their Ubuntu release. On any other distribution, or to use another build, set [`PORTLER_SWIFT_PLATFORM`](/reference/environment#variables-portler-reads) to a build swift.org lists, such as `ubuntu24.04`. Swift needs the system packages swift.org lists for the distribution (a C library and linker, libcurl, libxml2 and the like). On macOS, Swift comes with Xcode.
+- **Swift** has a build per Linux distribution. Portler picks it from `/etc/os-release`: Ubuntu, Debian, Fedora and Amazon Linux by their version, CentOS 7 and 8 by their own builds, other Red Hat-like systems (RHEL, Rocky, Alma, CentOS, Oracle Linux) as UBI, and Ubuntu-based ones such as Linux Mint as their Ubuntu release. On any other distribution, or to use another build, set [`PORTLER_SWIFT_PLATFORM`](/reference/environment#variables-portler-reads) to a build swift.org lists, such as `ubuntu24.04`. `swift@6` is the newest 6 release with a build for this distribution, and each build has its own install folder. Swift needs the system packages swift.org lists for the distribution (a C library and linker, libcurl, libxml2 and the like). On macOS, Swift comes with Xcode.
 - Other tools (pnpm, …) go in a [setup step](/guide/setup-and-production), or in your own Dockerfile, unless they publish release files or mise installs them; see the next sections.
 
 ### Tools from a project's releases
@@ -155,7 +155,7 @@ Linux (glibc, and musl where the project publishes a build) and macOS are suppor
 The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Three tools are signed, and Portler checks the signature against keys written into Portler itself, so a mirror or a compromised site cannot forge it:
 
 - **Node.js:** `SHASUMS256.txt` counts only with a valid `SHASUMS256.txt.sig` from one of the Node.js releasers' keys ([nodejs/release-keys](https://github.com/nodejs/release-keys); RSA and Ed25519 keys). Some very old releases (such as 6.0.0) have no `.sig` and are refused.
-- **Swift:** swift.org publishes no checksum, only an OpenPGP signature of each file, checked against [Swift's release keys](https://www.swift.org/keys/all-keys.asc). The folder in the archive must also name the build asked for, since a signature does not cover a file's name.
+- **Swift:** swift.org publishes no checksum, only an OpenPGP signature of each file, checked against [Swift's release keys](https://www.swift.org/keys/all-keys.asc): only the key of that major version counts. The folder in the archive must also name the build asked for, since a signature does not cover a file's name.
 - **Zig:** each file's minisign signature, against the Zig project's key.
 
 The Node.js and Zig checks run on this machine; an image build relies on the checksum. A release signed with a key newer than your Portler is refused until Portler is updated. Portler does not check sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
@@ -166,7 +166,7 @@ Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies
 
 `node@24` runs the newest 24 release, so two machines, or one machine a week apart, can run different versions. [`portler lock`](/reference/cli/lock) writes `portler.lock` next to `portler.yml`. For each entry it records the version, and for every machine the upstream URL and checksum of each download. Commit it. From then on every command installs exactly that and stops with an error on anything else: an entry that is not in the lock, or a download whose URL or checksum differs. `portler lock --upgrade` moves the entries to newer releases, and `portler lock --check` tells CI whether the lock still covers `portler.yml`.
 
-The lock names no mirror, so mirror rules still apply. A `mise:` entry is locked to its version only.
+The lock names no mirror, so mirror rules still apply. A `mise:` or `swift` entry is locked to its version only: mise checks its own downloads, and swift.org publishes no checksum, so each install checks the Swift signature instead. A Swift build is per Linux distribution, so a machine on another one may find no build of the locked version.
 
 ## In Docker and Kubernetes mode
 

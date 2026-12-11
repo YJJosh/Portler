@@ -3,7 +3,7 @@
  * for. A build is for one distribution, and swift.org publishes no checksum for it, only an OpenPGP signature, which
  * is checked against Swift's release keys (pgp-keys.ts). Linux with glibc only: macOS has Swift with Xcode.
  */
-import fs from 'node:fs/promises';
+import fs from 'node:fs';
 import { fetchBytes } from '../http.ts';
 import { pinnedKeys, verifyDetached, type PgpKey } from '../pgp.ts';
 import { SWIFT_RELEASE_KEYS } from '../pgp-keys.ts';
@@ -19,14 +19,15 @@ interface Platform {
 }
 
 const UBUNTU_CODENAMES: Record<string, string> = { focal: '20.04', jammy: '22.04', noble: '24.04', resolute: '26.04' };
+const TOKEN = /^[a-z]+\d+(\.\d+)?$/;
 
-let keys: PgpKey[] | undefined;
+const keys = new Map<string, PgpKey[]>();
 
 function platformOf(entry: unknown): Platform | undefined {
   if (!isObject(entry) || entry.platform !== 'Linux' || typeof entry.name !== 'string' || !Array.isArray(entry.archs)) return undefined;
   // Only UBI names its folder ("dir": "ubi9"); the others are the name without spaces.
   const token = typeof entry.dir === 'string' ? entry.dir : entry.name.toLowerCase().replace(/\s+/g, '');
-  if (!/^[a-z]+\d+(\.\d+)?$/.test(token)) return undefined;
+  if (!TOKEN.test(token)) return undefined;
   return { token, dir: token.replace('.', ''), archs: entry.archs.filter((arch): arch is string => typeof arch === 'string') };
 }
 
@@ -39,23 +40,32 @@ function osRelease(text: string): Record<string, string> {
   return fields;
 }
 
-/** The build this machine needs, as swift.org names it (`ubuntu24.04`): PORTLER_SWIFT_PLATFORM, else /etc/os-release. */
-export async function hostPlatform(env: NodeJS.ProcessEnv = process.env, file = '/etc/os-release'): Promise<string | undefined> {
+/** The build this machine needs, as swift.org names it (`ubuntu24.04`): PORTLER_SWIFT_PLATFORM, else /etc/os-release.
+ * Undefined when neither names one; it goes into folder names, so only such a name counts. */
+export function hostPlatform(env: NodeJS.ProcessEnv = process.env, file = '/etc/os-release'): string | undefined {
   const chosen = env.PORTLER_SWIFT_PLATFORM?.trim();
-  if (chosen) return chosen;
-  const text = await fs.readFile(file, 'utf8').catch(() => undefined);
-  if (text === undefined) return undefined;
+  if (chosen) return TOKEN.test(chosen) ? chosen : undefined;
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return undefined;
+  }
   const { ID: id = '', VERSION_ID: version = '', ID_LIKE: like = '', UBUNTU_CODENAME: codename = '' } = osRelease(text);
   const major = version.split('.')[0]!;
   if (id === 'ubuntu') return `ubuntu${version}`;
   if (id === 'debian') return `debian${major}`;
   if (id === 'fedora') return `fedora${major}`;
   if (id === 'amzn') return `amazonlinux${major}`;
+  // Swift 5 had builds of its own for CentOS 7 and 8.
+  if (id === 'centos' && Number(major) <= 8) return `centos${major}`;
   if (['rhel', 'centos', 'rocky', 'almalinux', 'ol'].includes(id)) return `ubi${major}`;
   // Linux Mint, Pop!_OS and others built on an Ubuntu release.
   if (like.split(/\s+/).includes('ubuntu') && UBUNTU_CODENAMES[codename]) return `ubuntu${UBUNTU_CODENAMES[codename]}`;
   return undefined;
 }
+
+const isHost = (target: RuntimeTarget) => targetName(target) === targetName(hostTarget());
 
 export const swift: RuntimeTool = {
   name: 'swift',
@@ -77,12 +87,16 @@ export const swift: RuntimeTool = {
           version,
           lts: false,
           security: false,
-          has: (target) => target.os === 'linux' && target.libc !== 'musl' && platforms.some((platform) => platform.archs.includes(arch(target))),
+          // On this machine, only a build for its distribution counts, so `swift@6` is the newest 6 there is one of.
+          has: (target) =>
+            target.os === 'linux' &&
+            target.libc !== 'musl' &&
+            platforms.some((platform) => platform.archs.includes(arch(target)) && (!isHost(target) || platform.token === hostPlatform())),
           async artifacts(target, signal) {
             if (target.os !== 'linux' || target.libc === 'musl') throw fail('swift', version, target);
             // A build is for one distribution, and only this machine's is known.
-            if (targetName(target) !== targetName(hostTarget())) throw new NoDownloadError(`swift ${version} has a build per Linux distribution; Portler only knows this machine's`);
-            const wanted = await hostPlatform();
+            if (!isHost(target)) throw new NoDownloadError(`swift ${version} has a build per Linux distribution; Portler only knows this machine's`);
+            const wanted = hostPlatform();
             const platform = platforms.find((candidate) => candidate.token === wanted && candidate.archs.includes(arch(target)));
             if (!platform) {
               const offered = platforms.filter((candidate) => candidate.archs.includes(arch(target))).map((candidate) => candidate.token);
@@ -100,8 +114,10 @@ export const swift: RuntimeTool = {
                 // The signature covers the file, not its name: the folder in it says it is this build.
                 root: stem,
                 async verify(file, verifySignal) {
-                  keys ??= pinnedKeys(SWIFT_RELEASE_KEYS);
-                  await verifyDetached(file, await fetchBytes(`${url}.sig`, verifySignal ?? signal), keys, `${stem}.tar.gz`);
+                  // Each major version has its own key; a key of another one does not count.
+                  const major = version.split('.')[0]!;
+                  if (!keys.has(major)) keys.set(major, pinnedKeys(Object.hasOwn(SWIFT_RELEASE_KEYS, major) ? SWIFT_RELEASE_KEYS[major]! : []));
+                  await verifyDetached(file, await fetchBytes(`${url}.sig`, verifySignal ?? signal), keys.get(major)!, `${stem}.tar.gz`);
                 },
               },
             ];
@@ -113,6 +129,7 @@ export const swift: RuntimeTool = {
   marksSecurityReleases: false,
   bins: ['usr/bin/swift'],
   signedOnly: true,
+  variant: (target) => (isHost(target) && target.os === 'linux' && target.libc !== 'musl' ? hostPlatform() : undefined),
   imageLimit: 'a generated image cannot install swift yet, as swift.org publishes no checksum an image build could check; give the service its own image (such as swift:6), or run it without Docker or Kubernetes mode',
   env: (dir) => ({ paths: [`${dir}/usr/bin`], env: {}, defaults: {} }),
 };

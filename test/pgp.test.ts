@@ -9,6 +9,7 @@ import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 
 const fixture = (name: string) => fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', name));
 const test = pinnedKeys([TEST_KEY]);
+const swiftKeys = pinnedKeys(Object.values(SWIFT_RELEASE_KEYS).flat());
 const data = Buffer.from('a  node-v1.0.0-linux-x64.tar.gz\n');
 
 describe('OpenPGP signatures', () => {
@@ -21,13 +22,13 @@ describe('OpenPGP signatures', () => {
       const changed = Buffer.from(sums);
       changed[0] ^= 1;
       await assert.rejects(verifyDetached(changed, signature, keys, version), /the signature of v\S+ does not match it; nothing was installed/);
-      await assert.rejects(verifyDetached(sums, signature, pinnedKeys(SWIFT_RELEASE_KEYS), version), new RegExp(`signed by ${fingerprint}, a key this Portler does not know`));
+      await assert.rejects(verifyDetached(sums, signature, swiftKeys, version), new RegExp(`signed by ${fingerprint}, a key this Portler does not know`));
     }
   });
 
   it('reads every pinned key, and a file by stream', async () => {
     assert.ok(pinnedKeys(NODE_RELEASE_KEYS).length > 20);
-    assert.ok(pinnedKeys(SWIFT_RELEASE_KEYS).some((key) => key.fingerprint === '52BB7E3DE28A71BE22EC05FFEF80A866B47A981F'));
+    assert.ok(pinnedKeys(SWIFT_RELEASE_KEYS['6']!).some((key) => key.fingerprint === '52BB7E3DE28A71BE22EC05FFEF80A866B47A981F'));
     const dir = await fs.mkdtemp(path.join(import.meta.dirname, '.pgp-'));
     try {
       await fs.writeFile(path.join(dir, 'file'), data);
@@ -37,15 +38,18 @@ describe('OpenPGP signatures', () => {
     }
   });
 
-  it('refuses SHA-1, a text signature, an unknown critical subpacket, an expired signature and a cut one', async () => {
+  it('refuses SHA-1, SHA-224 with Ed25519, a text signature, an unknown critical subpacket, an expired signature and a cut one', async () => {
     assert.equal((await verifyDetached(data, signDetached(data, { hash: 10 }), test, 'x')).algorithm, 22);
     await assert.rejects(verifyDetached(data, signDetached(data, { hash: 2 }), test, 'x'), /uses hash 2, which Portler does not accept/);
+    await assert.rejects(verifyDetached(data, signDetached(data, { hash: 11 }), test, 'x'), /uses hash 11, which Portler does not accept/);
     await assert.rejects(verifyDetached(data, signDetached(data, { type: 0x01 }), test, 'x'), /not an OpenPGP signature of a binary document/);
     await assert.rejects(verifyDetached(data, signDetached(data, { extra: Buffer.from([2, 0x80 | 40, 0]) }), test, 'x'), /critical subpacket \(40\)/);
     // Made in 2023, valid for a day.
     await assert.rejects(verifyDetached(data, signDetached(data, { extra: Buffer.from([5, 3, 0, 1, 0x51, 0x80]) }), test, 'x'), /has expired/);
     await assert.rejects(verifyDetached(data, signDetached(data).subarray(0, 40), test, 'x'), /the signature of x is not readable: a cut OpenPGP packet/);
     await assert.rejects(verifyDetached(data, Buffer.from('<html>not found</html>'), test, 'x'), /not an OpenPGP packet/);
+    await assert.rejects(verifyDetached(data, signDetached(data, { extra: Buffer.from([0xc0]) }), test, 'x'), /a cut OpenPGP signature subpacket/);
+    await assert.rejects(verifyDetached(data, Buffer.concat([signDetached(data), Buffer.alloc(16 * 1024)]), test, 'x'), /larger than 16 KiB/);
   });
 
   it('refuses keys it cannot check: RSA under 2048 bits, another curve, other algorithms', () => {

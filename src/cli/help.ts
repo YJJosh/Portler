@@ -155,7 +155,7 @@ checksum and put first on PATH for a service's command, setup steps and tasks. "
 from it for a service without Docker config; its setup steps then run in that build.
 "lock" writes portler.lock: each entry's version and, for every machine, the upstream URL
 and checksum of its downloads. With that file, every command installs exactly that and
-refuses anything else; only "lock" writes it.
+refuses anything else; only "lock" writes it. mise: and swift entries are locked to their version only.
 
 Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rules
 ("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a

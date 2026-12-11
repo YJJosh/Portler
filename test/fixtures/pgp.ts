@@ -32,15 +32,15 @@ const fingerprint = createHash('sha1')
   .update(Buffer.from(TEST_KEY, 'base64'))
   .digest();
 
-/** A detached binary signature of `data` (v4, SHA-256 unless `hash` names another: 2 SHA-1, 10 SHA-512), as a `.sig`
+/** A detached binary signature of `data` (v4, SHA-256 unless `hash` names another: 2 SHA-1, 10 SHA-512, 11 SHA-224), as a `.sig`
  * file holds it, with `extra` hashed subpackets. */
-export function signDetached(data: Buffer, options: { hash?: 2 | 8 | 10; extra?: Buffer; type?: number } = {}): Buffer {
+export function signDetached(data: Buffer, options: { hash?: 2 | 8 | 10 | 11; extra?: Buffer; type?: number } = {}): Buffer {
   const hash = options.hash ?? 8;
   const subpackets = Buffer.concat([Buffer.from([5, 2]), CREATED, Buffer.from([22, 33, 4]), fingerprint, options.extra ?? Buffer.alloc(0)]);
   const hashed = Buffer.concat([Buffer.from([4, options.type ?? 0x00, 22, hash, 0, subpackets.length]), subpackets]);
   const length = Buffer.alloc(4);
   length.writeUInt32BE(hashed.length);
-  const digest = createHash({ 2: 'sha1', 8: 'sha256', 10: 'sha512' }[hash])
+  const digest = createHash({ 2: 'sha1', 8: 'sha256', 10: 'sha512', 11: 'sha224' }[hash])
     .update(data)
     .update(hashed)
     .update(Buffer.from([4, 0xff]))

@@ -125,9 +125,11 @@ function subpackets(data: Buffer, hashed: boolean, into: Signature['issuers']): 
       length = first;
       at += 1;
     } else if (first < 255) {
+      if (at + 1 >= data.length) throw new Error('a cut OpenPGP signature subpacket');
       length = ((first - 192) << 8) + data[at + 1]! + 192;
       at += 2;
     } else {
+      if (at + 5 > data.length) throw new Error('a cut OpenPGP signature subpacket');
       length = data.readUInt32BE(at + 1);
       at += 5;
     }
@@ -158,6 +160,8 @@ function signatureBytes(data: Buffer): Buffer {
 
 /** One v4 signature of a binary document, binary or ASCII-armored. */
 export function parseSignature(data: Buffer): Signature {
+  // A real one is under 2 KiB.
+  if (data.length > 16 * 1024) throw new Error('an OpenPGP signature larger than 16 KiB');
   const packets = readPackets(signatureBytes(data));
   if (packets.length !== 1 || packets[0]!.tag !== 2) throw new Error('not a single OpenPGP signature');
   const body = packets[0]!.body;
@@ -165,7 +169,8 @@ export function parseSignature(data: Buffer): Signature {
   if (body[1] !== 0x00) throw new Error('not an OpenPGP signature of a binary document');
   const algorithm = body[2]!;
   const hash = HASHES[body[3]!];
-  if (!hash) throw new Error(`the OpenPGP signature uses hash ${body[3]}, which Portler does not accept`);
+  // RFC 9580 5.2.3.4: Ed25519 needs a hash of at least 256 bits.
+  if (!hash || (algorithm === 22 && hash.name === 'sha224')) throw new Error(`the OpenPGP signature uses hash ${body[3]}, which Portler does not accept`);
   const hashedLength = body.readUInt16BE(4);
   const hashedEnd = 6 + hashedLength;
   if (hashedEnd + 2 > body.length) throw new Error('a cut OpenPGP signature');
