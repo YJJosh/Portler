@@ -165,6 +165,7 @@ export function parseSignature(data: Buffer): Signature {
   const packets = readPackets(signatureBytes(data));
   if (packets.length !== 1 || packets[0]!.tag !== 2) throw new Error('not a single OpenPGP signature');
   const body = packets[0]!.body;
+  if (body.length < 6) throw new Error('a cut OpenPGP signature');
   if (body[0] !== 4) throw new Error('not a v4 OpenPGP signature');
   if (body[1] !== 0x00) throw new Error('not an OpenPGP signature of a binary document');
   const algorithm = body[2]!;
@@ -193,6 +194,7 @@ export function parseSignature(data: Buffer): Signature {
     at = read.next;
   }
   if (at !== body.length) throw new Error('an OpenPGP signature with extra data');
+  if (algorithm === 22 && values.some((value) => value.length > 32)) throw new Error('an Ed25519 signature value longer than 32 bytes');
   return { algorithm, hash, trailer: Buffer.concat([signed, Buffer.from([0x04, 0xff]), length]), hashStart: body.subarray(unhashedEnd, unhashedEnd + 2), issuers, values };
 }
 

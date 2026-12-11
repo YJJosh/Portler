@@ -49,6 +49,7 @@ describe('OpenPGP signatures', () => {
     await assert.rejects(verifyDetached(data, signDetached(data, { extra: Buffer.from([5, 3, 0, 1, 0x51, 0x80]) }), test, 'x'), /has expired/);
     await assert.rejects(verifyDetached(data, signDetached(data).subarray(0, 40), test, 'x'), /the signature of x is not readable: a cut OpenPGP packet/);
     await assert.rejects(verifyDetached(data, Buffer.from('<html>not found</html>'), test, 'x'), /not an OpenPGP packet/);
+    await assert.rejects(verifyDetached(data, Buffer.from([0xc2, 4, 4, 0, 1, 8]), test, 'x'), /a cut OpenPGP signature$/);
     await assert.rejects(verifyDetached(data, signDetached(data, { extra: Buffer.from([0xc0]) }), test, 'x'), /a cut OpenPGP signature subpacket/);
     await assert.rejects(verifyDetached(data, Buffer.concat([signDetached(data), Buffer.alloc(16 * 1024)]), test, 'x'), /larger than 16 KiB/);
   });

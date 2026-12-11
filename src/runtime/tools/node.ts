@@ -10,14 +10,17 @@ let keys: PgpKey[] | undefined;
 const sumLists = new Map<string, Promise<Map<string, string>>>();
 
 /** The release's checksums, signed by a Node.js releaser. A kept copy that fails the check, or lacks `file`, is read
- * once more from the network. */
+ * once more from the network; a failed download is not tried again. */
 async function signedSums(url: string, file: string, signal?: AbortSignal): Promise<string | undefined> {
+  let checking = false;
   const read = async (refresh: boolean): Promise<Map<string, string>> => {
+    checking = false;
     const text = await keptText('node', url, signal, refresh);
     const signature = await keptBytes('node', `${url}.sig`, signal, refresh).catch((error: Error) => {
       if (!/ answered 404\b/.test(error.message)) throw error;
       throw new Error(`${error.message}: this Node.js release is not signed (as none before 6.9 is), and Portler does not install it`);
     });
+    checking = true;
     keys ??= pinnedKeys(NODE_RELEASE_KEYS);
     await verifyDetached(Buffer.from(text, 'utf8'), signature, keys, url);
     return parseSums(text);
@@ -25,7 +28,7 @@ async function signedSums(url: string, file: string, signal?: AbortSignal): Prom
   let pending = sumLists.get(url);
   if (!pending) {
     pending = read(false).catch((error: unknown) => {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || !checking) throw error;
       return read(true);
     });
     sumLists.set(url, pending);

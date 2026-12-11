@@ -55,6 +55,11 @@ export function hostPlatform(env: NodeJS.ProcessEnv = process.env, files = ['/et
     }
   }
   if (text === undefined) return undefined;
+  const token = fromOsRelease(text);
+  return token !== undefined && TOKEN.test(token) ? token : undefined;
+}
+
+function fromOsRelease(text: string): string | undefined {
   const { ID: id = '', VERSION_ID: version = '', ID_LIKE: like = '', UBUNTU_CODENAME: codename = '' } = osRelease(text);
   const major = version.split('.')[0]!;
   if (id === 'ubuntu') return `ubuntu${version}`;

@@ -229,6 +229,8 @@ describe('runtime tools: Swift', () => {
     assert.equal(await read('ID=linuxmint\nID_LIKE="ubuntu debian"\nVERSION_ID="22"\nUBUNTU_CODENAME=noble\n'), 'ubuntu24.04');
     assert.equal(await read('ID=raspbian\nID_LIKE=debian\nVERSION_ID="11"\n'), 'debian11');
     assert.equal(await read('ID=arch\n'), undefined);
+    assert.equal(await read('ID=debian\nPRETTY_NAME="Debian GNU/Linux trixie/sid"\n'), undefined);
+    assert.equal(await read('ID=fedora\nVERSION_ID=rawhide\n'), undefined);
     assert.equal(await read('ID=arch\n', { PORTLER_SWIFT_PLATFORM: 'debian12' }), 'debian12');
     assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n', { PORTLER_SWIFT_PLATFORM: '../ubuntu' }), undefined);
     assert.equal(await hostPlatform({}, [path.join(dir, 'missing')]), undefined);
@@ -294,7 +296,7 @@ describe('runtime tools: Swift', () => {
       process.env.PORTLER_SWIFT_PLATFORM = 'Ubuntu-24';
       await assert.rejects(planVersion('swift', '6', LINUX_X64), /PORTLER_SWIFT_PLATFORM is "Ubuntu-24", not a build name such as ubuntu24\.04/);
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
-      assert.equal((await lockedPlan('swift@6', lock, LINUX_X64).catch((error: Error) => error.message)), 'swift@6: the swift release list has no 6.0.3 for linux-x64, which portler.lock names');
+      await assert.rejects(lockedPlan('swift@6', lock, LINUX_X64), /^Error: swift@6: the swift release list has no 6\.0\.3 for linux-x64, which portler\.lock names: swift\.org has no build of it for debian99/);
       await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);
     } finally {
       if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;

@@ -434,7 +434,9 @@ describe('runtime: commands on this machine', () => {
       assert.match(result.stderr, /the signature of https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt does not match it; nothing was installed/);
       assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'no archive is downloaded');
       upstream.badSignature = 'missing';
+      const asked = upstream.requests.length;
       const unsigned = await portler(dir, ['run', 't']);
+      assert.equal(upstream.requests.slice(asked).filter((request) => request.endsWith('.sig')).length, 1, 'a missing signature is asked for once');
       assert.equal(unsigned.status, 1);
       assert.match(unsigned.stderr, /SHASUMS256\.txt\.sig answered 404 Not Found: this Node\.js release is not signed \(as none before 6\.9 is\), and Portler does not install it/);
     } finally {

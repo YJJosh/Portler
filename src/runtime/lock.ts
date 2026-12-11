@@ -243,7 +243,10 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
     // The signature, checked when installing, is what ties the file to the release.
     if (marker) return { tool, version, dir, installed: true };
     const release = await exactRelease(tool, version, target, signal);
-    if (!release?.has(target)) throw new Error(`${entry}: the ${tool.name} release list has no ${version} for ${targetName(target)}, which ${path.basename(lock.file)} names`);
+    if (!release?.has(target)) {
+      const why = release && tool.noBuild?.(target);
+      throw new Error(`${entry}: the ${tool.name} release list has no ${version} for ${targetName(target)}, which ${path.basename(lock.file)} names${why ? `: ${why}` : ''}`);
+    }
     return { tool, version, dir, release, installed: false };
   }
   const want = locked.downloads?.[targetName(target)];
