@@ -41,9 +41,9 @@ export async function withProjectLock<T>(projectDir: string, fn: () => Promise<T
 export async function withLifecycleLock<T>(
   projectDir: string,
   fn: () => Promise<T>,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; /** Never create `.portler`: a missing one is an error. */ existing?: boolean } = {},
 ): Promise<T> {
-  await preparePortlerDir(projectDir);
+  if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     lifecycleLockDir(projectDir),
     {
@@ -51,10 +51,11 @@ export async function withLifecycleLock<T>(
       waitMs: LIFECYCLE_WAIT_MS,
       description: 'project lifecycle (up/down/restart)',
       signal: options.signal,
+      existingParent: options.existing,
     },
     // Again inside: a `clean` this command waited for removed `.gitignore`, which keeps runtime.env out of git.
     async () => {
-      await preparePortlerDir(projectDir);
+      if (!options.existing) await preparePortlerDir(projectDir);
       return fn();
     },
   );

@@ -35,7 +35,7 @@ export interface ProjectVolume {
   name: string;
   volumeSet?: string;
   driver?: string;
-  /** Human-readable size from `docker system df -v`, when available. */
+  /** Human-readable size from `docker system df -v` (or Podman's), when available. */
   size?: string;
   usedBy: string[];
   /** Services declaring this volume in portler.yml (empty for undeclared leftovers). */
@@ -92,10 +92,28 @@ function declaredServicesFor(config: PortlerConfig, volumeName: string): string[
   return config.volumes.find((volume) => volume.name === volumeName)?.services ?? [];
 }
 
+/** The sizes in the "Local Volumes" part of `podman system df -v`, which takes no --format with -v. */
+export function podmanVolumeSizes(text: string): Map<string, string> {
+  const sizes = new Map<string, string>();
+  const lines = text.split(/\r?\n/);
+  // The last part: a container's command, printed earlier, may hold the same words.
+  const start = lines.findLastIndex((line) => line.trim() === 'Local Volumes space usage:');
+  if (start < 0 || lines[start + 2]?.trim().split(/\s{2,}/).join('|') !== 'VOLUME NAME|LINKS|SIZE') return sizes;
+  // One line per volume up to a blank line.
+  for (const line of lines.slice(start + 3)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length !== 3) break;
+    sizes.set(fields[0]!, fields[2]!);
+  }
+  return sizes;
+}
+
 async function volumeSizes(): Promise<Map<string, string>> {
   const sizes = new Map<string, string>();
-  const result = await runDocker(['system', 'df', '-v', '--format', '{{ json .Volumes }}']);
+  const podman = containerEngine() === 'podman';
+  const result = await runDocker(podman ? ['system', 'df', '-v'] : ['system', 'df', '-v', '--format', '{{ json .Volumes }}']);
   if (result.code !== 0) return sizes;
+  if (podman) return podmanVolumeSizes(result.stdout);
 
   try {
     const entries: unknown = JSON.parse(result.stdout);

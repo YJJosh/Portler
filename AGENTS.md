@@ -69,7 +69,7 @@ user documentation lives in [`docs/`](docs/).
 ## Layout
 
 - `bin/portler.ts`: entry point (`src/cli/entry.ts` also runs the hidden
-  `__proxy` and `__share` daemons). `src/index.ts`: the public library API.
+  `__proxy` and `__share` daemons, and `__reap`, the watcher of a foreground `up`). `src/index.ts`: the public library API.
 - The binary has no files next to its code: read package data through
   `src/standalone.ts` (version, presets), and start Portler's own processes
   with `selfCommand` (`src/process/self.ts`), never from `process.argv[1]` or a
@@ -122,7 +122,10 @@ path in the PR description.
     (`src/readiness/index.ts`), cancellable startup command trees (kubectl, builds
     and image loads in `src/util/exec.ts`), the port-forward child in
     `src/k8s/forward-supervisor.ts`, the `kubectl logs -f` children a
-    foreground `up k8s` holds (`followPodLogs` in `src/k8s/kubectl.ts`).
+    foreground `up k8s` holds (`followPodLogs` in `src/k8s/kubectl.ts`), the
+    service children a foreground `up` holds once `pids.json` no longer records
+    them (`stopOwnChildren` in `src/process/supervise.ts`; as `provenOurs`, a
+    group signalled while its leader was unreaped is followed after it exits).
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
