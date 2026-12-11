@@ -34,11 +34,14 @@ Notes:
 ~/.portler/config.yml        your mirrors, logins, CA files and proxy (you write it; see Proxies and mirrors)
 ~/.portler/ports.json        global port registry (all projects on this machine)
 ~/.portler/ports.lock        lock file serializing port allocation
+~/.portler/runs/             a copy of each project's .portler/pids.json while its services run, named by a hash of its path
 ~/.portler/runtimes/         Language versions installed for "runtime:", and their release lists
 ~/.portler/secrets/          values of generate: true env entries and the key of the env checksum (env-checksum.key), one directory per project
 ```
 
 The registry records which project/service reserved which port and bind host, so concurrent `portler up` runs in different projects never hand out the same port. Stale entries (port free again on the recorded host, reservation more than five minutes old, service not running by its project's `pids.json`) are pruned automatically; `portler clean --global` forces a prune, and `portler clean --ports` releases the current project's reservations. If the registry itself is malformed, ordinary commands fail closed rather than discard unknown reservations; `portler clean --global --force` is the explicit reset path.
+
+The copies in `runs/` are the record of what a project started once its folder is deleted or moved: [`portler clean --global`](/reference/cli/clean) stops those services by them. A copy goes with the project's last entry, and `clean` drops it with the rest of `.portler/`.
 
 ## Setup receipts
 

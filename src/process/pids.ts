@@ -1,8 +1,10 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { managedVolumeName, resolveServiceCwd } from '../config/index.ts';
+import { globalStatePath } from '../ports/locations.ts';
 import { projectStatePath } from '../state/index.ts';
 import { withProjectLock } from '../state/lock.ts';
 import {
@@ -14,7 +16,7 @@ import {
   isPositiveInteger,
   isString,
 } from '../util/guards.ts';
-import { CorruptStateFileError, readValidatedJsonFile, readValidatedJsonFileOrNull, writeJsonFile } from '../util/json-file.ts';
+import { CorruptStateFileError, readValidatedJsonFile, readValidatedJsonFileOrNull, writeFileAtomic, writeJsonFile } from '../util/json-file.ts';
 import { isShareSettings } from '../share/settings.ts';
 import { startIdentity } from './identity.ts';
 import type { PidsFile, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
@@ -44,7 +46,7 @@ export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
   );
 }
 
-function isPidsFile(value: unknown): value is PidsFile {
+export function isPidsFile(value: unknown): value is PidsFile {
   return (
     isObject(value) &&
     value.version === 1 &&
@@ -112,6 +114,75 @@ export async function readPidsOrNull(projectDir: string): Promise<PidsFile | nul
 
 export async function writePids(projectDir: string, pids: PidsFile): Promise<void> {
   await writeJsonFile(pidsPath(projectDir), pids);
+  await copyRun(projectDir, pids);
+}
+
+/**
+ * The copy of a project's pids.json in the global folder, by its path: with the folder deleted or moved, it is the only
+ * record of what still runs there, and `clean --global` stops those services by it.
+ */
+export function runCopyPath(projectDir: string): string {
+  return globalStatePath('runs', `${createHash('sha256').update(projectDir).digest('hex').slice(0, 32)}.json`);
+}
+
+let copyWarned = false;
+
+/** Keeps the copy in step, removing it with the last entry. Never fails the write of pids.json itself. */
+async function copyRun(projectDir: string, pids: PidsFile | null): Promise<void> {
+  try {
+    if (pids && Object.keys(pids.services).length > 0) await writeFileAtomic(runCopyPath(projectDir), `${JSON.stringify(pids, null, 2)}\n`, 0o600);
+    else await fs.rm(runCopyPath(projectDir), { force: true });
+  } catch (error) {
+    if (copyWarned) return;
+    copyWarned = true;
+    process.stderr.write(
+      `[portler] warning: could not update the copy of pids.json in the global folder (${(error as Error).message}); ` +
+        `if ${projectDir} is deleted or moved while its services run, "portler clean --global" cannot stop them\n`,
+    );
+  }
+}
+
+/** `clean` removed pids.json with the rest of `.portler/`: the copy goes too. */
+export async function forgetRunCopy(projectDir: string): Promise<void> {
+  await copyRun(projectDir, null);
+}
+
+/** Where stopServices reads and updates the entries it stops. */
+export interface PidStore {
+  read(): Promise<PidsFile | null>;
+  update(mutate: (pids: PidsFile) => void): Promise<void>;
+  remove(serviceNames: string[]): Promise<void>;
+}
+
+/** The project's own pids.json, under the project lock. */
+export function projectPidStore(projectDir: string): PidStore {
+  return {
+    read: () => readPids(projectDir),
+    update: (mutate) => updatePids(projectDir, mutate),
+    remove: (serviceNames) => removePidEntries(projectDir, serviceNames),
+  };
+}
+
+/** A copy of `project`'s pids.json in the global folder, for a project whose folder is gone. A copy for another project
+ * (or an unreadable one) reads as none. */
+export function runCopyStore(file: string, project: string): PidStore {
+  const read = (): Promise<PidsFile | null> =>
+    readValidatedJsonFileOrNull(file, 'copy of a Portler PID file', (value): value is PidsFile => isPidsFile(value) && value.project === project);
+  const update = async (mutate: (pids: PidsFile) => void): Promise<void> => {
+    const pids = await read();
+    if (!pids) return;
+    mutate(pids);
+    if (Object.keys(pids.services).length === 0) await fs.rm(file, { force: true });
+    else await writeFileAtomic(file, `${JSON.stringify(pids, null, 2)}\n`, 0o600);
+  };
+  return {
+    read,
+    update,
+    remove: (serviceNames) =>
+      update((pids) => {
+        for (const serviceName of serviceNames) delete pids.services[serviceName];
+      }),
+  };
 }
 
 /**
@@ -131,6 +202,7 @@ export async function updatePids(projectDir: string, mutate: (pids: PidsFile) =>
 
     if (Object.keys(pids.services).length === 0) {
       await fs.rm(pidsPath(projectDir), { force: true });
+      await copyRun(projectDir, null);
       return;
     }
 
@@ -142,6 +214,7 @@ export async function removePidEntries(projectDir: string, serviceNames?: string
   if (!serviceNames) {
     await withProjectLock(projectDir, async () => {
       await fs.rm(pidsPath(projectDir), { force: true });
+      await copyRun(projectDir, null);
     });
     return;
   }

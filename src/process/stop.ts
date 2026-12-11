@@ -11,7 +11,7 @@ import { identityVerdict, recordedIdentity } from './identity.ts';
 import type { IdentityVerdict } from './identity.ts';
 import { removeOwnedContainer, removeOwnedNetwork, warnForeignResource } from './ownership.ts';
 import type { RemovalOutcome } from './ownership.ts';
-import { isPidAlive, isPidRunning, processGroupAlive, processGroupAliveAfterKill, readPids, removePidEntries, updatePids } from './pids.ts';
+import { isPidAlive, isPidRunning, processGroupAlive, processGroupAliveAfterKill, projectPidStore, type PidStore } from './pids.ts';
 import type { PidServiceInfo } from '../types/index.ts';
 
 // As long as a container gets (`docker stop -t 10`): a database run through `command:` needs it to shut down cleanly.
@@ -85,6 +85,8 @@ export interface StopHooks {
   sendSignal?: (pid: number, signal: NodeJS.Signals) => SignalOutcome;
   graceMs?: number;
   confirmMs?: number;
+  /** Where the entries are read and updated; default the project's pids.json. */
+  store?: PidStore;
 }
 
 interface Probes {
@@ -386,7 +388,8 @@ export async function stopServices(
   options: StopOptions = {},
   hooks: StopHooks = {},
 ): Promise<StopResult> {
-  const pids = await readPids(projectDir);
+  const store = hooks.store ?? projectPidStore(projectDir);
+  const pids = await store.read();
   if (!pids) return { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [] };
   const targetSet = serviceNames ? new Set(serviceNames) : null;
   const selected = Object.keys(pids.services).filter((name) => !targetSet || targetSet.has(name));
@@ -453,7 +456,7 @@ export async function stopServices(
     // A network not removed keeps the entries naming it: they are its only record.
     const restore = total.completed.filter((name) => networkCleanup.keep.has(name));
     if (restore.length > 0) {
-      await updatePids(projectDir, (current) => {
+      await store.update((current) => {
         for (const name of restore) current.services[name] = pids.services[name]!;
       });
       total.completed = total.completed.filter((name) => !restore.includes(name));
@@ -473,7 +476,8 @@ async function stopLevel(
   cleanNetworks: boolean,
 ): Promise<StopResult> {
   const probes = resolveHooks(hooks);
-  const pids = await readPids(projectDir);
+  const store = hooks.store ?? projectPidStore(projectDir);
+  const pids = await store.read();
   if (!pids) return { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [] };
 
   const targetSet = serviceNames ? new Set(serviceNames) : null;
@@ -682,7 +686,7 @@ async function stopLevel(
 
   const completed = selectedNames.filter((name) => !keep.has(name));
   const remaining = selectedNames.filter((name) => keep.has(name));
-  if (completed.length > 0) await removePidEntries(projectDir, completed);
+  if (completed.length > 0) await store.remove(completed);
 
   // Removing the running container stops a Docker service: a pruned entry whose container was
   // removed counts as stopped, whatever the rounds saw.

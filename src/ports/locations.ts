@@ -14,7 +14,7 @@ export function globalPortlerDir(): string {
 
 /** Every entry Portler writes in the global folder; a project's `.portler` holding one of them is a global folder. */
 export const GLOBAL_ENTRIES = [
-  'ports.json', 'ports.lock', 'secrets', 'runtimes', 'config.yml', 'copies', 'paused', 'volume-locks', 'update-check.json',
+  'ports.json', 'ports.lock', 'secrets', 'runtimes', 'config.yml', 'copies', 'paused', 'volume-locks', 'update-check.json', 'runs',
 ] as const;
 
 /** The one way to name a path in the global folder: a new entry has to be added to GLOBAL_ENTRIES first. */

@@ -16,12 +16,18 @@ It works when `portler.yml` cannot be loaded too, as long as `.portler/` exists:
 
 Clean **refuses to run while services are running**; pass `--force` to stop them first. This includes a Docker container that outlives its host supervisor, and a container whose liveness cannot be checked (for example, when the Docker daemon is unavailable). A surviving process group whose leader has exited also counts as running, even though its ownership cannot be verified. The same guard applies to `--ports`.
 
+## Projects whose folder is gone
+
+When a project's folder is deleted or moved while its services run, no command in that folder can stop them any more. Portler keeps a copy of each project's `pids.json` in the global folder (`~/.portler/runs/`), and `portler clean --global` uses it: for each project whose folder no longer exists, it stops what the copy records, the same way `down` does, after the same checks that each process is still the one Portler started. A process it cannot prove is that project's (no start time was recorded, or it cannot be read) is named and left running, never signalled, and `clean --global` exits 1; `--force` does not change that. A copy of a folder that still exists is left alone while anything it records runs.
+
+This happens only when you run `clean --global`, never by itself. After moving a folder, you can also move it back and run `portler down` there instead.
+
 ## Options
 
 | Flag | Description |
 | --- | --- |
 | `--ports` | Only release this project's port reservations, keeping `.portler/` |
-| `--global` | Prune stale entries left behind by crashed or deleted projects from the global registry (entries whose port is free again, that are more than five minutes old, and whose service is not running) |
+| `--global` | Stop the services of projects whose folder is gone (see below), then prune stale entries left behind by crashed or deleted projects from the global registry (entries whose port is free again, that are more than five minutes old, and whose service is not running) |
 | `--force` | Stop running services first. With `--global`, explicitly reset an unreadable/corrupt global registry (pending not-yet-bound reservations may be lost). |
 
 ## Examples
