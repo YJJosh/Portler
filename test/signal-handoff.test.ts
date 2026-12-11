@@ -2,28 +2,40 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { listenForStartupCancellation } from '../src/cli/commands/up.ts';
+import { waitForForegroundServices } from '../src/process/supervise.ts';
 
-it('never leaves SIGINT without a handler of its own while handing over to the supervisor', async () => {
-  const others = process.listenerCount('SIGINT');
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+
+it('never leaves a signal without a handler of its own while handing over to the supervisor', async () => {
+  const others = Object.fromEntries(SIGNALS.map((name) => [name, process.listenerCount(name)]));
   const cancellation = listenForStartupCancellation(false);
   // With none at all, even for a moment, a Ctrl-C would kill the process with the default action, skipping the teardown.
-  let lowest = Infinity;
+  const lowest: Record<string, number> = { SIGINT: Infinity, SIGTERM: Infinity, SIGHUP: Infinity };
   const watch = (event: string | symbol): void => {
-    if (event === 'SIGINT') lowest = Math.min(lowest, process.listenerCount('SIGINT'));
+    if (typeof event === 'string' && event in lowest) lowest[event] = Math.min(lowest[event]!, process.listenerCount(event));
   };
-  const supervisor = (): void => {};
+  let teardowns = 0;
   process.on('removeListener', watch);
   try {
-    const code = await cancellation.handOff(async () => {
-      process.on('SIGINT', supervisor);
-      return 0;
+    // The real supervisor: it must add its handlers at once, before any await.
+    const supervising = cancellation.handOff(() =>
+      waitForForegroundServices(new Map(), async () => {
+        teardowns += 1;
+        return [];
+      }),
+    );
+    process.off('removeListener', watch);
+    const counts = SIGNALS.map((name) => process.listenerCount(name));
+    // Emitted, not sent: no real signal reaches the test process. Ends the supervisor before any assertion can fail.
+    process.emit('SIGINT');
+    assert.equal(await supervising, 130);
+    assert.equal(teardowns, 1);
+    SIGNALS.forEach((name, index) => {
+      assert.ok(lowest[name]! > others[name]!, `${name}: a handler of its own was there at every removal`);
+      assert.equal(counts[index], others[name]! + 1, `${name}: only the supervisor's was left`);
     });
-    assert.equal(code, 0);
-    assert.ok(lowest > others, 'a handler of its own was there at every removal');
-    assert.equal(process.listenerCount('SIGINT'), others + 1, 'only the supervisor\'s is left');
   } finally {
     process.off('removeListener', watch);
-    process.off('SIGINT', supervisor);
     cancellation.unlisten();
   }
 });
