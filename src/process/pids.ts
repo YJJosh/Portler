@@ -163,20 +163,35 @@ export function projectPidStore(projectDir: string): PidStore {
   };
 }
 
-/** A copy of `project`'s pids.json in the global folder, for a project whose folder is gone. A copy for another project
- * (or an unreadable one) reads as none. */
-export function runCopyStore(file: string, project: string): PidStore {
-  const read = (): Promise<PidsFile | null> =>
-    readValidatedJsonFileOrNull(file, 'copy of a Portler PID file', (value): value is PidsFile => isPidsFile(value) && value.project === project);
+/**
+ * The copy of a gone project's pids.json, as `clean --global` read it (`text`). Reads answer from that snapshot, never
+ * from the file again, so a new run in a folder that came back (with a new copy) is never what is stopped. Each update
+ * is written back only while the file still holds what this store last saw there; otherwise another writer owns it
+ * now and it is left alone. A copy removed with its last entry is written again when an entry is put back (a Docker
+ * network that could not be removed).
+ */
+export function runCopyStore(file: string, snapshot: { pids: PidsFile; text: string }): PidStore {
+  const current: PidsFile = structuredClone(snapshot.pids);
+  let seen: string | null = snapshot.text;
+  let ownsFile = true;
   const update = async (mutate: (pids: PidsFile) => void): Promise<void> => {
-    const pids = await read();
-    if (!pids) return;
-    mutate(pids);
-    if (Object.keys(pids.services).length === 0) await fs.rm(file, { force: true });
-    else await writeFileAtomic(file, `${JSON.stringify(pids, null, 2)}\n`, 0o600);
+    mutate(current);
+    if (!ownsFile) return;
+    const now = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    if (now !== seen) {
+      ownsFile = false;
+      return;
+    }
+    if (Object.keys(current.services).length === 0) {
+      await fs.rm(file, { force: true });
+      seen = null;
+      return;
+    }
+    seen = `${JSON.stringify(current, null, 2)}\n`;
+    await writeFileAtomic(file, seen, 0o600);
   };
   return {
-    read,
+    read: async () => structuredClone(current),
     update,
     remove: (serviceNames) =>
       update((pids) => {

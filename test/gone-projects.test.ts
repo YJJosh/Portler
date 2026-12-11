@@ -8,7 +8,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { stopGoneProjects } from '../src/cli/gone-projects.ts';
 import { startIdentity } from '../src/process/identity.ts';
-import { isPidAlive, removePidEntries, runCopyPath, updatePids } from '../src/process/pids.ts';
+import { isPidAlive, removePidEntries, runCopyPath, runCopyStore, updatePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
 
 let root: string;
@@ -134,5 +134,77 @@ describe('clean --global and gone projects', () => {
       await fs.rm(path.join(runs, 'garbled.json'));
       await fs.rm(path.join(runs, 'misnamed.json'));
     }
+  });
+
+  it('leaves a folder it cannot look into alone, and says so', { timeout: 30_000 }, async () => {
+    const locked = await project('locked');
+    const dir = path.join(locked, 'inside');
+    await fs.mkdir(dir);
+    const { info } = await service();
+    await record(dir, { web: info });
+    await fs.chmod(locked, 0o000);
+    try {
+      assert.equal(await stopGoneProjects(), 1);
+      assert.equal(isPidAlive(info.pid), true, 'a folder that may exist is not gone');
+    } finally {
+      await fs.chmod(locked, 0o700);
+    }
+    assert.equal(await exists(runCopyPath(dir)), true);
+    await removePidEntries(dir);
+  });
+
+  it('goes on past a registry it cannot read; with --force it leaves that to the prune', { timeout: 30_000 }, async () => {
+    const registry = path.join(process.env.PORTLER_GLOBAL_DIR!, 'ports.json');
+    const saved = await fs.readFile(registry, 'utf8').catch(() => null);
+    try {
+      for (const force of [false, true]) {
+        const dir = await project(`corrupt-${force}`);
+        const { child, info } = await service();
+        await record(dir, { web: info });
+        await fs.rm(dir, { recursive: true });
+        await fs.writeFile(registry, '{ truncated');
+        const exited = once(child, 'exit');
+        assert.equal(await stopGoneProjects(force), force ? 0 : 1);
+        await exited;
+        assert.equal(await exists(runCopyPath(dir)), false, 'the copy is still dropped');
+      }
+    } finally {
+      if (saved === null) await fs.rm(registry, { force: true });
+      else await fs.writeFile(registry, saved);
+    }
+  });
+});
+
+describe('the copy store of a gone project', () => {
+  const placeholder = (pid: number): PidServiceInfo => ({ pid, command: 'x', cwd: '/', startedAt: 'now', startToken: `t${pid}` });
+
+  it('answers from what was read, and leaves a copy another writer replaced alone', async () => {
+    const dir = await project('store-replaced');
+    await record(dir, { web: placeholder(4242) });
+    const file = runCopyPath(dir);
+    const text = await fs.readFile(file, 'utf8');
+    const store = runCopyStore(file, { pids: JSON.parse(text), text });
+    // The folder came back and a new run recorded its own service.
+    await record(dir, { fresh: placeholder(5353) });
+    const replaced = await fs.readFile(file, 'utf8');
+    assert.deepEqual(Object.keys((await store.read())!.services), ['web'], 'never the new run');
+    await store.remove(['web']);
+    assert.equal(await fs.readFile(file, 'utf8'), replaced, 'the new copy is untouched');
+    await removePidEntries(dir);
+  });
+
+  it('writes the copy again when an entry is put back after the last removal', async () => {
+    const dir = await project('store-restore');
+    await record(dir, { db: placeholder(4242) });
+    const file = runCopyPath(dir);
+    const text = await fs.readFile(file, 'utf8');
+    const store = runCopyStore(file, { pids: JSON.parse(text), text });
+    await store.remove(['db']);
+    assert.equal(await exists(file), false);
+    await store.update((pids) => {
+      pids.services.db = placeholder(4242);
+    });
+    assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(file, 'utf8')).services), ['db']);
+    await fs.rm(file);
   });
 });

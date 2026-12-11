@@ -47,7 +47,7 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
   let globalCode = 0;
   if (args.global) {
     // First, so the prune finds their ports free.
-    globalCode = await stopGoneProjects();
+    globalCode = await stopGoneProjects(args.force);
     const removed = await pruneGlobalRegistry(args.force);
     process.stdout.write(`[portler] pruned ${removed} stale ${removed === 1 ? 'entry' : 'entries'} from the global registry\n`);
     if (!args.ports) return globalCode;

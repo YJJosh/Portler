@@ -9,7 +9,7 @@ import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { isPidAlive, isPidRunning, processGroupAliveAfterKill, readPids, writePids } from '../src/process/pids.ts';
 import { signalDecision, stopOrder, stopServices } from '../src/process/stop.ts';
@@ -18,6 +18,19 @@ import type { PidsFile, PidServiceInfo } from '../src/types/index.ts';
 import { startZombieGroup } from './zombie-group.ts';
 
 let projectDir: string;
+
+// Its own global folder: these tests write pids.json, and with it the copy in the global folder.
+const savedGlobal = process.env.PORTLER_GLOBAL_DIR;
+let globalDir: string;
+before(async () => {
+  globalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-global-'));
+  process.env.PORTLER_GLOBAL_DIR = globalDir;
+});
+after(async () => {
+  if (savedGlobal === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+  else process.env.PORTLER_GLOBAL_DIR = savedGlobal;
+  await fs.rm(globalDir, { recursive: true, force: true });
+});
 const spawned: ChildProcess[] = [];
 
 beforeEach(async () => {

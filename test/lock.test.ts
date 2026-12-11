@@ -4,7 +4,7 @@ import type { ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it, type TestContext } from 'node:test';
 import { readPids, updatePids } from '../src/process/pids.ts';
 import { waitForForegroundServices } from '../src/process/supervise.ts';
 import { portlerDir } from '../src/state/index.ts';
@@ -16,6 +16,19 @@ import { isTakeoverAllowed, LockTimeoutError, withDirLock } from '../src/util/lo
 const OPTIONS = { staleMs: 30_000, waitMs: 5_000, description: 'test' };
 
 let dir: string;
+
+// Its own global folder: these tests write pids.json, and with it the copy in the global folder.
+const savedGlobal = process.env.PORTLER_GLOBAL_DIR;
+let globalDir: string;
+before(async () => {
+  globalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-global-'));
+  process.env.PORTLER_GLOBAL_DIR = globalDir;
+});
+after(async () => {
+  if (savedGlobal === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+  else process.env.PORTLER_GLOBAL_DIR = savedGlobal;
+  await fs.rm(globalDir, { recursive: true, force: true });
+});
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-lock-'));
