@@ -5,6 +5,7 @@
 import { tagCommit } from './git.ts';
 import { fetchText } from './http.ts';
 import { hostTarget } from './platform.ts';
+import { lockedPlan, type RuntimeLock } from './lock.ts';
 import { planVersion, releaseIndex, type Plan } from './store.ts';
 import { splitEntry, type OsvPackage } from './tools.ts';
 import { compareVersions, NUMERIC } from './versions.ts';
@@ -158,11 +159,12 @@ async function endOfLife({ product, cycle }: { product: string; cycle: string },
   }
 }
 
-/** Looks up one `tool@version` entry. Only a cancelled `signal` throws; a failed lookup is in the result. */
-export async function auditRuntime(entry: string, signal?: AbortSignal): Promise<RuntimeAudit> {
+/** Looks up one `tool@version` entry, at the version `lock` names when there is one. Only a cancelled `signal` throws;
+ * a failed lookup is in the result. */
+export async function auditRuntime(entry: string, lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeAudit> {
   let plan: Plan;
   try {
-    plan = await planVersion(...splitEntry(entry), hostTarget(), signal);
+    plan = lock ? await lockedPlan(entry, lock, hostTarget(), signal) : await planVersion(...splitEntry(entry), hostTarget(), signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     return { entry, error: (error as Error).message };

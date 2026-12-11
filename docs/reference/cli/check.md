@@ -8,7 +8,7 @@ portler check [--json]
 
 Two things are checked:
 
-- **`runtime` entries.** Each entry is resolved to the version it runs here (`node@24` → `24.22.3`), as `up` would, without downloading it. Then Portler asks:
+- **`runtime` entries.** Each entry is resolved to the version it runs here (`node@24` → `24.22.3`), as `up` would, without downloading it; with a [`portler.lock`](/reference/cli/lock), that is the locked version. Then Portler asks:
   - [OSV.dev](https://osv.dev) for known advisories of that version (Node.js by its GitHub repository, Go as `stdlib` and `toolchain`);
   - the tool's release list for a newer release in the same line marked as a security release (Node.js only), since OSV.dev lists most, not all, Node.js advisories;
   - [endoflife.date](https://endoflife.date) for the end of life of its release line.

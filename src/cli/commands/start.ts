@@ -197,6 +197,6 @@ export async function commandStart(args: ParsedArgs): Promise<number> {
     project: false, deployment: false, envs: new Map([[service.name, env]]),
   });
   if (resolvedMissing.length > 0) throw new Error(resolvedMissing.join('\n'));
-  const runEnv = await withOwnerRuntime(env, service.runtime, `service "${service.name}"`);
+  const runEnv = await withOwnerRuntime(env, service.runtime, `service "${service.name}"`, config);
   return runShell(service.command!, resolveServiceCwd(config, service), runEnv, { drainMs: args.drainMs ?? DEFAULT_DRAIN_MS });
 }

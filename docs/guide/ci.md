@@ -41,5 +41,6 @@ Portler checks that a service is ready and lets you open it on `localhost`. With
 
 ## Checks and machine-readable output
 
+- [`portler lock --check`](/reference/cli/lock) fails the job when `portler.lock` no longer covers the `runtime` entries of `portler.yml`.
 - [`portler check`](/reference/cli/check) fails the job when a runtime or database version has a known vulnerability or has reached its end of life. It asks OSV.dev and endoflife.date, so the runner needs to reach them.
 - Commands print errors on stderr and exit with a non-zero code; see the [CLI reference](/reference/cli/) for each command.

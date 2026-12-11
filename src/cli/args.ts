@@ -43,8 +43,10 @@ export interface ParsedArgs {
   volumes: boolean;
   /** `ps`, `ports`, `env`, `check`, `update --check` and `volumes list`: one JSON value on stdout, for other tools. */
   json: boolean;
-  /** `update --check`: only report whether a newer release exists. */
+  /** `update --check`: only report whether a newer release exists. `lock --check`: only say whether the lock covers the config. */
   check: boolean;
+  /** `lock --upgrade`: resolve every entry again. */
+  upgrade: boolean;
   /** `volumes prune --yes`: delete what it lists. */
   yes: boolean;
   volumeSet?: string;
@@ -76,6 +78,7 @@ const KNOWN_FLAGS = [
   '--volumes',
   '--json',
   '--check',
+  '--upgrade',
   '--yes',
   '--volume-set',
   '--file',
@@ -195,6 +198,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     volumes: false,
     json: false,
     check: false,
+    upgrade: false,
     yes: false,
     positionals,
   };
@@ -292,6 +296,11 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     if (arg === '--check') {
       parsed.check = true;
+      continue;
+    }
+
+    if (arg === '--upgrade') {
+      parsed.upgrade = true;
       continue;
     }
 

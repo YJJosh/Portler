@@ -4,6 +4,7 @@ import { abandonedStalledReader } from '../process/relay.ts';
 import { parseArgs, podSettingFlags, UsageError } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
+import { commandLock } from './commands/lock.ts';
 import { commandClean } from './commands/clean.ts';
 import { commandCompose } from './commands/compose.ts';
 import { commandDown } from './commands/down.ts';
@@ -116,6 +117,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
       '--no-restricted',
     ]),
     check: new Set(['--file', '--json']),
+    lock: new Set(['--file', '--check', '--upgrade']),
     init: new Set(),
     update: new Set(['--check', '--force', '--json']),
   };
@@ -129,8 +131,9 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
   if (command === 'update' && args.json && !args.check) throw new UsageError('--json only applies to "portler update --check"');
+  if (command === 'lock' && args.check && args.upgrade) throw new UsageError('--check writes nothing, so it does not go with --upgrade');
 
-  if ((command === 'ports' || command === 'init' || command === 'check' || command === 'update') && args.positionals.length > 0) {
+  if (['ports', 'init', 'check', 'lock', 'update'].includes(command) && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);
   }
 }
@@ -179,7 +182,7 @@ const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 's
 
 // Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
 function usesProjectState(command: string, args: ParsedArgs): boolean {
-  if (['init', 'update', 'help', 'check', 'compose', 'start'].includes(command)) return false;
+  if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start'].includes(command)) return false;
   if (command === 'clean') return !args.global || args.ports;
   if (command === 'k8s') return !args.prod && args.release === undefined;
   return true;
@@ -217,6 +220,8 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       return commandK8s(args);
     case 'check':
       return commandCheck(args);
+    case 'lock':
+      return commandLock(args);
     case 'init':
       return commandInit();
     case 'update':

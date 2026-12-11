@@ -558,7 +558,7 @@ describe('runtime tools: images', () => {
     const url = 'https://mise-java.jdx.dev/jvm/ga/linux/aarch64.json';
     await fs.mkdir(path.join(globalDir, 'runtimes', 'java'), { recursive: true });
     await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', 'aarch64')]));
-    const java = (await resolveImageRuntimes(['java@21'])).get('java@21')!;
+    const java = (await resolveImageRuntimes(['java@21'], undefined)).get('java@21')!;
     assert.equal(java.version, 'temurin-21.0.9+10');
     assert.deepEqual(Object.keys(java.downloads).sort(), ['amd64', 'arm64']);
     assert.equal(java.downloads.arm64![0]!.url, 'https://example.test/jdk-21.0.9+10-aarch64.tar.gz');

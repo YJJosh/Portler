@@ -6,12 +6,14 @@
 import path from 'node:path';
 import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
+import { lockedPlan, projectLock, type RuntimeLock } from './lock.ts';
 import { installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
 import { splitEntry } from './tools.ts';
 import type { EnvMap } from '../types/index.ts';
 
 export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from './dockerfile.ts';
 export { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from './audit.ts';
+export { projectLock, type RuntimeLock } from './lock.ts';
 
 /** What a set of `tool@version` entries adds to a command's environment. */
 export interface RuntimeEnv {
@@ -24,10 +26,18 @@ export interface RuntimeEnv {
 }
 
 
-/** The folder of an installed `entry` for this machine, downloading it when missing. */
-async function ensureInstalled(entry: string, signal?: AbortSignal): Promise<Plan> {
+/** The folder of an installed `entry` for this machine, downloading it when missing; exactly what `lock` names when
+ * there is one. */
+async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<Plan> {
   const [tool, selector] = splitEntry(entry);
   const target = hostTarget();
+  if (lock) {
+    const plan = await lockedPlan(entry, lock, target, signal);
+    if (plan.installed) return plan;
+    await installRelease(plan.tool, plan.release!, target, signal);
+    // Another process may have installed the version first, from another download.
+    return lockedPlan(entry, lock, target, signal);
+  }
   const plan = await planVersion(tool, selector, target, signal);
   if (plan.installed || !plan.release) return plan;
   try {
@@ -45,10 +55,10 @@ async function ensureInstalled(entry: string, signal?: AbortSignal): Promise<Pla
   }
 }
 
-async function resolve(entries: readonly string[], signal?: AbortSignal): Promise<RuntimeEnv> {
+async function resolve(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeEnv> {
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
   for (const entry of entries) {
-    const plan = await ensureInstalled(entry, signal);
+    const plan = await ensureInstalled(entry, lock, signal);
     const env = plan.tool.env(plan.tool.home?.(plan.dir) ?? plan.dir);
     result.paths.push(...env.paths);
     Object.assign(result.env, env.env);
@@ -59,13 +69,13 @@ async function resolve(entries: readonly string[], signal?: AbortSignal): Promis
 
 const resolved = new Map<string, Promise<RuntimeEnv>>();
 
-/** Installs what is missing and returns what the tools add to the environment. Once per distinct list in a Portler
- * process. Throws when an entry cannot be resolved or installed. */
-export function resolveRuntime(entries: readonly string[], signal?: AbortSignal): Promise<RuntimeEnv> {
-  const key = entries.join(' ');
+/** Installs what is missing and returns what the tools add to the environment. Once per distinct list and lock in a
+ * Portler process. Throws when an entry cannot be resolved or installed. */
+export function resolveRuntime(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeEnv> {
+  const key = `${lock?.file ?? ''}\n${entries.join(' ')}`;
   let pending = resolved.get(key);
   if (!pending) {
-    pending = resolve(entries, signal);
+    pending = resolve(entries, lock, signal);
     resolved.set(key, pending);
     // A failed or cancelled run is not kept: the next caller tries again.
     pending.catch(() => resolved.delete(key));
@@ -80,16 +90,23 @@ export function applyRuntime(env: EnvMap, runtime: RuntimeEnv | undefined): EnvM
   return { ...runtime.defaults, ...env, ...runtime.env, PATH: [...runtime.paths, ...inherited].join(path.delimiter) };
 }
 
-/** `env` with `entries` applied; unchanged without entries. */
-export async function withRuntime(env: EnvMap, entries: readonly string[] | undefined, signal?: AbortSignal): Promise<EnvMap> {
+/** `env` with `entries` applied, as the lock of the project whose config is `project.filePath` names them when it
+ * has one; unchanged without entries. */
+export async function withRuntime(env: EnvMap, entries: readonly string[] | undefined, project: { filePath: string }, signal?: AbortSignal): Promise<EnvMap> {
   if (!entries?.length) return env;
-  return applyRuntime(env, await resolveRuntime(entries, signal));
+  return applyRuntime(env, await resolveRuntime(entries, await projectLock(project), signal));
 }
 
 /** `withRuntime` for the commands of one owner (`service "api"`, `top-level setup`), named in the error. */
-export async function withOwnerRuntime(env: EnvMap, entries: readonly string[] | undefined, owner: string, signal?: AbortSignal): Promise<EnvMap> {
+export async function withOwnerRuntime(
+  env: EnvMap,
+  entries: readonly string[] | undefined,
+  owner: string,
+  project: { filePath: string },
+  signal?: AbortSignal,
+): Promise<EnvMap> {
   try {
-    return await withRuntime(env, entries, signal);
+    return await withRuntime(env, entries, project, signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new Error(`${owner}: ${(error as Error).message}`);
