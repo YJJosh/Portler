@@ -231,6 +231,7 @@ describe('runtime tools: Swift', () => {
     assert.equal(await read('ID=arch\n'), undefined);
     assert.equal(await read('ID=debian\nPRETTY_NAME="Debian GNU/Linux trixie/sid"\n'), undefined);
     assert.equal(await read('ID=fedora\nVERSION_ID=rawhide\n'), undefined);
+    assert.equal(await read('ID=kali\nID_LIKE=debian\nVERSION_ID="2025.1"\n'), undefined);
     assert.equal(await read('ID=arch\n', { PORTLER_SWIFT_PLATFORM: 'debian12' }), 'debian12');
     assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n', { PORTLER_SWIFT_PLATFORM: '../ubuntu' }), undefined);
     assert.equal(await hostPlatform({}, [path.join(dir, 'missing')]), undefined);

@@ -72,7 +72,7 @@ function fromOsRelease(text: string): string | undefined {
   // Linux Mint, Pop!_OS and others built on an Ubuntu release, and Raspbian and others on a Debian one.
   const likes = like.split(/\s+/);
   if (likes.includes('ubuntu')) return UBUNTU_CODENAMES[codename] ? `ubuntu${UBUNTU_CODENAMES[codename]}` : undefined;
-  if (likes.includes('debian') && /^\d+$/.test(major)) return `debian${major}`;
+  if (likes.includes('debian') && /^\d{1,2}$/.test(major)) return `debian${major}`;
   return undefined;
 }
 
