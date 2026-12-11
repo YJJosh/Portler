@@ -184,6 +184,10 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
     }
   }
   if (!plan) throw failure;
+  // As parseLock reads it back.
+  if (!VERSION.test(plan.version) || plan.version.includes('..') || (tool.install && !/\d/.test(plan.version))) {
+    throw new Error(`${entry} resolves to ${JSON.stringify(plan.version)}, which a lock cannot hold`);
+  }
   if (tool.install) return { version: plan.version };
   const downloads: Record<string, LockedDownload[]> = {};
   for (const target of ALL_TARGETS) {
@@ -246,7 +250,9 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   if (!want) return undefined;
   const tool = runtimeTool(splitEntry(entry)[0]);
   const release = await exactRelease(tool, locked.version, target, signal);
-  if (!release?.has(target)) throw new Error(`${entry}: the ${tool.name} release list no longer has ${locked.version} for ${targetName(target)}, which ${path.basename(lock.file)} names`);
+  if (!release?.has(target)) {
+    throw new Error(`${entry}: the ${tool.name} release list has no ${locked.version} for ${targetName(target)}, which ${path.basename(lock.file)} names (or a newer list could not be read)`);
+  }
   const artifacts = await release.artifacts(target, signal);
   if (!sameDownloads(want, downloadsOf(artifacts))) {
     throw new Error(`${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names (a different URL or checksum)`);
