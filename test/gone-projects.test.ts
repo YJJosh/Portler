@@ -1,16 +1,18 @@
 /** The copy of pids.json in the global folder, and `clean --global` stopping a gone project's services by it. */
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { stopGoneProjects } from '../src/cli/gone-projects.ts';
 import { startIdentity } from '../src/process/identity.ts';
-import { isPidAlive, removePidEntries, runCopyPath, runCopyStore, updatePids } from '../src/process/pids.ts';
+import { isPidAlive, readPids, removePidEntries, runCopyPath, runCopyStore, updatePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
 
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 let root: string;
 const previousGlobal = process.env.PORTLER_GLOBAL_DIR;
 const children: ChildProcess[] = [];
@@ -238,5 +240,48 @@ describe('the copy store of a gone project', () => {
     });
     assert.deepEqual(Object.keys(JSON.parse(await fs.readFile(file, 'utf8')).services), ['db']);
     await fs.rm(file);
+  });
+});
+
+describe('a folder deleted and made again while its services run', () => {
+  function portler(dir: string, ...args: string[]): { status: number | null; output: string } {
+    const env = { ...process.env, HOME: path.join(root, 'home'), PORTLER_NO_UPDATE_CHECK: '1' };
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd: dir, env, encoding: 'utf8', timeout: 60_000 });
+    return { status: result.status, output: `${result.stdout}${result.stderr}` };
+  }
+
+  it('up names what the earlier run left running, signals nothing, and clean --global stops it once the folder is gone', { timeout: 120_000 }, async () => {
+    const dir = await project('remade');
+    const old = await service();
+    await record(dir, { worker: old.info });
+    // Deleted and made again (a fresh clone): the old worker runs on, recorded only by the copy.
+    await fs.rm(dir, { recursive: true });
+    await fs.mkdir(dir);
+    await fs.writeFile(path.join(dir, 'server.cjs'), `require('node:http').createServer((q, s) => s.end('ok')).listen(Number(process.env.PORT), '127.0.0.1');`);
+    await fs.writeFile(path.join(dir, 'portler.yml'), `services:\n  web:\n    command: exec "${process.execPath}" server.cjs\n    port: 4000\n    port_env: PORT\n`);
+    let web: PidServiceInfo | undefined;
+    try {
+      const up = portler(dir, 'up', '-d');
+      assert.equal(up.status, 0, up.output);
+      assert.match(up.output, new RegExp(`worker: pid ${old.info.pid}; stop it yourself with "kill -TERM -- -${old.info.pid}"`));
+      assert.equal(isPidAlive(old.info.pid), true, 'nothing was signalled');
+      web = (await readPids(dir))?.services.web;
+      assert.ok(web && isPidAlive(web.pid), 'the new run works');
+      assert.deepEqual(Object.keys((await readPids(dir))!.services), ['web'], 'pids.json is the new run\'s');
+      // While the folder exists, clean --global leaves both alone.
+      assert.equal(await stopGoneProjects(), 0);
+      assert.equal(isPidAlive(old.info.pid), true);
+      const down = portler(dir, 'down');
+      assert.equal(down.status, 0, down.output);
+      web = undefined;
+      await fs.rm(dir, { recursive: true });
+      const exited = once(old.child, 'exit');
+      assert.equal(await stopGoneProjects(), 0);
+      await exited;
+      const runs = await fs.readdir(path.join(process.env.PORTLER_GLOBAL_DIR!, 'runs')).catch(() => []);
+      assert.ok(!runs.some((name) => name.startsWith(path.basename(runCopyPath(dir), '.json'))), 'no copy of it is left');
+    } finally {
+      if (web && isPidAlive(web.pid)) portler(dir, 'down');
+    }
   });
 });

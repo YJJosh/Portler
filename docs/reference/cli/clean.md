@@ -24,6 +24,8 @@ A folder on a drive or network share that is not mounted right now counts as gon
 
 This happens only when you run `clean --global`, never by itself. After moving a folder, you can also move it back and run `portler down` there instead.
 
+When a folder is deleted and made again while its services run (a fresh clone in the same place, or `.portler/` removed), its new `pids.json` no longer lists them, so `down` there does not stop them. The next command that writes `pids.json` there (usually `up`) warns about each one Portler can still prove is that earlier run's, with how to stop it (`kill -TERM -- -<pid>`, or removing its container), and signals nothing. Portler keeps them in a copy of their own in `~/.portler/runs/`: if the folder is deleted again, `clean --global` stops them like any other gone project's.
+
 ## Options
 
 | Flag | Description |

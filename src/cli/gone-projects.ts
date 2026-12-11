@@ -5,7 +5,7 @@ import path from 'node:path';
 import { releasePorts } from '../ports/index.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { serviceLiveness, stopServices } from '../process/index.ts';
-import { isPidsFile, pidsPath, runCopyPath, runCopyStore } from '../process/pids.ts';
+import { isPidsFile, pidsPath, runCopyKind, runCopyStore } from '../process/pids.ts';
 import { portlerDir } from '../state/index.ts';
 import { withProjectLock } from '../state/lock.ts';
 import type { PidsFile } from '../types/index.ts';
@@ -60,8 +60,9 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
   const copy = await readCopy(file);
   if (copy === 'missing') return 0;
   const pids = copy?.pids;
+  const kind = pids ? runCopyKind(file, pids.project) : null;
   // A copy that does not belong where its name says is nobody's record: never acted on.
-  if (!copy || !pids || runCopyPath(pids.project) !== file) {
+  if (!copy || !pids || !kind) {
     process.stderr.write(`[portler] warning: ${file} is not a readable copy of a project's pids.json; nothing was stopped by it. Remove it yourself.\n`);
     return 1;
   }
@@ -71,8 +72,10 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
     return 1;
   }
   if (folder === 'present') {
-    // It mirrors the folder's own pids.json, which may still list what is left of a service (a network): kept with it.
-    if ((await fs.lstat(pidsPath(pids.project)).catch(() => null)) === null && (await allEnded(pids))) {
+    // The current copy mirrors the folder's own pids.json, which may still list what is left of a service (a network):
+    // kept with it. What an earlier run left goes once none of it runs.
+    const mirrored = kind === 'current' && (await fs.lstat(pidsPath(pids.project)).catch(() => null)) !== null;
+    if (!mirrored && (await allEnded(pids))) {
       await dropCopyIfUnchanged(file, pids.project, copy.text);
     }
     return code;
@@ -96,8 +99,9 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
     process.stderr.write(`[portler] ${gone}: ${failure}\n`);
     code = 1;
   }
-  // Nothing of it runs any more: its reservations are nobody's, unless the folder came back meanwhile (a new run's).
-  if (result.remaining.length === 0 && (await folderState(pids.project)) === 'gone') {
+  // Nothing of it runs any more: its reservations are nobody's, unless the folder came back meanwhile (a new run's), or
+  // another copy of it (an earlier run's, or one not stopped yet) still records something.
+  if (result.remaining.length === 0 && (await folderState(pids.project)) === 'gone' && !(await otherCopies(pids.project, file))) {
     // An unreadable registry is the prune's to report, and with --force the prune that follows resets it.
     await releasePorts(pids.project).catch((error: Error) => {
       if (force && error instanceof CorruptStateFileError) return;
@@ -106,6 +110,14 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
     });
   }
   return code;
+}
+
+async function otherCopies(project: string, file: string): Promise<boolean> {
+  const names = await fs.readdir(path.dirname(file)).catch(() => []);
+  return names.some((name) => {
+    const other = path.join(path.dirname(file), name);
+    return other !== file && runCopyKind(other, project) !== null;
+  });
 }
 
 /**
