@@ -25,7 +25,7 @@ portler restart [docker] [service...]     # restart local/Docker detached, keepi
 portler down [docker|k8s] [service...]    # stop services and release ports
 portler setup [docker] [service...]       # run setup steps without starting services
 portler clean [--ports|--global]          # remove .portler/ state and release ports; --global stops what deleted projects left running
-portler volumes list|fork|remove          # manage "@name" Docker volumes
+portler volumes list|fork|remove|prune    # manage "@name" Docker volumes
 portler compose render [--prod] [--release deploy.json]  # render plain Docker Compose YAML
 portler k8s render [--prod] [--release deploy.json]      # render k8s YAML (pure stdout with --prod/--release)
 portler check                             # advisories for runtime: versions, end-of-life dates
@@ -60,14 +60,21 @@ portler update [--check|--force]          # update the standalone binary (npm, n
 
 ## Database volumes: prefer isolated forks
 
-In dev, a linked Git worktree or Workler clone gets its own `@` volumes: its first `up` copies the data of the checkout it was made from (`worktrees: { volumes: fork }`, the default; it briefly pauses that checkout's containers for the copy), so parallel agents never share a database. `worktrees.volumes: share` makes worktrees use the main checkout's volumes instead; then `up` refuses, before setup, a volume another checkout's running container uses, and `volumes remove` refuses in a worktree. Under `--prod` with top-level `name:` **all** checkouts and clones share production volumes. After removing a worktree, `portler volumes prune` (in the main checkout) lists its leftover volumes; delete them with `--yes` only when they are yours.
+Check `guide/volumes` for the installed version. Portler 0.6 shares dev `@` volumes across linked Git worktrees. On versions supporting `worktrees.volumes`, check its value before writing data.
 
-- **Baseline & task forks:** keep a clean seeded **baseline** untouched (refresh only intentionally; no experimental migrations or destructive tests on it) and fork a unique set per task/test (e.g. `work-issue-123`). Never share a writable set across concurrent agents.
-- **Scenario templates:** prepare difficult cases (legacy schemas, odd records, large data) on separate forks, record seed steps and compatible schema version, and re-fork the scenario per experiment (`postgres-data--legacy-schema` → `repro-issue-123`). Use only synthetic or approved sanitized data.
-- **Stop writers before forking:** stop the DB and all writers (including other checkouts; coordinate first). `volumes fork` copies raw files and refuses mounted volumes — never pass `--force`; use native DB backup/restore if stopping is not possible.
-- **Volume-set rules:** `--volume-set` (or `PORTLER_VOLUME_SET`) selects all `@` volumes without auto-cloning (fork each needed volume or missing ones start empty; fork targets must be new; stop the stack before switching; verify with `portler volumes list`). For `--prod`, pass `--prod` to every `volumes` and `up` call (`down` takes no `--prod`).
+- `fork` (default): in linked Git worktrees and Workler clones, `up` copies missing volumes from the **same set** in the source checkout, briefly pausing containers using them. Volumes missing there too start empty.
+- `empty`: new volumes start empty.
+- `share`: Git worktrees use the main checkout's volumes. Before setup, `up` refuses volumes another checkout is using. `volumes remove` refuses in the worktree. Workler clones start empty.
+
+With `--prod` and top-level `name:`, **all checkouts and clones share production volumes**. Pass `--prod` to `up` and `volumes list|fork|remove`. Omit it for `down`.
+
+After removing a checkout, preview leftover dev volumes with `portler volumes prune` from the main checkout. Use `--yes` only if all listed volumes are yours to delete.
+
+- **Volume sets:** `--volume-set` or `PORTLER_VOLUME_SET` selects a set for all `@` volumes. Stop the stack before switching. Verify with `portler volumes list`.
+- **Manual forks:** to copy between sets, fork each needed volume to a new target. Keep baselines untouched. Reuse scenarios by recording seed steps and schema versions, then forking per experiment. Use synthetic or approved sanitized data. Never share writable sets across agents.
+- **Stop writers before manual forks:** coordinate with other checkouts. `volumes fork` copies raw files and refuses running mounts. Never force it. If writers can't stop, use native database backup and restore.
 - **Tools that create volumes:** read `portler volumes list --json` (`prefix`, `owner` = the `portler.project` label value, `volumeSet`, each volume's `name`/`fullName`/`exists`/`usedBy`). Create new volumes in a new set with labels `portler.project=<owner>`, `portler.volume=<name>` and `portler.volume-set=<set>`, or Portler refuses to mount them.
-- **Scope & cleanup:** does not isolate bind mounts, unmanaged volumes, k8s PVCs, or external DBs — create per-task copies/databases for those and verify the app targets the isolated database. When done, stop what you started and remove only disposable forks you created (`portler volumes remove <vol>--<set>`); preserve baselines, scenario templates, and user data, with no broad pruning.
+- **Cleanup:** isolate bind mounts, unmanaged volumes, k8s PVCs and external databases separately. Verify which database the app targets. Stop only what you started. Remove only your disposable forks (`portler volumes remove <vol>--<set>`). Preserve baselines, templates and user data.
 
 ```bash
 # Unset PORTLER_VOLUME_SET here; bare source names follow the active set
