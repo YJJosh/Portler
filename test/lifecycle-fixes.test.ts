@@ -406,6 +406,23 @@ describe('restart runs setup before it stops', () => {
     }
   });
 
+  it('runs a step again on the next up when restart refuses the plan after a dependency exited', async () => {
+    const yml = 'services:\n  db:\n    command: echo $$ > dbpid; exec sleep 300\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    depends_on: [db]\n    healthcheck: none\n    setup: [{run: "[ ! -e arm ] || [ -e killed ] || { touch killed; kill $(cat dbpid); }; echo ran >> api-step"}]\n';
+    await config(yml);
+    // db without setup, api with: a db that comes back cannot share one setup choice with api.
+    assert.equal(portler('up', '-d').status, 0);
+    assert.equal(portler('restart', '--no-setup', 'db').status, 0);
+    await fs.writeFile(path.join(projectDir, 'arm'), '');
+    await config(yml.replace('api-step"', 'api-step "'));
+    const restarted = portler('restart', 'api');
+    assert.equal(restarted.status, 1, restarted.stdout);
+    assert.match(restarted.stderr, /starting again is refused/);
+    const again = portler('up', '-d');
+    assert.equal(again.status, 0, again.stderr);
+    // Once at the first up, once beside the old db, once more now: the early receipt was put back.
+    assert.deepEqual((await fs.readFile(path.join(projectDir, 'api-step'), 'utf8')).trim().split('\n'), ['ran', 'ran', 'ran']);
+  });
+
   it('names the file and the flags of the restart in its down/up hint', async () => {
     await fs.writeFile(path.join(projectDir, 'other.yml'), 'services:\n  w:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "test ! -e broken"}]\n');
     await fs.rm(path.join(projectDir, 'portler.yml'), { force: true });

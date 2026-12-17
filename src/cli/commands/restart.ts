@@ -668,6 +668,11 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           exited.length > 0
             ? `${list(exited)} exited on ${verb(exited, 'its', 'their')} own while restart was stopping ${stoppedText}`
             : `the services to start changed while restart was stopping ${stoppedText}`;
+        // What ran before the stop saw the old copies and the old plan.
+        if (earlySetup !== undefined && typeof earlySetup !== 'number') {
+          await forgetEarlySetup(rawConfig.projectDir, earlySetup, 'the plan changed after the stop');
+          earlySetup = undefined;
+        }
         let next: ReturnType<typeof planFor>;
         try {
           next = planFor(rawConfig, planProd, liveNow);
@@ -677,11 +682,6 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           throw new Error(`${what}, and starting again is refused: ${reason} Nothing was started, so ${stoppedText} ${stoppedVerb} stopped.`);
         }
         if (exited.length > 0) process.stdout.write(`[portler] ${what}; starting ${verb(exited, 'it', 'them')} again too\n`);
-        // What ran before the stop saw the old copies and the old plan.
-        if (earlySetup !== undefined && typeof earlySetup !== 'number') {
-          await forgetEarlySetup(rawConfig.projectDir, earlySetup, 'the plan changed after the stop');
-          earlySetup = undefined;
-        }
         const added = next.launch.replayed.filter((item) => !launch.replayed.includes(item));
         if (added.length > 0) process.stdout.write(`[portler] restart keeps the recorded launch: ${added.join(', ')}\n`);
         for (const name of next.launch.droppedPins.filter((pinned) => !launch.droppedPins.includes(pinned))) {
@@ -714,6 +714,7 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           throw error;
         }
         if (attempt >= 3) {
+          if (earlySetup !== undefined) await forgetEarlySetup(rawConfig.projectDir, earlySetup).catch(() => {});
           throw new Error(
             `services kept exiting while restart was starting them (${error.message}); nothing was started, so ${stoppedText} ` +
               `${stoppedVerb} stopped. Run "portler restart" again.`,
