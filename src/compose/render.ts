@@ -140,6 +140,8 @@ function resolveForCompose(
   allowExports: boolean,
   warnings: string[],
   withhold: boolean,
+  /** false for a command (the healthcheck's): `${}` and an unclosed `${a.b` stay as written there. */
+  envValue = true,
 ): string {
   const placeholders: Array<{ token: string; expression: string }> = [];
   const rawSeed = typeof rawValue === 'string' ? rawValue : '';
@@ -169,7 +171,7 @@ function resolveForCompose(
       : undefined,
   };
 
-  const resolved = resolveEnvValue(rawValue, assignments, { ...resolveOptions, envValue: true });
+  const resolved = resolveEnvValue(rawValue, assignments, { ...resolveOptions, envValue });
   let escaped = escapeComposeInterpolation(resolved);
   for (const { token, expression } of placeholders) {
     escaped = escaped.replaceAll(token, () => expression);
@@ -383,6 +385,7 @@ function renderHealthcheck(
     true,
     warnings,
     withhold,
+    false,
   );
   return {
     // An image built from runtime: has its tools on PATH only in a login shell, as the service command runs.
