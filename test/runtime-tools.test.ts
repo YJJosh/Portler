@@ -28,6 +28,7 @@ import { resetNetworkSettings } from '../src/net/settings.ts';
 import { rewriteUrl } from '../src/net/mirrors.ts';
 import { assertNeedsListed, resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
 import { sha512Of } from '../src/runtime/tools/maven.ts';
+import { madeByRetiredKeyTooLate, verifyGradleSignature } from '../src/runtime/tools/gradle.ts';
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.ts';
 import { hostPlatform } from '../src/runtime/tools/swift.ts';
@@ -517,7 +518,7 @@ describe('runtime tools: Maven, Gradle', () => {
   <versioning>
     <release>4.0.0-rc-7</release>
     <versions>
-      ${['2.2.1', '3.0-alpha-2', '3.8.8', '3.9.0', '3.9.1', '3.9.9', '3.10.0-rc-1', '3.10.3', '4.0.0-rc-7', '3.9.10-SNAPSHOT', '../3.9.9'].map((version) => `<version>${version}</version>`).join('\n      ')}
+      ${['2.2.1', '3.0-alpha-2', '3.8.8', '3.9.0', '3.9.1', '3.9.9', '3.10.0-rc-1', '3.10.3', '4.0.0-rc-7', '3.9.10-SNAPSHOT', '../3.9.9', '4.0.0-alpha-4', '4.0.0-alpha-5'].map((version) => `<version>${version}</version>`).join('\n      ')}
     </versions>
   </versioning>
 </metadata>
@@ -602,7 +603,7 @@ describe('runtime tools: Maven, Gradle', () => {
   const sha512 = (data: Buffer) => createHash('sha512').update(data).digest('hex');
 
   it('Maven: releases from 3.9.1 on in Central\'s metadata, prereleases only by exact version, the .sha512 of each', async () => {
-    assert.deepEqual(tool('maven').parseIndex(METADATA).map((entry) => entry.version), ['3.9.1', '3.9.9', '3.10.0-rc-1', '3.10.3', '4.0.0-rc-7']);
+    assert.deepEqual(tool('maven').parseIndex(METADATA).map((entry) => entry.version), ['3.9.1', '3.9.9', '3.10.0-rc-1', '3.10.3', '4.0.0-rc-7', '4.0.0-alpha-5'], 'none without a .sha512 on Central');
     assert.throws(() => tool('maven').parseIndex('<html>Not Found</html>'), /not the metadata of apache-maven/);
     serve(`${MAVEN}/maven-metadata.xml`, METADATA);
     assert.equal((await planVersion('maven', '3', LINUX_X64)).version, '3.10.3');
@@ -611,10 +612,15 @@ describe('runtime tools: Maven, Gradle', () => {
     await assert.rejects(planVersion('maven', '4', LINUX_X64), /no maven release matches maven@4; maven versions are .*3\.9\.1 and later/);
     await assert.rejects(planVersion('maven', '3.8', LINUX_X64), /no maven release matches maven@3\.8/);
 
-    assert.equal(sha512Of(`${sum('A', 128)}\n`), sum('a', 128));
-    assert.equal(sha512Of(`${sum('b', 128)}  apache-maven-3.9.9-bin.tar.gz\n`), sum('b', 128));
-    assert.equal(sha512Of('<html>Not Found</html>'), undefined);
-    assert.equal(sha512Of(sum('c', 40)), undefined, 'a SHA-1 is not a SHA-512');
+    const file = 'apache-maven-3.9.9-bin.tar.gz';
+    assert.equal(sha512Of(`${sum('A', 128)}\n`, file), sum('a', 128));
+    assert.equal(sha512Of(`${sum('b', 128)}  ${file}\n`, file), sum('b', 128));
+    assert.equal(sha512Of(`${sum('b', 128)} *${file}`, file), sum('b', 128));
+    assert.equal(sha512Of(`${sum('b', 128)}  apache-maven-3.9.8-bin.tar.gz`, file), undefined, 'the checksum of another file');
+    assert.equal(sha512Of(`${sum('b', 128)}  ${file}\n${sum('c', 128)}  ${file}`, file), undefined, 'two lines');
+    assert.equal(sha512Of(`${sum('b', 128)}  ${file} trailing`, file), undefined);
+    assert.equal(sha512Of('<html>Not Found</html>', file), undefined);
+    assert.equal(sha512Of(sum('c', 40), file), undefined, 'a SHA-1 is not a SHA-512');
     const url = `${MAVEN}/3.9.9/apache-maven-3.9.9-bin.tar.gz`;
     serve(`${url}.sha512`, sum('d', 128));
     const artifacts = await release('maven', METADATA, '3.9.9').artifacts(LINUX_ARM64);
@@ -627,6 +633,7 @@ describe('runtime tools: Maven, Gradle', () => {
     assert.deepEqual(tool('maven').env('/r/maven'), { paths: ['/r/maven/bin'], env: { MAVEN_HOME: '/r/maven' }, defaults: {} });
     assert.deepEqual(tool('maven').osv!('3.9.9'), [{ ecosystem: 'Maven', name: 'org.apache.maven:maven-core', version: '3.9.9' }]);
     assert.deepEqual(tool('maven').endOfLife!('3.10.3'), { product: 'apache-maven', cycle: '3.10' });
+    assert.equal(tool('maven').endOfLife!('4.0.0-rc-7'), undefined, 'endoflife.date has released lines only');
   });
 
   it('Maven: installs a release signed by a pinned key, and refuses another signature or another release in the file', async () => {
@@ -669,6 +676,20 @@ describe('runtime tools: Maven, Gradle', () => {
     assert.deepEqual(tool('gradle').osv!('8.10'), [{ ecosystem: 'Maven', name: 'org.gradle:gradle-core', version: '8.10' }]);
     assert.deepEqual(tool('gradle').endOfLife!('8.14.9'), { product: 'gradle', cycle: '8' });
     assert.deepEqual(tool('gradle').endOfLife!('9.10.0-rc-1'), { product: 'gradle', cycle: '9' });
+    assert.equal(tool('gradle').endOfLife!('0.9.2'), undefined);
+  });
+
+  it('Gradle: the retired key counts for signatures made before Gradle retired it, the current one for any', async () => {
+    const fixture = (name: string) => fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', name));
+    // Made with the retired key in May 2026 and the current subkey in December 2026.
+    await verifyGradleSignature(await fixture('gradle-tooling-api-8.14.5.pom'), await fixture('gradle-tooling-api-8.14.5.pom.asc'), 'x');
+    await verifyGradleSignature(await fixture('gradle-tooling-api-9.9.4.pom'), await fixture('gradle-tooling-api-9.9.4.pom.asc'), 'x');
+    const retired = '1BD97A6A154E7810EE0BC832E2F38302C8075E3D';
+    // The time of Gradle's revocation signature, 2026-08-08 12:00 UTC.
+    const revoked = Date.UTC(2026, 7, 8, 12) / 1000;
+    assert.equal(madeByRetiredKeyTooLate(retired, revoked - 1), false);
+    assert.equal(madeByRetiredKeyTooLate(retired, revoked), true);
+    assert.equal(madeByRetiredKeyTooLate('F3FF33E96F18AA62DD580F9651FBF517CE6D6B80', revoked + 86400), false);
   });
 
   it('Gradle: installs a zip signed by a pinned key, and refuses another signature', async () => {

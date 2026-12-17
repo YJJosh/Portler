@@ -15,13 +15,16 @@ const ARTIFACT = `${CENTRAL}/org/apache/maven/apache-maven`;
  * which pgp.ts does not check. 3.8 and older get no more fixes. */
 const OLDEST = '3.9.1';
 const VERSION = /^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)-\d+)?$/;
+/** Prereleases Central has no `.sha512` for. */
+const WITHOUT_SHA512 = new Set(['4.0.0-alpha-2', '4.0.0-alpha-3', '4.0.0-alpha-4']);
 
 let keys: PgpKey[] | undefined;
 
-/** The checksum in a `.sha512` file: the hex alone, or as `sha512sum` writes it. */
-export function sha512Of(text: string): string | undefined {
-  const hex = text.trim().split(/\s+/)[0] ?? '';
-  return /^[0-9a-f]{128}$/i.test(hex) ? hex.toLowerCase() : undefined;
+/** The checksum in the `.sha512` file of `file`: the hex alone, or one line as `sha512sum` writes it for that file. */
+export function sha512Of(text: string, file: string): string | undefined {
+  const match = /^([0-9a-f]{128})(?:[ \t]+\*?(\S+))?$/i.exec(text.trim());
+  if (!match || (match[2] !== undefined && match[2] !== file)) return undefined;
+  return match[1]!.toLowerCase();
 }
 
 export const maven: RuntimeTool = {
@@ -33,7 +36,7 @@ export const maven: RuntimeTool = {
   parseIndex(text) {
     if (!/<artifactId>\s*apache-maven\s*<\/artifactId>/.test(text)) throw new Error('the Maven release list is not the metadata of apache-maven');
     return [...text.matchAll(/<version>\s*([^<\s]+)\s*<\/version>/g)].flatMap(([, version]): Release[] => {
-      if (!VERSION.test(version!) || compareVersions(version!, OLDEST) < 0) return [];
+      if (!VERSION.test(version!) || compareVersions(version!, OLDEST) < 0 || WITHOUT_SHA512.has(version!)) return [];
       const file = `apache-maven-${version}-bin.tar.gz`;
       const url = `${ARTIFACT}/${version}/${file}`;
       return [
@@ -44,8 +47,8 @@ export const maven: RuntimeTool = {
           // Java code: the same file for every machine.
           has: () => true,
           async artifacts(_target, signal) {
-            const sha512 = await keptUsable('maven', `${url}.sha512`, signal, sha512Of);
-            if (!sha512) throw new Error(`${url}.sha512 holds no SHA-512 checksum`);
+            const sha512 = await keptUsable('maven', `${url}.sha512`, signal, (text) => sha512Of(text, file));
+            if (!sha512) throw new Error(`${url}.sha512 holds no SHA-512 checksum of ${file}`);
             return [
               {
                 url,
@@ -71,5 +74,6 @@ export const maven: RuntimeTool = {
   // otherwise find a Maven the shell set.
   env: (dir) => ({ paths: [`${dir}/bin`], env: { MAVEN_HOME: dir }, defaults: {} }),
   osv: (version) => [{ ecosystem: 'Maven', name: 'org.apache.maven:maven-core', version }],
-  endOfLife: (version) => ({ product: 'apache-maven', cycle: version.split('.').slice(0, 2).join('.') }),
+  // endoflife.date lists released lines only.
+  endOfLife: (version) => (version.includes('-') ? undefined : { product: 'apache-maven', cycle: version.split('.').slice(0, 2).join('.') }),
 };
