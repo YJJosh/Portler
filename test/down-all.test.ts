@@ -1,0 +1,210 @@
+/** `down --all`: list what runs in every project, and with --yes stop it, from any folder, as `down` would there. */
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { recordKnownProject } from '../src/cli/known-projects.ts';
+import { startIdentity } from '../src/process/identity.ts';
+import { isPidAlive, runCopyPath, updatePids } from '../src/process/pids.ts';
+import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
+import { withLifecycleLock } from '../src/state/lock.ts';
+import type { PidServiceInfo } from '../src/types/index.ts';
+
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+let root: string;
+let globalDir: string;
+let binDir: string;
+const children: ChildProcess[] = [];
+const previousGlobal = process.env.PORTLER_GLOBAL_DIR;
+
+before(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-down-all-')));
+  globalDir = path.join(root, 'global');
+  binDir = path.join(root, 'bin');
+  await fs.mkdir(binDir);
+  // No Docker here: every call fails, as with a daemon that is down.
+  await fs.writeFile(path.join(binDir, 'docker'), '#!/bin/sh\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n', { mode: 0o755 });
+  process.env.PORTLER_GLOBAL_DIR = globalDir;
+});
+
+after(async () => {
+  for (const child of children) if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+  if (previousGlobal === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+  else process.env.PORTLER_GLOBAL_DIR = previousGlobal;
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+function portler(args: string[], options: { cwd?: string; onStdout?: (text: string) => void } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--experimental-strip-types', cli, ...args], {
+      cwd: options.cwd ?? root,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, PORTLER_NO_UPDATE_CHECK: '1' },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk;
+      options.onStdout?.(stdout);
+    });
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+async function project(name: string, config = 'services:\n  web:\n    command: sleep 100\n'): Promise<string> {
+  const dir = path.join(root, 'code', name);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'portler.yml'), config);
+  await recordKnownProject(dir, path.join(dir, 'portler.yml'));
+  return dir;
+}
+
+async function runningService(cwd: string, port: number, proven = true): Promise<PidServiceInfo> {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  children.push(child);
+  return { pid: child.pid!, command: 'node', cwd, port, url: `http://localhost:${port}`, startedAt: new Date().toISOString(), ...(proven ? await startIdentity(child.pid!) : {}) };
+}
+
+async function start(dir: string, name: string, port: number, proven = true): Promise<PidServiceInfo> {
+  const info = await runningService(dir, port, proven);
+  await updatePids(dir, (pids) => Object.assign(pids.services, { [name]: info }));
+  return info;
+}
+
+async function reserve(dir: string, service: string, port: number): Promise<void> {
+  const registry = await readRegistry();
+  registry.ports[String(port)] = { project: dir, service, port, assignedAt: new Date().toISOString() };
+  await writeRegistry(registry);
+}
+
+async function waitDead(pid: number): Promise<boolean> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (!isPidAlive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
+}
+
+describe('down --all', () => {
+  let shop: string;
+  let broken: string;
+  let linked: string;
+  let gone: string;
+  let legacy: string;
+  let shopWeb: PidServiceInfo;
+  let shopApi: PidServiceInfo;
+  let brokenWeb: PidServiceInfo;
+  let goneWeb: PidServiceInfo;
+  let legacyWeb: PidServiceInfo;
+
+  before(async () => {
+    shop = await project('shop');
+    shopWeb = await start(shop, 'web', 27901);
+    shopApi = await start(shop, 'api', 27902);
+    await reserve(shop, 'web', 27901);
+    // Its portler.yml is broken: down --all never reads it.
+    broken = await project('broken', 'services: [\n');
+    brokenWeb = await start(broken, 'web', 27903);
+    // Stopped: nothing to list.
+    await project('blog');
+    // Its .portler is a link: never followed.
+    linked = await project('linked');
+    await fs.mkdir(path.join(root, 'elsewhere'));
+    await fs.symlink(path.join(root, 'elsewhere'), path.join(linked, '.portler'));
+    // Deleted while its service runs: clean --global's to stop.
+    gone = await project('gone');
+    goneWeb = await start(gone, 'web', 27904);
+    await fs.rm(gone, { recursive: true });
+    // Its entry has no start token: down does not signal it.
+    legacy = await project('legacy');
+    legacyWeb = await start(legacy, 'web', 27905, false);
+  });
+
+  it('lists what it would stop, and stops nothing without --yes', async () => {
+    const { code, stdout, stderr } = await portler(['down', '--all']);
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /Would stop 3 projects:/);
+    assert.match(stdout, /shop .*api \(local\), web \(local\)|shop .*web \(local\), api \(local\)/);
+    assert.match(stdout, /broken .*web \(local\)/);
+    assert.match(stdout, /legacy .*web \(local; its process is not proven to be the one Portler started, so it may be left running\)/);
+    assert.doesNotMatch(stdout, /blog/);
+    assert.match(stdout, /Left running:\n {2}gone .*web: its folder is gone; "portler clean --global" stops what it left/);
+    assert.match(stdout, /Not checked:\n {2}linked .*symbolic link/);
+    assert.match(stdout, /Nothing was stopped\. Run "portler down --all --yes" to stop them\./);
+    for (const info of [shopWeb, shopApi, brokenWeb, goneWeb, legacyWeb]) assert.ok(isPidAlive(info.pid));
+  });
+
+  it('takes --yes only with --all, and no names, mode, --file, --force, --volumes or --json', async () => {
+    const plain = await portler(['down', '--yes'], { cwd: shop });
+    assert.equal(plain.code, 2);
+    assert.match(plain.stderr, /--yes does not apply to "portler down"/);
+    for (const extra of [['web'], ['docker'], ['--file', 'x.yml'], ['--force'], ['--volumes'], ['--json']]) {
+      const { code, stderr } = await portler(['down', '-a', '--yes', ...extra]);
+      assert.equal(code, 2, `${extra.join(' ')}: ${stderr}`);
+    }
+    assert.ok(isPidAlive(shopWeb.pid));
+  });
+
+  it('with --yes, stops each project by its own entries, keeps going, and exits 1 for what it left', async () => {
+    const { code, stdout, stderr } = await portler(['down', '--all', '--yes'], { cwd: os.homedir() });
+    assert.equal(code, 1, stderr);
+    assert.match(stdout, /Stopping 3 projects:/);
+    assert.match(stdout, /\[portler\] shop: stopped (web, api|api, web)/);
+    assert.match(stdout, /\[portler\] broken: stopped web/);
+    assert.match(stderr, /\[portler\] legacy: did not stop web \(identity not verified\)/);
+    assert.match(stdout, /\[portler\] stopped 2 of 3 projects/);
+    assert.match(stderr, /not fully stopped: .*legacy/);
+    // Never --force: the hint names the folder, not "portler down --force".
+    assert.doesNotMatch(stderr, /down --force/);
+    for (const info of [shopWeb, shopApi, brokenWeb]) assert.ok(await waitDead(info.pid));
+    for (const info of [goneWeb, legacyWeb]) assert.ok(isPidAlive(info.pid));
+    assert.deepEqual(Object.values((await readRegistry()).ports).filter((entry) => entry.project === shop), []);
+    // The other folders are as they were: no .portler made, no link followed.
+    assert.deepEqual(await fs.readdir(path.join(root, 'elsewhere')), []);
+    await assert.rejects(fs.lstat(gone));
+    assert.ok(await fs.lstat(runCopyPath(gone)));
+  });
+
+  it('says nothing runs once only what it leaves is left, and still exits 1 with --yes', async () => {
+    const plan = await portler(['down', '--all']);
+    assert.equal(plan.code, 0);
+    assert.match(plan.stdout, /Would stop 1 project:/);
+    await updatePids(legacy, (pids) => {
+      delete pids.services.web;
+    });
+    const { code, stdout } = await portler(['down', '--all', '--yes']);
+    assert.equal(code, 1);
+    assert.match(stdout, /no running projects found/);
+    assert.match(stdout, /Left running:/);
+  });
+
+  it('stops nothing in a project that changed after it was listed', async () => {
+    const busy = await project('busy');
+    const web = await start(busy, 'web', 27906);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    const holder = withLifecycleLock(busy, async () => {
+      locked();
+      await held;
+    });
+    await lockTaken;
+    let listed!: () => void;
+    const wasListed = new Promise<void>((resolve) => (listed = resolve));
+    const running = portler(['down', '--all', '--yes'], { onStdout: (text) => text.includes('Stopping') && listed() });
+    await wasListed;
+    // An `up` that started another service while down --all waited for the lock.
+    const api = await start(busy, 'api', 27907);
+    release();
+    await holder;
+    const { code, stderr } = await running;
+    assert.equal(code, 1);
+    assert.match(stderr, /busy: changed since it was listed, so nothing was stopped/);
+    assert.ok(isPidAlive(web.pid));
+    assert.ok(isPidAlive(api.pid));
+  });
+});

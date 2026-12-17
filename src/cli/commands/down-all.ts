@@ -1,0 +1,264 @@
+// `down --all`: stop what runs in every project Portler knows on this machine, from any folder. Without --yes it only
+// lists what it would stop. Each project is stopped the way `down` stops it when its portler.yml cannot be read: by its
+// own pids.json alone, with the same identity checks (never --force). Another project's portler.yml is never loaded.
+import path from 'node:path';
+import { releasePorts } from '../../ports/index.ts';
+import { serviceLiveness, stopServices } from '../../process/index.ts';
+import { identityVerdict, recordedIdentity } from '../../process/identity.ts';
+import type { ServiceLiveness, StopResult } from '../../process/index.ts';
+import { assertUsablePortlerDir } from '../../state/index.ts';
+import { withLifecycleLock } from '../../state/lock.ts';
+import type { PidServiceInfo, PidsFile } from '../../types/index.ts';
+import type { CommandRunner } from '../../util/exec.ts';
+import { printable } from '../../util/terminal.ts';
+import { unpauseLeftovers } from '../../volumes/pause.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
+import { runnerWithDeadline } from '../bounded-runner.ts';
+import { folderState, home, knownProjects, type KnownProject } from '../known-projects.ts';
+import { printTable } from '../table.ts';
+import { readProjectState } from './ps-all.ts';
+
+/** How long one `docker inspect` while listing may take before the service counts as unknown. */
+const INSPECT_DEADLINE_MS = 10_000;
+/** How long one Docker command while stopping (`docker rm -f`, `docker network rm`) may take. */
+const STOP_DEADLINE_MS = 30_000;
+/** How long to wait for a project another Portler command (an `up`, a `down`) holds. */
+const LOCK_WAIT_MS = 10_000;
+
+interface Entry {
+  name: string;
+  info: PidServiceInfo;
+  liveness: ServiceLiveness;
+  /** Why `down` will not signal it, when it will not. */
+  unproven: string | null;
+}
+
+/** A project whose own pids.json records something that may still run: `--yes` stops it. */
+interface Target {
+  dir: string;
+  /** The entries as read while listing: under the lock they must still be these. */
+  services: string;
+  entries: Entry[];
+  /** `up k8s` deployed it: what runs in the cluster is not deleted. */
+  cluster: boolean;
+}
+
+/** Something that runs, but that `down --all` does not stop, with why. */
+interface LeftRunning {
+  dir: string;
+  services: string[];
+  reason: string;
+}
+
+interface Plan {
+  targets: Target[];
+  left: LeftRunning[];
+  notChecked: Array<{ dir: string; reason: string }>;
+  /** Problems that belong to no project (an unreadable registry or runs/ folder). */
+  problems: string[];
+}
+
+function label(dir: string): string {
+  return printable(path.basename(dir) || dir);
+}
+
+function modeText(info: PidServiceInfo): string {
+  if (info.runMode === 'k8s') return 'k8s port-forward';
+  return info.runMode === 'docker' || info.dockerContainer ? 'docker' : 'local';
+}
+
+function entryText(entry: Entry): string {
+  const text = `${printable(entry.name)} (${modeText(entry.info)}`;
+  return entry.unproven ? `${text}; ${entry.unproven}, so it may be left running)` : `${text})`;
+}
+
+// What `down` will refuse to signal without --force, said before it is asked to.
+async function unproven(info: PidServiceInfo, liveness: ServiceLiveness): Promise<string | null> {
+  if (liveness.status === 'unknown') return 'its container could not be inspected';
+  if (liveness.status !== 'running') return null;
+  if (liveness.via === 'group') return "its process group is not proven Portler's";
+  if (liveness.via === 'container') return null;
+  const identity = recordedIdentity(info);
+  const verdict = identityVerdict(identity.token, await identity.read(info.pid), true);
+  return verdict === 'match' ? null : 'its process is not proven to be the one Portler started';
+}
+
+async function liveEntries(dir: string, pids: PidsFile, run: CommandRunner): Promise<Entry[]> {
+  const entries = Object.entries(pids.services);
+  const liveness = await Promise.all(entries.map(([name, info]) => serviceLiveness(dir, name, info, run)));
+  const live = entries.flatMap(([name, info], index) => (liveness[index]!.status === 'dead' ? [] : [{ name, info, liveness: liveness[index]! }]));
+  return Promise.all(live.map(async (entry) => ({ ...entry, unproven: await unproven(entry.info, entry.liveness) })));
+}
+
+async function liveNames(dir: string, copies: readonly PidsFile[], run: CommandRunner): Promise<string[]> {
+  const found = await Promise.all(copies.map((copy) => liveEntries(dir, copy, run)));
+  return [...new Set(found.flat().map((entry) => entry.name))];
+}
+
+async function planProject(known: KnownProject, plan: Plan): Promise<void> {
+  const { dir } = known;
+  const run = runnerWithDeadline(INSPECT_DEADLINE_MS);
+  const folder = await folderState(dir);
+  if (folder === 'unknown') {
+    plan.notChecked.push({ dir, reason: 'cannot tell whether the folder still exists' });
+    return;
+  }
+  if (folder === 'gone') {
+    const names = await liveNames(dir, known.copies.map((copy) => copy.pids), run);
+    if (names.length > 0) plan.left.push({ dir, services: names, reason: 'its folder is gone; "portler clean --global" stops what it left' });
+    return;
+  }
+  try {
+    await assertUsablePortlerDir(dir, { stopOnly: true });
+  } catch (error) {
+    plan.notChecked.push({ dir, reason: (error as Error).message });
+    return;
+  }
+  const problems: string[] = [];
+  const state = await readProjectState(dir, problems);
+  if (state.pids === undefined) {
+    plan.notChecked.push({ dir, reason: problems.join('; ') || 'its pids.json could not be read' });
+    return;
+  }
+  // What an earlier run of this folder left: `down` there does not stop it either.
+  const current = known.copies.find((copy) => copy.kind === 'current')?.pids;
+  const earlier = [
+    ...(state.pids === null && current ? [current] : []),
+    ...known.copies.filter((copy) => copy.kind === 'earlier').map((copy) => copy.pids),
+  ];
+  const leftOver = await liveNames(dir, earlier, run);
+  if (leftOver.length > 0) {
+    plan.left.push({ dir, services: leftOver, reason: 'an earlier run of this folder started them; Portler does not stop those (see "portler ps -a")' });
+  }
+  if (state.pids === null) return;
+  const entries = await liveEntries(dir, state.pids, run);
+  if (entries.length === 0) return;
+  plan.targets.push({ dir, services: JSON.stringify(state.pids.services), entries, cluster: state.k8s !== 'absent' });
+}
+
+async function makePlan(): Promise<Plan> {
+  const plan: Plan = { targets: [], left: [], notChecked: [], problems: [] };
+  const projects = await knownProjects(plan.problems);
+  for (const known of projects) await planProject(known, plan);
+  const byName = (a: { dir: string }, b: { dir: string }): number => label(a.dir).localeCompare(label(b.dir)) || a.dir.localeCompare(b.dir);
+  plan.targets.sort(byName);
+  plan.left.sort(byName);
+  plan.notChecked.sort(byName);
+  return plan;
+}
+
+function printPlan(plan: Plan, yes: boolean): void {
+  for (const problem of plan.problems) process.stderr.write(`[portler] warning: ${problem}\n`);
+  if (plan.targets.length === 0) {
+    process.stdout.write('[portler] no running projects found\n');
+  } else {
+    const count = `${plan.targets.length} ${plan.targets.length === 1 ? 'project' : 'projects'}`;
+    process.stdout.write(`${yes ? 'Stopping' : 'Would stop'} ${count}:\n`);
+    printTable(
+      ['PROJECT', 'FOLDER', 'SERVICES'],
+      plan.targets.map((target) => [label(target.dir), printable(home(target.dir)), target.entries.map(entryText).join(', ')]),
+      '  ',
+    );
+  }
+  if (plan.left.length > 0) {
+    process.stdout.write('\nLeft running:\n');
+    for (const left of plan.left) {
+      process.stdout.write(`  ${label(left.dir)}  ${printable(home(left.dir))}: ${left.services.map(printable).join(', ')}: ${left.reason}\n`);
+    }
+  }
+  if (plan.notChecked.length > 0) {
+    process.stdout.write('\nNot checked:\n');
+    for (const skipped of plan.notChecked) process.stdout.write(`  ${label(skipped.dir)}  ${printable(home(skipped.dir))}: ${printable(skipped.reason)}\n`);
+  }
+  const clusters = plan.targets.filter((target) => target.cluster);
+  if (clusters.length > 0) {
+    process.stdout.write('\nIn a cluster:\n');
+    for (const target of clusters) {
+      process.stdout.write(`  ${label(target.dir)}: only its port-forwards stop; what "portler up k8s" deployed keeps running. "portler down k8s" in ${printable(home(target.dir))} deletes it.\n`);
+    }
+  }
+}
+
+type Outcome = 'stopped' | 'incomplete';
+
+function report(dir: string, result: StopResult): Outcome {
+  const name = label(dir);
+  if (result.stopped.length > 0) process.stdout.write(`[portler] ${name}: stopped ${result.stopped.map(printable).join(', ')}\n`);
+  if (result.unverified.length > 0) {
+    process.stderr.write(`[portler] ${name}: did not stop ${result.unverified.map(printable).join(', ')} (identity not verified); their entries were kept\n`);
+  }
+  for (const failure of result.failures) process.stderr.write(`[portler] ${name}: ${failure}\n`);
+  return result.unverified.length > 0 || result.failures.length > 0 ? 'incomplete' : 'stopped';
+}
+
+async function stopProject(target: Target): Promise<Outcome> {
+  const { dir } = target;
+  const name = label(dir);
+  try {
+    // Never made again: a folder removed since it was listed stays removed.
+    return await withLifecycleLock(
+      dir,
+      async () => {
+        // Checked again under the lock: a link put there meanwhile is never followed.
+        await assertUsablePortlerDir(dir, { stopOnly: true });
+        const problems: string[] = [];
+        const state = await readProjectState(dir, problems);
+        if (state.pids === undefined) throw new Error(problems.join('; ') || 'its pids.json could not be read');
+        // Another command (an `up`, a `restart`) ran meanwhile: what runs now is not what was listed.
+        if (JSON.stringify(state.pids?.services ?? {}) !== target.services) {
+          process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
+          return 'incomplete';
+        }
+        const result = await stopServices(dir, undefined, { force: false }, { rerun: `portler down" in "${home(dir)}`, run: runnerWithDeadline(STOP_DEADLINE_MS) });
+        const outcome = report(dir, result);
+        // As `down` does: only what still runs keeps its port, also what `env` or `ports` reserved.
+        await releasePorts(dir, undefined, new Set(result.remaining)).catch((error: Error) => {
+          process.stderr.write(`[portler] ${name}: could not release its ports: ${error.message}\n`);
+          throw Object.assign(error, { reported: true });
+        });
+        return outcome;
+      },
+      { existing: true, signal: AbortSignal.timeout(LOCK_WAIT_MS) },
+    );
+  } catch (error) {
+    if ((error as { reported?: boolean }).reported) return 'incomplete';
+    const reason = (error as Error).name === 'TimeoutError'
+      ? `another Portler command has been running there for more than ${LOCK_WAIT_MS / 1000} s, so nothing was stopped`
+      : (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? 'its .portler/ is gone since it was listed, so nothing was stopped'
+        : (error as Error).message;
+    process.stderr.write(`[portler] ${name}: ${printable(reason)}\n`);
+    return 'incomplete';
+  }
+}
+
+export async function commandDownAll(args: ParsedArgs): Promise<number> {
+  if (args.positionals.length > 0) throw new UsageError('down --all stops every project, so it takes no service names and no mode (docker, k8s)');
+  if (args.file !== undefined) throw new UsageError('--file does not apply to "portler down --all": it stops every project');
+  if (args.force) throw new UsageError('--force does not apply to "portler down --all": run "portler down --force" in that project');
+  if (args.volumes) throw new UsageError('--volumes does not apply to "portler down --all": it deletes nothing from a cluster');
+  if (args.json) throw new UsageError('--json does not apply to "portler down --all"; "portler ps --all --json" lists what runs');
+
+  const plan = await makePlan();
+  printPlan(plan, args.yes);
+  if (!args.yes) {
+    if (plan.targets.length > 0) process.stdout.write('\nNothing was stopped. Run "portler down --all --yes" to stop them.\n');
+    return 0;
+  }
+
+  const unfinished = plan.left.length > 0 || plan.notChecked.length > 0 || plan.problems.length > 0;
+  if (plan.targets.length === 0) return unfinished ? 1 : 0;
+  process.stdout.write('\n');
+  // As `down` does: a paused container (an interrupted volume copy) would not stop cleanly.
+  await unpauseLeftovers();
+  const incomplete: string[] = [];
+  for (const target of plan.targets) {
+    if ((await stopProject(target)) === 'incomplete') incomplete.push(target.dir);
+  }
+  const stopped = plan.targets.length - incomplete.length;
+  process.stdout.write(`[portler] stopped ${stopped} of ${plan.targets.length} ${plan.targets.length === 1 ? 'project' : 'projects'}\n`);
+  if (incomplete.length > 0) {
+    process.stderr.write(`[portler] not fully stopped: ${incomplete.map((dir) => printable(home(dir))).join(', ')}. Run "portler down" there to see why.\n`);
+  }
+  return incomplete.length > 0 || unfinished ? 1 : 0;
+}

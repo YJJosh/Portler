@@ -80,7 +80,7 @@ async function checkEntry(target: string, problems: string[], kind: 'directory' 
   return 'file';
 }
 
-interface ProjectState {
+export interface ProjectState {
   /** undefined: pids.json exists but could not be read, so what runs there is not known. */
   pids: PidsFile | null | undefined;
   /** state.json may be read. */
@@ -89,7 +89,7 @@ interface ProjectState {
   k8s: EntryCheck;
 }
 
-async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
+export async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
   const root = await checkEntry(portlerDir(dir), problems, 'directory');
   if (root === 'absent') return { pids: null, state: false, k8s: 'absent' };
   // Nothing in it is read, so nothing is known of a cluster either: the project is unknown through `pids`.

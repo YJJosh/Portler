@@ -25,6 +25,7 @@ portler x [--service <s>] -- <command>    # run any command with only the runtim
 portler ports                             # this project's assigned ports, also while nothing runs (use ps for what runs)
 portler restart [docker] [service...]     # restart local/Docker detached, keeping ports and launch flags
 portler down [docker|k8s] [service...]    # stop services and release ports
+portler down -a [--yes]                   # list what runs in every project; --yes stops it all (only when the user asks)
 portler setup [docker] [service...]       # run setup steps without starting services
 portler clean [--ports|--global]          # remove .portler/ state and release ports; --global stops what deleted projects left running
 portler volumes list|fork|remove|prune    # manage "@name" Docker volumes
