@@ -66,7 +66,7 @@ tasks:
   cache-keys: redis-cli --scan --pattern "${portler.checkout_id}:*"
 ```
 
-It works wherever references do (env values, setup steps, healthchecks, tasks), and services, their setup steps and tasks also get it as `PORTLER_CHECKOUT_ID`, like the other [generated variables](/reference/environment). It holds only lowercase letters and digits, at most 7 of them.
+It works wherever references do (env values, setup steps, healthchecks, tasks), and services, setup steps and tasks also get it as `PORTLER_CHECKOUT_ID`, like the other [generated variables](/reference/environment). A service's own `command` resolves no references, so write `$PORTLER_CHECKOUT_ID` there. It holds only lowercase letters and digits, at most 7 of them.
 
 It is the hash Portler already puts into this folder's container and network names (`portler-<folder>-<id>-<service>`), so a container and its database name tell the same checkout. A checkout keeps it while it stays in the same folder; a moved folder gets a new one, as its containers do. Under `--prod` with [`name:`](/guide/setup-and-production), containers take the name instead of the hash, and the id is a hash of the name: every release folder gets the same one, and it differs from the development one. Without `name:` it stays the folder's. `compose render` and `k8s render` resolve it by the same rule. It is not the hash in volume names, which [`worktrees.volumes: share`](/guide/volumes#git-worktrees-and-clones) makes the same for worktrees.
 
@@ -202,5 +202,5 @@ portler logs backend
 When you select services for `up`, their dependencies are included automatically and started in [dependency order](/guide/dependencies).
 
 ::: warning Reserved names
-`docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self` and `env` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
+`docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self`, `env` and `portler` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
 :::

@@ -81,7 +81,7 @@ Each entry under `services:` accepts the options below. Service names must be 1â
 A service becomes a **Docker service** (runs in Docker even under plain `portler up`) when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`.
 
 ::: warning Reserved service names
-`docker` and `k8s` are always reserved (they select run modes on the command line). `self` and `env` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports)). `proxy` is reserved when a `proxy:` block exists.
+`docker` and `k8s` are always reserved (they select run modes on the command line). `self`, `env` and `portler` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports); `${portler.checkout_id}` names this checkout). `proxy` is reserved when a `proxy:` block exists.
 :::
 
 ## Setup and prod

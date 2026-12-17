@@ -6,7 +6,7 @@ import { fnv1aBase36 } from '../src/util/hash.ts';
 import { resolveEnvMap, resolveEnvValue } from '../src/env/resolve.ts';
 import { normalizeEnvSpecs } from '../src/config/env-spec.ts';
 import { parseDotEnv } from '../src/parse/dotenv.ts';
-import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
+import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, composeProjectEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
 import type { Assignments, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
 const base = { host: '127.0.0.1', urlHost: 'localhost', protocol: 'http' } as const;
@@ -131,9 +131,16 @@ describe('the checkout id', () => {
     assert.equal(checkoutId({ ...worktree, name: 'shop', production: true }), checkoutId({ ...main, name: 'shop', production: true }));
     assert.equal(checkoutId({ ...main, production: true }), checkoutId(main), 'without name:, --prod keeps the folder\'s, as container names do');
     assert.equal(buildGeneratedEnv({}, worktree).PORTLER_CHECKOUT_ID, checkoutId(worktree));
+    withProcessEnv({ PORTLER_CHECKOUT_ID: 'old' }, () => {
+      for (const config of [worktree, { ...worktree, production: true }]) {
+        assert.equal(composeProjectEnv(config, {}, {}).env.PORTLER_CHECKOUT_ID, checkoutId(worktree), 'top-level setup gets the generated value, not the shell\'s');
+      }
+    });
     assert.throws(() => resolveEnvValue('${portler.checkout}', {}, { config: main }), /unknown property "checkout" in "portler\.checkout"\. Valid properties of portler: checkout_id\./);
     assert.throws(() => resolveEnvValue('${portler.checkout_id}', {}), /cannot resolve "portler\.checkout_id" without the project's portler\.yml/);
     assert.equal(resolveEnvValue('portler.example', {}, { config: main }), 'portler.example', 'other text stays text');
+    assert.throws(() => resolveEnvValue('portler.checkot_id', {}, { config: main }), /unknown property "checkot_id" in "portler\.checkot_id" \(did you mean "checkout_id"\?\)/, 'a typo is no text');
+    assert.throws(() => resolveEnvValue('portler.port', {}, { config: main }), /unknown property "port" in "portler\.port"/);
   });
 });
 

@@ -270,7 +270,8 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
 function isBareReference(serviceName: string, property: string, assignments: Assignments, options: ResolveOptions): boolean {
   if (serviceName === 'env') return options.exportOf !== undefined;
-  if (serviceName === PORTLER_REFERENCE) return PORTLER_PROPERTIES.includes(property);
+  // A typo of checkout_id, or a service property, is a mistake to name, not text such as `portler.example`.
+  if (serviceName === PORTLER_REFERENCE) return PORTLER_PROPERTIES.includes(property) || isReferenceProperty(property) || didYouMean(property, PORTLER_PROPERTIES) !== '';
   if (serviceName === 'self' || isReferenceProperty(property) || assignmentOf(assignments, serviceName)) return true;
   const exports = serviceOf(options.config, serviceName)?.exports;
   return exports !== undefined && Object.hasOwn(exports, property);
