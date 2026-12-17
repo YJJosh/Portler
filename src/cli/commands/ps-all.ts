@@ -1,7 +1,6 @@
 // `ps --all`: every project Portler knows on this machine and what runs there. Read-only: it starts, stops, unpauses and
 // deletes nothing, and a project it cannot check is listed with the reason instead of failing the command.
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
@@ -14,25 +13,12 @@ import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile 
 import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
-import { knownProjects, type KnownProject } from '../known-projects.ts';
+import { folderState, home, knownProjects, type FolderState, type KnownProject } from '../known-projects.ts';
 import { printJson, printTable, portLabel } from '../table.ts';
 import { clusterRows, modeOf, sharedLabel, statusLabel, transportFromConfig } from './ps.ts';
 
 /** How long one `docker inspect` of another project's container may take before it counts as unknown. */
 const INSPECT_DEADLINE_MS = 10_000;
-
-export type FolderState = 'present' | 'gone' | 'unknown';
-
-/** As `clean --global` judges it: only a folder proven missing is gone. */
-export async function folderState(dir: string): Promise<FolderState> {
-  try {
-    await fs.stat(dir);
-    return 'present';
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? 'gone' : 'unknown';
-  }
-}
 
 /** A runner that gives up after `ms`: a hung Docker daemon must not hold up the list. */
 export function runnerWithDeadline(ms: number, run: CommandRunner = runCommand): CommandRunner {
@@ -188,6 +174,7 @@ function stoppedService(config: PortlerConfig, name: string, state: StateFile | 
 async function inspectProject(known: KnownProject, run: CommandRunner): Promise<ProjectView> {
   const problems: string[] = [];
   const folder = await folderState(known.dir);
+  if (folder === 'unknown') problems.push(`cannot tell whether ${known.dir} still exists`);
   const { config, file, error } = folder === 'present' ? await loadProjectConfig(known) : { config: null, file: known.record?.file ?? null, error: null };
 
   // A folder that is gone (or cannot be checked) leaves only the copy of its pids.json; one that cannot be checked and
@@ -278,10 +265,6 @@ function serviceJson(service: ServiceView): Omit<ServiceView, 'label'> {
 
 const STATUS_ORDER = { running: 0, unknown: 1, stopped: 2 } as const;
 
-function home(dir: string): string {
-  const homeDir = os.homedir();
-  return dir === homeDir || dir.startsWith(`${homeDir}${path.sep}`) ? `~${dir.slice(homeDir.length)}` : dir;
-}
 
 function folderNote(project: ProjectView): string {
   if (project.folder === 'gone') return project.status === 'stopped' ? 'folder gone' : 'folder gone; "portler clean --global" stops what still runs';
@@ -315,7 +298,7 @@ function printProjects(projects: ProjectView[]): void {
           mode,
           service.label,
           service.port === null ? '-' : portLabel(service.port, (service.transport ?? undefined) as PortTransport | undefined),
-          service.url ?? '-',
+          printable(service.url ?? '-'),
         ];
       });
     if (rows.length > 0) printTable(['SERVICE', 'MODE', 'STATUS', 'PORT', 'URL'], rows, '  ');

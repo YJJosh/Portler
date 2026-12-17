@@ -181,7 +181,7 @@ export function modeOf(info: PidServiceInfo): 'local' | 'docker' | 'k8s' {
   return info.dockerContainer ? 'docker' : 'local';
 }
 
-export function modeLabel(info: PidServiceInfo): string {
+function modeLabel(info: PidServiceInfo): string {
   return `${modeOf(info)}${info.prod ? ' (prod)' : ''}`;
 }
 

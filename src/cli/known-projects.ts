@@ -2,6 +2,7 @@
 // (`~/.portler/projects/`), which `down` keeps, plus what still runs (the `runs/` copies of pids.json, the port registry).
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { globalStatePath } from '../ports/locations.ts';
 import { readRegistry } from '../ports/registry.ts';
@@ -31,6 +32,25 @@ function recordPath(projectDir: string): string {
 export async function recordKnownProject(projectDir: string, configFile: string): Promise<void> {
   const record: ProjectRecord = { version: 1, project: projectDir, file: configFile, lastUpAt: new Date().toISOString() };
   await writeFileAtomic(recordPath(projectDir), `${JSON.stringify(record, null, 2)}\n`, 0o600).catch(() => {});
+}
+
+export type FolderState = 'present' | 'gone' | 'unknown';
+
+/** As `clean --global` judges it: only a folder proven missing is gone. */
+export async function folderState(dir: string): Promise<FolderState> {
+  try {
+    await fs.stat(dir);
+    return 'present';
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? 'gone' : 'unknown';
+  }
+}
+
+/** `dir` with the home folder as `~`, for tables. */
+export function home(dir: string): string {
+  const homeDir = os.homedir();
+  return dir === homeDir || dir.startsWith(`${homeDir}${path.sep}`) ? `~${dir.slice(homeDir.length)}` : dir;
 }
 
 export interface RunCopy {
@@ -117,10 +137,6 @@ export async function forgetGoneProjectRecords(): Promise<void> {
   const projects = await knownProjects(problems);
   for (const project of projects) {
     if (!project.record || project.copies.length > 0) continue;
-    const gone = await fs.stat(project.dir).then(
-      () => false,
-      (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR',
-    );
-    if (gone) await fs.rm(recordPath(project.dir), { force: true }).catch(() => {});
+    if ((await folderState(project.dir)) === 'gone') await fs.rm(recordPath(project.dir), { force: true }).catch(() => {});
   }
 }

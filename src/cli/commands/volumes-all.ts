@@ -1,6 +1,5 @@
 // `volumes --all`: every Portler volume on this machine, whose it is, and what uses it. Read-only, and every engine call
 // has a deadline, so a hung daemon gives a partial list with the reason instead of a hang.
-import os from 'node:os';
 import path from 'node:path';
 import { SOURCE_LABEL } from '../../config/volumes.ts';
 import { containerEngine, containerEngineCommand } from '../../process/engine.ts';
@@ -10,12 +9,15 @@ import type { CommandResult } from '../../util/exec.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson, printTable } from '../table.ts';
-import { folderState, runnerWithDeadline, type FolderState } from './ps-all.ts';
+import { folderState, home, type FolderState } from '../known-projects.ts';
+import { runnerWithDeadline } from './ps-all.ts';
 
 const ENGINE_DEADLINE_MS = 15_000;
 // `docker volume inspect` takes names as arguments: chunks keep the command line short.
 const INSPECT_CHUNK = 100;
 const USER_LOOKUPS_AT_ONCE = 8;
+// What runnerWithDeadline says of a command that did not answer in time.
+const DEADLINE_TEXT = 'did not answer within';
 
 interface VolumeUser {
   container: string;
@@ -78,9 +80,21 @@ async function usersOf(fullName: string): Promise<VolumeUser[] | string> {
     });
 }
 
-async function inBatches<T, R>(items: T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = [];
-  for (let start = 0; start < items.length; start += size) results.push(...(await Promise.all(items.slice(start, start + size).map(work))));
+/** Lookups `size` at a time; once one fails because the engine did not answer, the rest are not tried. */
+async function usersOfAll(names: string[], size: number): Promise<Array<VolumeUser[] | string>> {
+  const results: Array<VolumeUser[] | string> = [];
+  let stalled: string | undefined;
+  for (let start = 0; start < names.length; start += size) {
+    const batch = names.slice(start, start + size);
+    if (stalled !== undefined) {
+      results.push(...batch.map(() => `not asked, after an earlier lookup ${stalled}`));
+      continue;
+    }
+    const found = await Promise.all(batch.map(usersOf));
+    stalled = found.find((result): result is string => typeof result === 'string' && result.includes(DEADLINE_TEXT));
+    if (stalled !== undefined) stalled = 'did not answer';
+    results.push(...found);
+  }
   return results;
 }
 
@@ -91,10 +105,6 @@ function useOf(users: VolumeUser[] | string): VolumeView['use'] {
   return users.length > 0 ? 'stopped' : 'none';
 }
 
-function home(dir: string): string {
-  const homeDir = os.homedir();
-  return dir === homeDir || dir.startsWith(`${homeDir}${path.sep}`) ? `~${dir.slice(homeDir.length)}` : dir;
-}
 
 function ownerLabel(volume: VolumeView): string {
   if (volume.owner === null) return '(no portler.project label)';
@@ -138,7 +148,7 @@ export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
       problems.push(`volume sizes could not be read: ${failure(volumeSizesCommand(), result)}`);
       return new Map<string, string>();
     }),
-    inBatches(names, USER_LOOKUPS_AT_ONCE, usersOf),
+    usersOfAll(names, USER_LOOKUPS_AT_ONCE),
   ]);
   const folders = new Map<string, Promise<FolderState>>();
 
