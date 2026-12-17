@@ -713,6 +713,14 @@ describe('runtime tools: Maven, Gradle', () => {
     serve(`${url}.asc`, Buffer.from(`-----BEGIN PGP SIGNATURE-----\n\n${signDetached(zip, { hash: 10 }).toString('base64')}\n-----END PGP SIGNATURE-----\n`));
     const dir = await installRelease(tool('gradle'), gradle, MAC_ARM64);
     assert.equal(execFileSync(path.join(dir, 'bin', 'gradle'), { encoding: 'utf8' }), 'gradle-8.14.9\n');
+
+    // Another release, published and signed, under this release's name: its folder gives it away.
+    const other = gradleZip('gradle-8.14.8');
+    const otherUrl = `${DISTRIBUTIONS}/gradle-8.14.7-bin.zip`;
+    serve(otherUrl, other);
+    serve(`${otherUrl}.asc`, signDetached(other, { hash: 10 }));
+    const renamed = release('gradle', JSON.stringify([gradleEntry('8.14.7', { checksum: createHash('sha256').update(other).digest('hex') })]), '8.14.7');
+    await assert.rejects(installRelease(tool('gradle'), renamed, LINUX_X64), /the archive has nothing under "gradle-8\.14\.7\/"/);
   });
 
   it('a lock records one file for every machine, and a generated image needs a java entry next to them', async () => {

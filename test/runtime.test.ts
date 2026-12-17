@@ -885,6 +885,17 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(merged.indexOf('!.env.production') < merged.indexOf('.env'), 'a use_env file stays out whatever the project re-includes');
   });
 
+  it('refuses an image whose maven or gradle has no java next to it, before reading any release list', async () => {
+    const load = async (yaml: string[]) => configForRunMode(await loadConfig(await project(yaml)), 'docker');
+    const own = await load(['services:', '  api:', '    runtime: maven@3', '    command: mvn x']);
+    await assert.rejects(writeGeneratedDockerfiles(own, ['api']), /^Error: service "api": maven@3 runs on java, and a generated image has no java of its own/);
+    // Top-level setup steps run in the image with the top-level entries only.
+    const top = await load(['runtime: gradle@9', 'setup: gradle build', 'services:', '  api:', '    runtime: java@21', '    command: java x']);
+    await assert.rejects(writeGeneratedDockerfiles(top, ['api']), /^Error: the top-level runtime: gradle@9 runs on java/);
+    const inherited = await load(['runtime: java@21', 'services:', '  api:', '    runtime: maven@3', '    command: mvn x']);
+    assert.deepEqual(inherited.services.api!.runtime, ['java@21', 'maven@3'], 'a service gets the top-level java');
+  });
+
   it('writes both files only for services with a generated build, with the versions and Linux checksums this machine resolves', async () => {
     const dir = await project(YAML, { 'apps/api/x': '', '.dockerignore': 'tmp\n', '.containerignore': 'podman-only\n' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
