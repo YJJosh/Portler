@@ -20,6 +20,7 @@ Usage:
   ${PACKAGE_NAME} ports [--json]
   ${PACKAGE_NAME} env [docker|k8s] [service] [--prod] [--reveal] [--json]
   ${PACKAGE_NAME} run [docker|k8s] [task|service] [--prod] [-- <command>...]
+  ${PACKAGE_NAME} exec [--service <name>] -- <command>...   (short: x)
   ${PACKAGE_NAME} clean [--ports] [--global] [--force]
   ${PACKAGE_NAME} volumes [list] [--prod] [--json] [--volume-set <name>]
   ${PACKAGE_NAME} volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
@@ -182,6 +183,9 @@ nothing is generated: the deployment must supply the key, also when an export re
 
 "run" runs a "tasks:" entry, or "run <service> -- <command>", on this machine with
 that service's env as seen from here (e.g. \${db.address} is localhost:<port>).
+"exec -- <command>" (or "x") runs any command on this machine, in the current folder,
+with only the "runtime:" tools first on PATH (a service's with --service): no env, ports or
+state. It finds portler.yml in the current folder or above it, up to the git checkout root.
 
 "update" replaces the standalone binary with the newest release, checked against the
 release's SHA256SUMS; for npm, npx or a checkout it prints the command to run. Once a

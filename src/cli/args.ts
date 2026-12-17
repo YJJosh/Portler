@@ -5,6 +5,8 @@ import { parseResourceAmounts, parseRunAsUser, type PodSettings } from '../k8s/s
 
 export interface ParsedArgs {
   file?: string;
+  /** `exec`: the service whose `runtime:` entries the command gets. */
+  service?: string;
   /** `compose render` / `k8s render`: render from a Cloudler-style `deploy.json` release manifest. */
   release?: string;
   prod?: boolean;
@@ -86,6 +88,7 @@ const KNOWN_FLAGS = [
   '--image',
   '--share',
   '--namespace',
+  '--service',
   '--secret',
   '--pvc-size',
   '--ingress-host',
@@ -386,6 +389,15 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       const value = arg.slice('--image='.length);
       if (!value) throw new Error('--image requires <service>=<image>');
       addImageOverride(parsed, value);
+      continue;
+    }
+
+    if (arg === '--service' || arg.startsWith('--service=')) {
+      const value = arg === '--service' ? flagValue(args, index) : arg.slice('--service='.length);
+      if (!value) throw new Error('--service requires a service name');
+      if (parsed.service !== undefined) throw new Error('--service given twice');
+      parsed.service = value;
+      if (arg === '--service') index += 1;
       continue;
     }
 

@@ -1,0 +1,62 @@
+import path from 'node:path';
+import { findConfigFile, findRuntimeProject, loadRuntimeConfig, type RuntimeProject } from '../../config/index.ts';
+import { runtimeToolName } from '../../config/runtime.ts';
+import { shellQuote } from '../../process/docker.ts';
+import { runForeground, runShell } from '../../process/shell.ts';
+import { withOwnerRuntime } from '../../runtime/index.ts';
+import { didYouMean } from '../../util/suggest.ts';
+import type { EnvMap } from '../../types/index.ts';
+import { UsageError, type ParsedArgs } from '../args.ts';
+
+const USAGE = 'usage: portler exec [--service <name>] -- <command>...';
+
+function inside(dir: string, folder: string): boolean {
+  const relative = path.relative(folder, dir);
+  return !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+/** Services with entries of their own that this command likely wants: it runs in the service's `cwd`, or its
+ * program is one of those tools. */
+function serviceHints(project: RuntimeProject, cwd: string, program: string): string[] {
+  const shared = new Set(project.runtime ?? []);
+  const hints: string[] = [];
+  for (const [name, service] of Object.entries(project.services)) {
+    const own = (service.runtime ?? []).filter((entry) => !shared.has(entry));
+    if (own.length === 0) continue;
+    const inServiceFolder = service.cwd !== project.projectDir && inside(cwd, service.cwd);
+    if (!inServiceFolder && !own.some((entry) => runtimeToolName(entry) === program)) continue;
+    hints.push(`service "${name}" has ${own.join(', ')} of its own: "portler exec --service ${name} -- ..." runs with it`);
+  }
+  return hints;
+}
+
+/** Runs a command in the current folder with the project's (or one service's) `runtime:` tools first on PATH, and
+ * nothing else of the project: no env, ports, `.portler/` state or lock. */
+export async function commandExec(args: ParsedArgs): Promise<number> {
+  const command = args.passthrough ?? [];
+  const named = args.positionals.slice(0, args.positionals.length - command.length);
+  if (named.length > 0) {
+    throw new UsageError(`exec takes its command after "--"${named.length === 1 ? `; for a service's runtime: portler exec --service ${named[0]} -- ...` : ''} (${USAGE})`);
+  }
+  if (command.length === 0) throw new UsageError(USAGE);
+  const cwd = process.cwd();
+  const filePath = args.file === undefined ? await findRuntimeProject(cwd) : await findConfigFile(cwd, args.file);
+  // As in every other command, --file keeps the current folder as the project folder.
+  const project = await loadRuntimeConfig(filePath, args.file === undefined ? path.dirname(filePath) : cwd);
+  const service = args.service === undefined ? undefined : project.services[args.service];
+  if (args.service !== undefined && !service) {
+    const known = Object.keys(project.services);
+    throw new Error(`unknown service "${args.service}"${didYouMean(args.service, known)}. Services: ${known.join(', ')}.`);
+  }
+  const entries = service ? service.runtime : project.runtime;
+  const owner = args.service === undefined ? 'the project' : `service "${args.service}"`;
+  if (!entries?.length) process.stderr.write(`[portler] ${owner} has no "runtime:" entries in ${filePath}; the command runs with this shell's PATH\n`);
+  if (!service) {
+    for (const hint of serviceHints(project, cwd, path.basename(command[0]!))) process.stderr.write(`[portler] ${hint}\n`);
+  }
+  const env = await withOwnerRuntime(process.env as EnvMap, entries, owner, project);
+  const line = command.map(shellQuote).join(' ');
+  // As in `portler run`: with a TTY the command stays in Portler's process group to read the terminal (a signal to
+  // Portler reaches only its shell); without one it gets its own group, so signals reach the tree.
+  return process.stdin.isTTY ? runForeground(line, cwd, env) : runShell(line, cwd, env);
+}

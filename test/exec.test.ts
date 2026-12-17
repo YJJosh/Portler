@@ -1,0 +1,137 @@
+/** `portler exec` through the real CLI against temp folders, without `runtime:` entries; test/runtime.test.ts runs it
+ * with downloaded tools. */
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+const SERVICES = 'services:\n  api:\n    command: node server.js\n';
+let root: string;
+let env: Record<string, string>;
+
+beforeEach(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-exec-')));
+  env = { ...(process.env as Record<string, string>), PORTLER_GLOBAL_DIR: path.join(root, 'global'), HOME: path.join(root, 'home') };
+});
+
+afterEach(async () => {
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+async function write(file: string, text = ''): Promise<string> {
+  const target = path.join(root, file);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, text);
+  return path.dirname(target);
+}
+
+async function folder(dir: string): Promise<string> {
+  await fs.mkdir(path.join(root, dir), { recursive: true });
+  return path.join(root, dir);
+}
+
+function exec(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], { cwd, env, encoding: 'utf8' });
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe('portler exec', () => {
+  it('runs the command in the current folder, passes on its exit status, and keeps stdout the command\'s', async () => {
+    const dir = await write('repo/portler.yml', `env:\n  KEY: { generate: true }\n${SERVICES}`);
+    await write('repo/.git/HEAD', 'ref: refs/heads/main\n');
+    const sub = await folder('repo/web/src');
+    const result = exec(sub, 'exec', '--', 'sh', '-c', 'pwd; echo "[$KEY]"; exit 7');
+    assert.equal(result.status, 7, result.stderr);
+    assert.equal(result.stdout, `${sub}\n[]\n`, 'no project env is added');
+    assert.equal(result.stderr, `[portler] the project has no "runtime:" entries in ${dir}/portler.yml; the command runs with this shell's PATH\n`);
+    assert.equal(exec(sub, 'x', '--', 'true').status, 0, '"x" is short for "exec"');
+    await assert.rejects(fs.access(path.join(dir, '.portler')), 'no project state');
+    await assert.rejects(fs.access(path.join(root, 'global', 'secrets')), 'no generated secret');
+  });
+
+  it('reads only the runtime entries, so another part of portler.yml that is wrong does not stop it', async () => {
+    const dir = await write('portler.yml', `tasks: 5\nproxy: nonsense\n${SERVICES}`);
+    assert.equal(exec(dir, 'exec', '--', 'true').status, 0);
+    const bad = await write('bad/portler.yml', `runtime: node\n${SERVICES}`);
+    const result = exec(bad, 'exec', '--', 'true');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /error: .*node/);
+  });
+
+  it('looks for portler.yml up to the git checkout root, never above it, and outside a checkout only in the current folder', async () => {
+    await write('outer/portler.yml', SERVICES);
+    await write('outer/repo/.git/HEAD');
+    const sub = await folder('outer/repo/sub');
+    const missing = exec(sub, 'exec', '--', 'true');
+    assert.equal(missing.status, 1);
+    assert.equal(missing.stderr, `[portler] error: could not find portler.yml in ${sub} or a folder above it up to the git checkout root ${root}/outer/repo; name one with --file <path>\n`);
+
+    const plain = await folder('outer/plain/a');
+    assert.match(exec(plain, 'exec', '--', 'true').stderr, new RegExp(`could not find portler\\.yml in ${plain}; name one with --file`), 'not the portler.yml two folders up');
+    assert.equal(exec(plain, 'exec', '--file', '../../portler.yml', '--', 'true').status, 0);
+
+    await write('outer/repo/portler.yml', SERVICES);
+    const found = exec(sub, 'exec', '--', 'true');
+    assert.equal(found.status, 0, found.stderr);
+    assert.match(found.stderr, new RegExp(`entries in ${root}/outer/repo/portler\\.yml`));
+
+    // A git worktree inside the checkout has a `.git` file: it is a checkout of its own.
+    await write('outer/repo/.worktrees/wt/.git', 'gitdir: ../../.git/worktrees/wt\n');
+    const worktree = await folder('outer/repo/.worktrees/wt/pkg');
+    assert.match(exec(worktree, 'exec', '--', 'true').stderr, /could not find portler\.yml in .*\/wt\/pkg or a folder above it up to the git checkout root .*\/wt;/);
+
+    // A dotfiles repository in the home folder makes no checkout of the folders below it.
+    await write('home/.git/HEAD');
+    await write('home/portler.yml', SERVICES);
+    const project = await folder('home/project/x');
+    assert.match(exec(project, 'exec', '--', 'true').stderr, new RegExp(`could not find portler\\.yml in ${project}; name one`));
+  });
+
+  it('names what is wrong with the request', async () => {
+    const dir = await write('portler.yml', SERVICES);
+    const named = exec(dir, 'exec', 'api', '--', 'true');
+    assert.equal(named.status, 2);
+    assert.match(named.stderr, /exec takes its command after "--"; for a service's runtime: portler exec --service api -- \.\.\./);
+    assert.equal(exec(dir, 'exec', '--').status, 2);
+    assert.equal(exec(dir, 'exec').status, 2);
+    const unknown = exec(dir, 'exec', '--service', 'ap', '--', 'true');
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /unknown service "ap".*Services: api\./);
+    assert.match(exec(dir, 'exec', '--prod', '--', 'true').stderr, /--prod does not apply to "portler exec"/);
+    assert.match(exec(dir, 'run', '--service', 'api', '--', 'true').stderr, /--service does not apply to "portler run"/);
+  });
+
+  it('without a terminal, stops the whole command tree on SIGTERM, background children too', async () => {
+    const dir = await write('portler.yml', SERVICES);
+    const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'exec', '--', 'sh', '-c', 'sleep 300 & echo $! > sleeper.pid; wait'], {
+      cwd: dir, env, stdio: ['pipe', 'ignore', 'pipe'],
+    });
+    const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+    let sleeper = 0;
+    for (let tries = 0; tries < 200 && !sleeper; tries++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      sleeper = Number((await fs.readFile(path.join(dir, 'sleeper.pid'), 'utf8').catch(() => '')).trim());
+    }
+    assert.ok(sleeper > 0, 'the command started');
+    try {
+      child.kill('SIGTERM');
+      assert.equal(await exited, 143);
+      for (let tries = 0; tries < 40 && alive(sleeper); tries++) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(alive(sleeper), false, 'the backgrounded sleep was stopped too');
+    } finally {
+      if (alive(sleeper)) process.kill(sleeper, 'SIGKILL');
+    }
+  });
+});

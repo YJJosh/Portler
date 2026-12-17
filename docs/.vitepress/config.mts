@@ -88,6 +88,7 @@ export default defineConfig({
             { text: 'portler ports', link: '/reference/cli/ports' },
             { text: 'portler env', link: '/reference/cli/env' },
             { text: 'portler run', link: '/reference/cli/run' },
+            { text: 'portler exec', link: '/reference/cli/exec' },
             { text: 'portler clean', link: '/reference/cli/clean' },
             { text: 'portler volumes', link: '/reference/cli/volumes' },
             { text: 'portler compose render', link: '/reference/cli/compose-render' },

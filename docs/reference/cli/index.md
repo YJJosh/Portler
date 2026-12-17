@@ -15,6 +15,7 @@ portler logs [service...] [-f|--follow] [--tail <n>]
 portler ports [--json]
 portler env [docker|k8s] [service] [--prod] [--reveal] [--json]
 portler run [docker|k8s] [task|service] [--prod] [-- <command>...]
+portler exec [--service <name>] -- <command>...    (short: portler x)
 portler clean [--ports] [--global] [--force]
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
@@ -33,7 +34,7 @@ portler update [--check [--json] | --force]
 | `-h, --help` | Show help (also `portler help`) |
 | `-v, --version` | Print the version (also `portler version`) |
 
-Portler options go before `--`: everything after it is the command `run` runs.
+Portler options go before `--`: everything after it is the command `run` or `exec` runs.
 
 ## Command options
 
@@ -46,6 +47,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
 | `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update`, `lock` | Only say whether a newer release exists / write nothing and exit 1 unless `portler.lock` covers `portler.yml` |
+| `--service <name>` | `exec` | Run with that service's `runtime:` entries instead of the top-level ones |
 | `--upgrade` | `lock` | Resolve every entry again, not only new ones |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--tail <n>` | `logs` | Start at the last `<n>` lines of each service |

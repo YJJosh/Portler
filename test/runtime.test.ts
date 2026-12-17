@@ -239,9 +239,9 @@ interface Run {
 }
 
 /** Runs the CLI without blocking this process, which serves the fake upstreams. */
-function portler(projectDir: string, args: string[], options: { pathDirs?: string[]; env?: Record<string, string> } = {}): Promise<Run> {
+function portler(projectDir: string, args: string[], options: { pathDirs?: string[]; env?: Record<string, string>; cwd?: string } = {}): Promise<Run> {
   const child = spawn(process.execPath, ['--experimental-strip-types', '--import', trustFixtureKey, cli, ...args], {
-    cwd: projectDir,
+    cwd: options.cwd ?? projectDir,
     env: {
       PATH: [...(options.pathDirs ?? []), '/usr/bin', '/bin'].join(path.delimiter),
       PORTLER_GLOBAL_DIR: path.join(projectDir, '.global'),
@@ -574,6 +574,65 @@ const IMAGE_RUNTIMES = new Map([
 const runScript = (line: string): string => (JSON.parse(line.replace(/^RUN (?:--mount=\S+ )*/, '')) as string[])[2]!;
 const getLine = (arch: string, url: string, sum: string, root: string, login = "''"): string => `\n  ${arch}) get '${url}' sha256 '${sum}' tar.gz '${root}' ${login} ;;\n`;
 const profile = (...lines: string[]): string => `RUN ${JSON.stringify(['sh', '-c', `cat > /etc/profile.d/portler-runtime.sh <<'EOF'\n${lines.join('\n')}\nEOF`])}`;
+
+describe('portler exec', () => {
+  const YAML = [
+    'runtime: node@24',
+    'services:',
+    '  api:',
+    '    runtime: node@22',
+    '    command: node',
+    '  worker:',
+    '    cwd: worker',
+    '    runtime: go@1.27',
+    '    command: go',
+  ];
+
+  // HOME is the project folder in these runs, and exec never looks for portler.yml in the home folder or above it.
+  it('runs any command with the project\'s or a service\'s tools, from a subfolder of the checkout', async () => {
+    const dir = await project(YAML, { '.git/HEAD': 'ref: refs/heads/main\n', 'web/src/.keep': '' });
+    const web = path.join(dir, 'web', 'src');
+    const first = await portler(dir, ['exec', '--', 'sh', '-c', 'node; pwd; exit 3'], { cwd: web, env: { HOME: '/nonexistent' } });
+    assert.equal(first.status, 3, first.stderr);
+    assert.equal(first.stdout, `node 24.2.0\n${web}\n`, 'the top-level entry, in the current folder; stdout is the command\'s');
+    assert.match(first.stderr, /^\[portler\] runtime: downloading node 24\.2\.0 /m);
+    assert.doesNotMatch(first.stderr, /service "/, 'no hint: node is the top-level tool and web is no service\'s folder');
+
+    assert.equal((await portler(dir, ['x', '--service', 'api', '--', 'node'], { cwd: web, env: { HOME: '/nonexistent' } })).stdout, 'node 22.5.0\n');
+    const go = await portler(dir, ['exec', '--service=worker', '--', 'sh', '-c', 'go; echo "$GOROOT"']);
+    assert.equal(go.stdout, `go 1.27.1\n${dir}/.global/runtimes/go/1.27.1-${HOST}\n`, go.stderr);
+    await assert.rejects(fs.access(path.join(dir, '.portler')), 'no project state');
+  });
+
+  it('points to a service whose own entries the command likely wants', async () => {
+    const dir = await project(YAML, { '.git/HEAD': 'ref: refs/heads/main\n', 'worker/cmd/.keep': '' });
+    const hint = '[portler] service "worker" has go@1.27 of its own: "portler exec --service worker -- ..." runs with it\n';
+    const byTool = await portler(dir, ['exec', '--', 'true']);
+    assert.equal(byTool.status, 0, byTool.stderr);
+    assert.ok(!byTool.stderr.includes('worker'), byTool.stderr);
+    assert.ok((await portler(dir, ['exec', '--', 'go', 'version'])).stderr.includes(hint), 'its program is the service\'s tool');
+    const inFolder = await portler(dir, ['exec', '--', 'true'], { cwd: path.join(dir, 'worker', 'cmd'), env: { HOME: '/nonexistent' } });
+    assert.ok(inFolder.stderr.includes(hint), `it runs in the service's folder: ${inFolder.stderr}`);
+  });
+
+  it('fails instead of running with the shell\'s tools when an entry cannot be installed or is not the locked one', async () => {
+    const missing = await project(['runtime: node@26', 'services:', '  x:', '    command: "true"']);
+    const result = await portler(missing, ['exec', '--', 'echo', 'ran']);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /error: the project: no node release matches node@26/);
+
+    const dir = await project(YAML);
+    assert.equal((await portler(dir, ['lock'])).status, 0);
+    const lock = JSON.parse(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8')) as { runtimes: Record<string, { downloads: Record<string, Array<{ checksum: string }>> }> };
+    lock.runtimes['node@24']!.downloads[HOST]![0]!.checksum = 'f'.repeat(64);
+    await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(lock));
+    const changed = await portler(dir, ['exec', '--', 'echo', 'ran']);
+    assert.equal(changed.status, 1);
+    assert.equal(changed.stdout, '');
+    assert.match(changed.stderr, new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names`));
+  });
+});
 
 describe('runtime: the image Docker and Kubernetes mode build', () => {
   const YAML = [

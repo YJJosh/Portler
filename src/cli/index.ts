@@ -9,6 +9,7 @@ import { commandClean } from './commands/clean.ts';
 import { commandCompose } from './commands/compose.ts';
 import { commandDown } from './commands/down.ts';
 import { commandEnv } from './commands/env.ts';
+import { commandExec } from './commands/exec.ts';
 import { commandInit } from './commands/init.ts';
 import { commandK8s } from './commands/k8s.ts';
 import { commandLogs } from './commands/logs.ts';
@@ -71,6 +72,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.release !== undefined ? ['--release'] : []),
     ...(args.images !== undefined ? ['--image'] : []),
     ...(args.namespace !== undefined ? ['--namespace'] : []),
+    ...(args.service !== undefined ? ['--service'] : []),
     ...(args.secret !== undefined ? ['--secret'] : []),
     ...(args.pvcSizes !== undefined ? ['--pvc-size'] : []),
     ...(args.ingressHosts !== undefined ? ['--ingress-host'] : []),
@@ -94,6 +96,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ports: new Set(['--file', '--json']),
     env: new Set(['--file', '--prod', '--reveal', '--json']),
     run: new Set(['--file', '--prod']),
+    exec: new Set(['--file', '--service']),
     volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes']),
     compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
     k8s: new Set([
@@ -144,7 +147,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     return 0;
   }
 
-  const command = rawArgs[0]!;
+  // `x` is short for `exec`, as in mise.
+  const command = rawArgs[0] === 'x' ? 'exec' : rawArgs[0]!;
 
   // Hidden: the port-forward supervisor `up k8s` spawns (src/k8s/forward-supervisor.ts).
   if (command === '__k8s-forward') {
@@ -182,7 +186,7 @@ const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 's
 
 // Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
 function usesProjectState(command: string, args: ParsedArgs): boolean {
-  if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start'].includes(command)) return false;
+  if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start', 'exec'].includes(command)) return false;
   if (command === 'clean') return !args.global || args.ports;
   if (command === 'k8s') return !args.prod && args.release === undefined;
   return true;
@@ -212,6 +216,8 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       return commandEnv(args);
     case 'run':
       return commandRun(args);
+    case 'exec':
+      return commandExec(args);
     case 'volumes':
       return commandVolumes(args);
     case 'compose':

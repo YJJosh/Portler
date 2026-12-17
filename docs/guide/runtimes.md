@@ -97,8 +97,22 @@ Everything Portler runs on this machine for the service:
 | The healthcheck command of a service that runs as a process | The service's entries |
 | Top-level `setup` steps | The top-level entries |
 | A task (`portler run`) | Its `service`'s entries, or the top-level ones |
+| `portler run <service> -- <command>` | The service's entries, with its env |
+| [`portler exec -- <command>`](/reference/cli/exec) (`portler x`) | The top-level entries, or with `--service` that service's; nothing else of the project |
 
 A container service's healthcheck command runs on this machine without the tools; it usually calls `docker exec`.
+
+### Your own commands
+
+`portler x -- <command>` runs any command with the tools, without changing `PATH` in your shell, also from a subfolder of the project:
+
+```bash
+portler x -- node -v
+portler x -- npm test
+portler x --service worker -- go build ./...
+```
+
+It stays in the current folder and adds only the tools, not the project's env. See [`portler exec`](/reference/cli/exec).
 
 The tools come first on `PATH`, so a child process (`npm` starting `node`) finds the same version. Some also set variables, which replace a value from your shell or env files:
 
