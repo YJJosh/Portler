@@ -918,8 +918,8 @@ describe('runtime tools: images', () => {
     });
     const both = (arch: string) => JSON.stringify([jdk('21.0.8+9', arch), jdk('21.0.9+10', arch)]);
     for (const os of ['linux', 'macosx']) for (const arch of ['x86_64', 'aarch64']) serve(`https://mise-java.jdx.dev/jvm/ga/${os}/${arch}.json`, both(arch));
-    // The image's list for the CPU this machine does not have, kept an hour ago, before 21.0.9 came out. This
-    // machine's own list picks the version, so on Linux arm64 the stale list is the x64 one.
+    // A Linux image list that is not this machine's own, kept from before 21.0.9 came out. This machine's own list
+    // picks the version, so on Linux arm64 the stale list is the x64 one.
     const [cpu, image] = process.platform === 'linux' && process.arch === 'arm64' ? ['x86_64', 'amd64'] as const : ['aarch64', 'arm64'] as const;
     const url = `https://mise-java.jdx.dev/jvm/ga/linux/${cpu}.json`;
     await fs.mkdir(path.join(globalDir, 'runtimes', 'java'), { recursive: true });
