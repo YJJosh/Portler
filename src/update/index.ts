@@ -12,6 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
+import { currentPolicy, newerPolicy } from '../net/settings.ts';
 import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
 import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
@@ -272,7 +273,21 @@ export async function saveCheck(source: Source, change: Partial<Check>): Promise
 }
 
 export function available(latest: string, kind: InstallKind): string {
-  return `portler ${latest} is available (you have ${VERSION}). Run: ${updateCommandFor(kind)}`;
+  return `portler ${latest} is available (you have ${VERSION}). ${selfUpdateRefusal() ?? `Run: ${updateCommandFor(kind)}`}`;
+}
+
+/** What the admin policy says instead of updating, when it turns `portler update` off. A policy too new to apply still
+ * counts here: its `updates.self_update: false` holds, and one Portler cannot read refuses too. */
+export function selfUpdateRefusal(): string | undefined {
+  const newer = newerPolicy();
+  if (newer) {
+    if (newer.selfUpdate === true) return undefined;
+    if (newer.selfUpdate === false) return newer.updateMessage ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
+    return `The admin policy ${newer.file} is newer than this Portler reads, and its "updates" is not as this Portler reads it (updates.self_update must be true or false), so "portler update" does not replace Portler; ask whoever manages this machine.`;
+  }
+  const updates = currentPolicy()?.updates;
+  if (updates?.selfUpdate !== false) return undefined;
+  return updates.message ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
 }
 
 /** Commands people read the output of. Others print for scripts (env, ports, run, render) or run as an entrypoint (start). */
@@ -280,6 +295,11 @@ const NOTICE_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'logs', 'setup',
 
 function enabled(value: string | undefined): boolean {
   return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
+}
+
+/** PORTLER_NO_UPDATE_CHECK or NO_UPDATE_NOTIFIER turns the notice off. */
+export function noticeOffByEnv(env: NodeJS.ProcessEnv): boolean {
+  return enabled(env.PORTLER_NO_UPDATE_CHECK) || env.NO_UPDATE_NOTIFIER !== undefined;
 }
 
 export interface NoticeContext {
@@ -303,8 +323,7 @@ export function noticeAllowed({ command, json, exitCode, env, terminal, root, ki
     !root &&
     (kind === 'binary' || kind === 'npm') &&
     !enabled(env.CI) &&
-    !enabled(env.PORTLER_NO_UPDATE_CHECK) &&
-    env.NO_UPDATE_NOTIFIER === undefined
+    !noticeOffByEnv(env)
   );
 }
 
@@ -313,11 +332,22 @@ function due(time: number | undefined, now: number): boolean {
   return time === undefined || time > now || now - time >= DAY_MS;
 }
 
+/** The environment of the background check, which runs in another folder: the global folder, the policy and the user
+ * config it names as absolute paths, so it reads the same ones as the command that starts it. */
+export function backgroundCheckEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = { ...env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
+  for (const name of ['PORTLER_POLICY_FILE', 'PORTLER_CONFIG']) {
+    const value = env[name]?.trim();
+    if (value) result[name] = path.resolve(value);
+  }
+  return result;
+}
+
 function startBackgroundCheck(source: Source): void {
   try {
     const self = selfCommand('__update-check', [source]);
     // cwd: the check must not keep the user's folder busy (an unmount) while it runs.
-    const env = { ...process.env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
+    const env = backgroundCheckEnv(process.env);
     const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore', cwd: os.tmpdir(), env });
     child.on('error', () => undefined);
     child.unref();
@@ -332,6 +362,8 @@ export async function updateNotice(command: string, json: boolean, exitCode: num
   const kind = installKind();
   const terminal = Boolean(process.stdout.isTTY && process.stderr.isTTY);
   if (!noticeAllowed({ command, json, exitCode, env: process.env, terminal, root: process.getuid?.() === 0, kind })) return;
+  // The admin policy turns the notice off, and so its daily lookup. A policy too new to apply already said to update.
+  if (newerPolicy() || currentPolicy()?.updates.check === false) return;
   await noticeFromCache(kind);
 }
 
