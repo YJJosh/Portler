@@ -266,7 +266,13 @@ export function forgeTool(name: string): RuntimeTool | undefined {
                 file = pickFile(release.files, target, program);
               } catch (error) {
                 // Older releases get no digest from GitHub: the release's checksum file can still show one file under two names.
-                const sums = error instanceof TiedFilesError ? await Promise.all(error.files.map((tied) => checksumOf(name, release, tied, signal).catch(() => undefined))) : [];
+                // Files of one name (GitLab links) share its line, which proves nothing.
+                const named = error instanceof TiedFilesError && new Set(error.files.map((tied) => tied.name)).size === error.files.length;
+                const unchecked = (failure: unknown) => {
+                  if (failure instanceof NoDownloadError) return undefined;
+                  throw failure;
+                };
+                const sums = named ? await Promise.all((error as TiedFilesError).files.map((tied) => checksumOf(name, release, tied, signal).catch(unchecked))) : [];
                 if (sums.length > 0 && sums[0] !== undefined && sums.every((value) => value === sums[0])) {
                   file = (error as TiedFilesError).files[0]!;
                   hex = sums[0];

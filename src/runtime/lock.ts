@@ -207,6 +207,7 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
   }
   if (tool.install || tool.signedOnly) return { version: plan.version };
   const downloads: Record<string, LockedDownload[]> = {};
+  const leftOut: string[] = [];
   for (const target of ALL_TARGETS) {
     const release = await exactRelease(tool, plan.version, target, signal);
     if (!release?.has(target)) continue;
@@ -215,6 +216,7 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
       artifacts = await release.artifacts(target, signal);
     } catch (error) {
       if (error instanceof NoDownloadError) {
+        leftOut.push(`${targetName(target)}: ${(error as Error).message}`);
         onLeftOut?.(targetName(target), (error as Error).message);
         continue;
       }
@@ -223,7 +225,9 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
     for (const artifact of artifacts) assertUpstream(entry, artifact.url);
     downloads[targetName(target)] = downloadsOf(artifacts);
   }
-  if (Object.keys(downloads).length === 0) throw new Error(`${tool.name} ${plan.version} has no download for any machine`);
+  if (Object.keys(downloads).length === 0) {
+    throw new Error(`${tool.name} ${plan.version} has no download for any machine${leftOut.length > 0 ? ` (${leftOut.join('; ')})` : ''}`);
+  }
   return { version: plan.version, downloads };
 }
 

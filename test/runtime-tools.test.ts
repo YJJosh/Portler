@@ -1193,6 +1193,17 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     assert.deepEqual(leftOut, ['darwin-arm64: forgejo:acme/twins 1.7.1: more than one file fits this machine: twins-macos-arm64, twins-osx-arm64']);
   });
 
+  it('never takes tied files for one when their checksum list cannot be read or they share a name', async () => {
+    const forge = runtimeTool('forgejo:acme/unread');
+    const base = 'https://codeberg.org/acme/unread/releases/download/1.0.0';
+    const tied = (names: string[], urls = names.map((name) => `${base}/${name}`)) => forge.parseIndex(JSON.stringify([
+      { tag_name: '1.0.0', assets: [...names.map((name, index) => ({ name, browser_download_url: urls[index] })), { name: 'sha256sum.txt', browser_download_url: `${base}/sha256sum.txt` }] },
+    ]))[0]!.artifacts(MAC_X64);
+    await assert.rejects(tied(['t-macos-amd64', 't-osx-amd64']), (error: Error) => !/more than one file/.test(error.message), 'a list that cannot be read is not a tie');
+    serve(`${base}/sha256sum.txt`, `${sum('7')}  t-macos-amd64\n`);
+    await assert.rejects(tied(['t-macos-amd64', 't-macos-amd64'], [`${base}/a/t-macos-amd64`, `${base}/b/t-macos-amd64`]), /more than one file fits/, 'one line for two files of one name');
+  });
+
   it('unpacks the one folder of an archive as the install, and checks its links where they end up', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-forge-'));
     try {
