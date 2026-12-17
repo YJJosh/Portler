@@ -792,11 +792,13 @@ services:
   it('startPhase notices a started service that exits while a kept container is still being inspected', async () => {
     // api answers the readiness connection, then exits 200 ms later: while the
     // fake docker below is still answering about db.
+    const apiPid = path.join(dir, 'api.pid');
     await fs.writeFile(path.join(dir, 'server.mjs'), `
+import fs from 'node:fs';
 import http from 'node:http';
 const server = http.createServer((req, res) => res.end('ok'));
 server.once('connection', () => setTimeout(() => process.exit(1), 200));
-server.listen(Number(process.env.PORT), '127.0.0.1');
+server.listen(Number(process.env.PORT), '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(apiPid)}, String(process.pid)));
 `);
     const loaded = await config(`services:
   db:
@@ -809,14 +811,15 @@ server.listen(Number(process.env.PORT), '127.0.0.1');
     port_env: PORT
     depends_on: [db]
 `);
-    // The docker takes a second to report c-db running; api's level is the last one and there is
-    // no proxy, so the check after it is the only one that can see api die.
+    // Once api listens, the docker reports c-db running only after api is gone (at most 30 s), not after a fixed time a
+    // busy machine can outlast. api's level is the last one and there is no proxy, so only the check after it can see that.
+    const untilApiGone = `if [ -f '${apiPid}' ]; then i=0; while kill -0 "$(cat '${apiPid}')" 2>/dev/null && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; fi`;
     await withKeptContainer(loaded, async () => {
       await assert.rejects(
         startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] }),
         /service "api" exited (\(exit code \d+\) )?while the stack was still starting/,
       );
-    }, { beforeAnswer: 'sleep 1' });
+    }, { beforeAnswer: untilApiGone });
   });
 
   it('startPhase notices a kept pid-backed dependency that exits while another is still being inspected', async () => {
