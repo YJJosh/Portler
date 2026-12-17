@@ -37,13 +37,20 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
       ...entries.flatMap((entry) => {
         const mismatch = lock.runtimes.has(entry) ? lockMismatch(entry, lock.runtimes.get(entry)!) : undefined;
         if (mismatch) return [`${entry}: ${name} does not fit it, as ${mismatch}`];
-        const missing = lock.runtimes.has(entry) ? missingMachine(entry, lock.runtimes.get(entry)!, hostTarget()) : undefined;
-        return missing ? [`${entry}: ${missing} in ${name}`] : [];
+        return [];
       }),
       ...[...lock.runtimes.keys()].filter((entry) => !entries.includes(entry)).map((entry) => `${entry}: in ${name}, not in ${configName}`),
     ];
-    if (problems.length > 0) {
-      process.stderr.write(printable(`${problems.map((problem) => `[portler] ${problem}`).join('\n')}\n[portler] run "${lockCommand(config.filePath)}" to update ${name}\n`));
+    // Writing the lock again does not give a release a build it lacks: those need another version.
+    const missing = entries.flatMap((entry) => {
+      const locked = lock.runtimes.get(entry);
+      const why = locked && !lockMismatch(entry, locked) ? missingMachine(entry, locked, hostTarget()) : undefined;
+      return why ? [`${entry}: ${why} in ${name}; pick a version that has one`] : [];
+    });
+    if (problems.length > 0 || missing.length > 0) {
+      const lines = [...problems, ...missing].map((problem) => `[portler] ${problem}`);
+      if (problems.length > 0) lines.push(`[portler] run "${lockCommand(config.filePath)}" to update ${name}`);
+      process.stderr.write(printable(`${lines.join('\n')}\n`));
       return 1;
     }
     process.stdout.write(`${name} covers every runtime entry of ${configName} (${entries.length})\n`);
