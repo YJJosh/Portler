@@ -60,6 +60,8 @@ export interface LockOptions {
   followMaxMs?: number;
   /** Never create the lock's folder: a missing one is an error. */
   existingParent?: boolean;
+  /** Without heartbeatMs: say after a short wait which live process holds the lock (a wait that can be long). */
+  announce?: boolean;
 }
 
 export interface LockDirStat {
@@ -104,7 +106,10 @@ export function parseOwner(text: string): LockOwner | null {
 
 async function readOwner(lockDir: string): Promise<LockOwner | null> {
   try {
-    return parseOwner(await fs.readFile(path.join(lockDir, OWNER_FILE), 'utf8'));
+    // Only a plain file in a real folder: reading a FIFO put there would never return.
+    const ownerPath = path.join(lockDir, OWNER_FILE);
+    if (!(await fs.lstat(lockDir)).isDirectory() || !(await fs.lstat(ownerPath)).isFile()) return null;
+    return parseOwner(await fs.readFile(ownerPath, 'utf8'));
   } catch {
     return null;
   }
@@ -120,10 +125,11 @@ export function isTakeoverAllowed(owner: LockOwner | null, ageMs: number, staleM
   return !ownerAlive(owner);
 }
 
-/** The owner of `lockDir` when it is a process alive on this host (not reused since it took the lock), else null. */
+/** The owner of `lockDir` when it is a process on this host proven to be the one that took the lock, else null. */
 export async function liveLockHolder(lockDir: string): Promise<LockOwner | null> {
   const owner = await readOwner(lockDir);
-  return owner !== null && owner.host === os.hostname() && ownerAlive(owner) ? owner : null;
+  if (owner === null || owner.host !== os.hostname() || owner.started === undefined || !isProcessAlive(owner.pid)) return null;
+  return startIdentitySync(owner.pid) === owner.started ? owner : null;
 }
 
 function ownerProvablyDead(owner: LockOwner | null, thisHost: string): boolean {
@@ -399,16 +405,15 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
           }
         }
 
-        // Without a heartbeat the wait has a deadline: say at once what it waits for, and how to stop that instead.
+        // Without a heartbeat the wait has a deadline: say soon what it waits for.
         if (
-          options.heartbeatMs === undefined && lastOwner !== null && lastOwner.pid !== process.pid && lastOwner.host === host &&
+          options.announce === true && options.heartbeatMs === undefined && lastOwner !== null && lastOwner.pid !== process.pid && lastOwner.host === host &&
           now - startedAt >= ANNOUNCE_AFTER_MS && (announced === null || !sameOwner(announced, lastOwner)) && ownerAlive(lastOwner)
         ) {
           announced = lastOwner;
           process.stderr.write(
             `[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`}, ` +
-              `for up to ${Math.ceil(options.waitMs / 1000)} s (Ctrl-C stops waiting; to stop pid ${lastOwner.pid} instead, ` +
-              `press Ctrl-C where it runs or run "kill ${lastOwner.pid}")\n`,
+              `for up to ${Math.ceil(options.waitMs / 1000)} s (Ctrl-C stops waiting)\n`,
           );
         }
 

@@ -8,7 +8,7 @@ import { sharesPort } from '../../share/settings.ts';
 import type { PidServiceInfo, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { runCommand, type CommandRunner } from '../../util/exec.ts';
-import { lifecycleLockHolder } from '../../state/lock.ts';
+import { lifecycleLockHolder, STARTING_PURPOSES } from '../../state/lock.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import { portLabel, printJson, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
@@ -39,10 +39,10 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
     );
   }
   const exitCode = inQuestion ? 3 : 0;
-  // An entry says starting until its run saw it ready; a run that died before that holds the lock no more.
+  // An entry is starting until its run saw it ready, and only while that run still holds the lock.
   const holder = await lifecycleLockHolder(projectDir).catch(() => null);
   const startingNow = (info: PidServiceInfo, entryLiveness: ServiceLiveness): boolean =>
-    holder !== null && info.starting === true && entryLiveness.status === 'running';
+    holder !== null && info.startingBy === holder.pid && entryLiveness.status === 'running';
   // A dead local entry of a service that runs in the cluster shows as its cluster row.
   const kept = recorded.flatMap((entry, index) => (clusterNames.has(entry[0]) ? [] : [{ entry, liveness: recordedLiveness[index]! }]));
   const entries = kept.map(({ entry }) => entry);
@@ -50,9 +50,8 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
 
   if (entries.length === 0 && clusterOnly.length === 0) {
     if (args.json) printJson({ services: [] });
-    else if (holder !== null) {
-      const doing = holder.purpose ? `${holder.purpose} (pid ${holder.pid})` : `pid ${holder.pid}, a Portler command, holds this project's lifecycle lock`;
-      process.stdout.write(`[portler] no services are running yet: ${doing}. Run "portler ps" again once it is done.\n`);
+    else if (holder?.purpose !== undefined && STARTING_PURPOSES.includes(holder.purpose)) {
+      process.stdout.write(`[portler] no services are running yet: ${holder.purpose} (pid ${holder.pid}). Run "portler ps" again once it is done.\n`);
     } else if (!loaded.config && loaded.noServices) {
       process.stdout.write(`[portler] no services are running: ${loaded.noServices.fact}. ${loaded.noServices.hint}.\n`);
     } else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');

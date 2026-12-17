@@ -221,11 +221,11 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     if (entry.status === 'running' && entry.via === 'group') problems.push(`${name}: ${entry.message}`);
   }
   const shared = await Promise.all(kept.map(({ name, info, liveness: entry }) => sharedLabel(config, name, info, entry)));
-  const holder = folder === 'present' && kept.some(({ info, earlierRun }) => !earlierRun && info.starting)
+  const holder = folder === 'present' && kept.some(({ info, earlierRun }) => !earlierRun && info.startingBy !== undefined)
     ? await lifecycleLockHolder(known.dir).catch(() => null)
     : null;
   const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) =>
-    recordedService(config, name, info, entry, shared[index]!, earlierRun, holder !== null && !earlierRun && info.starting === true && entry.status === 'running'));
+    recordedService(config, name, info, entry, shared[index]!, earlierRun, holder !== null && !earlierRun && info.startingBy === holder.pid && entry.status === 'running'));
 
   let clusterUnreachable = false;
   // As `ps`: the cluster is asked only while `up k8s` has a launch record. One that cannot be read may name a cluster

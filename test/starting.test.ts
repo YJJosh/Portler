@@ -41,6 +41,10 @@ it('ps says starting while up waits for a service, and down says at once that it
       '    healthcheck: {command: "test -f ready", interval_ms: 100, timeout_ms: 60000}',
       '  quick:',
       '    command: sleep 60',
+      '  late:',
+      '    command: sleep 60',
+      '    depends_on: [slow]',
+      '    healthcheck: {command: "test -f ready2", interval_ms: 100, timeout_ms: 60000}',
       '',
     ].join('\n'),
   );
@@ -71,6 +75,13 @@ it('ps says starting while up waits for a service, and down says at once that it
   assert.deepEqual([byName.quick?.status, byName.quick?.starting], ['running', false], 'a service without a check runs at once');
   assert.match(portler(projectDir, ['ps']).stdout, /^slow\s+local\s+\d+\s+starting\s/m);
 
+  // Ready: the mark goes while up still holds the lock for the next level.
+  await fs.writeFile(path.join(projectDir, 'ready'), '');
+  await until('slow is ready and late starts', () => {
+    const now = portler(projectDir, ['ps']).stdout;
+    return /^slow\s+local\s+\d+\s+running\s/m.test(now) && /^late\s+local\s+\d+\s+starting\s/m.test(now);
+  });
+
   const down = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, 'down'], { cwd: projectDir, stdio: ['ignore', 'pipe', 'pipe'] });
   let downErr = '';
   down.stderr!.on('data', (chunk: Buffer) => (downErr += chunk.toString()));
@@ -78,9 +89,9 @@ it('ps says starting while up waits for a service, and down says at once that it
   const started = Date.now();
   await until('down says what it waits for', () => downErr.includes(`waiting for pid ${up.pid}, portler up is starting services, for up to 120 s`), 10_000);
   assert.ok(Date.now() - started < 8_000, 'it says so within seconds');
-  assert.match(downErr, new RegExp(`run "kill ${up.pid}"`));
+  assert.doesNotMatch(downErr, /kill/);
 
-  await fs.writeFile(path.join(projectDir, 'ready'), '');
+  await fs.writeFile(path.join(projectDir, 'ready2'), '');
   const [upCode] = await once(up, 'exit');
   assert.equal(upCode, 0);
   const [downCode] = await once(down, 'exit');
@@ -88,10 +99,7 @@ it('ps says starting while up waits for a service, and down says at once that it
   assert.match(portler(projectDir, ['ps']).stdout, /no services are running\. Start some/);
 });
 
-it('ps shows an entry an up left as starting as running once no command holds the lock', { timeout: 30_000 }, async () => {
-  const projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-starting-')));
-  cleanup.push(() => fs.rm(projectDir, { recursive: true, force: true }));
-  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  slow:\n    command: sleep 60\n');
+async function recordedSleeper(projectDir: string, startingBy: number): Promise<number> {
   const sleeper = spawn('sleep', ['60'], { stdio: 'ignore' });
   cleanup.push(async () => {
     sleeper.kill('SIGKILL');
@@ -104,10 +112,96 @@ it('ps shows an entry an up left as starting as running once no command holds th
     project: projectDir,
     startedAt: new Date().toISOString(),
     services: {
-      slow: { pid: sleeper.pid!, command: 'sleep 60', cwd: projectDir, starting: true, startedAt: new Date().toISOString(), ...(startToken ? { startToken } : {}) },
+      slow: { pid: sleeper.pid!, command: 'sleep 60', cwd: projectDir, startingBy, startedAt: new Date().toISOString(), ...(startToken ? { startToken } : {}) },
     },
   });
-  const rows = (JSON.parse(portler(projectDir, ['ps', '--json']).stdout) as { services: Array<{ status: string; starting: boolean }> }).services;
-  assert.deepEqual(rows.map((row) => [row.status, row.starting]), [['running', false]]);
+  return sleeper.pid!;
+}
+
+// A lifecycle lock held by a live stand-in process, as that command would write it.
+async function holdLock(projectDir: string, purpose: string, withStart = true): Promise<number> {
+  const holder = spawn('sleep', ['60'], { stdio: 'ignore' });
+  cleanup.push(async () => {
+    holder.kill('SIGKILL');
+  });
+  const { startIdentitySync } = await import('../src/process/start-time.ts');
+  const started = startIdentitySync(holder.pid!);
+  const lockDir = path.join(projectDir, '.portler', 'lifecycle.lock');
+  await fs.mkdir(lockDir, { recursive: true });
+  const owner = { pid: holder.pid, host: os.hostname(), at: new Date().toISOString(), token: 't', ...(withStart && started ? { started } : {}), purpose };
+  await fs.writeFile(path.join(lockDir, 'owner'), JSON.stringify(owner));
+  return holder.pid!;
+}
+
+type JsonRow = { name: string; status: string; starting: boolean };
+const psRows = (projectDir: string): JsonRow[] =>
+  (JSON.parse(portler(projectDir, ['ps', '--json']).stdout) as { services: JsonRow[] }).services;
+
+it('ps shows an entry as starting only while the run that wrote it holds the lock', { timeout: 30_000 }, async () => {
+  const projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-starting-')));
+  cleanup.push(() => fs.rm(path.join(projectDir, '.portler', 'lifecycle.lock'), { recursive: true, force: true }));
+  cleanup.push(() => fs.rm(projectDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  slow:\n    command: sleep 60\n');
+  const holder = await holdLock(projectDir, 'portler up is starting services');
+  await recordedSleeper(projectDir, holder);
+  assert.deepEqual(psRows(projectDir).map((row) => [row.status, row.starting]), [['running', true]]);
+  const all = (JSON.parse(portler(projectDir, ['ps', '--all', '--json']).stdout) as { projects: Array<{ dir: string; services: JsonRow[] }> }).projects;
+  assert.deepEqual(all.find((project) => project.dir === projectDir)?.services.map((row) => [row.name, row.starting]), [['slow', true]]);
+
+  // An entry a killed up left behind, while another command holds the lock.
+  await recordedSleeper(projectDir, holder + 100_000);
+  assert.deepEqual(psRows(projectDir).map((row) => [row.status, row.starting]), [['running', false]]);
   assert.match(portler(projectDir, ['ps']).stdout, /^slow\s+local\s+\d+\s+running\s/m);
+});
+
+it('ps trusts no lock holder it cannot prove, and never reads a lock owner that is not a file', { timeout: 30_000 }, async () => {
+  const projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-starting-')));
+  cleanup.push(() => fs.rm(projectDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  slow:\n    command: sleep 60\n');
+  const holder = await holdLock(projectDir, 'portler up is starting services', false);
+  assert.match(portler(projectDir, ['ps']).stdout, /no services are running\. Start some/, 'an owner without a start time proves nothing');
+  await recordedSleeper(projectDir, holder);
+  assert.deepEqual(psRows(projectDir).map((row) => row.starting), [false]);
+
+  const owner = path.join(projectDir, '.portler', 'lifecycle.lock', 'owner');
+  await fs.rm(owner);
+  assert.equal(spawnSync('mkfifo', [owner]).status, 0);
+  assert.deepEqual(psRows(projectDir).map((row) => row.starting), [false]);
+  assert.equal(portler(projectDir, ['ps', '--all', '--json']).status, 0, 'ps --all does not hang on it either');
+});
+
+it('ps says "not running yet" only while a command starts services', { timeout: 30_000 }, async () => {
+  const projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-starting-')));
+  cleanup.push(() => fs.rm(projectDir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  slow:\n    command: sleep 60\n');
+  await holdLock(projectDir, 'portler down is stopping services');
+  assert.match(portler(projectDir, ['ps']).stdout, /^\[portler\] no services are running\. Start some/m);
+});
+
+it('down --all stops a service that became ready while it waited for the up that started it', { timeout: 90_000 }, async () => {
+  const projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-starting-')));
+  cleanup.push(() => fs.rm(projectDir, { recursive: true, force: true }));
+  await fs.writeFile(
+    path.join(projectDir, 'portler.yml'),
+    ['services:', '  slow:', '    command: sleep 60', '    healthcheck: {command: "test -f ready", interval_ms: 100, timeout_ms: 60000}', ''].join('\n'),
+  );
+  const up = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, 'up', '-d'], { cwd: projectDir, stdio: 'ignore' });
+  cleanup.push(async () => {
+    if (up.exitCode === null && up.signalCode === null) {
+      up.kill('SIGTERM');
+      await once(up, 'exit');
+    }
+    portler(projectDir, ['down']);
+  });
+  await until('slow is starting', () => psRows(projectDir).some((row) => row.starting));
+  const down = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', cli, 'down', '--all', '--yes'], { cwd: projectDir, stdio: ['ignore', 'pipe', 'pipe'] });
+  let downOut = '';
+  down.stdout!.on('data', (chunk: Buffer) => (downOut += chunk.toString()));
+  down.stderr!.on('data', (chunk: Buffer) => (downOut += chunk.toString()));
+  await until('down --all waits for up', () => downOut.includes('waiting for pid'), 15_000);
+  await fs.writeFile(path.join(projectDir, 'ready'), '');
+  assert.equal((await once(up, 'exit'))[0], 0);
+  assert.equal((await once(down, 'exit'))[0], 0, downOut);
+  assert.doesNotMatch(downOut, /changed since it was listed/);
+  assert.deepEqual(psRows(projectDir), []);
 });

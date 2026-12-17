@@ -45,7 +45,7 @@ export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
     isOptionalString(value.startToken) &&
     isOptionalString(value.startTime) &&
     isOptionalStringArray(value.dependsOn) &&
-    isOptionalBoolean(value.starting) &&
+    (value.startingBy === undefined || (Number.isInteger(value.startingBy) && (value.startingBy as number) > 0)) &&
     isString(value.startedAt)
   );
 }
@@ -395,6 +395,17 @@ export async function updatePids(projectDir: string, mutate: (pids: PidsFile) =>
 
     await writePids(projectDir, pids);
   });
+}
+
+/** Drops `startingBy` from the entry `isOurs` accepts, if pids.json still holds it; else writes nothing. */
+export async function clearStarting(projectDir: string, serviceName: string, isOurs: (entry: PidServiceInfo) => boolean): Promise<void> {
+  await withProjectLock(projectDir, async () => {
+    const pids = await readPids(projectDir);
+    const entry = pids?.services[serviceName];
+    if (!pids || !entry || entry.startingBy === undefined || !isOurs(entry)) return;
+    delete entry.startingBy;
+    await writePids(projectDir, pids);
+  }, { existing: true });
 }
 
 export async function removePidEntries(projectDir: string, serviceNames?: string[]): Promise<void> {

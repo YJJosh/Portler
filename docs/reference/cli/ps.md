@@ -15,7 +15,7 @@ With service names, filters the rows to those services. When the project has a t
 
 If `portler.yml` cannot be loaded but `.portler/` exists, `ps` warns and lists what `.portler/pids.json` records (without service names).
 
-While `up` or `restart` has not started any service yet (setup steps, an image build), `ps` says that this command is starting them (`--json` still prints an empty list).
+While `up`, `up k8s` or `restart` has not started any service yet (setup steps, an image build), `ps` says that this command is starting them (`--json` still prints an empty list).
 
 Prints one row per running service with:
 
@@ -32,7 +32,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 | Status | Meaning |
 |---|---|
 | `running` | The recorded process is alive and is the one Portler started (its start time matches). |
-| `starting` | Running, but the `up` or `restart` that started it still waits for it to be ready: its image pull, its container start or its healthcheck. Shown only while that command still runs and holds the project's lifecycle lock; a run that died before the service was ready leaves it as `running`. |
+| `starting` | Running, but the `up` or `restart` that started it still waits for it to be ready: its image pull, its container start or its healthcheck. Shown only while that same command still runs and holds the project's lifecycle lock; a run that died before the service was ready leaves it as `running`, also while a later command holds the lock. `up k8s` shows its port-forwards and proxy as `starting` the same way. |
 | `running (container)` | A Docker service whose supervising `docker run` process is gone, but whose container runs on, labelled with this project and this service. |
 | `running (group)` | The leader has exited but its group still has live members (or cannot be confirmed gone). Ownership is unverified; `ps` warns, and `up` keeps the entry instead of starting another copy. This is not permission to signal the group. |
 | `dead (stale)` | The process and its group have exited (including zombie-only groups on Linux), or its pid now belongs to an unrelated process, with no live owned container remaining. |
