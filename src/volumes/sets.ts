@@ -233,7 +233,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
   };
   refuseUsed(await usersOf(owned, true));
   if (!yes) {
-    process.stdout.write(`[portler] nothing removed; run "${command(`remove-set ${shellQuote(set)} --yes`)}" to delete ${owned.length === 1 ? 'it' : `these ${owned.length}`} and their data\n`);
+    process.stdout.write(`[portler] nothing removed; run "${command(`remove-set ${shellQuote(set)} --yes`)}" to delete ${owned.length === 1 ? 'it and its data' : `these ${owned.length} and their data`}\n`);
     return 1;
   }
 
