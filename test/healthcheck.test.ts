@@ -158,6 +158,16 @@ describe('waitForServiceReady', () => {
     }
   });
 
+  it('fails at once when an http url resolves to no full http(s) URL, instead of waiting the whole timeout', async () => {
+    const service = makeService({ port: 4000, healthcheck: { type: 'http', url: '${self.host}:${self.port}/health', timeoutMs: 30_000, intervalMs: 100 } });
+    const started = Date.now();
+    await assert.rejects(
+      waitForServiceReady({ ...makeConfig(), services: { api: service } }, service, {}, { api: makeAssignment(4000) }, makeAssignment(4000), () => false),
+      /healthcheck\.url "\$\{self\.host\}:\$\{self\.port\}\/health" resolved to "(127\.0\.0\.1|localhost):4000\/health", which is not a full http:\/\/ or https:\/\/ URL/,
+    );
+    assert.ok(Date.now() - started < 5_000, 'no wait for the timeout');
+  });
+
   it('returns immediately for an explicit none check and for a service without a port assignment', async () => {
     const none = makeService({ port: 4000, healthcheck: { type: 'none', timeoutMs: 50, intervalMs: 10 } });
     await waitForServiceReady(makeConfig(), none, {}, {}, makeAssignment(await findFreePort()), notExited);

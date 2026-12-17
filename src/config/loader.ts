@@ -85,6 +85,23 @@ function validateServiceName(serviceName: string): void {
   }
 }
 
+/**
+ * Why an http healthcheck url (as written, before references resolve) can never be checked, or null. One that starts
+ * with a reference (`${API_URL}/health`) is checked once it resolves.
+ */
+function httpUrlProblem(url: string): string | null {
+  if (url.startsWith('${')) return null;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1];
+  if (scheme === undefined) {
+    return `has no http:// or https://, so no check can reach it; give a full URL such as "http://${/^[^/]*:\d|^localhost\b|^\$\{/.test(url) ? url : `localhost:\${self.port}/${url}`}"`;
+  }
+  if (!['http', 'https'].includes(scheme.toLowerCase())) return `uses ${scheme}://; an http healthcheck needs http:// or https://`;
+  if (url.slice(scheme.length + 3).startsWith('/') || url.length === scheme.length + 3) {
+    return `has no host; give a full URL such as "${scheme}://localhost:\${self.port}${url.slice(scheme.length + 3) || '/'}"`;
+  }
+  return null;
+}
+
 function validateHealthcheckShape(service: ServiceConfig): void {
   const healthcheck = service.healthcheck;
   if (!healthcheck || healthcheck.type === 'none') return;
@@ -103,6 +120,12 @@ function validateHealthcheckShape(service: ServiceConfig): void {
           ? `"http://localhost:8080${healthcheck.url}"`
           : `"http://localhost:\${self.port}${healthcheck.url}", or leave out url to check the port`),
     );
+  }
+  if (healthcheck.type === 'http' && healthcheck.url && !healthcheck.url.startsWith('/')) {
+    const problem = httpUrlProblem(healthcheck.url);
+    if (problem) {
+      throw new Error(`services.${service.name}.healthcheck.url "${healthcheck.url}" ${problem}`);
+    }
   }
   if (healthcheck.type === 'http' && !healthcheck.url && service.port === undefined) {
     throw new Error(`services.${service.name}.healthcheck type "http" requires a url or services.${service.name}.port`);
