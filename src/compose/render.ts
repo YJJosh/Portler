@@ -586,7 +586,8 @@ export function renderCompose(
       throw new Error(`service "${name}" has no container config for Docker Compose`);
     }
 
-    if ((service.setup?.length ?? 0) > 0) {
+    // An image built from `runtime:` runs the service's setup steps in its build; a pinned one is expected to have them.
+    if ((service.setup?.length ?? 0) > 0 && !docker.fromRuntime) {
       const count = service.setup!.length;
       warnings.push(
         `service "${name}" has ${count} setup ${count === 1 ? 'step' : 'steps'} that Docker Compose cannot run; omitted (bake build steps into the image or run migrations separately).`,

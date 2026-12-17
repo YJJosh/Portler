@@ -956,7 +956,8 @@ export function renderK8sProd(
       throw new Error(`service "${serviceName}" has no container config for Kubernetes`);
     }
 
-    if ((service.setup?.length ?? 0) > 0) {
+    // An image built from `runtime:` runs the service's setup steps in its build; a pinned one is expected to have them.
+    if ((service.setup?.length ?? 0) > 0 && !docker.fromRuntime) {
       const count = service.setup!.length;
       warnings.push(
         `service "${serviceName}" has ${count} setup ${count === 1 ? 'step' : 'steps'} that Kubernetes manifests cannot run; omitted (bake build steps into the image or run migrations as a Job).`,

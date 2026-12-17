@@ -632,6 +632,22 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.equal(args.TOKEN, '${API_TOKEN:?required}');
   });
 
+  it('does not call the setup steps of a service built from runtime: omitted, since its image build ran them', async () => {
+    await fs.writeFile(
+      path.join(tempDir, 'portler.yml'),
+      'runtime: go@1.27\nservices:\n  api:\n    command: go run .\n    port: 8080\n    port_env: PORT\n    setup:\n      - run: go mod download\n' +
+        '  worker:\n    image: example/worker:1\n    setup:\n      - ./prepare.sh\n',
+      'utf8',
+    );
+    const image = `example/api@sha256:${'a'.repeat(64)}`;
+    for (const command of ['compose', 'k8s']) {
+      const result = await captureMain([command, 'render', '--prod', '--image', `api=${image}`]);
+      assert.equal(result.code, 0, result.stderr);
+      assert.doesNotMatch(result.stderr, /service "api" has 1 setup step/, command);
+      assert.match(result.stderr, /service "worker" has 1 setup step .*cannot run; omitted/, `${command}: another service's steps still are`);
+    }
+  });
+
   it('labels only the services that run the release image with its name, version and commit, and leaves volumes and other services as they were', async () => {
     const config =
       'name: shop\nproxy:\n  routes:\n    /: web\nservices:\n  api:\n    build: .\n    port: 80\n  web:\n    image: docker.io/library/nginx:1.29-alpine\n    port: 80\n    depends_on: [api, db]\n' +
