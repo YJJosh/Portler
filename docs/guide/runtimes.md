@@ -251,7 +251,7 @@ The project's own `.dockerignore` applies (with Podman, its `.containerignore` w
 - [`compose render`](/reference/cli/compose-render) refuses a service whose image Portler builds from `runtime:`, as Docker Compose cannot build it: pin its image with `--image` or `--release`.
 - The image has nothing the entries do not bring: a `maven` or `gradle` entry needs a `java` entry next to it, and `elixir` an `erlang` one, or Portler stops before the build and says so. Plain `k8s render`, which builds nothing, refuses the same entries.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command, and a `command` healthcheck in `compose render` and `k8s render --prod`. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
-- The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
+- The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it. When a step fails, Docker repeats its command several times; Portler prints each install script in it as `[install script for <tool> <version>, see .portler/build/<service>.Dockerfile]`, and a failed download ends with the tool, its version and the URL (without its query) curl could not get. The build's whole output, as it was printed, is kept in `.portler/build/<service>.build.log`, and a failed build's error names that file. It is readable by you only, because it is kept unchanged and can hold a login, for example a proxy's.
 
 ## Checking versions
 

@@ -6,11 +6,12 @@ import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv, proxyVariableSource } from '../net/proxy.ts';
 import { currentPolicy } from '../net/settings.ts';
-import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
+import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, generatedDockerfilePath, INSTALL_END, INSTALL_START, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import { maskUrlCredentials } from '../util/url-credentials.ts';
-import { containerEngineCommand } from '../process/engine.ts';
+import { projectStatePath } from '../state/index.ts';
+import { containerEngine, containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
 /** `env` holds the build arg values: docker reads `--build-arg NAME` from it, so they stay off the command line. */
@@ -56,18 +57,27 @@ function proxyBuildArgs(env: NodeJS.ProcessEnv, locked: boolean): string[] {
 }
 
 /** A proxy on this machine's loopback is not reachable from inside a build container. */
-function loopbackProxy(env: NodeJS.ProcessEnv): string | undefined {
+function loopbackProxy(env: NodeJS.ProcessEnv): { name: string; url: URL } | undefined {
   for (const name of PROXY_ARGS.filter((key) => !/no_proxy/i.test(key))) {
     const value = env[name]?.trim();
     if (!value) continue;
     try {
-      const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`).hostname;
-      if (isLoopbackHost(host)) return name;
+      const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
+      if (isLoopbackHost(url.hostname)) return { name, url };
     } catch {
       // Not a URL: Docker passes it on as it is.
     }
   }
   return undefined;
+}
+
+/** Why a build cannot use a proxy on this machine, and what to use. Docker Desktop (macOS, Windows) reaches this
+ * machine as host.docker.internal, from a build too; Docker Engine on Linux has no such name in a build. */
+export function loopbackProxyHint(source: string, url: URL, platform: NodeJS.Platform = process.platform, engine = containerEngine()): string {
+  const hint = `${source} points at this machine, which a Docker build cannot reach; use an address the build container can reach`;
+  if (engine !== 'docker' || (platform !== 'darwin' && platform !== 'win32')) return hint;
+  // Scheme, name and port only: no login in a warning.
+  return `${hint}, such as ${url.protocol}//host.docker.internal${url.port ? `:${url.port}` : ''} with Docker Desktop`;
 }
 
 interface BuildSecrets {
@@ -123,6 +133,16 @@ export async function buildSecrets(network: ImageNetwork | undefined): Promise<B
 
 /** For a generated build that failed on a runtime download: which tool, and curl's last error line before that, so the
  * cause ends the output instead of hiding among docker's copies of the RUN script. The proxy hint comes again. */
+/** A line with an install script in it, as Docker prints a failed step several times (its line breaks as `\n`), with
+ * each script as one short note. A line without both markers is printed as it is. */
+export function installScriptNote(line: string, dockerfile: string): string {
+  if (!line.includes(INSTALL_START) || !line.includes(INSTALL_END)) return line;
+  const start = INSTALL_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const end = INSTALL_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // A script's text holds no second start marker, so a cut-off script does not swallow what comes after it.
+  return line.replace(new RegExp(`${start} (\\S+) (\\S+?)(?:\\\\n|\\n)(?:(?!${start}).)*?${end}`, 'g'), (_, tool: string, version: string) => `[install script for ${tool} ${version}, see ${dockerfile}]`);
+}
+
 export function downloadFailure(output: string, serviceName: string, proxyHint: string | undefined): string | undefined {
   // BuildKit prefixes each line with its step and time ("#7 0.300 ").
   // Progress lines end in a bare \r.
@@ -132,7 +152,7 @@ export function downloadFailure(output: string, serviceName: string, proxyHint: 
   const what = lines[at]!.slice(DOWNLOAD_FAILED.length + 1);
   const cause = lines.slice(0, at).findLast((line) => /^curl: \(\d+\)/.test(line));
   // curl names the proxy it could not use, login and all.
-  return `the image build for ${serviceName} could not download ${what}${cause ? `: ${maskUrlCredentials(cause)}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
+  return `the image build for ${serviceName} could not download ${maskUrlCredentials(what)}${cause ? `: ${maskUrlCredentials(cause)}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
 }
 
 export async function buildServiceImages(
@@ -167,7 +187,7 @@ export async function buildServiceImages(
       : { ...(hostEnvs?.get(serviceName) ?? process.env), ...build.env };
     const args = build.args;
     const loopback = proxied ? loopbackProxy(env) : undefined;
-    const proxyHint = loopback ? `${proxyVariableSource(loopback, proxied!)} points at this machine, which a Docker build cannot reach; use an address the build container can reach` : undefined;
+    const proxyHint = loopback ? loopbackProxyHint(proxyVariableSource(loopback.name, proxied!), loopback.url) : undefined;
     try {
       if (proxied) {
         if (proxyHint) process.stderr.write(`[portler] warning: ${proxyHint}\n`);
@@ -175,7 +195,11 @@ export async function buildServiceImages(
         args.splice(args.length - 1, 0, ...proxyBuildArgs(env, currentPolicy()?.locked.has('proxy') === true), ...secrets.args);
       }
       const explain = generated ? (output: string) => downloadFailure(output, serviceName, proxyHint) : undefined;
-      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain);
+      const dockerfile = path.relative(config.projectDir, generatedDockerfilePath(config.projectDir, serviceName));
+      // Only Portler's own Dockerfile: the output of a project's own build is printed as it comes.
+      const rewrite = generated ? (line: string) => maskUrlCredentials(installScriptNote(line, dockerfile)) : undefined;
+      const rawLog = generated ? projectStatePath(config.projectDir, 'build', `${serviceName}.build.log`) : undefined;
+      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain, rewrite, rawLog);
     } finally {
       await secrets.cleanup();
     }

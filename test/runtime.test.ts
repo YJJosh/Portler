@@ -930,6 +930,15 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(prod.services['prod-only']!.docker!.command, 'node server.js');
   });
 
+  it('names host.docker.internal for a proxy on this machine with Docker Desktop', async () => {
+    const { loopbackProxyHint } = await import('../src/k8s/build.ts');
+    const url = new URL('http://user:secret@127.0.0.1:47811');
+    assert.equal(loopbackProxyHint('HTTPS_PROXY', url, 'darwin', 'docker'), 'HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach, such as http://host.docker.internal:47811 with Docker Desktop');
+    assert.match(loopbackProxyHint('HTTPS_PROXY', new URL('http://localhost'), 'win32', 'docker'), /such as http:\/\/host\.docker\.internal with Docker Desktop$/);
+    assert.equal(loopbackProxyHint('HTTPS_PROXY', url, 'linux', 'docker'), 'HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach', 'Docker on Linux has no such name in a build');
+    assert.doesNotMatch(loopbackProxyHint('HTTPS_PROXY', url, 'darwin', 'podman'), /host\.docker\.internal/);
+  });
+
   it('writes a Dockerfile that downloads each tool, checks it, and runs the setup steps with the right tools', async () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
@@ -940,11 +949,22 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       'RUN groupadd --gid 10001 app && useradd --uid 10001 --gid 10001 --home-dir /home/app --create-home --shell /bin/sh app && install -d -o 10001 -g 10001 /app',
     ]);
     const node = runScript(lines[5]!);
-    assert.ok(node.startsWith(`set -eu\ndir='/opt/portler/runtimes/node/24.2.0'\nget() {\n`), node);
+    assert.ok(node.startsWith(`# portler:install node 24.2.0\nset -eu\ndir='/opt/portler/runtimes/node/24.2.0'\nget() {\n`), node);
     assert.ok(node.includes(getLine('amd64', 'https://example.test/node-24.2.0-amd64.tar.gz', 'a'.repeat(64), 'node')), node);
     assert.ok(node.includes(`\ntest -x "$dir"/'bin/node' || `), 'the image checks the tool is there, as this machine does');
     assert.ok(node.includes("curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 "), 'a stalled mirror fails the build instead of hanging it');
-    assert.ok(node.endsWith('\nchown -R 10001:10001 "$dir"'), 'the image user owns the install');
+    assert.ok(node.endsWith('\nchown -R 10001:10001 "$dir"\n# portler:end'), 'the image user owns the install');
+    // A failed download names the URL curl could not get, without its query or fragment (a signed URL's signature).
+    const curl = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-curl-'));
+    await fs.writeFile(path.join(curl, 'curl'), '#!/bin/sh\nexit 22\n', { mode: 0o755 });
+    const get = node.slice(node.indexOf('get() {'), node.indexOf('\n}\n') + 2);
+    const failed = spawnSync('sh', ['-c', `${get}\nget 'https://example.test/node.tar.gz?X-Signature=s3cret#part' sha256 x tar.gz node ''`], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${curl}${path.delimiter}${process.env.PATH}` },
+    });
+    await fs.rm(curl, { recursive: true, force: true });
+    assert.equal(failed.status, 1);
+    assert.equal(failed.stderr, 'portler: could not download node 24.2.0 from https://example.test/node.tar.gz\n');
     const go = runScript(lines[6]!);
     assert.ok(go.includes(`  arm64) get 'https://example.test/go-1.27.1-arm64.tar.gz' sha256 '${'b'.repeat(64)}' tar.gz 'go' '' ;;\n  *) echo "portler: go 1.27.1 has no Linux download for $(dpkg --print-architecture)" >&2; exit 1 ;;`), go);
     assert.deepEqual(lines.slice(7), [
@@ -1255,9 +1275,10 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '#!/bin/sh',
         'if [ "$1" = build ]; then',
         '  file=$(printf "%s\\n" "$@" | grep -A1 -x -- -f | tail -n 1)',
-        '  echo "#7 [4/6] RUN [sh -c set -eu ...]" >&2',
+        // Docker repeats the step's command, the script's line breaks as `\n`.
+        `  printf '%s\\n' '#7 [4/6] RUN ["sh","-c","# portler:install node 24.2.0\\nset -eu\\n...\\n# portler:end"]' >&2`,
         '  echo "#7 0.300 curl: (7) Failed to connect to 127.0.0.1 port 3128 after 0 ms: Could not connect to server" >&2',
-        `  echo "#7 0.301 $(grep -o "portler: could not download [^']*" "$file" | head -n 1)" >&2`,
+        `  echo "#7 0.301 $(grep -o "portler: could not download [^']*" "$file" | head -n 1)https://nodejs.org/dist/v24.2.0/node.tar.gz" >&2`,
         '  echo "#7 ERROR: process did not complete successfully: exit code: 1" >&2',
         '  echo "ERROR: failed to solve: exit code: 1" >&2',
         '  exit 1',
@@ -1267,10 +1288,36 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       ].join('\n'),
       { mode: 0o755 },
     );
+    // A log left from before, readable by others: the build writes a new, owner-only one in its place.
+    await fs.mkdir(path.join(dir, '.portler', 'build'), { recursive: true });
+    await fs.writeFile(path.join(dir, '.portler', 'build', 'api.build.log'), 'old', { mode: 0o644 });
     const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin], env: { HTTPS_PROXY: 'http://127.0.0.1:3128' } });
     assert.equal(up.status, 1, up.stdout + up.stderr);
     const last = up.stderr.trimEnd().split('\n').at(-1)!;
-    assert.match(last, /^\[portler\] error: the image build for api could not download node 24\.\d+\.\d+: curl: \(7\) Failed to connect to 127\.0\.0\.1 port 3128 after 0 ms: Could not connect to server\. HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach/);
+    assert.match(last, /^\[portler\] error: the image build for api could not download node 24\.\d+\.\d+ from https:\/\/nodejs\.org\/dist\/v24\.2\.0\/node\.tar\.gz: curl: \(7\) Failed to connect to 127\.0\.0\.1 port 3128 after 0 ms: Could not connect to server\. HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach/);
+    assert.match(up.stderr, /^\[api\] #7 \[4\/6\] RUN \["sh","-c","\[install script for node 24\.2\.0, see \.portler\/build\/api\.Dockerfile\]"\]$/m, 'the script Docker repeats is one short note');
+    assert.ok(last.endsWith(`. The whole output, as the build printed it: ${path.join('.portler', 'build', 'api.build.log')}`), last);
+    const raw = await fs.readFile(path.join(dir, '.portler', 'build', 'api.build.log'), 'utf8');
+    assert.match(raw, /# portler:install node 24\.2\.0\\nset -eu/, 'the log has the output as Docker wrote it');
+    assert.equal((await fs.stat(path.join(dir, '.portler', 'build', 'api.build.log'))).mode & 0o077, 0, 'owner-only: a proxy login can be in it');
+
+    // A project's own Dockerfile: its output is printed as it comes, and no log is kept.
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services:\n  own:\n    image: own-test\n    build: {context: .}\n    command: x\n');
+    const { buildServiceImages } = await import('../src/k8s/build.ts');
+    const own = configForRunMode(await loadConfig(dir), 'docker');
+    const printed: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${oldPath}`;
+    process.stderr.write = ((chunk: string | Uint8Array) => (printed.push(String(chunk)), true)) as typeof process.stderr.write;
+    try {
+      await assert.rejects(buildServiceImages(own, ['own'], {}), /command failed \(exit 1\): docker build/);
+    } finally {
+      process.stderr.write = write;
+      process.env.PATH = oldPath;
+    }
+    assert.match(printed.join(''), /^\[own\] #7 \[4\/6\] RUN \["sh","-c","# portler:install node 24\.2\.0\\nset -eu/m, printed.join(''));
+    await assert.rejects(fs.access(path.join(dir, '.portler', 'build', 'own.build.log')));
   });
 
   // The image's own tools: Debian has them all; a Mac without GNU coreutils lacks sha512sum.

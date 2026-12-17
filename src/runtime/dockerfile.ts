@@ -212,8 +212,13 @@ export function imageRuntimeDir(tool: string, version: string): string {
   return `${RUNTIMES_DIR}/${toolFolder(tool)}/${version}`;
 }
 
-/** What the install step prints, then the tool and version, when a download fails. */
+/** What the install step prints, then the tool, the version and the URL without its query, when a download fails. */
 export const DOWNLOAD_FAILED = 'portler: could not download';
+
+/** The first and last line of an install script: Portler prints the script, which Docker repeats in a failed step,
+ * as one short note (installScriptNote). */
+export const INSTALL_START = '# portler:install';
+export const INSTALL_END = '# portler:end';
 
 /** Downloads the files for the image's architecture, checks each against the checksum this machine read, unpacks them.
  * A login comes in as a curl config from a BuildKit secret, so it never ends up in a layer; curl sends its
@@ -240,13 +245,14 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
   const cases = Object.entries(runtime.downloads).map(([arch, list]) => `  ${arch}) ${list.map(get).join('; ')} ;;`);
   const secrets = [...new Set(artifacts.map((artifact) => secretOf(artifact.url)).filter((secret) => secret !== undefined))];
   const script = [
+    `${INSTALL_START} ${runtime.tool} ${runtime.version}`,
     'set -eu',
     `dir=${quote(dir)}`,
     // url, checksum algorithm, checksum, format, folder in the archive, curl config with the login, files to leave out
     'get() {',
     // A stalled mirror fails the build instead of hanging it: no connection in 30 s, or under 1 byte/s for 60 s.
     // The line Portler looks for when the build fails, to say what could not be downloaded.
-    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download || { echo ${quote(`${DOWNLOAD_FAILED} ${runtime.tool} ${runtime.version}`)} >&2; exit 1; }`,
+    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download || { echo ${quote(`${DOWNLOAD_FAILED} ${runtime.tool} ${runtime.version} from `)}"\${1%%[?#]*}" >&2; exit 1; }`,
     '  echo "$3  /tmp/runtime.download" | "$2sum" -c -',
     // A bare program, named as the folder argument says.
     '  if [ "$4" = file ]; then mkdir -p "$dir" && mv /tmp/runtime.download "$dir/$5" && chmod 755 "$dir/$5"; return; fi',
@@ -278,6 +284,7 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     ...runtime.bins.map((bin) => `test -x "$dir"/${quote(bin)} || { echo "portler: ${runtime.tool} ${runtime.version} has no ${bin}" >&2; exit 1; }`),
     // Owned by the image user, so a setup step such as `npm install -g pnpm` can write into it, as it can on the host.
     `chown -R ${IMAGE_USER} "$dir"`,
+    INSTALL_END,
   ];
   const mounts = secrets.map((secret) => `--mount=type=secret,id=${secret},required=true `).join('');
   return run(script.join('\n')).replace(/^RUN /, `RUN ${mounts}`);
