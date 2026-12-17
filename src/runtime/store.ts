@@ -52,13 +52,16 @@ async function binStamps(tool: RuntimeTool, home: string): Promise<NonNullable<M
 /** The programs of the install in `dir` that are no longer the files Portler installed; empty for an install made
  * before Portler kept their sizes. */
 export async function changedBins(tool: RuntimeTool, dir: string): Promise<string[]> {
-  const recorded = (await readMarker(dir))?.bins;
-  if (!recorded) return [];
+  const recorded: unknown = (await readMarker(dir))?.bins;
+  // A marker from before Portler kept the sizes, or one edited by hand, is not judged.
+  if (typeof recorded !== 'object' || recorded === null) return [];
   const home = tool.home?.(dir) ?? dir;
   const changed: string[] = [];
-  for (const [bin, stamp] of Object.entries(recorded)) {
+  for (const [bin, stamp] of Object.entries(recorded as Record<string, unknown>)) {
+    const size = (stamp as { size?: unknown } | null)?.size;
+    if (typeof size !== 'number') continue;
     const stat = await fs.stat(path.join(home, ...bin.split('/'))).catch(() => undefined);
-    if (stat?.size !== stamp.size) changed.push(bin);
+    if (stat?.size !== size) changed.push(bin);
   }
   return changed;
 }

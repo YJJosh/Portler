@@ -324,7 +324,7 @@ describe('runtime: commands on this machine', () => {
     await fs.writeFile(program, '#!/bin/sh\necho node 99.0.0\n', { mode: 0o755 });
     const changed = await portler(dir, ['run', 'v']);
     assert.equal(changed.stdout, 'node 99.0.0\n');
-    assert.match(changed.stderr, new RegExp(`\\[portler\\] runtime: warning: node 24\\.2\\.0 in ${install} is not what Portler installed: bin/node changed, maybe by a self-update\\. Every project with this version runs the changed one; remove that folder to install 24\\.2\\.0 again`));
+    assert.match(changed.stderr, new RegExp(`\\[portler\\] runtime: warning: node 24\\.2\\.0 in ${install.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is not what Portler installed: bin/node changed, maybe by a self-update\\. Every project with this version runs the changed one; remove that folder to install 24\\.2\\.0 again`));
     // An install from before Portler kept the sizes is not judged.
     const marker = path.join(install, '.portler-runtime.json');
     const { bins: _bins, ...old } = JSON.parse(await fs.readFile(marker, 'utf8')) as Record<string, unknown>;
