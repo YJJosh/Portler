@@ -4,7 +4,10 @@ import { portlerDir } from '../state/index.ts';
 import { pathExists } from '../util/fs.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
-export type ConfigOrRecord = { config: PortlerConfig; projectDir: string } | { config: null; projectDir: string };
+/** `noServices`: portler.yml loaded fine but has no services. */
+export type ConfigOrRecord =
+  | { config: PortlerConfig; projectDir: string }
+  | { config: null; projectDir: string; noServices?: NoServicesError };
 
 /**
  * `down`, `ps` and `clean` must still work when portler.yml is what broke (or is gone): with `.portler/`
@@ -19,10 +22,11 @@ export async function loadConfigOrRecord(file: string | undefined, command: stri
   } catch (error) {
     if (!fallback || !(error instanceof Error)) throw error;
     const recorded = await pathExists(portlerDir(projectDir));
-    if (!recorded && error instanceof NoServicesError) return { config: null, projectDir };
+    const noServices = error instanceof NoServicesError ? { noServices: error } : {};
+    if (!recorded && error instanceof NoServicesError) return { config: null, projectDir, ...noServices };
     if (!recorded) throw error;
     const why = error instanceof NoServicesError ? error.fact : error.message;
     process.stderr.write(`[portler] warning: ${why}; "${command}" goes by .portler/ alone\n`);
-    return { config: null, projectDir };
+    return { config: null, projectDir, ...noServices };
   }
 }

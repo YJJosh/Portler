@@ -13,7 +13,8 @@ import { portLabel, printJson, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
 
 export async function commandPs(args: ParsedArgs): Promise<number> {
-  const { config, projectDir } = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
+  const loaded = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
+  const { config, projectDir } = loaded;
   // Only filter when names were requested: pids.json may hold entries for
   // services that were since renamed or removed from portler.yml.
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
@@ -44,7 +45,9 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
 
   if (entries.length === 0 && clusterOnly.length === 0) {
     if (args.json) printJson({ services: [] });
-    else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
+    else if (!loaded.config && loaded.noServices) {
+      process.stdout.write(`[portler] no services are running: ${loaded.noServices.fact}. ${loaded.noServices.hint}.\n`);
+    } else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
     return exitCode;
   }
 

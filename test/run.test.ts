@@ -99,6 +99,16 @@ describe('portler run', () => {
     assert.match(ps.stderr, /^\[portler\] warning: portler\.yml has no services; "ps" goes by \.portler\/ alone$/m);
   });
 
+  it('points ps and run to exec in a portler.yml with only a runtime, not to services it does not have', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'runtime: node@24\n', 'utf8');
+    const ps = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'ps'], { cwd: projectDir, env, encoding: 'utf8' });
+    assert.equal(ps.status, 0, ps.stderr);
+    assert.equal(ps.stdout, '[portler] no services are running: portler.yml has no services. It only has "runtime:"; use portler exec -- <command>.\n');
+    const list = run();
+    assert.equal(list.status, 0, list.stderr);
+    assert.equal(list.stdout, '[portler] no tasks. Define them under "tasks:" in portler.yml, or run "portler exec -- <command>".\n');
+  });
+
   it('lists the tasks when no name is given', () => {
     const result = run();
     assert.equal(result.status, 0, result.stderr);

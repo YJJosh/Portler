@@ -260,6 +260,8 @@ export class NoServicesError extends Error {
   override name = 'NoServicesError';
   /** `<file> has no services`, without what the file has instead. */
   fact = '';
+  /** `It only has "runtime:"; use portler exec -- <command>`: what the file has instead. */
+  hint = '';
 }
 
 /** Top-level keys that give portler.yml something to do without a service, with the command that does it. */
@@ -289,10 +291,10 @@ function listOf(items: string[], type: 'conjunction' | 'disjunction'): string {
 
 function noServices(root: UnknownMap, file: string): NoServicesError {
   const work = WORK_WITHOUT_SERVICES.filter(([key]) => !isEmpty(root[key]));
-  const error = new NoServicesError(
-    `${file} has no services, which this command needs. It only has ${listOf(work.map(([key]) => `"${key}:"`), 'conjunction')}; use ${listOf(work.map(([, command]) => command), 'disjunction')}`,
-  );
+  const hint = `It only has ${listOf(work.map(([key]) => `"${key}:"`), 'conjunction')}; use ${listOf(work.map(([, command]) => command), 'disjunction')}`;
+  const error = new NoServicesError(`${file} has no services, which this command needs. ${hint}`);
   error.fact = `${file} has no services`;
+  error.hint = hint;
   return error;
 }
 
