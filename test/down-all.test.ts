@@ -244,10 +244,16 @@ describe('down --all, a folder removed while it stops', () => {
     const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
     children.push(child);
     await new Promise((resolve) => setTimeout(resolve, 300));
-    const info: PidServiceInfo = { pid: child.pid!, command: 'node', cwd: doomed, port: 27909, url: 'http://localhost:27909', startedAt: new Date().toISOString(), ...(await startIdentity(child.pid!)) };
-    await updatePids(doomed, (pids) => Object.assign(pids.services, { web: info }));
-    const { stdout, stderr } = await portler(['down', '--all', '--yes']);
-    assert.match(stdout, /doomed: stopped web/, stderr);
+    const info: PidServiceInfo = { pid: child.pid!, command: 'node', cwd: doomed, port: 27909, url: 'http://localhost:27909', startedAt: new Date().toISOString(), dependsOn: ['db'], ...(await startIdentity(child.pid!)) };
+    // What it depends on stops after it, once pids.json went with the checkout.
+    const db = await runningService(doomed, 27910);
+    await updatePids(doomed, (pids) => Object.assign(pids.services, { web: info, db }));
+    const { code, stdout, stderr } = await portler(['down', '--all', '--yes']);
+    assert.match(stdout, /doomed: stopped web, db/, stderr);
+    // Exit 1 is for what the other tests left; this project was stopped fully.
+    assert.equal(code, 1);
+    assert.doesNotMatch(stderr, /doomed/);
+    assert.ok(await waitDead(db.pid));
     await assert.rejects(fs.lstat(doomed));
   });
 });

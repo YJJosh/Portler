@@ -198,19 +198,33 @@ function report(dir: string, result: StopResult): Outcome {
   return result.unverified.length > 0 || result.failures.length > 0 ? 'incomplete' : 'stopped';
 }
 
-// Writes to the project's pids.json only while its `.portler/` is still a real folder: removed (or swapped for a link)
-// during the stop, it is never made again.
-function existingPidStore(dir: string): PidStore {
+// The entries as read under the lock, kept in memory: a service that deletes its checkout when it stops takes pids.json
+// with it, and what it depends on must still be stopped. Writes reach pids.json only while its `.portler/` is still a
+// real folder: removed (or swapped for a link) during the stop, it is never made again.
+function snapshotPidStore(dir: string, pids: PidsFile): PidStore {
   const own = projectPidStore(dir);
+  const current = structuredClone(pids);
   const whileThere = async (write: () => Promise<void>): Promise<void> => {
     if ((await fs.lstat(portlerDir(dir)).catch(() => null))?.isDirectory()) await write();
   };
-  return { read: own.read, update: (mutate) => whileThere(() => own.update(mutate)), remove: (names) => whileThere(() => own.remove(names)) };
+  return {
+    read: async () => structuredClone(current),
+    update: async (mutate) => {
+      mutate(current);
+      await whileThere(() => own.update(mutate));
+    },
+    remove: async (names) => {
+      for (const serviceName of names) delete current.services[serviceName];
+      await whileThere(() => own.remove(names));
+    },
+  };
 }
 
-async function stopProject(target: Target, run: CommandRunner): Promise<Outcome> {
+async function stopProject(target: Target): Promise<Outcome> {
   const { dir } = target;
   const name = label(dir);
+  // Set once the lock is held: what fails after that may already have stopped something.
+  let started = false;
   try {
     // As `down` checks before it takes the lock: a link put there since the list is never followed.
     await assertUsablePortlerDir(dir, { stopOnly: true });
@@ -222,17 +236,23 @@ async function stopProject(target: Target, run: CommandRunner): Promise<Outcome>
     return await withLifecycleLock(
       dir,
       async () => {
+        started = true;
         // Checked again under the lock: a link put there meanwhile is never followed.
         await assertUsablePortlerDir(dir, { stopOnly: true });
         const problems: string[] = [];
         const state = await readProjectState(dir, problems);
         if (state.pids === undefined) throw new Error(problems.join('; ') || 'its pids.json could not be read');
         // Another command (an `up`, a `restart`) ran meanwhile: what runs now is not what was listed.
-        if (JSON.stringify(state.pids?.services ?? {}) !== target.services) {
+        if (state.pids === null || JSON.stringify(state.pids.services) !== target.services) {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';
         }
-        const result = await stopServices(dir, undefined, { force: false }, { rerun: `portler down" in "${printable(home(dir))}`, run, store: existingPidStore(dir) });
+        const result = await stopServices(dir, undefined, { force: false }, {
+          rerun: `portler down" in "${printable(home(dir))}`,
+          // Once one Docker command of this project did not answer, the engine is stuck: the rest fail at once.
+          run: runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true }),
+          store: snapshotPidStore(dir, state.pids),
+        });
         const outcome = report(dir, result);
         // As `down` does: only what still runs keeps its port, also what `env` or `ports` reserved.
         await releasePorts(dir, undefined, new Set(result.remaining)).catch((error: Error) => {
@@ -245,9 +265,11 @@ async function stopProject(target: Target, run: CommandRunner): Promise<Outcome>
     );
   } catch (error) {
     if ((error as { reported?: boolean }).reported) return 'incomplete';
-    const reason = error instanceof LockTimeoutError
+    const reason = !started && error instanceof LockTimeoutError
       ? `another Portler command has been running there for more than ${LOCK_WAIT_MS / 1000} s, so nothing was stopped`
-      : (error as Error).message;
+      : started
+        ? `${(error as Error).message} (while stopping it: "portler down" there shows what is left)`
+        : (error as Error).message;
     process.stderr.write(`[portler] ${name}: ${printable(reason)}\n`);
     return 'incomplete';
   }
@@ -270,12 +292,10 @@ export async function commandDownAll(args: ParsedArgs): Promise<number> {
   if (plan.targets.length === 0) return unfinished ? 1 : 0;
   process.stdout.write('\n');
   // As `down` does: a paused container (an interrupted volume copy) would not stop cleanly.
-  // One runner for every Docker command: once one did not answer, the engine is stuck, and the rest fail at once.
-  const run = runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true });
-  await unpauseLeftovers(run);
+  await unpauseLeftovers(runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true }));
   const incomplete: string[] = [];
   for (const target of plan.targets) {
-    if ((await stopProject(target, run)) === 'incomplete') incomplete.push(target.dir);
+    if ((await stopProject(target)) === 'incomplete') incomplete.push(target.dir);
   }
   const stopped = plan.targets.length - incomplete.length;
   process.stdout.write(`[portler] stopped ${stopped} of ${plan.targets.length} ${plan.targets.length === 1 ? 'project' : 'projects'}\n`);
