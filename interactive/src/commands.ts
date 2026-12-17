@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
-import { currentSettings, runningServices, shortPath, type Project, type Volume } from './data.ts';
+import { currentSettings, runningServices, shortPath, type Project, type Service, type Volume } from './data.ts';
 
 /** One `portler` command line, run in `cwd`. `env` entries are set for it (an empty value clears a fallback). */
 export interface Step {
@@ -123,12 +123,17 @@ export interface Relaunch {
   pins: string[];
 }
 
-/** `--prod` when every running service runs with it; undefined when only some do. */
+/**
+ * `--prod` when every running service runs with it (every dead one, when none runs); undefined when only some do. The
+ * proxy of a `proxy:` block is Portler's own and records no --prod.
+ */
 function prodArgs(project: Project): string[] | undefined {
-  const running = runningServices(project);
-  const prod = running.filter((service) => service.prod).length;
+  const counted = (services: Service[]): Service[] => services.filter((service) => !(project.projectUrl !== null && service.name === PROXY));
+  const running = counted(runningServices(project));
+  const pool = running.length > 0 ? running : counted(project.services.filter((service) => service.status === 'dead'));
+  const prod = pool.filter((service) => service.prod).length;
   if (prod === 0) return [];
-  return prod === running.length ? ['--prod'] : undefined;
+  return prod === pool.length ? ['--prod'] : undefined;
 }
 
 function mixedProd(project: Project): Blocked {
@@ -173,9 +178,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     if (choice.volumeSet !== undefined || choice.share !== undefined) {
       return { blocked: `${project.name}'s services died; u without a new set or share starts them again as they ran, or run portler down first` };
     }
-    // A picked service that never ran gets --prod named, as beside running ones.
-    const prod = dead.every((service) => service.prod) ? ['--prod'] : [];
-    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...prod, ...fileArgs(project)], env)] };
+    // A picked service that never ran gets --prod named, as beside running ones; a mix is restart's to refuse.
+    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...(prodArgs(project) ?? []), ...fileArgs(project)], env)] };
   }
   if (running.length === 0) {
     return { up: true, steps: [step(project.dir, ['up', '-d', ...named(project, choice.services), ...settingArgs(choice, true), ...fileArgs(project)], env)] };
@@ -186,13 +190,22 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const now = currentSettings(project, volumes);
   const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
   // `restart` replays a dead service's recorded set, for its dependencies too, and has no flag for the base set: on
-  // base, a dead service recorded on a set needs `down` first. (A stopped service has no record, so no set.)
-  const recordedSet = target === null && dead.some((service) => service.volumeSet);
+  // base, a dead service recorded on a set is left to `down` first. (A stopped service has no record, so no set.)
+  const onSet = target === null ? dead.filter((service) => service.volumeSet) : [];
+  if (onSet.length > 0) {
+    const names = onSet.map((service) => service.name).join(', ');
+    return { blocked: `${names} died on volume set ${onSet[0]!.volumeSet}, and restart would start ${onSet.length === 1 ? 'it' : 'them'} there again; run portler down first, then u` };
+  }
   // An unknown current set counts as changed when services run on several; when none mounts a set volume, the set
   // only matters for the services still to start.
-  const setChanged = recordedSet || (choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets));
+  const setChanged = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets);
   // `now.share` undefined: services run with different shares, so any picked share changes some of them.
   const shareChanged = choice.share !== undefined && choice.share !== now.share;
+  if ((setChanged || shareChanged) && dead.length > 0) {
+    // Their records (--prod, images, set) would be lost by `down`, and the JSON cannot say all of them.
+    const names = dead.map((service) => service.name).join(', ');
+    return { blocked: `${names} died; u with nothing new picked starts ${dead.length === 1 ? 'it' : 'them'} again as recorded, or run portler down first` };
+  }
   if (setChanged || shareChanged) {
     // `up docker` runs every service in a container, plain `up` only the ones with an image; the JSON does not say
     // which started the stack, so the app does not guess. (One local service means plain `up`.)
@@ -206,8 +219,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     const what = [setChanged ? `volume set ${target ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
       .filter(Boolean)
       .join(' and ');
-    // `down` forgets the stack's flags, so the new `up` names what ran (dead services too) and what is picked.
-    const starts = [...new Set([...running, ...dead.map((service) => service.name), ...choice.services])];
+    // `down` forgets the stack's flags, so the new `up` names what ran and what is picked.
+    const starts = [...new Set([...running, ...choice.services])];
     const services = all.every((name) => starts.includes(name)) ? [] : starts;
     const relaunch: Relaunch = { services, volumeSet: target, share: choice.share === undefined ? now.share : choice.share, pins: pinsFor(project, services, prod) };
     return {

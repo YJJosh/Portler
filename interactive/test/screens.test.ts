@@ -41,8 +41,12 @@ function text(app: App, width = 100, height = 24): string {
   return app.render(width, height).join('\n');
 }
 
+/** Keys typed one by one: the terminal draws a frame after each. */
 function type(app: App, ...keys: string[]): void {
-  for (const key of keys) app.handleInput(key);
+  for (const key of keys) {
+    app.handleInput(key);
+    app.render(100, 24);
+  }
 }
 
 describe('project list', () => {
@@ -280,6 +284,30 @@ describe('after review', () => {
     assert.doesNotMatch(text(app), /u runs: portler down/);
   });
 
+  it('keeps the retry while the list on screen is still the one from before the failure', async () => {
+    const { app, host } = start(new ProjectScreen(`${HOME}/dev/todo`));
+    host.run = async (plan) => {
+      host.runs.push(plan);
+      return 1;
+    };
+    type(app, DOWN, DOWN, DOWN, ENTER);
+    const off = app.render(100, 24).findIndex((line) => /^ {2}off/.test(line) || /^> off/.test(line));
+    app.click(off);
+    type(app, 'u', 'y');
+    await new Promise((resolve) => setImmediate(resolve));
+    // Before the reload after the run lands, todo still looks fully running.
+    assert.match(text(app), /u runs: portler down && portler up -d/);
+  });
+
+  it('keeps the guard for a row that left the list through a reload with R', () => {
+    const { app, host } = start();
+    type(app, 'G');
+    app.setSnapshot({ ps: { projects: PS.projects.slice(1), problems: [] }, volumes: VOLUMES, warnings: [] });
+    type(app, 'R', 'r');
+    assert.match(text(app), /left the list/);
+    assert.equal(host.runs.length, 0);
+  });
+
   it('forgets the failed relaunch once its services run again by another way', async () => {
     const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@1' }), running('api', { prod: true })] });
     const { app, host } = start(new ProjectScreen(prod.dir));
@@ -310,6 +338,20 @@ describe('after review', () => {
     type(app, 'd');
     assert.match(text(app), /blog's folder is gone/);
     assert.equal(host.runs.length, 0);
+  });
+
+  it('takes no y typed together with the key that opened the question', () => {
+    const { app, host } = start(new VolumesScreen());
+    app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume('portler-todo-1-d--x', 'd', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
+    app.render(100, 24);
+    app.handleInput('x');
+    app.handleInput('y');
+    assert.equal(host.runs.length, 0);
+    for (const [width, height] of [[100, 1], [45, 2]] as const) {
+      app.render(width, height);
+      app.handleInput('y');
+      assert.equal(host.runs.length, 0, `${width}x${height}`);
+    }
   });
 
   it('takes no y for a confirm whose question does not fit', () => {

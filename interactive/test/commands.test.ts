@@ -181,32 +181,29 @@ describe('what the project records', () => {
     assert.deepEqual(args(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d']]);
   });
 
-  it('stops first when base is picked for a dead service recorded on a set, as restart would replay it', () => {
-    const stack = project('blue', { status: 'running', services: [running('web'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
-    const outcome = plan(planUp(stack, { services: [], volumeSet: null, share: undefined }, [], {}));
-    // db, dead, starts again too: on the base volumes, which restart could not do.
-    assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d']]);
-    assert.ok(outcome.confirm);
-  });
-
   it('restarts a stopped service as ps --all prints it (no record, no set) without stopping the stack', () => {
     const stack = project('plain2', { status: 'running', services: [running('web'), service('db', { mode: 'docker' })] });
     assert.deepEqual(args(planUp(stack, { services: [], volumeSet: null, share: undefined }, [], {})), [['restart', 'db']]);
   });
 
-  it('stops first when a base stack starts a dead service recorded on a set', () => {
-    const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), running('api'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
-    const volumes = [volume('portler-blue2-x-web', 'web', { users: [{ container: 'b-web', state: 'running', project: stack.dir, service: 'web' }] })];
-    assert.deepEqual(args(planUp(stack, keep, volumes, {})), [['down'], ['up', '-d']]);
+  it('leaves a dead service recorded on a set to portler down when the stack runs on base, as restart would replay the set', () => {
+    const stack = project('blue', { status: 'running', services: [running('web'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' }), service('worker')] });
+    for (const choice of [{ services: [], volumeSet: null, share: undefined }, { services: ['worker'], volumeSet: null, share: undefined }]) {
+      assert.match((planUp(stack, choice, [], {}) as { blocked: string }).blocked, /db died on volume set blue.*portler down first/);
+    }
+    const base = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), running('api'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
+    const volumes = [volume('portler-blue2-x-web', 'web', { users: [{ container: 'b-web', state: 'running', project: base.dir, service: 'web' }] })];
+    assert.ok(isBlocked(planUp(base, keep, volumes, {})));
   });
 
-  it('stops first when a picked service would bring back a dead dependency recorded on a set', () => {
-    const stack = project('dep', { status: 'running', services: [running('web'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' }), service('worker'), service('cron')] });
-    assert.deepEqual(args(planUp(stack, { services: ['worker'], volumeSet: null, share: undefined }, [], {})), [['down'], ['up', '-d', 'web', 'db', 'worker']]);
+  it('does not stop a stack with dead services for a new set or share, as their records would be lost', () => {
+    const stack = project('dd', { status: 'running', services: [running('worker'), service('app', { status: 'dead', prod: true })] });
+    assert.match((planUp(stack, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /app died; u with nothing new picked/);
+    assert.deepEqual(args(planUp(stack, keep, [], {})), [['restart', 'app']]);
   });
 
   it('keeps the pins of what it starts, and only those', () => {
-    const stack = project('pin2', { status: 'running', services: [running('a', { image: 'a@1', share: 'tailscale' }), service('b', { status: 'dead', image: 'b@1' }), service('c')] });
+    const stack = project('pin2', { status: 'running', services: [running('a', { image: 'a@1', share: 'tailscale' }), running('b', { image: 'b@1', share: 'tailscale' }), service('c')] });
     const outcome = plan(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {}));
     assert.deepEqual(outcome.steps[1]!.args, ['up', '-d', 'a', 'b', '--image', 'a=a@1', '--image', 'b=b@1']);
     assert.deepEqual(outcome.again, { services: ['a', 'b'], volumeSet: undefined, share: null, pins: ['--image', 'a=a@1', '--image', 'b=b@1'] });
@@ -233,7 +230,7 @@ describe('what the project records', () => {
   it('starts a stack whose services all died with restart, which replays how they ran', () => {
     const crashed = project('crash', { services: [service('db', { status: 'dead', prod: true, image: 'pg@1', mode: 'docker', volumeSet: 'blue' }), service('api', { status: 'dead', prod: true })] });
     assert.deepEqual(args(planUp(crashed, keep, [], {})), [['restart', '--prod']]);
-    assert.deepEqual(args(planRestart(crashed, [], {})), [['restart']]);
+    assert.deepEqual(args(planRestart(crashed, [], {})), [['restart', '--prod']]);
     assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; u without a new set or share/);
   });
 
@@ -244,6 +241,17 @@ describe('what the project records', () => {
     assert.match((planUp(proxied, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers/);
     const k8s = project('k2', { services: [service('web', { status: 'dead', mode: 'k8s' })] });
     assert.match((planUp(k8s, keep, [], {}) as { blocked: string }).blocked, /Kubernetes/);
+  });
+
+  it('leaves the proxy out of --prod, as Portler records none for it', () => {
+    const site = project('ps', { status: 'running', projectUrl: 'http://localhost:51980', services: [running('web', { prod: true }), running('proxy'), service('worker')] });
+    assert.deepEqual(args(planUp(site, keep, [], {})), [['restart', 'worker', '--prod']]);
+    assert.deepEqual(args(planRestart(site, [], {})), [['restart', '--prod']]);
+  });
+
+  it('names --prod for r on a crashed production stack, for a service that never ran', () => {
+    const crashed = project('cp', { services: [service('app', { status: 'dead', prod: true }), service('worker')] });
+    assert.deepEqual(args(planRestart(crashed, ['worker'], {})), [['restart', 'worker', '--prod']]);
   });
 
   it('names --prod when it starts a stopped service beside production ones', () => {

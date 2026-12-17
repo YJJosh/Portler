@@ -58,6 +58,7 @@ Commands run in the project's folder, on the normal screen, as if typed; the app
 | `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings | yes |
 | `u` after that failed | the same `down` and `up` again (the stack may be half down) | yes |
 | `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set) | no |
+| `u` with a new set or share while a service is dead | nothing: start it first (`u` with nothing new picked) or run `portler down`, as `down` forgets how it ran | - |
 | `d` | `portler down [service...]` | yes |
 | `r` | `portler restart [service...]` | no |
 | `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |

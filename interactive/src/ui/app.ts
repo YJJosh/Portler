@@ -91,8 +91,8 @@ export class App {
   /** The frame line of the first picker option shown, and how many are shown. */
   private optionsTop = 0;
   private optionsShown = 0;
-  /** Whether the whole confirm question is on screen: only then does y answer it. */
-  private confirmFits = true;
+  /** Whether the last frame showed the whole confirm question: only then does y answer it. */
+  private confirmFits = false;
 
   constructor(host: Host, theme: Theme, first: Screen) {
     this.host = host;
@@ -130,6 +130,9 @@ export class App {
     this.host.requestRender();
   }
 
+  /** Counts the lists read completely, so a screen can tell a fresh list from the one before an action. */
+  generation = 0;
+
   /** `stillLoading`: the volume list is still to come; until then the previous one stays. */
   setSnapshot(snapshot: Snapshot | undefined, error?: string, stillLoading = false): void {
     if (snapshot && stillLoading && this.snapshot?.volumes) snapshot = { ...snapshot, volumes: this.snapshot.volumes };
@@ -141,6 +144,7 @@ export class App {
     this.snapshot = snapshot ?? this.snapshot;
     this.loadError = error;
     this.loading = stillLoading;
+    if (snapshot && !stillLoading && !error) this.generation += 1;
     this.host.requestRender();
   }
 
@@ -171,6 +175,8 @@ export class App {
 
   confirm(question: string, detail: string[], onYes: () => void): void {
     this.dialog = { kind: 'confirm', question, detail, onYes };
+    // Until a frame shows the whole question, y does nothing (keys typed together arrive before the frame).
+    this.confirmFits = false;
     this.host.requestRender();
   }
 
@@ -274,6 +280,8 @@ export class App {
     else bottom.push(this.message ? theme.yellow(this.message) : '');
     bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
     const bodyHeight = Math.max(0, height - bottom.length);
+    // The frame keeps its last rows, so a dialog taller than the screen loses its top: the question.
+    if (bottom.length > height) this.confirmFits = false;
     const body = this.screen.render(this, width, bodyHeight).slice(0, bodyHeight);
     this.bodyLines = body.length;
     this.optionsTop = bodyHeight + 2;

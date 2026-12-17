@@ -83,6 +83,7 @@ class ListState {
       else return false;
       this.selected = 0;
       this.selectedKey = undefined;
+      this.lost = false;
       return key !== 'down' && key !== 'up';
     }
     if (key === '/') {
@@ -93,6 +94,7 @@ class ListState {
       this.filter = '';
       this.selected = 0;
       this.selectedKey = undefined;
+      this.lost = false;
       return true;
     }
     const step = { down: 1, j: 1, up: -1, k: -1, pageDown: 10, pageUp: -10 }[key];
@@ -101,6 +103,7 @@ class ListState {
     else if (key === 'end' || key === 'G') this.selected = Math.max(0, count - 1);
     else return false;
     this.selectedKey = undefined;
+    this.lost = false;
     return true;
   }
 
@@ -207,8 +210,8 @@ export class ProjectListScreen implements Screen {
   handleKey(app: App, key: string): void {
     // A reload may have sorted the list since the last frame: act on the row that is selected, not on its old place.
     const kept = this.list.follow(this.projects(app).map((project) => project.dir));
-    this.list.lost = false;
     if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
+      this.list.lost = false;
       app.say('The selected project left the list; check the selection and press again');
       return;
     }
@@ -271,7 +274,7 @@ export class ProjectScreen implements Screen {
   private volumeSet: string | null | undefined;
   private share: string | null | undefined;
   /** The `down` then `up` that failed last, which `u` runs again until a run succeeds. */
-  private retry: Relaunch | undefined;
+  private retry: { relaunch: Relaunch; generation: number } | undefined;
   private rowLines: number[] = [];
 
   constructor(dir: string, options: { upOnly?: boolean } = {}) {
@@ -288,10 +291,10 @@ export class ProjectScreen implements Screen {
   }
 
   /** After a failed `down` then `up`, the stack may be half down: `u` runs the same steps again, as the screen shows. */
-  private done(code: number, plan: Plan): void {
+  private done(app: App, code: number, plan: Plan): void {
     if (code === 0) this.retry = undefined;
     if (code === 0 || !plan.again) return;
-    this.retry = plan.again;
+    this.retry = { relaunch: plan.again, generation: app.generation };
     this.picked.clear();
     for (const name of plan.again.services) this.picked.add(name);
     this.volumeSet = plan.again.volumeSet;
@@ -300,9 +303,9 @@ export class ProjectScreen implements Screen {
 
   private planU(app: App): Outcome {
     const project = this.project(app);
-    // Back by another way (r, or portler itself): plan from what runs.
-    if (this.retry && retryDone(project, this.retry)) this.retry = undefined;
-    return this.retry ? planRetry(project, this.retry, this.choice(app)) : planUp(project, this.choice(app), app.snapshot?.volumes?.volumes);
+    // Back by another way (r, or portler itself), as a list read after the failure shows: plan from what runs.
+    if (this.retry && app.generation > this.retry.generation && !app.loading && retryDone(project, this.retry.relaunch)) this.retry = undefined;
+    return this.retry ? planRetry(project, this.retry.relaunch, this.choice(app)) : planUp(project, this.choice(app), app.snapshot?.volumes?.volumes);
   }
 
   choice(app: App): UpChoice {
@@ -404,9 +407,9 @@ export class ProjectScreen implements Screen {
         else this.picked.add(service);
       }
     } else if (key === 'enter') this.change(app, rows[this.cursor]!);
-    else if (key === 'u') app.act(this.planU(app), (code, plan) => this.done(code, plan));
-    else if (key === 'd') app.act(planDown(project, picked), (code, plan) => this.done(code, plan));
-    else if (key === 'r') app.act(planRestart(project, picked), (code, plan) => this.done(code, plan));
+    else if (key === 'u') app.act(this.planU(app), (code, plan) => this.done(app, code, plan));
+    else if (key === 'd') app.act(planDown(project, picked), (code, plan) => this.done(app, code, plan));
+    else if (key === 'r') app.act(planRestart(project, picked), (code, plan) => this.done(app, code, plan));
     else if (key === 'l') app.act(planLogs(project, this.cursorService(app)));
     else if (key === 'v') app.push(new VolumesScreen());
     else if (key === 'R') void app.host.reload();
@@ -526,8 +529,8 @@ export class VolumesScreen implements Screen {
   handleKey(app: App, key: string): void {
     const volumes = this.volumes(app);
     const kept = this.list.follow(volumes.map((volume) => volume.fullName));
-    this.list.lost = false;
     if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
+      this.list.lost = false;
       app.say('The selected volume left the list; check the selection and press again');
       return;
     }
