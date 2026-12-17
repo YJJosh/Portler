@@ -296,9 +296,16 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
   if (!want) throw new Error(`${entry}: ${tool.name} ${version} in ${path.basename(lock.file)} has no download for ${targetName(target)}`);
   if (marker) {
     // A marker of Portler 0.6 has no list of downloads.
-    if (!Array.isArray(marker.artifacts) || !sameDownloads(want, marker.artifacts as LockedDownload[])) {
+    if (!Array.isArray(marker.artifacts)) {
       throw new Error(
         `${entry}: the ${tool.name} ${version} installed in ${dir} is not the download ${path.basename(lock.file)} names; it is left as it is, since other projects may use it. Remove that folder to install the locked one`,
+      );
+    }
+    if (!sameDownloads(want, marker.artifacts as LockedDownload[])) {
+      throw new Error(
+        `${entry}: ${path.basename(lock.file)} names another download for ${tool.name} ${version} on ${targetName(target)} than the one ` +
+          `installed in ${dir}, which Portler checked against the release. If ${path.basename(lock.file)} was edited by hand or in a merge, ` +
+          `restore it from git or run "${lockCommand(lock.config)}" to write that entry again. The install is left as it is, since other projects may use it.`,
       );
     }
     assertNamedFits(entry, lock, version, marker.lts === true);
@@ -324,9 +331,24 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   assertNamedFits(entry, lock, locked.version, release.lts);
   const artifacts = await release.artifacts(target, signal);
   if (!sameDownloads(want, downloadsOf(artifacts))) {
-    throw new Error(`${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names (a different URL or checksum)`);
+    throw new Error(
+      `${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names ` +
+        `(a different URL or checksum), so nothing was installed. If ${path.basename(lock.file)} was edited by hand or in a merge, restore it ` +
+        `from git or run "${lockCommand(lock.config)} --upgrade" to write it from the release lists again.`,
+    );
   }
   return artifacts;
+}
+
+/** Where `locked`'s version of `entry` is installed for `target` when the lock names other downloads for it than that
+ * install, which was checked against the release; undefined when they agree, or nothing (or a 0.6 install) is there. */
+export async function installDisagrees(entry: string, locked: LockedRuntime, target: RuntimeTarget): Promise<string | undefined> {
+  const tool = runtimeTool(splitEntry(entry)[0]);
+  const want = locked.downloads?.[targetName(target)];
+  if (!want || tool.install || tool.signedOnly) return undefined;
+  const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === locked.version);
+  if (!marker || !Array.isArray(marker.artifacts) || sameDownloads(want, marker.artifacts as LockedDownload[])) return undefined;
+  return installDir(tool.name, locked.version, target);
 }
 
 /** The locked version of `entry`, whatever downloads the lock has for this machine: for an image, or `check`. */

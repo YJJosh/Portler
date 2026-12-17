@@ -1,13 +1,24 @@
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
-import { lockCommand, lockEntry, lockMismatch, lockPath, missingMachine, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
-import { hostTarget } from '../../runtime/platform.ts';
+import { installDisagrees, lockCommand, lockEntry, lockMismatch, lockPath, missingMachine, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
+import { hostTarget, targetName } from '../../runtime/platform.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printable } from '../../util/terminal.ts';
 
 function warnMissingHere(entry: string, locked: LockedRuntime): void {
   const missing = missingMachine(entry, locked, hostTarget());
   if (missing) process.stderr.write(printable(`[portler] warning: ${entry}: ${missing}, so it cannot run here with this lock\n`));
+}
+
+/** Entries whose download for this machine is not the one installed here (a lock edited by hand or in a merge). */
+async function disagreements(entries: readonly string[], runtimes: ReadonlyMap<string, LockedRuntime>): Promise<Array<{ entry: string; dir: string }>> {
+  const found: Array<{ entry: string; dir: string }> = [];
+  for (const entry of entries) {
+    const locked = runtimes.get(entry);
+    const dir = locked && !lockMismatch(entry, locked) ? await installDisagrees(entry, locked, hostTarget()) : undefined;
+    if (dir !== undefined) found.push({ entry, dir });
+  }
+  return found;
 }
 
 function machines(locked: LockedRuntime): string {
@@ -40,6 +51,7 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
         return [];
       }),
       ...[...lock.runtimes.keys()].filter((entry) => !entries.includes(entry)).map((entry) => `${entry}: in ${name}, not in ${configName}`),
+      ...(await disagreements(entries, lock.runtimes)).map(({ entry, dir }) => `${entry}: ${name} names another download for ${targetName(hostTarget())} than the one installed in ${dir}, which Portler checked against the release`),
     ];
     // Writing the lock again does not give a release a build it lacks: those need another version.
     const missing = entries.flatMap((entry) => {
@@ -59,10 +71,11 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
 
   // A file that is not a lock Portler can read is never overwritten.
   const old = await readLock(file, config.filePath);
+  const wrong = new Set((await disagreements(entries, old?.runtimes ?? new Map())).map(({ entry }) => entry));
   const runtimes = new Map<string, LockedRuntime>();
   for (const entry of entries) {
     const kept = old?.runtimes.get(entry);
-    if (kept && !args.upgrade && !lockMismatch(entry, kept)) {
+    if (kept && !args.upgrade && !lockMismatch(entry, kept) && !wrong.has(entry)) {
       runtimes.set(entry, kept);
       process.stdout.write(printable(`  ${entry}  ${kept.version}  kept\n`));
       warnMissingHere(entry, kept);
@@ -72,7 +85,8 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
     const locked = await lockEntry(entry, undefined, (machine, reason) => leftOut.push(`    left out ${machine}: ${reason}\n`));
     runtimes.set(entry, locked);
     const was = kept && kept.version !== locked.version ? ` (was ${kept.version})` : '';
-    process.stdout.write(printable(`  ${entry}  ${locked.version}${was}  ${machines(locked)}\n${leftOut.join('')}`));
+    const again = wrong.has(entry) ? `    written again: ${name} named another download for ${targetName(hostTarget())} than the one installed here\n` : '';
+    process.stdout.write(printable(`  ${entry}  ${locked.version}${was}  ${machines(locked)}\n${again}${leftOut.join('')}`));
     warnMissingHere(entry, locked);
   }
   await writeLock(file, runtimes);

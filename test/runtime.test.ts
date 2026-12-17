@@ -744,7 +744,10 @@ describe('portler exec', () => {
     const changed = await inProject(dir, ['exec', '--', 'echo', 'ran']);
     assert.equal(changed.status, 1);
     assert.equal(changed.stdout, '');
-    assert.match(changed.stderr, new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names`));
+    assert.match(
+      changed.stderr,
+      new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names \\(a different URL or checksum\\), so nothing was installed\\. If portler\\.lock was edited by hand or in a merge, restore it from git or run "portler lock --upgrade"`),
+    );
   });
 });
 
@@ -1610,7 +1613,10 @@ describe('portler lock', () => {
     const before = upstream.requests.length;
     const changed = await portler(dir, ['run', 't']);
     assert.equal(changed.status, 1);
-    assert.match(changed.stderr, new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names`));
+    assert.match(
+      changed.stderr,
+      new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names \\(a different URL or checksum\\), so nothing was installed\\. If portler\\.lock was edited by hand or in a merge, restore it from git or run "portler lock --upgrade"`),
+    );
     assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'nothing is downloaded');
     await assert.rejects(fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`)));
 
@@ -1621,9 +1627,20 @@ describe('portler lock', () => {
     });
     const installed = await portler(dir, ['run', 't']);
     assert.equal(installed.status, 1);
-    assert.match(installed.stderr, /node@24: the node 24\.2\.0 installed in \S+ is not the download portler\.lock names; it is left as it is, since other projects may use it\. Remove that folder to install the locked one/);
+    assert.match(
+      installed.stderr,
+      new RegExp(`node@24: portler\\.lock names another download for node 24\\.2\\.0 on ${HOST} than the one installed in \\S+, which Portler checked against the release\\. If portler\\.lock was edited by hand or in a merge, restore it from git or run "portler lock" to write that entry again\\. The install is left as it is`),
+    );
     const marker = path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`, '.portler-runtime.json');
     await fs.access(marker);
+    const checked = await portler(dir, ['lock', '--check']);
+    assert.equal(checked.status, 1, checked.stdout);
+    assert.match(checked.stderr, new RegExp(`node@24: portler\\.lock names another download for ${HOST} than the one installed in \\S+, which Portler checked against the release\n.*run "portler lock" to update portler\\.lock`));
+    const relocked = await portler(dir, ['lock']);
+    assert.equal(relocked.status, 0, relocked.stderr);
+    assert.match(relocked.stdout, /^ {2}node@24 +24\.2\.0 +linux-x64.*\n {4}written again: portler\.lock named another download/m);
+    assert.equal(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8'), good, 'the entry is as the release has it again');
+    assert.equal((await portler(dir, ['run', 't'])).status, 0);
     // Portler 0.6 wrote markers without the list of downloads.
     await fs.writeFile(path.join(dir, 'portler.lock'), good);
     await fs.writeFile(marker, JSON.stringify({ tool: 'node', version: '24.2.0', target: HOST, lts: true, url: 'https://nodejs.org/dist/x', sha256: '0'.repeat(64) }));
