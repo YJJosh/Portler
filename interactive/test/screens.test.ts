@@ -299,6 +299,20 @@ describe('after review', () => {
     assert.match(text(app), /u runs: portler down && portler up -d/);
   });
 
+  it('clears the picks with c, so u on a crashed stack starts it as it ran', () => {
+    const crashed = project('cr', { services: [service('db', { status: 'dead' })] });
+    const { app } = start(new ProjectScreen(crashed.dir));
+    app.setSnapshot({ ps: { projects: [crashed], problems: [] }, volumes: VOLUMES, warnings: [] });
+    type(app, DOWN, DOWN, ENTER);
+    const off = app.render(100, 24).findLastIndex((line) => /off/.test(line));
+    app.click(off);
+    type(app, 'u');
+    assert.match(text(app), /c clears the picks/);
+    type(app, 'c');
+    assert.match(text(app), /u runs: portler restart/);
+    assert.match(text(app), /r restart/);
+  });
+
   it('keeps the guard for a row that left the list through a reload with R', () => {
     const { app, host } = start();
     type(app, 'G');

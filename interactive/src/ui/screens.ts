@@ -36,7 +36,7 @@ import { stateColor } from './theme.ts';
 /** Every service the failed relaunch would start runs again. */
 function retryDone(project: Project, relaunch: Relaunch): boolean {
   const wanted = relaunch.services.length > 0 ? relaunch.services : project.services.map((service) => service.name);
-  return wanted.every((name) => project.services.some((service) => service.name === name && service.status === 'running'));
+  return wanted.length > 0 && wanted.every((name) => project.services.some((service) => service.name === name && service.status === 'running'));
 }
 
 /** Keys that act on the selected row. */
@@ -383,7 +383,8 @@ export class ProjectScreen implements Screen {
   keys(app: App): string {
     const back = this.upOnly ? 'esc quit' : 'esc back';
     const project = this.project(app);
-    const run = runningServices(project).length > 0 ? '  d down  r restart  l logs' : '  l logs';
+    const dead = project.services.some((service) => service.status === 'dead');
+    const run = runningServices(project).length > 0 ? '  d down  r restart  l logs' : dead ? '  r restart  l logs' : '  l logs';
     return `space pick  enter change  u up${run}  v volumes  ${back}`;
   }
 
@@ -413,6 +414,12 @@ export class ProjectScreen implements Screen {
     else if (key === 'l') app.act(planLogs(project, this.cursorService(app)));
     else if (key === 'v') app.push(new VolumesScreen());
     else if (key === 'R') void app.host.reload();
+    else if (key === 'c') {
+      // Back to what runs: no picked services, volume set or share.
+      this.picked.clear();
+      this.volumeSet = undefined;
+      this.share = undefined;
+    }
   }
 
   private change(app: App, row: ProjectRowKind): void {

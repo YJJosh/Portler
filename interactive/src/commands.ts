@@ -176,7 +176,7 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   if (running.length === 0 && dead.length > 0) {
     // Portler still records how they ran (--prod, images, set, run mode); `restart` starts them again that way.
     if (choice.volumeSet !== undefined || choice.share !== undefined) {
-      return { blocked: `${project.name}'s services died; u without a new set or share starts them again as they ran, or run portler down first` };
+      return { blocked: `${project.name}'s services died; c clears the picks so u starts them again as they ran, or run portler down first` };
     }
     // A picked service that never ran gets --prod named, as beside running ones; a mix is restart's to refuse.
     return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...(prodArgs(project) ?? []), ...fileArgs(project)], env)] };
@@ -210,7 +210,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     // `up docker` runs every service in a container, plain `up` only the ones with an image; the JSON does not say
     // which started the stack, so the app does not guess. (One local service means plain `up`.)
     // The proxy of a `proxy:` block is a local process in either mode.
-    if (runningServices(project).every((service) => service.mode === 'docker' || (project.projectUrl !== null && service.name === PROXY))) {
+    const live = runningServices(project).filter((service) => !(project.projectUrl !== null && service.name === PROXY));
+    if (live.length > 0 && live.every((service) => service.mode === 'docker')) {
       return { blocked: `${project.name} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
     }
     if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };

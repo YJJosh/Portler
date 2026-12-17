@@ -231,7 +231,7 @@ describe('what the project records', () => {
     const crashed = project('crash', { services: [service('db', { status: 'dead', prod: true, image: 'pg@1', mode: 'docker', volumeSet: 'blue' }), service('api', { status: 'dead', prod: true })] });
     assert.deepEqual(args(planUp(crashed, keep, [], {})), [['restart', '--prod']]);
     assert.deepEqual(args(planRestart(crashed, [], {})), [['restart', '--prod']]);
-    assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; u without a new set or share/);
+    assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; c clears the picks/);
   });
 
   it('does not relaunch a stack that runs only in containers, as up and up docker look the same', () => {
@@ -247,6 +247,11 @@ describe('what the project records', () => {
     const site = project('ps', { status: 'running', projectUrl: 'http://localhost:51980', services: [running('web', { prod: true }), running('proxy'), service('worker')] });
     assert.deepEqual(args(planUp(site, keep, [], {})), [['restart', 'worker', '--prod']]);
     assert.deepEqual(args(planRestart(site, [], {})), [['restart', '--prod']]);
+  });
+
+  it('does not take a proxy-only stack for a containers-only one', () => {
+    const site = project('px', { status: 'running', projectUrl: 'http://localhost:51970', services: [service('web', { status: 'dead' }), running('proxy')] });
+    assert.doesNotMatch((planUp(site, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers/);
   });
 
   it('names --prod for r on a crashed production stack, for a service that never ran', () => {

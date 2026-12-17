@@ -58,7 +58,7 @@ Commands run in the project's folder, on the normal screen, as if typed; the app
 | `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings | yes |
 | `u` after that failed | the same `down` and `up` again (the stack may be half down) | yes |
 | `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set) | no |
-| `u` with a new set or share while a service is dead | nothing: start it first (`u` with nothing new picked) or run `portler down`, as `down` forgets how it ran | - |
+| `u` with a new set or share while a service is dead | nothing: start it first (`c` clears the picks, then `u`) or run `portler down`, as `down` forgets how it ran | - |
 | `d` | `portler down [service...]` | yes |
 | `r` | `portler restart [service...]` | no |
 | `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |
@@ -76,6 +76,7 @@ The app never passes `--force`, and runs nothing while it reads the lists. It of
 | `esc`, `q` | Back (quit on the first screen) |
 | `/` | Filter |
 | `R` | Read the lists again |
+| `c` | Clear the picked services, volume set and share (a project) |
 | Ctrl-C | Quit |
 
 The mouse wheel moves, and a click selects (a second click opens). Colors follow [`NO_COLOR`](https://no-color.org); the selection stays visible without them. The app uses the terminal's alternate screen, as `less` and `htop` do, and works in tmux and over SSH.
