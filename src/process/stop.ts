@@ -360,6 +360,18 @@ function warnSecondRoundRefusal(target: Target): void {
   );
 }
 
+// Gone is latched, as in the rounds: a stranger may lead the pgid once it is free.
+async function waitForGone(probes: Probes, targets: readonly Target[], deadline: number): Promise<Set<Target>> {
+  const gone = new Set<Target>();
+  for (;;) {
+    for (const target of targets) {
+      if (!gone.has(target) && probes.groupState(target.info.pid) === 'gone') gone.add(target);
+    }
+    if (gone.size === targets.length || Date.now() >= deadline) return gone;
+    await sleep(POLL_MS);
+  }
+}
+
 // Not alive (or a zombie), or a second identity check, which catches a pid reused since the
 // first one, finds it gone or reused.
 async function leaderNotRunnable(probes: Probes, info: PidServiceInfo): Promise<boolean> {
@@ -559,9 +571,11 @@ async function stopLevel(
   );
   const termed: Target[] = [];
   const lateSettling: Target[] = [];
+  const rejected: Target[] = [];
 
   // Not signalled: 'reused' is a stale entry, dropped. 'unverifiable', or 'gone' with an
-  // unproven live group, keeps the entry visible. A failed kill (EPERM) is a failure.
+  // unproven live group, keeps the entry visible. A failed kill (EPERM) is a failure unless
+  // the group is gone right after (judged below).
   for (const target of targets) {
     if (settled.has(target)) continue;
     const result = termRound.get(target)!;
@@ -572,9 +586,7 @@ async function stopLevel(
     }
 
     if (result.status === 'error') {
-      process.stderr.write(`[portler] warning: ${result.message}\n`);
-      failures.push(`could not stop service "${target.name}": ${result.message}`);
-      keep.add(target.name);
+      rejected.push(target);
       continue;
     }
 
@@ -629,6 +641,20 @@ async function stopLevel(
     if (pendingLate.length > 0) await sleep(POLL_MS);
   }
 
+  // macOS answers EPERM to kill(-pgid) while every member is exiting or a zombie awaiting its
+  // reaper: a group gone within the confirm window, with its leader not runnable, is stopped.
+  const rejectedGone = await waitForGone(probes, rejected, Date.now() + probes.confirmMs);
+  for (const target of rejected) {
+    if (rejectedGone.has(target) && (await leaderNotRunnable(probes, target.info))) {
+      stopped.push(target.name);
+      continue;
+    }
+    const result = termRound.get(target) as { status: 'error'; message: string };
+    process.stderr.write(`[portler] warning: ${result.message}\n`);
+    failures.push(`could not stop service "${target.name}": ${result.message}`);
+    keep.add(target.name);
+  }
+
   // Gone is latched: an exited group cannot return, but a stranger may take its pid, and a
   // re-probe would turn a finished teardown into a failure.
   const confirmedGone = new Set<Target>();
@@ -653,7 +679,9 @@ async function stopLevel(
   const killDeadline = Date.now() + probes.confirmMs;
   const killed = survivors.filter((target) => killRound.get(target)!.status === 'signalled');
   for (const target of killed) sentKill.add(target);
-  while (Date.now() < killDeadline && !killed.every((target) => observe(target))) {
+  // A rejected SIGKILL (EPERM, see above) is waited for too: only a group still alive then fails.
+  const awaited = survivors.filter((target) => killRound.get(target)!.status !== 'refused');
+  while (Date.now() < killDeadline && !awaited.every((target) => observe(target))) {
     await sleep(POLL_MS);
   }
   for (const target of survivors) observe(target);
