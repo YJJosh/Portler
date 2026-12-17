@@ -42,14 +42,14 @@ export interface RuntimeLock {
   config?: string;
 }
 
-/** `portler lock` with `rest` (` --check`), and `--file` when the config is not the one Portler reads without it. */
-export function lockCommand(configFile: string | undefined, rest = ''): string {
-  if (configFile === undefined) return `portler lock${rest}`;
+/** `portler lock`, with `--file` when the config is not the one Portler reads without it. */
+export function lockCommand(configFile: string | undefined): string {
+  if (configFile === undefined) return 'portler lock';
   const dir = path.dirname(configFile);
   // Without --file, Portler reads the first of these in the folder it runs in.
   const found = CONFIG_FILE_NAMES.map((name) => path.join(dir, name)).find((candidate) => existsSync(candidate));
   const named = dir === process.cwd() && found === configFile ? '' : ` --file ${shellQuote(path.relative(process.cwd(), configFile) || configFile)}`;
-  return `portler lock${rest}${named}`;
+  return `portler lock${named}`;
 }
 
 /** `portler.lock` for `portler.yml`, `staging.portler.lock` for `staging.yml`: next to the config file, and never

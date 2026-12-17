@@ -17,7 +17,11 @@ function entryGuess(entry: string): string | undefined {
   const match = /^([A-Za-z][A-Za-z0-9]*)(?:@|[\s:=-]+)(\d\S*)$/.exec(entry.trim()) ?? /^([A-Za-z][A-Za-z0-9]*)(?:@|[\s:=]+)([A-Za-z]\S*)$/.exec(entry.trim());
   if (!match) return undefined;
   const toolName = match[1]!.toLowerCase();
-  return findTool(toolName) ? `${toolName}@${match[2]}` : undefined;
+  const tool = findTool(toolName);
+  const version = match[2]!;
+  // Only an entry that would load: `go:latest` gets the plain refusal.
+  if (!tool || ((!VERSION.test(version) || version.includes('..')) && !tool.validSelector(version))) return undefined;
+  return `${toolName}@${version}`;
 }
 
 /** `runtime` is `tool@version` or a list of them, for the tools Portler installs (findTool). */

@@ -282,7 +282,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
 function releaseRange(scheme: VersionScheme, selector: string, releases: readonly Release[], target: RuntimeTarget): string {
   const here = releases.filter((release) => release.has(target) && scheme.isStable(release.version)).map((release) => release.version).sort((a, b) => scheme.compare(a, b));
   if (here.length === 0) return '';
-  const below = /^\d+(\.\d+)*$/.test(selector) && scheme.compare(selector, here[0]!) < 0;
+  const below = here.length > 1 && /^\d+(\.\d+)*$/.test(selector) && scheme.compare(selector, here[0]!) < 0;
   return below ? ` (the oldest here is ${here[0]}, the newest ${here.at(-1)})` : ` (the newest is ${here.at(-1)})`;
 }
 
