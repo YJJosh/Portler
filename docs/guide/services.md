@@ -87,7 +87,7 @@ References only resolve for services that declare a `port` — a service without
 
 ### One address for every mode
 
-`url`, `port` and `host` always describe the service from your machine. That is right for a browser, but a container cannot reach `localhost:51234`: it needs `postgres:5432`. `address` is the address as the **reader** sees it, so one value works everywhere:
+While Portler runs the project (`up`, `up docker`, `up k8s`, `portler env`), `url`, `port` and `host` describe the service from your machine. That is right for a browser, but a container cannot reach `localhost:51234`: it needs `postgres:5432`. `address` is the address as the **reader** sees it, so one value works everywhere:
 
 ```yaml
 env:
@@ -104,7 +104,9 @@ env:
 
 The last row works out of the box on Docker Desktop. On Linux, the local process must listen beyond `127.0.0.1` (`host: 0.0.0.0`) and the container needs a `host.docker.internal` entry. Usually both sides run in containers, or both locally, and neither matters.
 
-So the copies of `DATABASE_URL` that `docker.env` and `k8s.env` used to need are not needed any more. Keep `url` for addresses a browser opens, such as `VITE_API_URL: backend.url`.
+So the copies of `DATABASE_URL` that `docker.env` and `k8s.env` used to need are not needed any more. Keep `url` for addresses a browser opens on your machine, such as `VITE_API_URL: backend.url`.
+
+`compose render` and `k8s render` (also with `--prod` or `--release`) allocate no host ports, so there is no host-side value to give. There, `url`, `host` and `port` are the in-network ones, like `address`: `${backend.url}` becomes `http://backend:8080` (service name and declared `port`), which a browser cannot open. For a browser-facing value in a deployment, set the public URL in `prod.env` (`VITE_API_URL: https://api.example.com`), or leave it blank there so the deployment supplies it.
 
 ### Exports
 
