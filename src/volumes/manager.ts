@@ -626,6 +626,9 @@ export async function warnMissingVolumeSetVariants(config: PortlerConfig, servic
       `[portler] warning: volume set "${config.volumeSet}" does not exist for "${name}" — creating a new EMPTY volume. ` +
         `Existing sets: ${[...otherSets, ...(hasBase ? ['the base set (no --volume-set)'] : [])].join(', ')}.` +
         (suggestion ? ` Did you mean "${suggestion}"?` : '') +
+        (hasBase && config.volumeSet === 'base'
+          ? ' "base" names a set of its own: for the base set, leave out --volume-set (and unset PORTLER_VOLUME_SET).'
+          : '') +
         ` Fork one first with "portler volumes fork-set" (or "portler volumes fork") if you wanted its data.\n`,
     );
   }
