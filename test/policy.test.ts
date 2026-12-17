@@ -98,6 +98,8 @@ describe('the policy file', () => {
       ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "https://u:p@m.example/" } } }', /carries a login/],
       ['version: 1\nnetwork: { mirrors: { urls: { "a.example/": "u:p@m.example/" } } }', /carries a login/],
       ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "//u:p@m.example/" } } }', /carries a login/],
+      ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "https:///u:p@m.example/" } } }', /carries a login/],
+      ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "/\\\\u:p@m.example/" } } }', /carries a login/],
       ['version: 1\nnetwork: { proxy: { https: " http://user:secret@proxy.example:3128" } }', /carries a login/],
       ['version: 1\nnetwork: { proxy: { https: "socks5://proxy.example:1080" } }', /network\.proxy\.https must be an http or https URL/],
     ];

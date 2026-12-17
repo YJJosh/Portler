@@ -49,7 +49,9 @@ const PROXY_ARGS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_
 /** The proxy build args. Docker fills one Portler leaves out from its own config (`proxies` in ~/.docker/config.json),
  * so under a policy that locks the proxy each one it does not set goes in empty, and the build gets nothing else. */
 function proxyBuildArgs(env: NodeJS.ProcessEnv, locked: boolean): string[] {
-  return PROXY_ARGS.flatMap((name) => (env[name]?.trim() ? ['--build-arg', name] : locked ? ['--build-arg', `${name}=`] : []));
+  const args = PROXY_ARGS.flatMap((name) => (env[name]?.trim() ? ['--build-arg', name] : locked ? ['--build-arg', `${name}=`] : []));
+  // Docker's config can also name an FTP proxy, which Portler never sets.
+  return locked ? [...args, '--build-arg', 'FTP_PROXY=', '--build-arg', 'ftp_proxy='] : args;
 }
 
 /** A proxy on this machine's loopback is not reachable from inside a build container. */

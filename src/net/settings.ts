@@ -45,9 +45,10 @@ function unknownKeys(value: Record<string, unknown>, allowed: readonly string[],
 }
 
 // A login in a mirror URL would show in messages and generated Dockerfiles; logins go in the user's config or netrc.
-// Also without a scheme: a plain rule's value can replace the middle of a URL.
+// Also without a scheme, and after any run of / or \\ (a URL parser reads a login there too): a plain rule's value can
+// replace the middle of a URL.
 function hasLogin(url: string): boolean {
-  return /^\s*(?:[a-z][a-z0-9+.-]*:)?(?:\/\/)?[^/?#]*@/i.test(url);
+  return /^\s*(?:[a-z][a-z0-9+.-]*:)?[/\\]*[^/\\?#]*@/i.test(url);
 }
 
 /** `urls:` rules: `from: to`, in the order written. */
