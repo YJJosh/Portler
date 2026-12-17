@@ -187,6 +187,18 @@ describe('ps --all', () => {
     assert.deepEqual(entry.services.map((service) => [service.name, service.status, service.earlierRun]), [['web', 'running', true]]);
   });
 
+  it('shows the base volume set as null, and ignores this shell\'s PORTLER_VOLUME_SET', async () => {
+    const based = await project('based');
+    const web = { ...(await runningService(based)), volumeSet: '' };
+    await updatePids(based, (pids) => Object.assign(pids.services, { web }));
+    const { stdout } = await portler(['ps', '-a', '--json'], { env: { PORTLER_VOLUME_SET: 'bad--name' } });
+    const projects = (JSON.parse(stdout) as { projects: ProjectJson[] }).projects;
+    const entry = projects.find((candidate) => candidate.dir === based)!;
+    assert.equal(entry.services[0]!.volumeSet, null);
+    assert.equal(projects.find((candidate) => candidate.name === 'blog')!.config.error, null);
+    assert.doesNotMatch((await portler(['ps', '-a'])).stdout, /volume set: \)/);
+  });
+
   it('takes no service names and no --file', async () => {
     assert.equal((await portler(['ps', '-a', 'web'])).code, 2);
     assert.equal((await portler(['ps', '--all', '--file', 'x.yml'])).code, 2);

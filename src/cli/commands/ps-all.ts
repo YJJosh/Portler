@@ -114,7 +114,8 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
   // The file `up` read, which `--file` may have named; never another one in its place.
   const file = known.record?.file;
   try {
-    const config = await loadConfig(known.dir, file);
+    // This shell's PORTLER_VOLUME_SET is not another project's.
+    const config = await loadConfig(known.dir, file, { volumeSetEnv: false });
     return { config, file: config.filePath, error: null };
   } catch (error) {
     return { config: null, file: file ?? null, error: (error as Error).message };
@@ -143,7 +144,8 @@ function recordedService(
     shared: shared === '-' ? null : shared,
     container: info.dockerContainer ?? null,
     image: info.image ?? null,
-    volumeSet: info.volumeSet ?? null,
+    // '' records the base set.
+    volumeSet: info.volumeSet || null,
     share: info.share?.target ?? null,
     startedAt: info.startedAt,
     earlierRun,

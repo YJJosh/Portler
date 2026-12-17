@@ -106,7 +106,8 @@ export async function knownProjects(problems: string[]): Promise<KnownProject[]>
     const value = await readJsonFile(file);
     // Only a record filed under its own project's name counts: anything else is nobody's.
     if (isProjectRecord(value) && path.isAbsolute(value.project) && recordPath(value.project) === file) entry(value.project).record = value;
-    else problems.push(`${file} is not a readable project record; it was skipped`);
+    // A record removed since the folder was listed is no problem.
+    else if (value !== undefined || (await fs.lstat(file).catch(() => null)) !== null) problems.push(`${file} is not a readable project record; it was skipped`);
   }
 
   for (const file of await globalJsonFiles(globalStatePath('runs'), problems)) {

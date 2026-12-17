@@ -141,7 +141,8 @@ export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
   if (listed.code !== 0) problems.push(failure(listArgs, listed));
   // Portler names every volume it makes portler-…; the labels then say whose it is.
   const names = listed.stdout.split('\n').map((line) => line.trim()).filter((name) => name.startsWith('portler-'));
-  const [labels, sizes, users] = await Promise.all([
+  const nothing = names.length === 0;
+  const [labels, sizes, users] = nothing ? [new Map<string, Record<string, string>>(), new Map<string, string>(), []] : await Promise.all([
     labelsOf(names, problems),
     engine(volumeSizesCommand()).then((result) => {
       if (result.code === 0) return parseVolumeSizes(result.stdout);
@@ -184,7 +185,7 @@ export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
   if (args.json) {
     printJson({ engine: { name: engineName, reachable: true, error: null }, volumes, problems });
   } else if (volumes.length === 0) {
-    process.stdout.write('[portler] no Portler volumes on this machine.\n');
+    if (listed.code === 0) process.stdout.write('[portler] no Portler volumes on this machine.\n');
   } else {
     printTable(
       ['PROJECT', 'VOLUME', 'SET', 'SIZE', 'USE', 'USED BY', 'OWNER'],
