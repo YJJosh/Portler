@@ -373,12 +373,8 @@ export function renderDockerfile(
  * its Linux downloads. */
 export async function resolveImageRuntimes(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
+  assertImageInstalls(entries);
   for (const entry of new Set(entries)) {
-    const limit = runtimeTool(splitEntry(entry)[0]).imageLimit;
-    if (limit) throw new Error(`${entry}: ${limit}`);
-    if (runtimeTool(splitEntry(entry)[0]).install) {
-      throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
-    }
     const plan = lock ? { tool: runtimeTool(splitEntry(entry)[0]), version: lockedVersion(lock, entry) } : await hostPlan(entry, signal);
     const { tool, version } = plan;
     const downloads: ImageRuntime['downloads'] = {};
@@ -454,6 +450,18 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
   return `${lines.join('\n')}\n`;
 }
 
+/** Throws for an entry a generated image cannot install (RuntimeTool.imageLimit, mise: entries). */
+function assertImageInstalls(entries: readonly string[]): void {
+  for (const entry of entries) {
+    const [name, selector] = splitEntry(entry);
+    const limit = runtimeTool(name).imageLimit?.(selector);
+    if (limit) throw new Error(`${entry}: ${limit}`);
+    if (runtimeTool(name).install) {
+      throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
+    }
+  }
+}
+
 /** Throws when an entry runs on a tool (RuntimeTool.needs) the list lacks: the image has nothing else, unlike this machine. */
 export function assertNeedsListed(entries: readonly string[], owner: string): void {
   const listed = new Set(entries.map((entry) => splitEntry(entry)[0]));
@@ -465,16 +473,24 @@ export function assertNeedsListed(entries: readonly string[], owner: string): vo
   }
 }
 
-/** Resolves the `runtime:` entries of the named services' generated builds, as writeGeneratedDockerfiles does, without
- * writing anything. Throws when an entry cannot go into an image. */
-export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal) {
+/** The `runtime:` entries the named services' generated builds install. Throws, without reading any release list,
+ * when one cannot go into an image, so a render that builds nothing still refuses an image that cannot be built. */
+export function generatedEntries(config: PortlerConfig, serviceNames: readonly string[]) {
   const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
-  if (generated.length === 0) return { generated, rootTools: [], runtimes: new Map<string, ImageRuntime>() };
   // The top-level entries are only used by top-level setup steps, which the image runs too.
-  const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
+  const rootTools = generated.length > 0 && config.setup?.length ? (config.runtime ?? []) : [];
   assertNeedsListed(rootTools, 'the top-level runtime');
   for (const service of generated) assertNeedsListed(service.runtime ?? [], `service "${service.name}"`);
   const entries = [...rootTools, ...generated.flatMap((service) => service.runtime ?? [])];
+  assertImageInstalls(entries);
+  return { generated, rootTools, entries };
+}
+
+/** Resolves the `runtime:` entries of the named services' generated builds, as writeGeneratedDockerfiles does, without
+ * writing anything. Throws when an entry cannot go into an image. */
+export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal) {
+  const { generated, rootTools, entries } = generatedEntries(config, serviceNames);
+  if (generated.length === 0) return { generated, rootTools: [], runtimes: new Map<string, ImageRuntime>() };
   const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
   return { generated, rootTools, runtimes };
 }

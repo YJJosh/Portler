@@ -103,8 +103,8 @@ export interface RuntimeTool {
   variant?(target: RuntimeTarget): string | undefined;
   /** Its files have no checksum, only a signature checked on this machine (Swift): a lock holds just the version. */
   signedOnly?: boolean;
-  /** Why a generated image cannot install the tool; not set when it can. */
-  imageLimit?: string;
+  /** Why a generated image cannot install the tool at `selector`; not set when it can. */
+  imageLimit?(selector: string): string;
   /** The tool it runs on (Maven's Java). This machine may have it outside Portler; a generated image needs its entry. */
   needs?: string;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
