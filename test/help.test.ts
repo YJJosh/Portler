@@ -40,6 +40,10 @@ describe('help', () => {
     assert.match(exec, /^portler exec: /);
     assert.equal(run('x', '--help').stdout, exec);
     assert.equal(run('help', 'x').stdout, exec);
+    assert.equal(run('help', 'up', '--help').stdout, byHelp.stdout);
+    const helpHelp = run('help', '--help');
+    assert.equal(helpHelp.stdout, helpText().text);
+    assert.equal(helpHelp.stderr, '');
   });
 
   it('prints the main help and exits 0 for words that name no command', () => {

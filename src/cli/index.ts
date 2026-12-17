@@ -164,8 +164,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   const args = usage(() => parseArgs(rawArgs.slice(1), command));
 
   if (command === '--help' || command === '-h' || args.help) {
-    // `portler up --help`, `portler compose render --help`; `portler --help up` too.
-    printHelp(command.startsWith('-') ? args.positionals : [command, ...args.positionals]);
+    // `portler up --help`, `portler compose render --help`; `portler --help up` and `portler help up --help` too.
+    printHelp(command === 'help' || command.startsWith('-') ? args.positionals : [command, ...args.positionals]);
     return 0;
   }
 
