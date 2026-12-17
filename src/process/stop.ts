@@ -39,6 +39,8 @@ export interface StopResult {
   remaining: string[];
   /** Services whose running container was removed (dependents lost it), even if the entry is kept. */
   containersRemoved: string[];
+  /** Services whose container may still exist: not stopped for a dependent, or its removal failed. Their network stays. */
+  containersKept: string[];
 }
 
 /** 'alive' also covers EPERM: the group exists but is not ours to signal. */
@@ -257,9 +259,11 @@ function handleRemoval(
   if (outcome.status === 'failed' || outcome.status === 'error') {
     const message = `could not remove Docker ${kind} "${name}": ${outcome.message}`;
     process.stderr.write(`[portler] warning: ${message}\n`);
+    // 'error' is a failed inspect, mostly an unreachable daemon; 'failed' means Docker answered and refused.
+    const when = outcome.status === 'error' ? 'once Docker is reachable' : 'once the cause is fixed';
     process.stderr.write(
       `[portler] keeping the PID entries for ${services.join(', ')} so the ${kind} is still recorded; ` +
-        `re-run "${rerun}" once Docker is reachable.\n`,
+        `re-run "${rerun}" ${when}.\n`,
     );
     failures.push(message);
     // Keep the entries: they are the only record of the resource left behind.
@@ -416,7 +420,7 @@ export async function stopServices(
 ): Promise<StopResult> {
   const store = hooks.store ?? projectPidStore(projectDir);
   const pids = await store.read();
-  if (!pids) return { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [] };
+  if (!pids) return { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [], containersKept: [] };
   const targetSet = serviceNames ? new Set(serviceNames) : null;
   const selected = Object.keys(pids.services).filter((name) => !targetSet || targetSet.has(name));
   const levels = stopOrder(pids.services, selected);
@@ -436,7 +440,7 @@ export async function stopServices(
       group: 'gone' as GroupState,
     }));
 
-  const total: StopResult = { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [] };
+  const total: StopResult = { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [], containersKept: [] };
   // A dependent that could not be stopped keeps its (transitive) dependencies up; otherwise a
   // restart would abort on that failure with the dependency already down.
   const heldBy = new Map<string, Set<string>>();
@@ -459,6 +463,7 @@ export async function stopServices(
     for (const name of held) {
       const holders = [...heldBy.get(name)!];
       total.remaining.push(name);
+      total.containersKept.push(name);
       total.failures.push(
         `did not stop service "${name}": ${holders.map((holder) => `"${holder}"`).join(', ')} ${holders.length === 1 ? 'depends' : 'depend'} on it and could not be stopped`,
       );
@@ -474,10 +479,14 @@ export async function stopServices(
     total.completed.push(...result.completed);
     total.remaining.push(...result.remaining);
     total.containersRemoved.push(...result.containersRemoved);
+    total.containersKept.push(...result.containersKept);
   }
 
-  if (fullTeardown && networkTargets.length > 0) {
-    const networkCleanup = await removeDockerNetworks(projectDir, networkTargets, hooks.rerun, hooks.run);
+  // A container that may still exist keeps its network: Docker refuses to remove a network with containers on it.
+  const keptNetworks = new Set(total.containersKept.map((name) => pids.services[name]?.dockerNetwork));
+  const removable = networkTargets.filter((target) => !keptNetworks.has(target.info.dockerNetwork));
+  if (fullTeardown && removable.length > 0) {
+    const networkCleanup = await removeDockerNetworks(projectDir, removable, hooks.rerun, hooks.run);
     total.failures.push(...networkCleanup.failures);
     // A network not removed keeps the entries naming it: they are its only record.
     const restore = total.completed.filter((name) => networkCleanup.keep.has(name));
@@ -504,7 +513,7 @@ async function stopLevel(
   const probes = resolveHooks(hooks);
   const store = hooks.store ?? projectPidStore(projectDir);
   const pids = await store.read();
-  if (!pids) return { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [] };
+  if (!pids) return { stopped: [], unverified: [], failures: [], completed: [], remaining: [], containersRemoved: [], containersKept: [] };
 
   const targetSet = serviceNames ? new Set(serviceNames) : null;
   const targets: Target[] = Object.entries(pids.services)
@@ -721,7 +730,10 @@ async function stopLevel(
   const isFullTeardown = targets.length === Object.keys(pids.services).length;
 
   if (cleanNetworks && isFullTeardown) {
-    const networkCleanup = await removeDockerNetworks(projectDir, targets, probes.rerun, probes.run);
+    // Every container removal was tried above: only one that failed may still be on the network.
+    const keptNetworks = new Set(targets.filter((target) => containerCleanup.keep.has(target.name)).map((target) => target.info.dockerNetwork));
+    const removable = targets.filter((target) => !keptNetworks.has(target.info.dockerNetwork));
+    const networkCleanup = await removeDockerNetworks(projectDir, removable, probes.rerun, probes.run);
     for (const name of networkCleanup.keep) keep.add(name);
     failures.push(...networkCleanup.failures);
   }
@@ -737,5 +749,6 @@ async function stopLevel(
   }
 
   const containersRemoved = selectedNames.filter((name) => containerCleanup.removed.has(name));
-  return { stopped, unverified, failures, completed, remaining, containersRemoved };
+  const containersKept = selectedNames.filter((name) => containerCleanup.keep.has(name));
+  return { stopped, unverified, failures, completed, remaining, containersRemoved, containersKept };
 }
