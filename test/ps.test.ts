@@ -124,7 +124,7 @@ describe('portler ps', () => {
 
     await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  app:\n    command: node -e ""\n');
     const unconfigured = runPs();
-    assert.equal(unconfigured.status, 1);
+    assert.equal(unconfigured.status, 2, 'a usage error');
     assert.match(unconfigured.stderr, /unknown service "proxy".*Available services: app\./);
   });
 

@@ -144,7 +144,11 @@ describe('portler run', () => {
 
   it('names what is wrong with the request', () => {
     assert.match(run('api').stderr, /"api" is a service: put the command to run after "--"/);
-    assert.match(run('migrat').stderr, /unknown task or service "migrat".*did you mean "migrate"/);
+    const typo = run('migrat');
+    assert.equal(typo.status, 2, 'a usage error');
+    assert.match(typo.stderr, /unknown task or service "migrat" \(did you mean "migrate"\?\)\. Tasks: .*\. Available services: db, api\.$/m);
+    const ghost = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env', 'ghost'], { cwd: projectDir, env, encoding: 'utf8' });
+    assert.deepEqual([ghost.status, ghost.stderr], [2, '[portler] error: unknown service "ghost". Available services: db, api.\n'], 'env lists them too');
     assert.match(run('api', 'ls').stderr, /put the command after "--": portler run api -- ls/);
   });
 

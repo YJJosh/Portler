@@ -151,10 +151,10 @@ it('setup keeps the order of stdout and stderr lines when both go into one pipe'
 it('commands exit 1 for their own errors and for output that fails for another reason than a closed reader', { timeout: 30_000 }, async () => {
   const dir = await project("services:\n  db: {command: 'i=0; while [ $i -lt 5000 ]; do echo \"log line $i\"; i=$((i+1)); done; sleep 600'}\n  idle: {command: 'sleep 600'}\n");
   assert.equal((await portler(dir, 'up', '-d', 'db')).status, 0);
-  // An unknown service and one without logs: the closed output must not turn these into exit 0.
-  for (const args of [['logs', 'nope'], ['logs', 'idle']]) {
-    const result = await withClosedOutput(dir, args, { both: true });
-    assert.equal(result.status, 1, args.join(' '));
+  // An unknown service (a usage error) and one without logs: the closed output must not turn these into exit 0.
+  for (const [args, status] of [[['logs', 'nope'], 2], [['logs', 'idle'], 1]] as const) {
+    const result = await withClosedOutput(dir, [...args], { both: true });
+    assert.equal(result.status, status, args.join(' '));
   }
 
   for (let i = 0; i < 100 && (await fs.readFile(path.join(dir, '.portler', 'logs', 'db.log'), 'utf8').catch(() => '')).length < 50_000; i += 1) {

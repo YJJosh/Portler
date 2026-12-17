@@ -423,7 +423,7 @@ Usage: ${PACKAGE_NAME} <command> [options]
 ${groups.join('\n\n')}
 
 Common options
-  -f, --file <path>  Use another portler.yml (not for "init" and "update"; in "logs", -f is --follow)
+  -f, --file <path>  Use another portler.yml, after the command (not for "init", "update"; in "logs" -f is --follow)
   -h, --help         Show help
   -v, --version      Print the version
 
@@ -500,12 +500,12 @@ export function helpText(words: readonly string[] = []): { text: string; found: 
   return found ? { text: commandHelp(found[0], found[1]), found: true } : { text: mainHelp(), found: words.length === 0 };
 }
 
-/** The main help, or one command's (`portler help up`, `portler up --help`). Help always exits 0, so words that name
- * no command print the main help with a note on stderr. */
-export function printHelp(words: readonly string[] = []): void {
+/** The main help, or one command's (`portler help up`, `portler up --help`). False, printing nothing, for words that
+ * name no command: the caller reports a usage error. */
+export function printHelp(words: readonly string[] = []): boolean {
   const help = helpText(words);
-  if (!help.found) process.stderr.write(`[portler] no help for "${words.join(' ')}"; these are the commands:\n`);
-  process.stdout.write(help.text);
+  if (help.found) process.stdout.write(help.text);
+  return help.found;
 }
 
 /** Every command the help covers, as typed after `portler`. */

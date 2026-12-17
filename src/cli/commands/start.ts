@@ -21,6 +21,7 @@ import {
 import { runShell } from '../../process/shell.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
+import { unknownService } from '../services.ts';
 
 // TCP only: the loader rejects `transport` without `port`, so a service that needs a
 // free port is TCP.
@@ -41,9 +42,8 @@ export function selectStartService(config: PortlerConfig, requested: string[]): 
   const candidates = Object.values(config.services).filter((service) => service.command && !service.docker);
   const name = requested[0];
   const service = name ? config.services[name] : candidates.length === 1 ? candidates[0] : undefined;
-  if (!service) {
-    throw new Error(`${name ? `unknown service "${name}"` : 'start requires a service name'}. Candidates: ${candidates.map((entry) => entry.name).join(', ') || '(none)'}`);
-  }
+  if (name !== undefined && !service) throw unknownService(name, Object.keys(config.services));
+  if (!service) throw new UsageError(`start requires a service name. Services it can start: ${candidates.map((entry) => entry.name).join(', ') || '(none)'}.`);
   if (service.docker) throw new Error(`start is for local processes; service "${service.name}" runs in Docker. Use "portler up" instead.`);
   if (!service.command) throw new Error(`service "${service.name}" has no command`);
   return service;

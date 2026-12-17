@@ -82,7 +82,7 @@ describe('portler exec', () => {
     const viaFile = exec(sub, 'exec', '--file', '../portler.yml', '--service', 'db', '--', 'true');
     assert.equal(viaFile.status, 0, viaFile.stderr);
     assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gone', '--', 'true').stderr, /services\.gone\.use: .*missing\.yml/);
-    assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gon', '--', 'true').stderr, /unknown service "gon".*Services: api, db, gone, draft, odd\./);
+    assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gon', '--', 'true').stderr, /unknown service "gon".*Available services: api, db, gone, draft, odd\./);
     const bad = await write('bad/portler.yml', `runtime: node\n${SERVICES}`);
     const result = exec(bad, 'exec', '--', 'true');
     assert.equal(result.status, 1);
@@ -154,8 +154,8 @@ describe('portler exec', () => {
     assert.equal(exec(dir, 'exec', '--').status, 2);
     assert.equal(exec(dir, 'exec').status, 2);
     const unknown = exec(dir, 'exec', '--service', 'ap', '--', 'true');
-    assert.equal(unknown.status, 1);
-    assert.match(unknown.stderr, /unknown service "ap".*Services: api\./);
+    assert.equal(unknown.status, 2, 'a usage error');
+    assert.match(unknown.stderr, /unknown service "ap".*Available services: api\./);
     assert.match(exec(dir, 'exec', '--prod', '--', 'true').stderr, /--prod does not apply to "portler exec"/);
     assert.match(exec(dir, 'run', '--service', 'api', '--', 'true').stderr, /--service does not apply to "portler run"/);
   });

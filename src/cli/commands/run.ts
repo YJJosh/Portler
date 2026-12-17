@@ -47,7 +47,10 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const serviceName = task ? task.service : name;
   if (!task && !loadedConfig.services[name]) {
     const known = [...Object.keys(loadedConfig.tasks ?? {}), ...Object.keys(loadedConfig.services)];
-    throw new Error(`unknown task or service "${name}"${didYouMean(name, known)}. Tasks: ${Object.keys(loadedConfig.tasks ?? {}).join(', ') || '(none)'}.`);
+    const list = (names: string[]) => names.join(', ') || '(none)';
+    throw new UsageError(
+      `unknown task or service "${name}"${didYouMean(name, known)}. Tasks: ${list(Object.keys(loadedConfig.tasks ?? {}))}. Available services: ${list(Object.keys(loadedConfig.services))}.`,
+    );
   }
   const extra = args.passthrough ?? [];
   if (!task && extra.length === 0) throw new Error(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
