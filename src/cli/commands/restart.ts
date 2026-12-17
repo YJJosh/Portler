@@ -612,10 +612,10 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
         return 0;
       } catch (error) {
         if (!(error instanceof StartSetChangedError)) {
-          // The services restart stopped stay down: the rollback stops only what this start began.
+          // The error names what restart stopped; what this start began, the rollback stops.
           // A DOMException (an abort) has a read-only message.
           if (result.stopped.length > 0 && error instanceof Error && !(error instanceof DOMException)) {
-            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this, so ${stoppedText} ${stoppedVerb} down now.`;
+            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`;
           }
           throw error;
         }
