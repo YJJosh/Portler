@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
-import { isPortFree } from '../src/ports/probe.ts';
+import { hostProblem, isPortFree } from '../src/ports/probe.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
+import { withRegistryLock } from '../src/ports/lock.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
 import { writePids } from '../src/process/pids.ts';
 import type { PortlerConfig, RegistryFile, ServiceConfig, StateFile } from '../src/types/index.ts';
@@ -189,11 +190,72 @@ describe('allocateAssignments', () => {
       const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
       await assert.rejects(
         allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
-        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 could not be opened on 127\\.0\\.0\\.1 \\(another program holds them, or this user or host cannot use them\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use by another program on 127\\.0\\.0\\.1 \\(port ${busyPort}\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
       );
     } finally {
       await close();
     }
+  });
+
+  it('fails at once for a host this machine does not have, before it takes the registry lock', async () => {
+    // Held here: a check that waited for the lock would time out instead of naming the host.
+    await withRegistryLock(async () => {
+      for (const [host, message] of [
+        // Without an answer from DNS the lookup fails with EAI_AGAIN instead of ENOTFOUND.
+        ['example.invalid', '(host "example\\.invalid" \\(host in portler\\.yml\\) is not an address on this machine: no such address or name|could not look up host "example\\.invalid")'],
+        ['999.1.1.1', '(host "999\\.1\\.1\\.1" \\(host in portler\\.yml\\) is not an address on this machine: no such address or name|could not look up host "999\\.1\\.1\\.1")'],
+        ['192.0.2.1', 'host "192\\.0\\.2\\.1" \\(host in portler\\.yml\\) is not an address on this machine: no network interface of this machine has it\\. Use an address this machine has'],
+        ['', 'host "" \\(host in portler\\.yml\\) is not an address on this machine: it is empty'],
+      ]) {
+        const config = { ...makeConfig('/project-a', [makeService('api', { host }), makeService('web', { host })]), host };
+        const started = Date.now();
+        await assert.rejects(allocateAssignments(config, null, ['api', 'web'], NO_RUNNING), new RegExp(`^Error: ${message}`), host);
+        // No name lookup for a literal address, so no DNS wait either.
+        if (host === '192.0.2.1') assert.ok(Date.now() - started < 2_000, `${host} took ${Date.now() - started} ms`);
+      }
+      const ownHost = makeConfig('/project-a', [makeService('api', { host: '192.0.2.1' })]);
+      await assert.rejects(allocateAssignments(ownHost, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.1" \(services\.api\.host in portler\.yml\)/);
+      const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
+      const shared = { ...makeConfig('/project-a', [makeService('api', { localUrlHost: 'localhost' })]), share };
+      await assert.rejects(allocateAssignments(shared, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.7" \(--share tailscale\) is not an address on this machine/);
+      const both = { ...makeConfig('/project-a', [makeService('api', { host: '192.0.2.7', localUrlHost: 'localhost' })]), share };
+      await assert.rejects(
+        allocateAssignments(both, null, ['api'], NO_RUNNING),
+        /^Error: host "192\.0\.2\.7" \(services\.api\.host in portler\.yml, --share tailscale\) is not an address on this machine: [^.]+\. Use an address/,
+      );
+    });
+    assert.deepEqual((await readRegistry()).ports, {}, 'nothing reserved');
+  });
+
+  it('checks a host as the port probes use it, and skips a running service that keeps a known port', async () => {
+    assert.equal(await hostProblem('localhost'), undefined, 'localhost is probed on 127.0.0.1');
+    assert.equal(await hostProblem('127.0.0.1', 'udp'), undefined);
+    assert.equal(await hostProblem('127.0.0.1', 'tcp+udp'), undefined);
+    assert.match((await hostProblem('fe80::1'))!, /needs a zone/);
+    const bad = makeService('api', { host: '192.0.2.1' });
+    const running = new Set(['api']);
+    const kept = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running, { recorded: { api: { port: 23999 } } });
+    assert.equal(kept.api!.port, 23999, 'a running service with a recorded port keeps it, unchecked');
+    const byState = await allocateAssignments(makeConfig('/project-a', [bad]), makeState('/project-a', { api: 23998 }), [], running);
+    assert.equal(byState.api!.port, 23998, 'or one state.json records');
+    await writeRegistry(registryOf(reservation('/project-a', 'api', 23997)));
+    const byRegistry = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running);
+    assert.equal(byRegistry.api!.port, 23997, 'or its own registry entry');
+    await writeRegistry({ version: 1, ports: {} });
+    const aborted = new AbortController();
+    aborted.abort(new Error('stopped by Ctrl-C'));
+    await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, ['api'], NO_RUNNING, { signal: aborted.signal }), /stopped by Ctrl-C/);
+    if (process.platform === 'linux' && (await hostProblem('::1')) === undefined) {
+      // Linux binds a multicast address for UDP only.
+      assert.equal(await hostProblem('ff02::1%lo', 'udp'), undefined);
+      assert.ok(await hostProblem('ff02::1%lo', 'tcp'));
+    }
+    await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, [], running), /^Error: host "192\.0\.2\.1"/, 'without a known port it is probed, so its host is checked');
+    const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
+    await assert.rejects(
+      allocateAssignments({ ...makeConfig('/project-a', [makeService('web', { localUrlHost: 'localhost' })]), share }, null, ['web'], NO_RUNNING),
+      /--share tailscale\) is not an address on this machine: no network interface of this machine has it\. Run "portler down", then start again with --share/,
+    );
   });
 
   it('says a port_range is too small for the services, or below 1024 on Linux, instead of "no free ports"', async () => {

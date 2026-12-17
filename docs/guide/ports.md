@@ -62,7 +62,7 @@ port_range:
 
 `port_start` / `port_end` at the top level are accepted as a flat alternative. The default range is `51000`–`59999`.
 
-Every port Portler picks comes from this range. After you narrow it, a stopped service moves to a port inside it at the next `up`, and a range with no free port is an error. A declared port with `prefer_declared_port` is your own choice, so it may lie outside the range. A service that is running keeps its port until it stops.
+Every port Portler picks comes from this range. After you narrow it, a stopped service moves to a port inside it at the next `up`, and a range with no free port is an error that says why each port could not be used: reserved by Portler, in use by another program, or not allowed for this user (on Linux only root may open a port below 1024). A `host` this machine does not have fails at once, before Portler looks at the range. A declared port with `prefer_declared_port` is your own choice, so it may lie outside the range. A service that is running keeps its port until it stops.
 
 ## The global registry
 
