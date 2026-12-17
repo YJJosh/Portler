@@ -1,6 +1,7 @@
 import type { Assignments, PortTransport } from '../types/index.ts';
 
-export function printTable(headers: string[], rows: string[][]): void {
+/** `indent` goes before every line, the dashes too. */
+export function printTable(headers: string[], rows: string[][], indent = ''): void {
   const widths = headers.map((header, column) => Math.max(header.length, ...rows.map((row) => (row[column] ?? '').length)));
   const line = (cells: string[]): string =>
     cells
@@ -8,9 +9,9 @@ export function printTable(headers: string[], rows: string[][]): void {
       .join('  ')
       .trimEnd();
 
-  process.stdout.write(`${line(headers)}\n`);
-  process.stdout.write(`${line(widths.map((width) => '-'.repeat(width)))}\n`);
-  for (const row of rows) process.stdout.write(`${line(row)}\n`);
+  process.stdout.write(`${indent}${line(headers)}\n`);
+  process.stdout.write(`${indent}${line(widths.map((width) => '-'.repeat(width)))}\n`);
+  for (const row of rows) process.stdout.write(`${indent}${line(row)}\n`);
 }
 
 /** `19132/udp` or `7777/tcp+udp`, plain for TCP. The URL column says http:// for

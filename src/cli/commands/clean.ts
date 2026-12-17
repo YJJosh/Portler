@@ -9,6 +9,7 @@ import { projectStatePath, removeEmptyPortlerDir, removeProjectState } from '../
 import { withLifecycleLock } from '../../state/lock.ts';
 import { pathExists } from '../../util/fs.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
+import { forgetGoneProjectRecords } from '../known-projects.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import type { PidsFile } from '../../types/index.ts';
 
@@ -48,6 +49,7 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
   if (args.global) {
     // First, so the prune finds their ports free.
     globalCode = await stopGoneProjects(args.force);
+    await forgetGoneProjectRecords();
     const removed = await pruneGlobalRegistry(args.force);
     process.stdout.write(`[portler] pruned ${removed} stale ${removed === 1 ? 'entry' : 'entries'} from the global registry\n`);
     if (!args.ports) return globalCode;

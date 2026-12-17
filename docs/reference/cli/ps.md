@@ -1,10 +1,13 @@
 # portler ps
 
-Show services started by Portler.
+Show services started by Portler: this project's, or with `--all` every project's on this machine.
 
 ```bash
 portler ps [service...] [--json]
+portler ps --all [--json]
 ```
+
+Use `ps` to see what runs. To know which port a service gets, also while nothing runs, use [`portler ports`](/reference/cli/ports).
 
 ## Behavior
 
@@ -46,3 +49,58 @@ SERVICE   MODE           PID   STATUS   PORT   URL                     CONTAINER
 postgres  docker (prod)  4321  running  51234  http://localhost:51234  portler-myapp-ab12cd-postgres
 backend   local (prod)   4322  running  51235  http://localhost:51235  -
 ```
+
+## All projects: `ps --all`
+
+`portler ps --all` (or `-a`) lists every project Portler knows on this machine, from any folder, also the home folder. It reads only: it starts, stops, unpauses and deletes nothing. It takes no service names and no `--file`.
+
+A project is known once `up` or `restart` ran in it: Portler keeps a small record of it in `~/.portler/projects/` (its folder and the `portler.yml` it read), which `down` keeps and [`clean --global`](/reference/cli/clean) drops once the folder is gone and nothing of it is recorded as running. Projects that run but have no record yet (started by Portler 0.7 or older) are found by the copy of their `pids.json` in `~/.portler/runs/` and by their ports in `~/.portler/ports.json`.
+
+For each project it checks, as `ps` does, whether each recorded service still runs, and loads its `portler.yml` read-only. What it cannot check is a warning on stderr, and the list goes on:
+
+- a folder that is gone: what still runs there comes from the copy of its `pids.json`; `portler clean --global` stops it;
+- a `portler.yml` that cannot be loaded: the project is listed with the error, without the services that are not running;
+- a `.portler/` or `pids.json` that is a symbolic link, or that cannot be read: it is not read, and the project's status is `unknown`;
+- Docker that does not answer within 10 seconds: that container's service is `unknown`;
+- the cluster `up k8s` deployed to that cannot be asked within 15 seconds (all of a project's kubectl calls together), a `k8s-context.json` that cannot be read, or a `portler.yml` that cannot be loaded while `up k8s` has a launch record: the services `up k8s` recorded are `unknown`, the project too, and `ps --all` exits 3.
+
+Ctrl-C stops the lookups it started and exits 130.
+
+Running projects come first, each with its running services, then the stopped ones in one table:
+
+```text
+$ portler ps -a
+shop  running  ~/code/shop  (volume set: demo)
+  SERVICE  MODE    STATUS   PORT   URL
+  -------  ------  -------  -----  ----------------------
+  web      local   running  51764  http://localhost:51764
+  db       docker  running  51000  http://localhost:51000
+
+STOPPED  LAST UP           FOLDER
+-------  ----------------  ------------------------------------------
+blog     2026-12-17 07:15  ~/code/blog
+broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
+```
+
+`--json` prints `{"projects": [...], "problems": [...]}`. `problems` lists global files that could not be read. Each project has:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | `name:` from `portler.yml`, else the folder's name |
+| `dir` | The project folder (where `up` ran) |
+| `folder` | `present`, `gone` (proven missing) or `unknown` (cannot be checked) |
+| `status` | `running` (a service runs), `unknown` (none runs, but one or the project's state could not be checked) or `stopped` |
+| `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded (`error` is `null` when it loaded) |
+| `projectUrl` | The [proxy](/guide/proxy)'s URL, or `null` |
+| `lastUpAt` | When `up` or `restart` last ran there, or `null` for a project without a record |
+| `services` | One object per service, below |
+| `problems` | What could not be checked, as in the warnings |
+
+Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
+
+- `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
+- `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;
+- `startedAt`: when it was started, or `null`;
+- `earlierRun`: `true` for a service an earlier run of the folder left running (see [global files](/reference/generated-files#global-files-portler)).
+
+Services in `portler.yml` that do not run are listed too, with `status` `stopped`, `mode` and `pid` `null`, and the port and URL last assigned to them (as `ports` shows them), or `null`.

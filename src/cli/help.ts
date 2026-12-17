@@ -158,16 +158,23 @@ tools. Portler options go before "--".`,
   },
   ps: {
     group: 'Inspect',
-    summary: 'What runs in this project, with status, port and URL',
-    usage: ['ps [service...] [--json]'],
-    about: 'Lists the services Portler started for this project: mode, pid, status, port, URL and container.',
-    flags: [['--json', 'Print one JSON value instead of the table']],
-    examples: ['portler ps', 'portler ps web --json'],
+    summary: 'What runs in this project (-a: every project on this machine)',
+    usage: ['ps [service...] [--json]', 'ps --all [--json]'],
+    about: `Lists the services Portler started for this project: mode, pid, status, port, URL and container.
+With --all, from any folder: every project Portler knows on this machine (each that "up" or
+"restart" ran in, and what still runs), running ones first, then the stopped ones.`,
+    flags: [
+      ['-a, --all', 'Every project on this machine, not only this one. Read-only: starts, stops and changes nothing'],
+      ['--json', 'Print one JSON value instead of the table'],
+    ],
+    examples: ['portler ps', 'portler ps web --json', 'portler ps -a', 'portler ps -a --json'],
     notes: `Status "running (group)": the leader exited but its process group lives on; ownership
 is unverified. "dead (stale)": it exited. "unknown": its container could not be inspected.
 
 "ps" exits 3 when the cluster "up k8s" deployed to cannot be asked; it then lists the
-services it deployed there as "unknown (cluster unreachable)".`,
+services it deployed there as "unknown (cluster unreachable)". "ps --all" exits 3 when that
+happens for any project. A folder that is gone, a portler.yml that cannot be loaded or a
+Docker that does not answer is a warning, and the list goes on.`,
   },
   logs: {
     group: 'Inspect',
@@ -224,17 +231,22 @@ does not fail it.`,
   },
   volumes: {
     group: 'Data',
-    summary: 'List, copy and remove this project\'s "@" volumes',
+    summary: 'List, copy and remove "@" volumes (-a: every project\'s)',
     usage: [
       'volumes [list] [--prod] [--json] [--volume-set <name>]',
+      'volumes [list] --all [--json]',
       'volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]',
       'volumes remove <volume> [--force] [--prod] [--volume-set <name>]',
       'volumes prune [--yes]',
     ],
     about: `Works on the Docker volumes Portler manages for "@name" volumes. "list" (or "ls") shows them
 with their set, size, users and checkout; "fork" copies one into a new volume set; "remove"
-(or "rm") deletes one this project owns; "prune" lists volumes of removed checkouts.`,
+(or "rm") deletes one this project owns; "prune" lists volumes of removed checkouts.
+"list --all", from any folder, shows every Portler volume on this machine: its project and
+folder (also when the folder is gone), size, and whether a running container, a stopped one
+or nothing uses it.`,
     flags: [
+      ['-a, --all', 'For "list": every Portler volume on this machine. Read-only; exits 3 when Docker does not answer'],
       ['--json', 'For "list": print one JSON value instead of the table'],
       ['--volume-set <name>', 'The active volume set: a short <volume> name means its variant'],
       ['--prod', 'Work on the production volumes of a project that sets "name:"'],
@@ -245,6 +257,7 @@ a volume a running container mounts (the copy may be inconsistent)`],
     ],
     examples: [
       'portler volumes',
+      'portler volumes -a',
       'portler volumes fork postgres-data migration',
       'portler up -d --volume-set migration',
       'portler volumes remove postgres-data--migration',

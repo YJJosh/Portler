@@ -1,6 +1,7 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
 import { abandonedStalledReader } from '../process/relay.ts';
+import { abandonedLookups } from './bounded-runner.ts';
 import { parseArgs, podSettingFlags, UsageError } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
@@ -15,6 +16,7 @@ import { commandK8s } from './commands/k8s.ts';
 import { commandLogs } from './commands/logs.ts';
 import { commandPorts } from './commands/ports.ts';
 import { commandPs } from './commands/ps.ts';
+import { commandPsAll } from './commands/ps-all.ts';
 import { commandRestart } from './commands/restart.ts';
 import { commandRun } from './commands/run.ts';
 import { commandStart } from './commands/start.ts';
@@ -23,6 +25,7 @@ import { unpauseLeftovers } from '../volumes/index.ts';
 import { commandUp } from './commands/up.ts';
 import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
+import { commandVolumesAll } from './commands/volumes-all.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
@@ -60,13 +63,13 @@ export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   down: new Set(['--force', '--volumes', '--file']),
   restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
   clean: new Set(['--global', '--ports', '--force', '--file']),
-  ps: new Set(['--file', '--json']),
+  ps: new Set(['--file', '--json', '--all']),
   logs: new Set(['--follow', '--tail', '--file']),
   ports: new Set(['--file', '--json']),
   env: new Set(['--file', '--prod', '--reveal', '--json']),
   run: new Set(['--file', '--prod']),
   exec: new Set(['--file', '--service']),
-  volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes']),
+  volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes', '--all']),
   compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
   k8s: new Set([
     '--file',
@@ -109,6 +112,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.check ? ['--check'] : []),
     ...(args.upgrade ? ['--upgrade'] : []),
     ...(args.yes ? ['--yes'] : []),
+    ...(args.all ? ['--all'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.share !== undefined ? ['--share'] : []),
     ...(args.file !== undefined ? ['--file'] : []),
@@ -180,9 +184,11 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   usage(() => validateCommandFlags(command, args));
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
-  if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
+  // `--all` only reads: it unpauses nothing.
+  if (UNPAUSING_COMMANDS.has(command) && !args.all) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
-  await updateNotice(command, args.json, exitCode);
+  // `--all` only reads: no background release check either.
+  if (!args.all) await updateNotice(command, args.json, exitCode);
   return exitCode;
 }
 
@@ -191,6 +197,8 @@ const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 's
 
 // Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
 function usesProjectState(command: string, args: ParsedArgs): boolean {
+  // Every project's, from any folder (also the home folder, whose `.portler` is the global one).
+  if (args.all) return false;
   if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start', 'exec'].includes(command)) return false;
   if (command === 'clean') return !args.global || args.ports;
   if (command === 'k8s') return !args.prod && args.release === undefined;
@@ -212,7 +220,7 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
     case 'clean':
       return commandClean(args);
     case 'ps':
-      return commandPs(args);
+      return args.all ? commandPsAll(args) : commandPs(args);
     case 'logs':
       return commandLogs(args);
     case 'ports':
@@ -224,7 +232,7 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
     case 'exec':
       return commandExec(args);
     case 'volumes':
-      return commandVolumes(args);
+      return args.all ? commandVolumesAll(args) : commandVolumes(args);
     case 'compose':
       return commandCompose(args);
     case 'k8s':
@@ -256,6 +264,7 @@ export async function runCli(): Promise<void> {
   }
   // The work is done, but its output is incomplete.
   if (outputFailed()) process.exitCode ||= 1;
-  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits.
-  if (abandonedStalledReader()) process.exit();
+  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits; so does the open
+  // pipe of a lookup `--all` gave up on.
+  if (abandonedStalledReader() || abandonedLookups()) process.exit();
 }

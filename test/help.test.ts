@@ -5,7 +5,7 @@ import { helpText, HELP_COMMANDS } from '../src/cli/help.ts';
 import { COMMAND_FLAGS } from '../src/cli/index.ts';
 
 // Flags help names under another spelling.
-const SPELLED: Record<string, string> = { '--detach': '-d, --detach', '--follow': '-f, --follow' };
+const SPELLED: Record<string, string> = { '--detach': '-d, --detach', '--follow': '-f, --follow', '--all': '-a, --all' };
 
 describe('help', () => {
   it('keeps the main help short and names every command once', () => {

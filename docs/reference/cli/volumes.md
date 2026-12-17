@@ -4,6 +4,7 @@ Manage this project's Portler-managed Docker volumes. See the [Volumes guide](/g
 
 ```bash
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
+portler volumes [list] --all [--json]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler volumes prune [--yes]
@@ -18,6 +19,24 @@ All volume commands need the Docker daemon; when it is not running they fail wit
 Lists this project's volumes with their volume set, declaring services, size, the containers using them, and their checkout. In a checkout that [linked checkouts](/guide/volumes#git-worktrees-and-clones) were made from (and in those checkouts, for their siblings), it also lists their volumes, marking a checkout whose folder is gone (`gone`) or only missing while git still lists the worktree.
 
 `--json` prints the same as JSON for other tools: `prefix` (the volume name prefix), `owner` (the `portler.project` label value a tool must put on volumes it creates for this project, so Portler mounts them), the active `volumeSet`, and one entry per volume (`name`, `fullName`, `volumeSet`, `services`, `exists`, `size`, `usedBy`). `source` is the checkout this one was made from (or `null`), and `checkouts` lists the linked checkouts' volumes (`name`, `fullName`, `volumeSet`, `checkout`, `status`: `exists`, `missing` or `gone`, `usedBy`).
+
+## `volumes --all`
+
+`portler volumes --all` (or `-a`, also `volumes list --all`) lists every Portler volume on this machine, from any folder: every Docker volume whose name starts with `portler-`. It reads only, and takes no `--prod`, `--volume-set` or `--file`.
+
+For each volume it shows its project and owner (the `portler.project` label: the folder, also when it is gone, or a production `name:`), its volume set, its size, and what uses it: a running container (`running`), only stopped ones (`stopped`), or nothing (`none`). Every Docker call has a deadline of 15 seconds. When Docker does not answer, it says so and exits 3; when only some lookups fail, it lists what it found, warns, and exits 3.
+
+```text
+$ portler volumes -a
+PROJECT   VOLUME         SET   SIZE     USE      USED BY                  OWNER
+--------  -------------  ----  -------  -------  -----------------------  ---------------------------
+proj      cache-data     -     89B      none     -                        ~/.cache/proj (gone)
+cloudler  postgres-data  -     51.44MB  none     -                        ~/code/cloudler
+shop      pgdata         demo  40.79MB  running  portler-shop-1f6x0wc-db  ~/code/shop
+site      website        -     1.393kB  none     -                        site (production name)
+```
+
+`--json` prints `{"engine": {"name", "reachable", "error"}, "volumes": [...], "problems": [...]}`. Each volume has `fullName`, `name` (the `portler.volume` label, or `null`), `volumeSet` (or `null`), `owner` (the `portler.project` label value, or `null` without one), `ownerKind` (`folder`, `name` for a production `name:`, `unknown` when its labels could not be read, or `null` without a label), `ownerFolder` (`present`, `gone` or `unknown` for a folder, else `null`), `source` (the checkout a [linked checkout](/guide/volumes#git-worktrees-and-clones)'s volume was copied from, or `null`), `size` (or `null`), `use` (`running`, `stopped`, `none`, or `unknown` when its containers could not be listed) and `users`: one `{"container", "state", "project", "service"}` per container that mounts it, stopped ones too. In a [worktree that shares volumes](/guide/volumes#git-worktrees-and-clones), the owner is the main checkout; `users[].project` names the checkout each container belongs to.
 
 ## `volumes fork <volume> <new-set>`
 
