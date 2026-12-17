@@ -282,6 +282,7 @@ export class App {
     const bodyHeight = Math.max(0, height - bottom.length);
     // The frame keeps its last rows, so a dialog taller than the screen loses its top: the question.
     if (bottom.length > height) this.confirmFits = false;
+    if (this.dialog?.kind === 'confirm') bottom[bottom.length - 1] = theme.dim(this.dialogKeys(this.dialog));
     const body = this.screen.render(this, width, bodyHeight).slice(0, bodyHeight);
     this.bodyLines = body.length;
     this.optionsTop = bodyHeight + 2;

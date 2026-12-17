@@ -254,6 +254,20 @@ describe('what the project records', () => {
     assert.doesNotMatch((planUp(site, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers/);
   });
 
+  it('starts the whole stack when only the proxy ran, and takes a dead proxy as no dead service', () => {
+    const site = project('po', { status: 'running', projectUrl: 'http://localhost:51960', services: [service('web'), running('proxy')] });
+    const outcome = plan(planUp(site, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}));
+    assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d', '--share', 'tailscale']]);
+    assert.deepEqual(outcome.again!.services, []);
+    const deadProxy = project('dp', { status: 'running', projectUrl: 'http://localhost:51950', services: [running('web'), service('proxy', { status: 'dead' })] });
+    assert.deepEqual(args(planUp(deadProxy, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {})), [['down'], ['up', '-d', '--share', 'tailscale']]);
+  });
+
+  it('refuses u on a crashed stack that ran partly with --prod, as r does', () => {
+    const mixed = project('mx', { services: [service('a', { status: 'dead', prod: true }), service('b', { status: 'dead' })] });
+    assert.match((planUp(mixed, keep, [], {}) as { blocked: string }).blocked, /some services with --prod/);
+  });
+
   it('names --prod for r on a crashed production stack, for a service that never ran', () => {
     const crashed = project('cp', { services: [service('app', { status: 'dead', prod: true }), service('worker')] });
     assert.deepEqual(args(planRestart(crashed, ['worker'], {})), [['restart', 'worker', '--prod']]);

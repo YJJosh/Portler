@@ -362,7 +362,7 @@ describe('after review', () => {
     app.handleInput('y');
     assert.equal(host.runs.length, 0);
     for (const [width, height] of [[100, 1], [45, 2]] as const) {
-      app.render(width, height);
+      assert.doesNotMatch(app.render(width, height).join('\n'), /y yes/, `${width}x${height}`);
       app.handleInput('y');
       assert.equal(host.runs.length, 0, `${width}x${height}`);
     }

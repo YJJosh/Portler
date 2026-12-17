@@ -172,14 +172,17 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const wanted = choice.services.length > 0 ? choice.services : all;
   // A dead pod forward counts too: Kubernetes stacks are left to the CLI.
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
-  const dead = project.services.filter((service) => service.status === 'dead');
+  // The proxy of a `proxy:` block starts with any `up` or `restart`, so a dead one is no dead service of the stack.
+  const dead = project.services.filter((service) => service.status === 'dead' && !(project.projectUrl !== null && service.name === PROXY));
   if (running.length === 0 && dead.length > 0) {
     // Portler still records how they ran (--prod, images, set, run mode); `restart` starts them again that way.
     if (choice.volumeSet !== undefined || choice.share !== undefined) {
       return { blocked: `${project.name}'s services died; c clears the picks so u starts them again as they ran, or run portler down first` };
     }
-    // A picked service that never ran gets --prod named, as beside running ones; a mix is restart's to refuse.
-    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...(prodArgs(project) ?? []), ...fileArgs(project)], env)] };
+    // A picked service that never ran gets --prod named, as beside running ones.
+    const prod = prodArgs(project);
+    if (!prod) return mixedProd(project);
+    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...prod, ...fileArgs(project)], env)] };
   }
   if (running.length === 0) {
     return { up: true, steps: [step(project.dir, ['up', '-d', ...named(project, choice.services), ...settingArgs(choice, true), ...fileArgs(project)], env)] };
@@ -221,8 +224,9 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
       .filter(Boolean)
       .join(' and ');
     // `down` forgets the stack's flags, so the new `up` names what ran and what is picked.
-    const starts = [...new Set([...running, ...choice.services])];
-    const services = all.every((name) => starts.includes(name)) ? [] : starts;
+    const starts = named(project, [...new Set([...running, ...choice.services])]);
+    // Only the proxy running: `up` starts the whole stack.
+    const services = starts.length === 0 || named(project, all).every((name) => starts.includes(name)) ? [] : starts;
     const relaunch: Relaunch = { services, volumeSet: target, share: choice.share === undefined ? now.share : choice.share, pins: pinsFor(project, services, prod) };
     return {
       up: true,
