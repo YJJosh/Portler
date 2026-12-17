@@ -395,6 +395,33 @@ describe('runtime: commands on this machine', () => {
     assert.equal((await portler(dir, ['run', 'pinned-version'])).stdout, 'node 24.1.0\n');
   });
 
+  it('env shows the GOROOT and GOTOOLCHAIN the runtime gives a service, not an env: value it replaces', async () => {
+    const dir = await project([
+      'runtime: [go@1.27]',
+      'services:',
+      '  api:',
+      '    command: go',
+      '    healthcheck: none',
+      '    env:',
+      '      GOROOT: /from-yml',
+    ]);
+    const goroot = `${dir}/.global/runtimes/go/1.27.1-${HOST}`;
+    for (const args of [['env', 'api'], ['env']]) {
+      const shown = await portler(dir, args);
+      assert.equal(shown.status, 0, shown.stderr);
+      assert.match(shown.stdout, new RegExp(`^GOROOT=${goroot.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`, 'm'), `${args.join(' ')}: ${shown.stdout}`);
+      assert.match(shown.stdout, /^GOTOOLCHAIN=local$/m);
+    }
+    const own = await portler(dir, ['env', 'api'], { env: { GOTOOLCHAIN: 'go1.30.0' } });
+    assert.doesNotMatch(own.stdout, /^GOTOOLCHAIN=/m, 'a GOTOOLCHAIN of the shell stays the service\'s, as for run');
+
+    await fs.writeFile(path.join(dir, 'portler.yml'), (await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')).replace('go@1.27', 'go@9'));
+    const unknown = await portler(dir, ['env', 'api']);
+    assert.equal(unknown.status, 0, 'env still shows the rest');
+    assert.match(unknown.stdout, /^GOROOT=\/from-yml$/m);
+    assert.match(unknown.stderr, /warning: service "api": .*go@9.*; the variables its runtime sets are not shown/);
+  });
+
   it('names a selector no release matches; prereleases need their exact version', async () => {
     const dir = await project(['services:', '  api:', '    runtime: node@26', '    command: x', 'tasks:', '  t:', '    run: "true"', '    service: api']);
     const result = await portler(dir, ['run', 't']);
