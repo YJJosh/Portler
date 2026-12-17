@@ -8,6 +8,7 @@ import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { assertContainerEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
+import { processGroupAlive } from '../../process/pids.ts';
 import {
   isPidAlive,
   liveServiceNames,
@@ -300,8 +301,8 @@ export interface ForegroundRun {
   reserve: readonly string[];
   /** The entries it recorded, by service. */
   started: ReadonlyMap<string, PidServiceInfo>;
-  /** This process started those entries' leaders in the startup now rolled back (StopOptions.startedHere). */
-  startedHere?: boolean;
+  /** The entries whose groups this process started and watched in the startup now rolled back (StopOptions.startedHere). */
+  startedHere?: ReadonlyMap<string, PidServiceInfo>;
   /** The dependencies of another run's entry that recorded none. */
   unrecordedDependencies: (serviceName: string) => Promise<string[]>;
 }
@@ -326,7 +327,7 @@ export async function teardownRun(
   // while this foreground run was waiting. Names alone do not prove ownership.
   const current = await readPids(run.projectDir);
   const stopNames: string[] = [];
-  const own = new Set<string>();
+  const own = new Map<string, PidServiceInfo>();
   const replaced = new Set<string>();
   // Every selected service is examined, port or not: a stale portless entry is this run's to prune too.
   // A Docker entry is alive while its labelled container runs, even with the shell's pid gone, since
@@ -346,7 +347,8 @@ export async function teardownRun(
     const started = run.started.get(serviceName);
     if (started && sameEntry(info, started)) {
       stopNames.push(serviceName);
-      own.add(serviceName);
+      const watched = run.startedHere?.get(serviceName);
+      if (watched && sameEntry(info, watched)) own.set(serviceName, watched);
       continue;
     }
     const alive = await livenessOf(serviceName, info);
@@ -385,7 +387,7 @@ export async function teardownRun(
       process.stderr.write(`[portler] leaving service "${serviceName}" alone: a service another run started depends on it.\n`);
     }
   }
-  const result = await stopServices(run.projectDir, toStop, run.startedHere ? { startedHere: own } : {});
+  const result = await stopServices(run.projectDir, toStop, { startedHere: own });
   const incomplete = reportIncompleteTeardown(result);
   // Also release what was stopped or pruned: a restart can give a portless service of this
   // run a port, and a dead replacement's reservation would block it until the next prune.
@@ -550,6 +552,24 @@ export async function startPhase(
 
   const startedEntries = new Map<string, PidServiceInfo>();
   const children = new Map<string, ReturnType<typeof spawnService>>();
+  // A leader that exits leaves its group id reserved only while members remain. So until startup ends, the group of a
+  // service whose leader exited is watched: never seen empty since, it is still this run's to stop in a rollback.
+  const groups = new Map<string, { pid: number; lost: boolean; timer?: NodeJS.Timeout }>();
+  const followGroup = (group: { pid: number; lost: boolean; timer?: NodeJS.Timeout }): void => {
+    const check = (): void => {
+      if (group.lost || processGroupAlive(group.pid)) return;
+      group.lost = true;
+      clearInterval(group.timer);
+    };
+    check();
+    if (!group.lost) group.timer = setInterval(check, 50).unref();
+  };
+  const stopFollowingGroups = (): void => {
+    for (const group of groups.values()) {
+      clearInterval(group.timer);
+      group.lost = true;
+    }
+  };
   // The live services of other runs the last teardown pass found, as their
   // entries read then: what it kept, it kept for them.
   let foreignRoots: ForeignRoot[] = [];
@@ -561,7 +581,7 @@ export async function startPhase(
       selected: selectedNames,
       reserve: reserveNames,
       started: startedEntries,
-      startedHere,
+      ...(startedHere ? { startedHere: new Map([...startedEntries].filter(([name, info]) => groups.get(name)?.pid === info.pid && !groups.get(name)!.lost)) } : {}),
       // Read again on each pass, as portler.yml may have changed in between.
       unrecordedDependencies: configDependencies(config),
     };
@@ -751,8 +771,11 @@ export async function startPhase(
           staleId = stale?.status === 'running' ? stale.id : undefined;
           readyFrom = Date.now();
           const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
+          const group = child.pid === undefined ? undefined : { pid: child.pid, lost: false };
+          if (group) groups.set(serviceName, group);
           child.once('exit', () => {
             childExited = true;
+            if (group) followGroup(group);
           });
           // A spawn that fails emits only 'error', never 'exit'.
           child.once('error', () => {
@@ -905,6 +928,8 @@ export async function startPhase(
       await teardown({ keepAdopted: false, startedHere: true });
     } catch (teardownError) {
       process.stderr.write(`[portler] warning: rollback was incomplete: ${(teardownError as Error).message}\n`);
+    } finally {
+      stopFollowingGroups();
     }
     throw error;
   }
@@ -913,6 +938,7 @@ export async function startPhase(
     process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);
   }
 
+  stopFollowingGroups();
   // With a signal, startServices says it once a late signal can no longer roll the start back.
   if (options.detach && !options.signal) {
     process.stdout.write('[portler] services started in background\n');

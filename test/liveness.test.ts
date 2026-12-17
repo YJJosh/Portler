@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readProcessStartToken } from '../src/process/identity.ts';
 import { serviceLiveness } from '../src/process/liveness.ts';
 import { isPidAlive, isPidRunning, processGroupAlive, readPids } from '../src/process/pids.ts';
 import { startZombieGroup, waitFor } from './zombie-group.ts';
@@ -86,25 +87,33 @@ it('the rollback of a failed startup stops the group its exited service left beh
   const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
     cwd: dir, encoding: 'utf8', env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
   });
-  let member = 0;
+  // Only the member this test saw, and only while its start token still matches.
+  let member: { pid: number; token: string | null } | undefined;
+  const readMember = async () => {
+    const pid = Number(await fs.readFile(path.join(dir, 'member'), 'utf8').catch(() => '0'));
+    return pid > 0 ? { pid, token: await readProcessStartToken(pid) } : undefined;
+  };
   try {
     // The leader exits during startup; the member it started stays in its group, as a build server does.
     await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {api: {command: "sleep 60 & echo $! > member; exit 1", port: 8080, port_env: PORT}}\n');
     const first = run('up', '-d');
-    member = Number(await fs.readFile(path.join(dir, 'member'), 'utf8').catch(() => '0'));
+    member = await readMember();
     assert.equal(first.status, 1, first.stderr);
-    assert.ok(member > 0, first.stderr);
+    assert.ok(member, first.stderr);
     assert.match(first.stderr, /service "api" exited before it became ready/);
     assert.doesNotMatch(first.stderr, /did not verify that group|rollback was incomplete/);
-    assert.equal(await waitFor(() => isPidAlive(member), false), false, 'the member was stopped with its group');
+    assert.equal(await waitFor(() => isPidAlive(member!.pid), false), false, 'the member was stopped with its group');
+    member = undefined;
     assert.equal((await readPids(dir))?.services.api, undefined);
     // Nothing is left that would make the next up refuse.
     const again = run('up', '-d');
     assert.doesNotMatch(again.stderr, /already running/);
     assert.match(again.stderr, /service "api" exited before it became ready/);
-    member = Number(await fs.readFile(path.join(dir, 'member'), 'utf8').catch(() => '0'));
+    member = await readMember();
   } finally {
-    if (member > 0) try { process.kill(member, 'SIGKILL'); } catch { /* already gone */ }
+    if (member?.token && await readProcessStartToken(member.pid) === member.token) {
+      try { process.kill(member.pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
     await fs.rm(dir, { recursive: true, force: true });
   }
 });

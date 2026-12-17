@@ -24,9 +24,10 @@ const POLL_MS = 50;
 export interface StopOptions {
   /** Signal unverifiable pids (no start token, failed capture); a 'reused' pid never. */
   force?: boolean;
-  /** Services whose leader this process started during the startup now rolled back: a group that outlives that
-   * leader is still theirs, as the kernel keeps a pgid with members reserved. */
-  startedHere?: ReadonlySet<string>;
+  /** Entries whose group this process started and watched, never seen empty, during the startup now rolled back: such
+   * a group is still theirs after its leader exited, as the kernel keeps a pgid with members reserved. Only an entry
+   * that is still this one (pid and start identity) counts. */
+  startedHere?: ReadonlyMap<string, PidServiceInfo>;
 }
 
 export interface StopResult {
@@ -44,6 +45,10 @@ export interface StopResult {
   containersRemoved: string[];
   /** Services whose container may still exist: not stopped for a dependent, or its removal failed. Their network stays. */
   containersKept: string[];
+}
+
+function sameStart(watched: PidServiceInfo | undefined, info: PidServiceInfo): boolean {
+  return watched !== undefined && watched.pid === info.pid && watched.startToken === info.startToken && watched.startTime === info.startTime;
 }
 
 /** 'alive' also covers EPERM: the group exists but is not ours to signal. */
@@ -524,7 +529,7 @@ async function stopLevel(
     .map(([name, info]) => ({
       name,
       info,
-      provenOurs: options.startedHere?.has(name) === true,
+      provenOurs: sameStart(options.startedHere?.get(name), info),
       forced: options.force === true,
       verdict: 'gone' as IdentityVerdict,
       group: 'gone' as GroupState,

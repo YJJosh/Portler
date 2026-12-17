@@ -437,13 +437,15 @@ describe('stopServices: the SIGKILL round', () => {
       }));
       return { signals, result };
     };
-    const own = await run({ startedHere: new Set(['api']) }, 'gone');
+    const own = await run({ startedHere: new Map([['api', pidInfo(PID, TOKEN)]]) }, 'gone');
     assert.deepEqual(own.signals, ['SIGTERM']);
     assert.deepEqual(own.result.stopped, ['api']);
-    const other = await run({ startedHere: new Set(['web']) }, 'gone');
+    const other = await run({ startedHere: new Map([['web', pidInfo(PID, TOKEN)]]) }, 'gone');
     assert.deepEqual(other.signals, [], 'another service\'s start proves nothing');
     assert.deepEqual(other.result.unverified, ['api']);
-    const reused = await run({ startedHere: new Set(['api']) }, 'reused');
+    const replaced = await run({ startedHere: new Map([['api', pidInfo(PID + 1, TOKEN)]]) }, 'gone');
+    assert.deepEqual(replaced.signals, [], 'an entry with another pid than the one started is not the one watched');
+    const reused = await run({ startedHere: new Map([['api', pidInfo(PID, TOKEN)]]) }, 'reused');
     assert.deepEqual(reused.signals, [], 'a pid another process holds is never signalled');
   });
 
