@@ -37,9 +37,11 @@ describe('lifecycle fixes', () => {
     const searchPath = [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
     if (searchPath.split(path.delimiter).some((dir) => spawnSync('test', ['-x', path.join(dir, 'erl')]).status === 0)) return;
     env.PATH = searchPath;
-    await config('services:\n  api:\n    command: exec sleep 30\n');
+    // A use_env file without PATH leaves the commands Portler's PATH.
+    await fs.writeFile(path.join(projectDir, '.env'), 'GREETING=hi\n');
+    await config('use_env: [.env]\nservices:\n  api:\n    command: exec sleep 30\n');
     assert.equal(portler('up', '-d').status, 0);
-    await config('services:\n  api:\n    command: exec sleep 30\n    runtime: elixir@1.18\n');
+    await config('use_env: [.env]\nservices:\n  api:\n    command: exec sleep 30\n    runtime: elixir@1.18\n');
     const restart = portler('restart', 'api');
     assert.notEqual(restart.status, 0);
     assert.match(restart.stderr, /elixir@1\.18 runs on Erlang, and this machine has no erl on PATH/);

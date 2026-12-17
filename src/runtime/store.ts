@@ -141,9 +141,13 @@ export interface IndexRead {
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
+// Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
+function keptIndexFile(tool: RuntimeTool, url: string): string {
+  return path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+}
+
 async function readIndex(tool: RuntimeTool, url: string, selector: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
-  // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
-  const file = path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+  const file = keptIndexFile(tool, url);
   let cached: { releases: Release[]; age: number } | undefined;
   try {
     const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
@@ -166,13 +170,21 @@ async function readIndex(tool: RuntimeTool, url: string, selector: string, signa
   }
 }
 
-/** The tool's releases for `target`: the cached index while under a day old (unless `refresh`), else a fresh one,
- * else the old copy. Once per process and list. `selector` matters only to a tool with listVersions. */
-/** The release list this process has read already, if any; never asks the server. */
-export function readReleaseIndex(tool: RuntimeTool, target: RuntimeTarget): Promise<IndexRead> | undefined {
-  return indexes.get(tool.indexUrl(target));
+/** The release list this process has read, else the copy kept on disk, of any age; undefined when there is none. Never
+ * asks the server. */
+export async function keptReleases(tool: RuntimeTool, target: RuntimeTarget): Promise<Release[] | undefined> {
+  const url = tool.indexUrl(target);
+  const read = indexes.get(url);
+  if (read) return read.then((index) => index.releases, () => undefined);
+  try {
+    return tool.parseIndex(await fs.readFile(keptIndexFile(tool, url), 'utf8'));
+  } catch {
+    return undefined;
+  }
 }
 
+/** The tool's releases for `target`: the cached index while under a day old (unless `refresh`), else a fresh one,
+ * else the old copy. Once per process and list. `selector` matters only to a tool with listVersions. */
 export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false, selector = ''): Promise<IndexRead> {
   const key = tool.listVersions ? `${tool.indexUrl(target)}#${selector}` : tool.indexUrl(target);
   let pending = refresh ? undefined : indexes.get(key);
