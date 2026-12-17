@@ -192,6 +192,9 @@ export interface PortlerConfig {
   dockerNetworkExplicit?: true;
   /** Set by applyProduction: the deployment (process env, then use_env files) wins over config env. */
   production?: boolean;
+  /** Set for a render of a `--release`: the name that scopes its volumes (`name:`, else the release's), and so its
+   * `portler.checkout_id`. */
+  releaseScope?: string;
   /** Set by applyDockerMode and applyK8sMode; absent for a plain (local) run. */
   runMode?: 'docker' | 'k8s';
   filePath: string;

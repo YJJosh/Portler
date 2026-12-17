@@ -32,10 +32,10 @@ export function defaultDockerContainer(projectDir: string, serviceName: string):
 /**
  * `portler.checkout_id` and PORTLER_CHECKOUT_ID: the hash this project folder's container and network names carry, so
  * each checkout and worktree gets its own. Under --prod with `name:`, which replaces that hash in those names, the
- * hash of the name, the same in every release folder.
+ * hash of the name, the same in every release folder; in a release's renders, the hash of the name its volumes carry.
  */
-export function checkoutId(config: Pick<PortlerConfig, 'projectDir' | 'name' | 'production'>): string {
-  return fnv1aBase36(config.production && config.name !== undefined ? config.name : config.projectDir);
+export function checkoutId(config: Pick<PortlerConfig, 'projectDir' | 'name' | 'production' | 'releaseScope'>): string {
+  return fnv1aBase36(config.releaseScope ?? (config.production && config.name !== undefined ? config.name : config.projectDir));
 }
 
 export function defaultDockerNetwork(projectDir: string): string {

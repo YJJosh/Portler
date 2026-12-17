@@ -27,7 +27,7 @@ export const GENERATED_SERVICE_ENV_SUFFIXES = [
 
 /** PORTLER_* variables exposing every assigned port, URL, host and Docker metadata to services, and with `config`
  * PORTLER_CHECKOUT_ID. */
-export function buildGeneratedEnv(assignments: Assignments, config?: Pick<PortlerConfig, 'projectDir' | 'name' | 'production'>): EnvMap {
+export function buildGeneratedEnv(assignments: Assignments, config?: Pick<PortlerConfig, 'projectDir' | 'name' | 'production' | 'releaseScope'>): EnvMap {
   const env: EnvMap = {};
   const serviceNames = Object.keys(assignments).sort();
 
