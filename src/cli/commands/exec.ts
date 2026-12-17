@@ -7,15 +7,11 @@ import { withOwnerRuntime } from '../../runtime/index.ts';
 import { findTool } from '../../runtime/tools.ts';
 import { didYouMean } from '../../util/suggest.ts';
 import { printable } from '../../util/terminal.ts';
+import { isWithin } from '../../util/fs.ts';
 import type { EnvMap } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 
 const USAGE = 'usage: portler exec [--service <name>] -- <command>...';
-
-function inside(dir: string, folder: string): boolean {
-  const relative = path.relative(folder, dir);
-  return !relative.startsWith('..') && !path.isAbsolute(relative);
-}
 
 // The names an entry's programs likely have: `node`, `cargo` (rust), `bunx` (bun), `jq` (mise:jq), `cli` (github:cli/cli).
 function programNames(entry: string): Set<string> {
@@ -26,15 +22,17 @@ function programNames(entry: string): Set<string> {
 }
 
 /** Services with entries of their own that this command likely wants: it runs in the service's `cwd`, or its
- * program is one of those tools. */
+ * program is one of those tools and the top level has no entry for that tool. */
 function serviceHints(project: RuntimeProject, cwd: string, program: string): string[] {
   const shared = new Set(project.runtime ?? []);
+  const topTools = new Set((project.runtime ?? []).map(runtimeToolName));
   const hints: string[] = [];
   for (const [name, service] of Object.entries(project.services)) {
     const own = (service.runtime ?? []).filter((entry) => !shared.has(entry));
     if (own.length === 0) continue;
-    const inServiceFolder = service.cwd !== project.projectDir && inside(cwd, service.cwd);
-    if (!inServiceFolder && !own.some((entry) => programNames(entry).has(program))) continue;
+    const inServiceFolder = service.cwd !== project.projectDir && isWithin(cwd, service.cwd);
+    const missingTool = own.some((entry) => !topTools.has(runtimeToolName(entry)) && programNames(entry).has(program));
+    if (!inServiceFolder && !missingTool) continue;
     hints.push(`service "${name}" has ${own.join(', ')} of its own: "portler exec --service ${shellQuote(name)} -- ..." runs with it`);
   }
   return hints;
@@ -59,7 +57,7 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   const service = args.service === undefined ? undefined : project.services[args.service];
   if (args.service !== undefined && !service) {
     const known = Object.keys(project.services);
-    throw new Error(`unknown service "${args.service}"${didYouMean(args.service, known)}. Services: ${known.join(', ')}.`);
+    throw new Error(`unknown service "${args.service}"${didYouMean(args.service, known)}. Services: ${known.join(', ') || '(none)'}.`);
   }
   const entries = service ? service.runtime : project.runtime;
   const owner = args.service === undefined ? 'the project' : `service "${args.service}"`;
@@ -72,7 +70,7 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   const env = await withOwnerRuntime(process.env as EnvMap, entries, owner, project);
   // `exec` makes the shell run the program from PATH, never a builtin or keyword of the same name (printf, if).
   const line = `exec ${command.map(shellQuote).join(' ')}`;
-  // As in `portler run`: with a TTY the command stays in Portler's process group to read the terminal (a signal to
-  // Portler reaches only its shell); without one it gets its own group, so signals reach the tree.
+  // As in `portler run`: with a TTY the command stays in Portler's process group to read the terminal, and a signal
+  // to Portler is passed to it (the shell `exec`s it); without one it gets its own group, so signals reach the tree.
   return process.stdin.isTTY ? runForeground(line, cwd, env) : runShell(line, cwd, env);
 }

@@ -597,7 +597,10 @@ describe('portler exec', () => {
     assert.equal(first.status, 3, first.stderr);
     assert.equal(first.stdout, `node 24.2.0\n${web}\n`, 'the top-level entry, in the current folder; stdout is the command\'s');
     assert.match(first.stderr, /^\[portler\] runtime: downloading node 24\.2\.0 /m);
-    assert.doesNotMatch(first.stderr, /service "/, 'no hint: node is the top-level tool and web is no service\'s folder');
+    assert.doesNotMatch(first.stderr, /service "/, 'no hint: web is no service\'s folder');
+    const direct = await inProject(dir, ['exec', '--', 'node'], { cwd: web });
+    assert.equal(direct.stdout, 'node 24.2.0\n');
+    assert.doesNotMatch(direct.stderr, /service "/, 'no hint for api\'s node@22: the top level has node');
 
     assert.equal((await inProject(dir, ['x', '--service', 'api', '--', 'node'], { cwd: web })).stdout, 'node 22.5.0\n');
     const go = await inProject(dir, ['exec', '--service=worker', '--', 'sh', '-c', 'go; echo "$GOROOT"']);

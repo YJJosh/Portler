@@ -49,6 +49,7 @@ Options:
       --check             For "update": only say whether a newer release exists. For
                           "lock": write nothing, exit 1 unless the lock covers portler.yml
       --upgrade           For "lock": resolve every entry again, not only new ones
+      --service <name>    For "exec": that service's runtime: entries instead of the top-level ones
       --reveal            For "env": print values marked "secret: true" (and, with
                           --prod, secret-looking ones) instead of ***
       --drain-ms <ms>     For "start": after the shell exits, wait up to <ms> for the rest

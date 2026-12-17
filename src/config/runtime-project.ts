@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
-import { pathExists } from '../util/fs.ts';
+import { isWithin, pathExists } from '../util/fs.ts';
 import { assertMinPortlerVersion, CONFIG_FILE_NAMES } from './loader.ts';
 import { applyServicePreset } from './presets.ts';
 import { mergeRuntime, normalizeRuntime } from './runtime.ts';
@@ -29,10 +29,7 @@ async function configIn(dir: string): Promise<string | undefined> {
 // folder is a real path, so the home folder is compared as one too.
 async function homeBoundary(): Promise<(dir: string) => boolean> {
   const home = await fs.realpath(os.homedir()).catch(() => path.resolve(os.homedir()));
-  return (dir) => {
-    const relative = path.relative(dir, home);
-    return !relative.startsWith('..') && !path.isAbsolute(relative);
-  };
+  return (dir) => isWithin(home, dir);
 }
 
 /** The portler.yml of the current folder or the nearest one above it, up to the git checkout root; the rule and why
@@ -63,22 +60,24 @@ function pick(map: Record<string, unknown>, keys: readonly string[]): Record<str
 }
 
 /** The `runtime:` entries of the portler.yml at `filePath`, with presets applied as `loadConfig` applies them. Only
- * `service`'s preset must load: another service's that fails gets no entries of its own, as it only feeds hints. */
+ * `service` must load: another service that fails is left out, as it only feeds hints. */
 export async function loadRuntimeConfig(filePath: string, projectDir: string, service?: string): Promise<RuntimeProject> {
   const root = parseYaml(await fs.readFile(filePath, 'utf8'), path.basename(filePath));
   assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
   const runtime = normalizeRuntime(root.runtime, 'runtime');
   if (!isObject(root.services)) throw new Error(`${path.basename(filePath)} must contain a top-level "services:" mapping with at least one service`);
   const services: RuntimeProject['services'] = Object.create(null);
-  for (const [name, written] of Object.entries(root.services)) {
+  const load = async (name: string, written: unknown): Promise<RuntimeProject['services'][string]> => {
     if (!isObject(written)) throw new Error(`services.${name} must be an object`);
     // Only the keys exec reads, so a mistake in another key does not stop it, also when a preset layers it.
-    const own = pick(written, ['use', 'runtime', 'cwd']);
-    const layered = name === service ? await applyServicePreset(own, name, projectDir) : await applyServicePreset(own, name, projectDir).catch(() => undefined);
-    if (!layered) continue;
+    const layered = await applyServicePreset(pick(written, ['use', 'runtime', 'cwd']), name, projectDir);
     const entries = mergeRuntime(runtime, normalizeRuntime(layered.runtime, `services.${name}.runtime`));
     const cwd = path.resolve(projectDir, optionalString(layered.cwd, `services.${name}.cwd`) ?? '.');
-    services[name] = { ...(entries ? { runtime: entries } : {}), cwd };
+    return { ...(entries ? { runtime: entries } : {}), cwd };
+  };
+  for (const [name, written] of Object.entries(root.services)) {
+    const loaded = name === service ? await load(name, written) : await load(name, written).catch(() => undefined);
+    if (loaded) services[name] = loaded;
   }
   return { filePath, projectDir, ...(runtime?.length ? { runtime } : {}), services };
 }

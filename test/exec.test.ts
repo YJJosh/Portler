@@ -67,7 +67,7 @@ describe('portler exec', () => {
     const result0 = exec(dir, 'exec', '--', 'true');
     assert.equal(result0.status, 0, result0.stderr);
     // Preset files are read from portler.yml's folder, also with --file; another service's broken one only loses its hint.
-    const presets = await write('presets/portler.yml', `${SERVICES}  db:\n    use: ./db.yml\n  gone:\n    use: ./missing.yml\n`);
+    const presets = await write('presets/portler.yml', `${SERVICES}  db:\n    use: ./db.yml\n  gone:\n    use: ./missing.yml\n  draft:\n  odd:\n    cwd: 123\n`);
     await write('presets/db.yml', 'image: postgres:18\n');
     const sub = await folder('presets/web');
     const viaFile = exec(sub, 'exec', '--file', '../portler.yml', '--service', 'db', '--', 'true');
@@ -102,6 +102,13 @@ describe('portler exec', () => {
     assert.match(exec(worktree, 'exec', '--', 'true').stderr, /could not find portler\.yml in .*\/wt\/pkg or a folder above it up to the git checkout root .*\/wt;/);
 
     // A dotfiles repository in the home folder makes no checkout of the folders below it.
+    // A folder whose name starts with ".." is inside, not above.
+    await write('dots/..home/x');
+    env.HOME = path.join(root, 'dots', '..home');
+    await write('dots/portler.yml', SERVICES);
+    assert.match(exec(path.join(root, 'dots'), 'exec', '--', 'true').stderr, /could not find portler\.yml in .*\/dots; name one/, 'the folder above HOME');
+    env.HOME = path.join(root, 'home');
+
     await write('home/.git/HEAD');
     await write('home/portler.yml', SERVICES);
     const project = await folder('home/project/x');
@@ -129,6 +136,8 @@ describe('portler exec', () => {
     assert.equal(named.status, 2);
     assert.match(named.stderr, /exec takes its command after "--": for a service's runtime: portler exec --service api -- \.\.\./);
     assert.match(exec(dir, 'x', 'node', '-v').stderr, /error: exec takes its command after "--": portler exec -- node -v\n/);
+    assert.match(exec(dir, 'x', 'sh', '-c', 'echo a b').stderr, /portler exec -- sh -c 'echo a b'\n/);
+    assert.match(exec(dir, 'x', 'api', '--bad', '--', 'true').stderr, /unknown flag "--bad"/);
     assert.match(exec(dir, 'x', 'node', 'app.js').stderr, /exec takes its command after "--": portler exec -- node app\.js\n/);
     assert.match(exec(dir, 'x', 'node@24', '--', 'node').stderr, /after "--": usage: portler exec \[--service <name>\] -- <command>\.\.\.\n/);
     assert.equal(exec(dir, 'exec', '--').status, 2);
