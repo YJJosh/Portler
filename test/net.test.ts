@@ -266,6 +266,7 @@ describe('the user config', () => {
       assert.equal(proxyFor(new URL('http://a.example/'))?.host, 'config-http:8080');
       setEnv({ PORTLER_CONFIG: config, HTTPS_PROXY: '' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'config-proxy:3128', 'an empty variable counts as not set, as in curl');
+      assert.equal('HTTPS_PROXY' in proxyEnv(), false, 'the empty one does not stay next to the config\'s');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

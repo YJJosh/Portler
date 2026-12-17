@@ -85,7 +85,10 @@ export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
   const merged: NodeJS.ProcessEnv = { ...env };
   const envHasAll = variable('all_proxy', env) !== undefined;
   for (const [name, value] of Object.entries(configured)) {
-    if (variable(name, env) === undefined && (name === 'no_proxy' || !envHasAll)) merged[name] = value;
+    if (variable(name, env) !== undefined || (name !== 'no_proxy' && envHasAll)) continue;
+    merged[name] = value;
+    // An empty uppercase one counts as not set here, but a program that reads it first (mise) may not skip it.
+    delete merged[name.toUpperCase()];
   }
   return merged;
 }
