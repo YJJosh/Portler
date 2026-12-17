@@ -448,8 +448,9 @@ export async function startPhase(
   const orderedNames = expandAndOrderServices(raw, requestedRootNames);
   const images = options.images ?? {};
   const pidsBefore = await readPids(rawConfig.projectDir);
-  // Before the checks below, which read a failed inspect as "running" or blame a volume.
-  if (orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable(options.signal);
+  // Before the checks below, which read a failed inspect as "running" or blame a volume. restart asks before its stop,
+  // for only what it starts: a container it leaves running may be one Docker cannot be asked about.
+  if (!options.skipRunning && orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable(options.signal);
   // Running as `ps` reports it: starting a Docker service whose container outlived its `docker run`
   // shell would remove that container. One that cannot be inspected counts as running too.
   const runningNames = new Set(

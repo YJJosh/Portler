@@ -22,7 +22,7 @@ export async function assertEngineReachable(signal?: AbortSignal, run: CommandRu
   const group = /permission denied/i.test(reason) && process.platform === 'linux' && !podman
     ? '; for access to its socket, add your user to the "docker" group, then log in again'
     : '';
-  throw new Error(`${podman ? 'Podman' : 'Docker'} is not reachable: ${reason.replace(/\.$/, '')}. ${start}${group}.`);
+  throw new Error(`${podman ? 'Podman' : 'Docker'} is not reachable: ${reason}${/[.?!]$/.test(reason) ? '' : '.'} ${start}${group}.`);
 }
 
 /** Holds the owning project directory; volumes use the same label. */
