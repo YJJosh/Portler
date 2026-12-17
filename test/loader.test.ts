@@ -468,8 +468,6 @@ describe('Docker names and URL schemes', () => {
       ['image: "x:::"', /^services\.web\.image "x:::" is not a Docker image name/],
       ['image: ""', /^services\.web\.image "" is not a Docker image name/],
       ['image: Example/Web', /^services\.web\.image "Example\/Web" is not a Docker image name/],
-      ['image: Example/web', /^services\.web\.image "Example\/web" is not a Docker image name/],
-      ['image: LOCALHOST/app', /is not a Docker image name/],
       ['docker: "x:::"', /^services\.web\.docker "x:::" is not a Docker image name/],
       ['docker: {image: "a b"}', /^services\.web\.docker\.image "a b" is not a Docker image name/],
       ['image: redis:8\n    container_name: "Bad Name!"', /^services\.web\.container_name "Bad Name!" is not a Docker container name/],
@@ -497,6 +495,8 @@ describe('Docker names and URL schemes', () => {
       'image: Localhost:5000/app',
       'image: localhost/app',
       'image: registry:5000/app',
+      // A registry, as Docker reads it.
+      'image: MyNas/team/app',
       `image: ${'a'.repeat(255)}:1`,
       'image: app@sha512:' + 'b'.repeat(128),
       'docker: true\n    image: redis:8',

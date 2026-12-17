@@ -1,9 +1,8 @@
 // Docker's image reference grammar (github.com/distribution/reference), and the container names Docker takes.
 
 const DOMAIN_PART = '(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])';
-// A registry only when the first part has a dot or a port, is IPv6, or is `localhost`, as Docker reads it: `Example/web`
-// is a Docker Hub path, and uppercase there is refused.
-const DOMAIN = `(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})+(?::[0-9]+)?|${DOMAIN_PART}:[0-9]+|localhost|\\[[0-9a-fA-F:]+\\](?::[0-9]+)?)`;
+// Docker reads a first part with uppercase as a registry too (`MyNas/team/app`), so any host name may come first.
+const DOMAIN = `(?:${DOMAIN_PART}(?:\\.${DOMAIN_PART})*|\\[[0-9a-fA-F:]+\\])(?::[0-9]+)?`;
 const COMPONENT = '[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*';
 const TAG = '[\\w][\\w.-]{0,127}';
 const DIGEST = '[A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*:[0-9a-fA-F]{32,}';
