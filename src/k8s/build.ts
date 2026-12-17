@@ -10,6 +10,7 @@ import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, generatedD
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import { maskUrlCredentials } from '../util/url-credentials.ts';
+import { projectStatePath } from '../state/index.ts';
 import { containerEngine, containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
@@ -194,8 +195,15 @@ export async function buildServiceImages(
       }
       const explain = generated ? (output: string) => downloadFailure(output, serviceName, proxyHint) : undefined;
       const dockerfile = path.relative(config.projectDir, generatedDockerfilePath(config.projectDir, serviceName));
+      // Only Portler's own Dockerfile: the output of a project's own build is printed as it comes.
       const rewrite = generated ? (line: string) => installScriptNote(line, dockerfile) : undefined;
-      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain, rewrite);
+      const rawLog = generated ? projectStatePath(config.projectDir, 'build', `${serviceName}.build.log`) : undefined;
+      try {
+        await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain, rewrite, rawLog);
+      } catch (error) {
+        if (rawLog === undefined || signal?.aborted || !(error instanceof Error)) throw error;
+        throw new Error(`${error.message}. Docker's whole output, as it printed it: ${path.relative(config.projectDir, rawLog)}`);
+      }
     } finally {
       await secrets.cleanup();
     }

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
 import { prefixStream } from '../process/index.ts';
 import { stopChildOnAbort } from '../util/exec.ts';
 
@@ -27,6 +28,8 @@ export function runStreaming(
   explain?: (output: string) => string | undefined,
   /** Changes each printed line; `explain` still gets the output as the command wrote it. */
   rewrite?: (line: string) => string,
+  /** A file that gets the whole output as the command wrote it (owner-only). */
+  rawLog?: string,
 ): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
@@ -35,6 +38,14 @@ export function runStreaming(
 
     if (child.stdout) prefixStream(prefix, child.stdout, process.stdout, signal, rewrite);
     if (child.stderr) prefixStream(prefix, child.stderr, process.stderr, signal, rewrite);
+    const raw = rawLog === undefined ? undefined : createWriteStream(rawLog, { mode: 0o600 });
+    // Best effort: a log that cannot be written does not fail the command.
+    raw?.on('error', () => {});
+    if (raw) {
+      child.stdout?.on('data', (chunk: Buffer) => raw.write(chunk));
+      child.stderr?.on('data', (chunk: Buffer) => raw.write(chunk));
+    }
+    const rawDone = (): Promise<void> => new Promise((done) => (raw && !raw.destroyed ? raw.end(done) : done()));
     let output = '';
     if (explain) {
       const keep = (chunk: Buffer | string): void => {
@@ -45,10 +56,10 @@ export function runStreaming(
     }
 
     child.on('error', (error) => {
-      void cleanup().then(() => reject(new Error(`failed to run ${command}: ${error.message}`)), reject);
+      void cleanup().then(rawDone).then(() => reject(new Error(`failed to run ${command}: ${error.message}`)), reject);
     });
     child.on('close', (code) => {
-      void cleanup().then(() => {
+      void cleanup().then(rawDone).then(() => {
         if (signal?.aborted) reject(signal.reason);
         else if (code === 0) resolve();
         else reject(new Error(explain?.(output) ?? `command failed (exit ${code ?? 'signal'}): ${commandLine(command, args)}`));
