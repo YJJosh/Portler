@@ -90,7 +90,7 @@ interface ProjectJson {
   folder: string;
   status: string;
   config: { file: string | null; error: string | null };
-  services: Array<{ name: string; status: string; volumeSet: string | null; port: number | null }>;
+  services: Array<{ name: string; status: string; volumeSet: string | null; port: number | null; earlierRun: boolean }>;
   problems: string[];
 }
 
@@ -182,7 +182,7 @@ describe('ps --all', () => {
     await updatePids(remade, (pids) => Object.assign(pids.services, { web }));
     await fs.rm(path.join(remade, '.portler', 'pids.json'));
     const { stdout } = await portler(['ps', '-a', '--json']);
-    const entry = (JSON.parse(stdout) as { projects: Array<ProjectJson & { services: Array<{ earlierRun: boolean }> }> }).projects.find((candidate) => candidate.dir === remade)!;
+    const entry = (JSON.parse(stdout) as { projects: ProjectJson[] }).projects.find((candidate) => candidate.dir === remade)!;
     assert.equal(entry.status, 'running');
     assert.deepEqual(entry.services.map((service) => [service.name, service.status, service.earlierRun]), [['web', 'running', true]]);
   });
