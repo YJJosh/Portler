@@ -38,10 +38,10 @@ portler policy [--json]
 | Flag | Description |
 | --- | --- |
 | `-f, --file <path>` | Use a specific portler.yml file (not for `init`; for `logs`, `-f` means `--follow`; use `--file` there) |
-| `-h, --help` | Show help (also `portler help`). `portler <command> --help` or `portler help <command>` shows one command's flags, examples and notes |
+| `-h, --help` | Show help (also `portler help`). `portler <command> --help` or `portler help <command>` shows one command's flags, examples and notes; for a command that does not exist it exits 2, as `portler <command>` does. Further words, such as service names, do not change which help it shows |
 | `-v, --version` | Print the version (also `portler version`) |
 
-Portler options go before `--`: everything after it is the command `run` or `exec` runs.
+Portler options go after the command (`portler ps --file other.yml`; `portler -f other.yml ps` is a usage error that shows this order) and before `--`: everything after it is the command `run` or `exec` runs.
 
 ## Command options
 
@@ -111,7 +111,7 @@ portler env api --json | jq -r .DATABASE_URL
 | --- | --- |
 | `0` | Success |
 | `1` | The command failed: an invalid `portler.yml`, a service that did not start, a failed download, and so on. The message on stderr says why. `check` also exits 1 when it found an advisory or an end of life |
-| `2` | Portler could not read the command line: an unknown command, subcommand or flag, a flag the command or subcommand does not take, a missing flag value |
+| `2` | Portler could not read the command line: an unknown command, subcommand or flag, a flag before the command or one the command or subcommand does not take, a missing flag value or argument, an extra argument, help for a command that does not exist, or a service or task name that `portler.yml` does not have. The message names the help to read, or the names there are (`Available services: web, db.`) |
 | `3` | A lookup could not be made: `check` when a network lookup failed (network, rate limit) and nothing else was found; `ps` and `logs` when the cluster `up k8s` deployed to could not be asked (`ps --all`: for any project), so what they show may be incomplete; `volumes --all` when Docker, or a lookup, did not answer |
 
 [`portler run`](/reference/cli/run), [`portler exec`](/reference/cli/exec) and [`portler start`](/reference/cli/start) exit with the status of the command they run. A foreground `portler up` stopped with Ctrl-C exits 130, and 143 when it gets SIGTERM.

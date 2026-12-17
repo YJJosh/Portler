@@ -34,6 +34,7 @@ import { currentPolicy, NewerPolicyError, setNewerPolicyAside } from '../net/set
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 import { printable } from '../util/terminal.ts';
+import { didYouMean } from '../util/suggest.ts';
 
 // `down` needs POSIX process groups and OS process start times; Windows has neither,
 // so `down` would leak processes. See "Supported platforms" in README.
@@ -101,6 +102,45 @@ export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   policy: new Set(['--json']),
 };
 
+/** What `portler <word>` takes as a command, also as `portler help <word>`. */
+const COMMAND_NAMES: readonly string[] = [...Object.keys(COMMAND_FLAGS), 'help', 'x'];
+
+/** `help` and `version` have no page of their own: their help is the main help. */
+const MAIN_HELP_WORDS = new Set(['help', 'version']);
+
+/** The words after `portler volumes` that name a subcommand; the volumes help covers them all. */
+const VOLUMES_SUBCOMMANDS = new Set(['list', 'ls', 'fork', 'fork-set', 'remove', 'rm', 'remove-set', 'prune']);
+
+function unknownCommand(words: readonly string[]): UsageError {
+  const [first = '', second] = words;
+  // `portler compose foo --help` says what `portler compose foo` says.
+  if (COMMAND_NAMES.includes(first) && second !== undefined) {
+    return new UsageError(`unknown ${first} subcommand "${second}". Run "portler ${first} --help" to see its usage.`);
+  }
+  return new UsageError(`unknown command "${first}"${didYouMean(first, [...COMMAND_NAMES, 'version'])}. Run "portler --help" to see the commands.`);
+}
+
+/** The flags that take the next word as their value, which is never the command. */
+const VALUE_FLAGS = new Set([
+  '-f', '--file', '--volume-set', '--image', '--release', '--namespace', '--tail', '--drain-ms', '--share', '--service', '--secret',
+  '--pvc-size', '--ingress-host', '--ingress-class', '--tls-secret', '--image-pull-secret', '--requests', '--limits', '--run-as-user',
+  '--restricted', '--no-restricted',
+]);
+
+/** `portler -f other.yml ps`: flags go after the command. */
+function flagBeforeCommand(rawArgs: readonly string[]): UsageError {
+  let at = 0;
+  while (at < rawArgs.length && rawArgs[at]!.startsWith('-')) at += VALUE_FLAGS.has(rawArgs[at]!) ? 2 : 1;
+  const command = rawArgs[at];
+  // In `logs`, -f is --follow.
+  const flags = rawArgs.slice(0, Math.min(at, rawArgs.length)).map((word) => (word === '-f' ? '--file' : word));
+  const quote = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`);
+  if (command === undefined || !COMMAND_NAMES.includes(command)) {
+    return new UsageError(`"${rawArgs[0]}" goes after the command: portler <command> ${flags.map(quote).join(' ')}. Run "portler --help" to see the commands.`);
+  }
+  return new UsageError(`"${rawArgs[0]}" goes after the command: portler ${[command, ...flags, ...rawArgs.slice(at + 1)].map(quote).join(' ')}`);
+}
+
 function validateCommandFlags(command: string, args: ParsedArgs): void {
   const used = [
     ...(args.prod ? ['--prod'] : []),
@@ -140,7 +180,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   const commandAllowed = command === 'down' && args.all ? new Set([...allowed.down!, '--yes']) : allowed[command];
   if (!commandAllowed) {
     // Before any check of the working folder, so a typo says so wherever it is typed.
-    if (command !== 'help') throw new UsageError(`unknown command "${command}"`);
+    if (command !== 'help') throw unknownCommand([command]);
     return;
   }
 
@@ -170,15 +210,25 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     return runForwardSupervisor(spec);
   }
 
+  const atStart = ['--help', '-h', '--version', '-v', 'version'].includes(command);
+  if (!atStart && !COMMAND_NAMES.includes(command)) {
+    // Before the flags are read, so `portler upp --tail 5` names the command, not the flag.
+    throw command.startsWith('-') ? flagBeforeCommand(rawArgs) : unknownCommand([command]);
+  }
+
   const args = usage(() => parseArgs(rawArgs.slice(1), command));
 
-  if (command === '--help' || command === '-h' || args.help) {
+  if (command === '--help' || command === '-h' || command === 'help' || args.help) {
     // `portler up --help`, `portler compose render --help`; `portler --help up` and `portler help up --help` too.
-    printHelp(command === 'help' || command.startsWith('-') ? args.positionals : [command, ...args.positionals]);
+    const words = command === 'help' || command.startsWith('-') ? args.positionals : [command, ...args.positionals];
+    // `portler volumes nope --help` says what `portler volumes nope` says.
+    if (words[0] === 'volumes' && words[1] !== undefined && !VOLUMES_SUBCOMMANDS.has(words[1])) throw unknownCommand(words);
+    if (!printHelp(MAIN_HELP_WORDS.has(words[0] ?? '') ? [] : words)) throw unknownCommand(words);
     return 0;
   }
 
   if (command === '--version' || command === '-v' || command === 'version') {
+    if (rawArgs.length > 1) throw new UsageError(`${command} takes no arguments or flags`);
     process.stdout.write(`${VERSION}\n`);
     return 0;
   }
@@ -269,11 +319,8 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       return commandUpdate(args);
     case 'policy':
       return commandPolicy(args);
-    case 'help':
-      printHelp(args.positionals);
-      return 0;
     default:
-      throw new UsageError(`unknown command "${command}"`);
+      throw unknownCommand([command]);
   }
 }
 

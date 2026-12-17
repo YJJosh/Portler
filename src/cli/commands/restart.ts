@@ -15,7 +15,7 @@ import { UsageError, type ParsedArgs } from '../args.ts';
 import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
-import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
+import { assertImageTargets, expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
 import { checkLaunch, launchConfig, prepareRuntimes, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
@@ -521,6 +521,7 @@ export async function restartAccepts(
 export async function commandRestart(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
+  assertImageTargets(loadedConfig, args.images);
   await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const request: RestartRequest = {
     mode,

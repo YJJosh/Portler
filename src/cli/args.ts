@@ -478,7 +478,9 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
         throw new Error(`exec takes its command after "--": portler exec ${[...flags, '--', ...positionals, ...args.slice(index)].map(quote).join(' ')}`);
       }
       const name = arg.split('=')[0]!;
-      throw new Error(`unknown flag "${name}"${didYouMean(name, KNOWN_FLAGS)}. Run "portler --help" to see the available flags.`);
+      // `portler --help` lists the commands, not their flags.
+      const help = /^[a-z]/.test(command) && command !== 'help' && command !== 'version' ? `portler ${command} --help` : 'portler --help';
+      throw new Error(`unknown flag "${name}"${didYouMean(name, KNOWN_FLAGS)}. Run "${help}" to see the available flags.`);
     }
 
     positionals.push(arg);
