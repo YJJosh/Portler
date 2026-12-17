@@ -256,7 +256,7 @@ $ portler up
 [portler] error: portler.yml has no services, which this command needs. It only has "tasks:" and "runtime:"; use portler run <task> or portler exec -- <command>
 ```
 
-Where `.portler/` exists, `portler ps` and `portler down` say the same as a warning and go by what it records, so they still stop what an earlier version of the file started; without it they fail like `up`. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
+Where `.portler/` exists, `portler ps` and `portler down` warn that the file has no services and go by what it records, so they still stop what an earlier version of the file started; without it they fail like `up`. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
 
 ## depends_on
 

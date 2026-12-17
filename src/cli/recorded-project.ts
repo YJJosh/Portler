@@ -1,4 +1,5 @@
 import { loadConfig } from '../config/index.ts';
+import { NoServicesError } from '../config/loader.ts';
 import { portlerDir } from '../state/index.ts';
 import { pathExists } from '../util/fs.ts';
 import type { PortlerConfig } from '../types/index.ts';
@@ -16,7 +17,8 @@ export async function loadConfigOrRecord(file: string | undefined, command: stri
     return { config: await loadConfig(projectDir, file), projectDir };
   } catch (error) {
     if (!fallback || !(error instanceof Error) || !(await pathExists(portlerDir(projectDir)))) throw error;
-    process.stderr.write(`[portler] warning: ${error.message}; "${command}" goes by .portler/ alone\n`);
+    const why = error instanceof NoServicesError ? error.fact : error.message;
+    process.stderr.write(`[portler] warning: ${why}; "${command}" goes by .portler/ alone\n`);
     return { config: null, projectDir };
   }
 }

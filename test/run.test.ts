@@ -88,6 +88,9 @@ describe('portler run', () => {
     const up = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'up'], { cwd: projectDir, env, encoding: 'utf8' });
     assert.equal(up.status, 1);
     assert.equal(up.stderr, '[portler] error: portler.yml has no services, which this command needs. It only has "tasks:"; use portler run <task>\n');
+    const ps = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'ps'], { cwd: projectDir, env, encoding: 'utf8' });
+    assert.equal(ps.status, 0, ps.stderr);
+    assert.match(ps.stderr, /^\[portler\] warning: portler\.yml has no services; "ps" goes by \.portler\/ alone$/m);
   });
 
   it('lists the tasks when no name is given', () => {

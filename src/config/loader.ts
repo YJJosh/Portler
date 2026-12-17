@@ -258,6 +258,8 @@ export interface LoadConfigOptions {
 /** portler.yml has no services, only tasks, a top-level runtime or setup, and the command needs a service. */
 export class NoServicesError extends Error {
   override name = 'NoServicesError';
+  /** `<file> has no services`, without what the file has instead. */
+  fact = '';
 }
 
 /** Top-level keys that give portler.yml something to do without a service, with the command that does it. */
@@ -283,9 +285,11 @@ export function servicesOf(root: UnknownMap, file: string): UnknownMap {
 
 function noServices(root: UnknownMap, file: string): NoServicesError {
   const work = WORK_WITHOUT_SERVICES.filter(([key]) => !isEmpty(root[key]));
-  return new NoServicesError(
+  const error = new NoServicesError(
     `${file} has no services, which this command needs. It only has ${work.map(([key]) => `"${key}:"`).join(' and ')}; use ${work.map(([, command]) => command).join(' or ')}`,
   );
+  error.fact = `${file} has no services`;
+  return error;
 }
 
 // `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
