@@ -34,6 +34,7 @@ it('measures, pads and cuts text by the columns a terminal gives it', () => {
   assert.equal(displayWidth('🆕🆗🇨🇭'), 6, 'squared letters and a flag');
   assert.equal(displayWidth('ﾊﾟﾊﾟ'), 4, 'half-width kana with a spacing voiced mark');
   assert.equal(displayWidth('e\u0301'), 1);
+  assert.equal(displayWidth('1\ufe0f\u20e3#\ufe0f\u20e3'), 4, 'keycaps');
   assert.equal(fitMiddle('0123456e\u03018901', 6), '0…8901', 'a mark stays with its letter');
   assert.equal(fitEnd('a👩\u200d💻bc', 4), 'a👩\u200d💻…');
   assert.equal(fitEnd('abc', 0), '');

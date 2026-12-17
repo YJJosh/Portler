@@ -34,9 +34,9 @@ function charWidth(char: string): number {
  * symbol (❤️) is two wide; in other text each character takes its own columns (ﾊﾟ is two), marks none. */
 function clusterWidth(cluster: string): number {
   const chars = [...cluster];
-  if (chars.length > 1 && /^[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(cluster)) {
-    return chars.includes('\ufe0f') ? 2 : charWidth(chars[0]!);
-  }
+  // The emoji form (VS16) of a symbol or a keycap (1️⃣) is two wide.
+  if (chars.length > 1 && chars.includes('\ufe0f')) return 2;
+  if (chars.length > 1 && /^[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(cluster)) return charWidth(chars[0]!);
   return chars.reduce((sum, char) => sum + charWidth(char), 0);
 }
 
