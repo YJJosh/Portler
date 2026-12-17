@@ -1,5 +1,5 @@
 import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode, withReleaseVolumeRoot } from '../../config/index.ts';
-import { makeAssignment, servicesToAllocate } from '../../ports/index.ts';
+import { makeAssignment, releasePorts, servicesToAllocate } from '../../ports/index.ts';
 import { buildProjectEnv } from '../../setup/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
@@ -653,6 +653,12 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           '("kill -TERM -<pid>" signals its whole process group), then re-run restart.',
       );
     }
+
+    // A stopped service the config no longer has does not start again: free its port, as down does, so a new
+    // service can take it.
+    const allocatableNow = new Set(servicesToAllocate(rawConfig).map((service) => service.name));
+    const gone = result.stopped.filter((name) => !allocatableNow.has(name));
+    if (gone.length > 0) await releasePorts(rawConfig.projectDir, gone);
 
     // The lock keeps out Portler commands, not a dependency exiting on its own, which startPhase would
     // start unchecked with this launch instead of its recorded one. So re-plan from what runs now;

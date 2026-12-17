@@ -79,12 +79,12 @@ async function choosePort(
   state: StateFile | null,
   reservedPorts: Set<number>,
   ownRegisteredPort?: number,
-  /** A port this service's own running copy holds, which is free once it stops (predictAssignments). */
-  heldBySelf?: number,
+  /** Ports the project's stopping services hold now, which are free once they stop (predictAssignments). */
+  heldByStopping?: ReadonlySet<number>,
 ): Promise<number> {
   const { start, end } = config.portRange;
   const inRange = (port: number) => inPortRange(config, port);
-  const free = async (port: number): Promise<boolean> => port === heldBySelf || isFreeFor(config, service, port);
+  const free = async (port: number): Promise<boolean> => heldByStopping?.has(port) === true || isFreeFor(config, service, port);
   // reservedPorts includes ports handed out earlier in this loop. Nothing is bound
   // yet, so without it two services restarting together could get the same port.
   if (
@@ -123,7 +123,7 @@ async function choosePort(
       reserved += 1;
       continue;
     }
-    const blocker = port === heldBySelf ? undefined : await blockerFor(config, service, port);
+    const blocker = heldByStopping?.has(port) === true ? undefined : await blockerFor(config, service, port);
     if (blocker === undefined) return port;
     const key = `${blocker.code} ${blocker.host}`;
     const seen = failures.get(key);
@@ -184,7 +184,8 @@ export async function allocateAssignments(
 }
 
 /** What allocateAssignments would give once the services `heldBySelf` names have stopped, whose ports their running
- * copies hold now; reserves nothing. Another program can still take a port in between. */
+ * copies hold now; also stopping services the config no longer has free theirs. Reserves nothing. Another program can
+ * still take a port in between. */
 export async function predictAssignments(
   config: PortlerConfig,
   state: StateFile | null,
@@ -219,7 +220,8 @@ async function assign(
 
     // So choosePort can reclaim them; callers guarantee these services are not running.
     for (const [portText, entry] of Object.entries(registry.ports)) {
-      if (entry.project === config.projectDir && reserveSet.has(entry.service)) {
+      // A prediction also frees what the stopping services reserved: once stopped, pruneRegistry drops it.
+      if (entry.project === config.projectDir && (reserveSet.has(entry.service) || heldBySelf?.has(entry.service) === true)) {
         delete registry.ports[portText];
       }
     }
@@ -232,6 +234,7 @@ async function assign(
 
     const assignments: Assignments = {};
     const allocatable = servicesToAllocate(config);
+    const heldPorts = heldBySelf === undefined ? undefined : new Set(heldBySelf.values());
 
     // Unselected running services get an assignment too: others may reference
     // ${other.port}, and state.json must stay complete.
@@ -253,7 +256,7 @@ async function assign(
     // A stopped service's recorded port may have been taken meanwhile, so it is probed.
     for (const service of allocatable) {
       if (assignments[service.name]) continue;
-      const port = await choosePort(config, service, state, reservedPorts, ownPorts.get(service.name), heldBySelf?.get(service.name));
+      const port = await choosePort(config, service, state, reservedPorts, ownPorts.get(service.name), heldPorts);
       assignments[service.name] = makeAssignment(service, port);
       reservedPorts.add(port);
     }

@@ -327,6 +327,17 @@ describe('restart runs setup before it stops', () => {
     assert.equal((await fs.readFile(path.join(projectDir, 'cfg'), 'utf8')).trim(), String(state.services.admin!.port));
   });
 
+  it('gives setup before the stop the port a service gone from the config frees', async () => {
+    await config('port_range: {start: 24991, end: 24991}\nservices:\n  old:\n    command: exec sleep 300\n    port: 24991\n    healthcheck: none\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('port_range: {start: 24991, end: 24991}\nservices:\n  web:\n    command: exec sleep 300\n    port: 24991\n    healthcheck: none\n    setup: [{run: "echo ${web.port} > cfg"}]\n');
+    const restarted = portler('restart');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.ok(restarted.stdout.indexOf('setup service:web') < restarted.stdout.indexOf('stopped: old'), restarted.stdout);
+    assert.equal((await fs.readFile(path.join(projectDir, 'cfg'), 'utf8')).trim(), '24991');
+    assert.match(portler('ps').stdout, /web\s+local\s+\S+\s+running/);
+  });
+
   it('stops nothing and keeps no receipt when no port is free for the start', async () => {
     const yml = (end: number) => `port_range: {start: 24947, end: ${end}}\nservices:\n  db:\n    command: exec sleep 300\n    port: 24947\n    prefer_declared_port: true\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "echo \${admin.port} >> cfg"}]\n`;
     await config(`port_range: {start: 24947, end: 24947}\nservices:\n  db:\n    command: exec sleep 300\n    port: 24947\n    prefer_declared_port: true\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    healthcheck: none\n`);
