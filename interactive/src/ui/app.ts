@@ -278,7 +278,8 @@ export class App {
     this.bodyLines = body.length;
     this.optionsTop = bodyHeight + 2;
     const padding = Array<string>(Math.max(0, bodyHeight - body.length)).fill('');
-    return [...body, ...padding, ...bottom].map((line) => truncateToWidth(line, width, theme.ellipsis));
+    // On one row only the key hints fit.
+    return [...body, ...padding, ...bottom].slice(-Math.max(1, height)).map((line) => truncateToWidth(line, width, theme.ellipsis));
   }
 
   private renderDialog(dialog: Dialog, width: number, maxOptions: number, maxLines: number): string[] {

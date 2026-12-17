@@ -15,7 +15,7 @@ class Root implements Component {
   }
 
   render(width: number): string[] {
-    return this.app ? this.app.render(width, Math.max(5, this.rows())) : [];
+    return this.app ? this.app.render(width, Math.max(1, this.rows())) : [];
   }
 
   handleInput(data: string): void {
@@ -38,6 +38,8 @@ class Root implements Component {
 const TYPED_AHEAD_MS = 150;
 // The same signal again within this time is the same event, delivered twice.
 const REPEAT_MS = 1000;
+// How long a signalled command gets to stop what it started before the app exits anyway.
+const GRACE_MS = 10_000;
 
 /**
  * The first key typed after the question showed: Ctrl-C wins in a chunk of several keys, otherwise the first one
@@ -174,6 +176,8 @@ export function startApp(options: StartOptions): Promise<number> {
       first = { signal, at: Date.now() };
       if (!child || child.exitCode !== null || child.signalCode !== null) exit();
       child!.once('exit', exit);
+      // A command that ignores the signal does not keep the app alive without a terminal.
+      setTimeout(exit, GRACE_MS).unref();
       // A closed terminal sends SIGHUP to the command itself (it runs in the terminal's foreground group); a second
       // one would cut its clean-up short. SIGTERM is sent to the app alone, so it is passed on.
       if (signal === 'SIGTERM') child!.kill(signal);
