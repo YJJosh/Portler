@@ -11,7 +11,10 @@ user documentation lives in [`docs/`](docs/).
 - The source is TypeScript that Node runs directly with type stripping.
   Imports use `.ts` extensions, which `tsc` rewrites on build. Only erasable
   syntax works: no `enum`, `namespace` or constructor parameter properties.
-- Before opening a PR, run what CI runs:
+- Before opening a PR, run what CI runs. `scripts/check-pr.sh` runs all of it
+  in one go, plus the standalone binary for this machine and for Linux (that
+  part needs Docker); `--linux` also runs the tests in a Linux container. Keep
+  it in step with `.github/workflows/ci.yml`.
 
   ```sh
   npm run verify       # typecheck (including tests), tests, build, smoke
