@@ -43,6 +43,17 @@ describe('lifecycle fixes', () => {
     assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
   });
 
+  it('restart says the services it stopped are down when starting them fails after the stop', async () => {
+    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "true", always: true}]\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "exit 7", always: true}]\n');
+    const restart = portler('restart', 'api');
+    assert.equal(restart.status, 1);
+    assert.match(restart.stdout, /stopped: api/);
+    assert.match(restart.stderr, /error: .*Restart had stopped api before this; "portler ps" shows what runs now\.\n/);
+    assert.doesNotMatch(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
   it('restart accepts proxy.url with an automatic proxy port, and checks the env of top-level setup before it stops', async () => {
     await config('proxy:\n  port: auto\n  routes: {/: api}\nservices:\n  api:\n    command: exec node -e "require(\'http\').createServer((q,s)=>s.end()).listen(process.env.PORT)"\n    port: 4000\n    port_env: PORT\n    env: {PUBLIC_ORIGIN: proxy.url}\n');
     assert.equal(portler('up', '-d').status, 0);
@@ -54,6 +65,30 @@ describe('lifecycle fixes', () => {
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /missing\.url/);
     assert.doesNotMatch(refused.stdout, /stopped/);
+  });
+
+  it('a copy of a project starts with its own ports, and names the folder whose services still run', async () => {
+    await config('services:\n  api: {command: "exec sleep 30", port: 4000, healthcheck: none}\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const copy = `${projectDir}-copy`;
+    await fs.cp(projectDir, copy, { recursive: true });
+    try {
+      const inCopy = (...args: string[]) =>
+        spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd: copy, env, encoding: 'utf8' });
+      const running = inCopy('ports');
+      assert.equal(running.status, 1);
+      assert.match(running.stderr, new RegExp(`written for ${projectDir}, so this folder is a copy`));
+
+      assert.equal(portler('down').status, 0);
+      await fs.rm(path.join(copy, '.portler', 'pids.json'));
+      assert.match(inCopy('ports').stdout, /no state yet/);
+      const up = inCopy('up', '-d');
+      assert.equal(up.status, 0, up.stderr);
+      assert.match(inCopy('ps').stdout, /api\s+local\s+\d+\s+running/);
+      assert.equal(inCopy('down').status, 0);
+    } finally {
+      await fs.rm(copy, { recursive: true, force: true });
+    }
   });
 
   it('a startup that fails on a missing use_env file reserves no port', async () => {

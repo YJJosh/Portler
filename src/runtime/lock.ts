@@ -187,7 +187,9 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
   const own = targetName(hostTarget());
   // A tool that can say why this machine has no build (Swift: one per Linux distribution) takes no other's version.
   const ownOnly = tool.noBuild?.(hostTarget()) !== undefined;
-  const targets = [...ALL_TARGETS].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
+  // A machine Portler never installs the tool on (Swift on macOS) would hide why the others have no release.
+  const installable = ALL_TARGETS.filter((target) => tool.unsupported?.(target) === undefined);
+  const targets = [...(installable.length > 0 ? installable : ALL_TARGETS)].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
   for (const target of ownOnly ? targets.slice(0, 1) : targets) {
     try {
       plan = await planVersion(name, selector, target, signal);
@@ -229,6 +231,8 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
 export async function lockedPlan(entry: string, lock: RuntimeLock, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const locked = lockedEntry(lock, entry);
   const tool = runtimeTool(splitEntry(entry)[0]);
+  const unsupported = tool.unsupported?.(target);
+  if (unsupported) throw new Error(`${entry}: ${unsupported}`);
   const { version } = locked;
   const dir = installDir(tool.name, version, target);
   const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === version);

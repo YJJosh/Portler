@@ -48,19 +48,21 @@ function failed(stderr: string): CommandResult {
  * Runs commands that give up after `ms`, as a failed result (code -1) instead of an error. `shared`: one deadline for
  * every command of this runner, counted from its first command (a project's cluster lookups take several kubectl
  * calls). `stopAfterMiss`: once one command missed its deadline, later ones are not started (the engine is stuck).
+ * `deadline`: makes the signal that ends a command after `ms` (tests end it when they choose, not by the clock).
  */
 export function runnerWithDeadline(
   ms: number,
-  options: { shared?: boolean; stopAfterMiss?: boolean } = {},
+  options: { shared?: boolean; stopAfterMiss?: boolean; deadline?: (ms: number) => AbortSignal } = {},
   run: CommandRunner = runCommand,
 ): CommandRunner {
+  const makeDeadline = options.deadline ?? ((after: number) => AbortSignal.timeout(after));
   let sharedDeadline: AbortSignal | undefined;
   let missed = false;
   return async (command, args, input) => {
     if (interrupted !== undefined) return failed(`${command} was not started: interrupted`);
     if (missed) return failed(`${command} was not asked: an earlier lookup ${DEADLINE_TEXT} ${ms / 1000} s`);
     listenForInterrupts();
-    const deadline = options.shared ? (sharedDeadline ??= AbortSignal.timeout(ms)) : AbortSignal.timeout(ms);
+    const deadline = options.shared ? (sharedDeadline ??= makeDeadline(ms)) : makeDeadline(ms);
     const controller = new AbortController();
     active.add(controller);
     const signal = AbortSignal.any([deadline, controller.signal]);

@@ -4,7 +4,7 @@ import { buildProjectEnv } from '../../setup/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostOwnEnv, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
-import { assertVolumesFree } from '../../volumes/index.ts';
+import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { assertContainerEnv } from '../../process/docker.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
@@ -15,7 +15,7 @@ import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
-import { checkLaunch, launchConfig, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
+import { checkLaunch, launchConfig, prepareRuntimes, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
   prod: boolean;
@@ -442,10 +442,12 @@ async function prepareRestart(
   // startPhase's checks, run before the stop on the config it will run: a failure after the stop would
   // leave the services down (run mode, commands, container names, --image targets, required env).
   const finalConfig = rawConfig;
-  const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>): Promise<void> => {
+  // `resolveRuntimes: false` for up's restart hint, which must not download anything.
+  const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>, resolveRuntimes = true): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
     await assertVolumesFree(runConfig, names);
+    await assertVolumesOwned(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: plan.prod });
     const projectSetup = plan.setup !== false;
@@ -477,6 +479,8 @@ async function prepareRestart(
     }
     const projectEnv = projectSetup && runConfig.setup?.length ? buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv) : {};
     assertEnvRequirements(runConfig, names, baseEnv, { projectSetup, projectEnv, envs });
+    // Last, as it may download: a runtime entry with no release, or one portler.lock does not name, fails here.
+    if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup);
   };
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
 }
@@ -500,7 +504,7 @@ export async function restartAccepts(
   try {
     const prepared = await prepareRestart(loadedConfig, request, before, runningNow);
     if (prepared.launch.replayed.length > 0 || prepared.launch.droppedPins.length > 0) return false;
-    await prepared.preflight(prepared.launch, prepared.starting, runningNow);
+    await prepared.preflight(prepared.launch, prepared.starting, runningNow, false);
     return true;
   } catch {
     return false;
@@ -603,7 +607,14 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
         });
         return 0;
       } catch (error) {
-        if (!(error instanceof StartSetChangedError)) throw error;
+        if (!(error instanceof StartSetChangedError)) {
+          // startPhase says "before any service started" of its own run, not that restart stopped some first.
+          // A DOMException (an abort) has a read-only message.
+          if (result.stopped.length > 0 && error instanceof Error && !(error instanceof DOMException)) {
+            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`;
+          }
+          throw error;
+        }
         if (attempt >= 3) {
           throw new Error(
             `services kept exiting while restart was starting them (${error.message}); nothing was started, so ${stoppedText} ` +

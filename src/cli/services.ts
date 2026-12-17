@@ -110,7 +110,7 @@ export function selectServiceNames(config: PortlerConfig, requested: string[]): 
 
   for (const serviceName of requested) {
     if (!config.services[serviceName]) {
-      throw new Error(`unknown service "${serviceName}"${didYouMean(serviceName, known)}. Available services: ${known.join(', ')}.`);
+      throw new Error(`unknown service "${serviceName}"${didYouMean(serviceName, known)}. Available services: ${known.join(', ') || '(none)'}.`);
     }
   }
 

@@ -70,7 +70,8 @@ export function spawnService(
   if (assignment) {
     process.stdout.write(`[portler] ${service.name}: ${assignment.url} (pid ${child.pid ?? 'unknown'})\n`);
   } else {
-    process.stdout.write(`[portler] ${service.name}: started (pid ${child.pid ?? 'unknown'})\n`);
+    // A Docker service is reported started once its container runs (startPhase).
+    process.stdout.write(`[portler] ${service.name}: ${service.docker ? 'starting' : 'started'} (pid ${child.pid ?? 'unknown'})\n`);
   }
 
   return child;

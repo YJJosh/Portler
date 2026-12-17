@@ -241,6 +241,17 @@ describe('runtime tools: Swift', () => {
     await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet/);
   });
 
+  it('says Portler installs Swift on Linux only, with Xcode\'s on macOS, before it reads any list', async () => {
+    const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['swift@6', { version: '6.0.3' }]]) };
+    for (const [target, reason] of [[MAC_ARM64, /Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image/], [MUSL_X64, /swift\.org has no build for musl Linux/]] as const) {
+      await assert.rejects(planVersion('swift', '6', target), new RegExp(`^Error: swift@6: ${reason.source}`));
+      await assert.rejects(lockedPlan('swift@6', lock, target), new RegExp(`^Error: swift@6: ${reason.source}`));
+    }
+    // `lock` works on every machine: one Portler never installs swift on does not hide a version that does not exist.
+    serve('https://www.swift.org/api/v1/install/releases.json', LIST);
+    await assert.rejects(lockEntry('swift@99'), /no swift release matches swift@99/);
+  });
+
   it('installs a build signed with a Swift release key, and refuses another signature or another build in the file', { skip: targetNameOf(hostTarget()) !== 'linux-x64' && 'needs Linux x64 with glibc' }, async () => {
     const stem = 'swift-6.0.3-RELEASE-ubuntu24.04';
     const url = `https://download.swift.org/swift-6.0.3-release/ubuntu2404/swift-6.0.3-RELEASE/${stem}.tar.gz`;
@@ -329,6 +340,16 @@ describe('runtime tools: Python, Java, Rust', () => {
       { url: `https://github.com/astral-sh/python-build-standalone/releases/download/20250612/${file}`, checksum: { algorithm: 'sha256', hex: sum('f') }, format: 'tar.gz', root: 'python' },
     ]);
     assert.equal(python.has(LINUX_ARM64), false);
+  });
+
+  it('Python: a release without a build for this machine names that, and the newest of its line that has one', async () => {
+    const MUSL_ARM64: RuntimeTarget = { os: 'linux', arch: 'arm64', libc: 'musl' };
+    const list = (triple: string, versions: string[]) =>
+      gzipSync(versions.map((version) => `cpython-${version}+20250612-${triple}-install_only_stripped.tar.gz`).join('\n'));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-musl.gz', list('aarch64-unknown-linux-musl', ['3.12.9', '3.13.18']));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-gnu.gz', list('aarch64-unknown-linux-gnu', ['3.13.5', '3.13.18']));
+    await assert.rejects(planVersion('python', '3.13.5', MUSL_ARM64), /^Error: python 3\.13\.5 \(python@3\.13\.5\) has no download for linux-arm64-musl: the newest 3\.13 with one is 3\.13\.18 \(python@3\.13\)$/);
+    await assert.rejects(planVersion('python', '3.11.2', MUSL_ARM64), /^Error: no python release matches python@3\.11\.2/);
   });
 
   it('Java: a vendor and version, Temurin without one, Java 8\'s 8u names, and builds compared by number', () => {
@@ -918,14 +939,16 @@ describe('runtime tools: images', () => {
     });
     const both = (arch: string) => JSON.stringify([jdk('21.0.8+9', arch), jdk('21.0.9+10', arch)]);
     for (const os of ['linux', 'macosx']) for (const arch of ['x86_64', 'aarch64']) serve(`https://mise-java.jdx.dev/jvm/ga/${os}/${arch}.json`, both(arch));
-    // The Linux arm64 list kept an hour ago, before 21.0.9 came out.
-    const url = 'https://mise-java.jdx.dev/jvm/ga/linux/aarch64.json';
+    // A Linux image list that is not this machine's own, kept from before 21.0.9 came out. This machine's own list
+    // picks the version, so on Linux arm64 the stale list is the x64 one.
+    const [cpu, image] = process.platform === 'linux' && process.arch === 'arm64' ? ['x86_64', 'amd64'] as const : ['aarch64', 'arm64'] as const;
+    const url = `https://mise-java.jdx.dev/jvm/ga/linux/${cpu}.json`;
     await fs.mkdir(path.join(globalDir, 'runtimes', 'java'), { recursive: true });
-    await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', 'aarch64')]));
+    await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', cpu)]));
     const java = (await resolveImageRuntimes(['java@21'], undefined)).get('java@21')!;
     assert.equal(java.version, 'temurin-21.0.9+10');
     assert.deepEqual(Object.keys(java.downloads).sort(), ['amd64', 'arm64']);
-    assert.equal(java.downloads.arm64![0]!.url, 'https://example.test/jdk-21.0.9+10-aarch64.tar.gz');
+    assert.equal(java.downloads[image]![0]!.url, `https://example.test/jdk-21.0.9+10-${cpu}.tar.gz`);
   });
 });
 

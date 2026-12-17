@@ -94,13 +94,11 @@ export async function removeEmptyPortlerDir(projectDir: string): Promise<void> {
   await fs.rmdir(portlerDir(projectDir)).catch((error: NodeJS.ErrnoException) => (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '') ? undefined : Promise.reject(error)));
 }
 
+/** Null when there is none, or when it was written for another folder (a copied or moved checkout): its assignments
+ * are never reused, and nothing runs from them (pids.json records what does). */
 export async function readState(projectDir: string): Promise<StateFile | null> {
-  // A copied checkout can carry another project's `.portler/`: never reuse its assignments.
-  return readValidatedJsonFile(
-    statePath(projectDir),
-    'Portler state file',
-    (value): value is StateFile => isStateFile(value) && value.project === projectDir,
-  );
+  const state = await readValidatedJsonFile(statePath(projectDir), 'Portler state file', isStateFile);
+  return state?.project === projectDir ? state : null;
 }
 
 export async function writeState(projectDir: string, assignments: Assignments): Promise<void> {

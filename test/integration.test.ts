@@ -79,8 +79,10 @@ describe('integration: config load -> port allocate -> env generate', () => {
     const state = await readState(projectDir);
     assert.equal(state?.project, projectDir);
 
-    // A state file copied from another checkout is not this project's cache.
+    // A state file copied from another checkout is not this project's cache, and not broken either.
     await fs.writeFile(path.join(projectDir, '.portler', 'state.json'), JSON.stringify({ ...state, project: '/some/other/checkout' }), 'utf8');
+    assert.equal(await readState(projectDir), null);
+    await fs.writeFile(path.join(projectDir, '.portler', 'state.json'), JSON.stringify({ ...state, services: [] }), 'utf8');
     await assert.rejects(readState(projectDir), /invalid Portler state file/);
     await writeState(projectDir, assignments);
 

@@ -465,18 +465,26 @@ export function assertNeedsListed(entries: readonly string[], owner: string): vo
   }
 }
 
-/** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
- * build needs from this machine's network setup. Caller holds the lifecycle lock. */
-export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
-  const networks = new Map<string, ImageNetwork>();
+/** Resolves the `runtime:` entries of the named services' generated builds, as writeGeneratedDockerfiles does, without
+ * writing anything. Throws when an entry cannot go into an image. */
+export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal) {
   const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
-  if (generated.length === 0) return networks;
+  if (generated.length === 0) return { generated, rootTools: [], runtimes: new Map<string, ImageRuntime>() };
   // The top-level entries are only used by top-level setup steps, which the image runs too.
   const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
   assertNeedsListed(rootTools, 'the top-level runtime');
   for (const service of generated) assertNeedsListed(service.runtime ?? [], `service "${service.name}"`);
   const entries = [...rootTools, ...generated.flatMap((service) => service.runtime ?? [])];
   const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
+  return { generated, rootTools, runtimes };
+}
+
+/** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
+ * build needs from this machine's network setup. Caller holds the lifecycle lock. */
+export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
+  const networks = new Map<string, ImageNetwork>();
+  const { generated, rootTools, runtimes } = await resolveGeneratedRuntimes(config, serviceNames, signal);
+  if (generated.length === 0) return networks;
   // The ignore file written next to the Dockerfile replaces the project's own, which for Podman is .containerignore
   // when there is one.
   let existing: string | undefined;

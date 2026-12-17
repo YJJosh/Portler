@@ -25,9 +25,10 @@ portler x [--service <s>] -- <command>    # run any command with only the runtim
 portler ports                             # this project's assigned ports, also while nothing runs (use ps for what runs)
 portler restart [docker] [service...]     # restart local/Docker detached, keeping ports and launch flags
 portler down [docker|k8s] [service...]    # stop services and release ports
+portler down -a [--yes]                   # list what runs in every project; --yes stops it all (only when the user asks)
 portler setup [docker] [service...]       # run setup steps without starting services
 portler clean [--ports|--global]          # remove .portler/ state and release ports; --global stops what deleted projects left running
-portler volumes list|fork|remove|prune    # manage "@name" Docker volumes
+portler volumes list|fork|fork-set|remove|remove-set|prune  # manage "@name" Docker volumes and whole volume sets
 portler volumes -a [--json]               # every Portler volume on this machine: project, folder, size, used by running/stopped/no container
 portler compose render [--prod] [--release deploy.json]  # render plain Docker Compose YAML
 portler k8s render [--prod] [--release deploy.json]      # render k8s YAML (pure stdout with --prod/--release)
@@ -59,37 +60,39 @@ portler help <command>                    # one command's flags, examples and no
 - **Presets (`use:`):** `postgres@18`, `mysql@8.4`, `redis@8` (built-ins and local presets with `versions:` require a version matching existing volume data), or an unversioned local preset file; service keys win, `env`/`exports` merge. Read `${db.database_url}` / `${cache.redis_url}` instead of copying URLs into `docker.env`/`k8s.env`. Portler docs: `guide/databases`.
 - **Env mappings:** `{ default: x }` (shell/`.env` wins), `required: true|prod`, `secret: true` (hidden by `portler env`), `description`, `generate: true` (a random secret Portler generates once in development and a deployment such as Cloudler supplies under `--prod`; use it for session or signing secrets the app only needs to be random). On missing required keys, ask the user or set them in `use_env` — never invent values. Portler docs: `reference/configuration`.
 - **Setup steps (local/Docker only; `up k8s` ignores setup):** run before start; plain steps run once per checkout/mode/volume-set (and rerun on command change or recreated volume). Modifiers: `if_missing`, `watch`, `always: true`. `portler setup` / `up --setup` rerun plain steps; `up --no-setup` skips all setup. Exception: steps built into an image from `runtime:` run in every such build, in k8s mode and with `--no-setup` too. Keep steps idempotent. Portler docs: `guide/setup-and-production`.
+- **No services:** a `portler.yml` without `services:` is fine when it has `tasks:`, a top-level `runtime:` or `setup:`. `run`, `exec`, `setup`, `env`, `lock` and `check` work with it; `up`, `ports`, `logs` and the renders say the file has no services.
 - **Proxy behind a TLS edge:** keep root `host: 127.0.0.1`; set `proxy.host: 0.0.0.0` only for a remote edge (bind only, not advertised URLs). Set `proxy.allowed_hosts` and exact-IP `proxy.trusted_proxies` (no CIDRs/wildcards/hostnames, default `[]`, no implicit loopback trust); the edge must strip/overwrite caller forwarding headers.
 - **Proxy security:** Portler does no TLS or auth — restrict proxy access, let backends trust forwarding metadata only from Portler, and check `portler ports` for the assigned port. Full header/trust policy: Portler docs `guide/proxy`.
 
-## Database volumes: prefer isolated forks
+## Databases: `@` volumes and volume sets
 
-Check `guide/volumes` for the installed version. Portler 0.6 shares dev `@` volumes across linked Git worktrees. On versions supporting `worktrees.volumes`, check its value before writing data.
+Check `portler --version` and `portler help volumes` first: Portler 0.6 and older share development `@` volumes across git worktrees, and `fork-set`/`remove-set` are newer than 0.7.0 (on older ones, fork each volume with `portler volumes fork <volume> <new-set>`).
 
-- `fork` (default): in linked Git worktrees and Workler clones, `up` copies missing volumes from the **same set** in the source checkout, briefly pausing containers using them. Volumes missing there too start empty.
-- `empty`: new volumes start empty.
-- `share`: Git worktrees use the main checkout's volumes. Before setup, `up` refuses volumes another checkout is using. `volumes remove` refuses in the worktree. Workler clones start empty.
-
-With `--prod` and top-level `name:`, **all checkouts and clones share production volumes**. Pass `--prod` to `up` and `volumes list|fork|remove`. Omit it for `down`.
-
-After removing a checkout, preview leftover dev volumes with `portler volumes prune` from the main checkout. Use `--yes` only if all listed volumes are yours to delete.
-
-- **Volume sets:** `--volume-set` or `PORTLER_VOLUME_SET` selects a set for all `@` volumes. Stop the stack before switching. Verify with `portler volumes list`.
-- **Manual forks:** to copy between sets, fork each needed volume to a new target. Keep baselines untouched. Reuse scenarios by recording seed steps and schema versions, then forking per experiment. Use synthetic or approved sanitized data. Never share writable sets across agents.
-- **Stop writers before manual forks:** coordinate with other checkouts. `volumes fork` copies raw files and refuses running mounts. Never force it. If writers can't stop, use native database backup and restore.
-- **Tools that create volumes:** read `portler volumes list --json` (`prefix`, `owner` = the `portler.project` label value, `volumeSet`, each volume's `name`/`fullName`/`exists`/`usedBy`). Create new volumes in a new set with labels `portler.project=<owner>`, `portler.volume=<name>` and `portler.volume-set=<set>`, or Portler refuses to mount them.
-- **Cleanup:** isolate bind mounts, unmanaged volumes, k8s PVCs and external databases separately. Verify which database the app targets. Stop only what you started. Remove only your disposable forks (`portler volumes remove <vol>--<set>`). Preserve baselines, templates and user data.
+- **Use `@` volumes for database data:** `volumes: ['@db-data:/var/lib/postgresql']` (`use: postgres@18`, `mysql@8.4` and `redis@8` already do). Not a bind mount (`./data:`) or a plain named volume: only `@` volumes get forked per worktree, kept apart per set, and listed by `portler volumes`. Give a database a `port` or a `healthcheck`, so `up` waits until it accepts connections.
+- **Worktrees and clones** (development; check `worktrees.volumes` in `portler.yml`, and `made from:` in `portler volumes`):
+  - `fork` (default): a git worktree or Workler clone gets its own copy of each `@` volume on its first `up`, from the checkout it was made from, in the same set (pausing that checkout's containers briefly). One the source lacks starts empty. Writes never reach the source.
+  - `empty`: its volumes start empty.
+  - `share`: a git worktree uses the main checkout's volumes (same data); `up` refuses while another checkout's container uses them. A Workler clone starts empty.
+- **Volume sets:** `--volume-set <name>` (or `PORTLER_VOLUME_SET`) on `up` switches every `@` volume to its `<name>` variant; without it you are on the base set. A name never used starts empty (`up` warns when other sets exist). Stop the stack before switching; `restart` stays on the set it was started on. Check with `portler volumes` (column `SET`).
+- **Before a risky migration, fork the whole set**, try it there, and throw the fork away. `fork-set` copies the active set (the base set when `PORTLER_VOLUME_SET` is unset; its first line says which; `--volume-set <from>` for another) and refuses while a container uses it, and `up` switches sets only for a stopped stack, so stop the stack first (ask the user if it is not yours):
 
 ```bash
-# Unset PORTLER_VOLUME_SET here; bare source names follow the active set
-portler volumes list
-portler volumes fork postgres-data baseline                  # once, with writers stopped
-portler volumes fork postgres-data--baseline work-issue-123  # per task (or fork a scenario template)
-portler up -d --volume-set work-issue-123
-portler down                                                 # only if bare up above succeeded; else down <service...>
+portler down                                     # the whole stack
+portler volumes fork-set mig-issue-42 && portler up -d --volume-set mig-issue-42   # a new name per task; stop if either fails
+portler run <service> -- <migration command>
+portler down
+portler volumes remove-set mig-issue-42 --yes    # deletes that set; never the base set
+portler up -d                                    # back on the base set, if it ran before
 ```
 
-Portler docs: `guide/volumes`, `guide/databases`, `guide/setup-and-production`.
+Without `--yes`, `remove-set` only lists what it would delete and exits 1: run that first when you are not sure the set is yours.
+
+- **Delete only what you made:** `remove-set` only sets you forked; never the base set's volumes or the user's sets. `portler volumes remove <vol>--<set>` deletes one volume. If `up` says a volume is labelled as another checkout's or has no label, do not delete it: add `--volume-set <new>` for your own empty data, or ask the user. No `--force` on `volumes fork`/`remove` (a copy of a running database can be broken).
+- **Production:** with `--prod` and top-level `name:`, all checkouts and clones share the production volumes. Pass `--prod` to `up` and `volumes` commands; omit it for `down`.
+- **Removed checkouts:** from the main checkout, `portler volumes prune` lists the volumes of gone worktrees; `--yes` deletes them, only if all listed are yours.
+- **Tools that create volumes:** read `portler volumes list --json` (`prefix`, `owner` = the `portler.project` label value, `volumeSet`, each volume's `name`/`fullName`/`exists`/`usedBy`). Create new volumes in a new set with labels `portler.project=<owner>`, `portler.volume=<name>` and `portler.volume-set=<set>`, or Portler refuses to mount them.
+
+Portler docs: `guide/volumes`, `guide/databases`, `reference/cli/volumes`.
 
 ## Documentation
 

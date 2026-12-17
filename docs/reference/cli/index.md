@@ -7,6 +7,7 @@ portler up [service...] [--detach] [--share <target>] [--prod] [--setup|--no-set
 portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
 portler down [docker|k8s] [service...] [--volumes] [--force]
+portler down --all [--yes]
 portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy] [--requests <service>=…] [--limits <service>=…] [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
@@ -21,7 +22,9 @@ portler clean [--ports] [--global] [--force]
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
 portler volumes [list] --all [--json]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
+portler volumes fork-set <new-set> [--prod] [--volume-set <from>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
+portler volumes remove-set <set> [--yes] [--prod]
 portler check [--json]
 portler lock [--upgrade | --check]
 portler init
@@ -47,7 +50,8 @@ Portler options go before `--`: everything after it is the command `run` or `exe
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
-| `-a, --all` | `ps`, `volumes [list]` | Every project, or every Portler volume, on this machine, from any folder; read-only ([`ps --all`](/reference/cli/ps#all-projects-ps-all), [`volumes --all`](/reference/cli/volumes#volumes-all)) |
+| `-a, --all` | `ps`, `volumes [list]`, `down` | Every project, or every Portler volume, on this machine, from any folder; read-only, except `down --all --yes`, which stops what runs ([`ps --all`](/reference/cli/ps#all-projects-ps-all), [`volumes --all`](/reference/cli/volumes#volumes-all), [`down --all`](/reference/cli/down#every-project-down-all)) |
+| `--yes` | `down --all`, `volumes prune` | Do it: stop what `down --all` lists / delete what `volumes prune` lists. Without it, both only list |
 | `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update`, `lock` | Only say whether a newer release exists / write nothing and exit 1 unless `portler.lock` covers `portler.yml` |
 | `--service <name>` | `exec` | Run with that service's `runtime:` entries instead of the top-level ones |
@@ -117,7 +121,7 @@ portler env api --json | jq -r .DATABASE_URL
 | [`portler setup`](/reference/cli/setup) | Run installation/build/generation without starting services |
 | [`portler start`](/reference/cli/start) | Run one foreground local process for deployment |
 | [`portler up`](/reference/cli/up) | Start services (local, Docker, or Kubernetes mode) |
-| [`portler down`](/reference/cli/down) | Stop services started by Portler |
+| [`portler down`](/reference/cli/down) | Stop services started by Portler (`--all --yes`: in every project on this machine) |
 | [`portler restart`](/reference/cli/restart) | Restart services in the background |
 | [`portler ps`](/reference/cli/ps) | Show running services (`--all`: every project on this machine) |
 | [`portler logs`](/reference/cli/logs) | Show captured output of detached services |

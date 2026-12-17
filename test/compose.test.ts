@@ -632,6 +632,107 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.equal(args.TOKEN, '${API_TOKEN:?required}');
   });
 
+  it('labels only the services that run the release image with its name, version and commit, and leaves volumes and other services as they were', async () => {
+    const config =
+      'name: shop\nproxy:\n  routes:\n    /: web\nservices:\n  api:\n    build: .\n    port: 80\n  web:\n    image: docker.io/library/nginx:1.29-alpine\n    port: 80\n    depends_on: [api, db]\n' +
+      '  db:\n    image: docker.io/library/postgres:17\n    volumes:\n      - "@data:/var/lib/postgresql/data"\n';
+    const render = async (overrides: Record<string, unknown>, extra: string[] = []) => {
+      const result = await captureMain(['compose', 'render', '--release', await writeManifest(overrides, config), ...extra]);
+      assert.equal(result.code, 0, result.stderr);
+      return { ...result, parsed: parseYaml(result.stdout, 'compose.yaml') };
+    };
+
+    const v1 = await render({});
+    const services = v1.parsed.services as Record<string, UnknownMap>;
+    const release = {
+      'portler.release.name': 'hello-cloudler',
+      'portler.release.version': 'v1.0.0',
+      'portler.release.commit': '20e601b04285b18dcf2de73a3f3816d4cc1effb3',
+    };
+    assert.deepEqual(services.api!.labels, release);
+    assert.deepEqual(services.web!.labels, { 'portler.proxy.routes': '["/"]', 'portler.proxy.target_port': '80', ...release });
+    assert.equal(services.db!.labels, undefined, 'a service the release does not pin gets no labels');
+    assert.deepEqual(v1.parsed.volumes, { data: { name: 'portler-shop--data', labels: { 'portler.project': 'shop', 'portler.volume': 'data' } } });
+    assert.equal(v1.parsed.networks, undefined);
+    assert.equal(v1.stderr.includes('portler.release'), false, v1.stderr);
+
+    const v2 = await render({ name: '@acme/shop 2', version: '1.10', source: { commit: '1234E56' } });
+    const next = v2.parsed.services as Record<string, UnknownMap>;
+    assert.deepEqual(next.api!.labels, { 'portler.release.name': '@acme/shop 2', 'portler.release.version': '1.10', 'portler.release.commit': '1234e56' });
+    assert.match(v2.stdout, /portler\.release\.version: '1\.10'/, 'a version that looks like a number stays a string');
+    assert.deepEqual(next.db, services.db, 'a new release leaves an unpinned service as it was');
+    assert.deepEqual(v2.parsed.volumes, v1.parsed.volumes);
+
+    const longest = await render({ name: 'n'.repeat(128), version: 'v'.repeat(128) });
+    assert.equal(Object.keys((longest.parsed.services as Record<string, UnknownMap>).api!.labels as object).length, 3, '128 characters still fit');
+
+    const bare = await render({ version: undefined, source: undefined });
+    assert.deepEqual((bare.parsed.services as Record<string, UnknownMap>).api!.labels, { 'portler.release.name': 'hello-cloudler' });
+    assert.equal(bare.stderr.includes('portler.release'), false, 'a missing field is no warning');
+
+    const overridden = await render({}, ['--image', 'api=example/api:dev']);
+    assert.equal((overridden.parsed.services as Record<string, UnknownMap>).api!.labels, undefined, '--image replaces the release image, so the labels would be wrong');
+
+    const nothingPinned = await render({ images: {}, version: 'bad ${X}' }, ['--image', 'api=example/api:dev']);
+    assert.equal(nothingPinned.stdout.includes('portler.release'), false);
+    assert.equal(nothingPinned.stderr.includes('release manifest version'), false, 'no warning for a label no service would get');
+  });
+
+  it('treats a renderCompose call with only release as a release render, and gives a service that still builds no release labels', async () => {
+    const config =
+      'services:\n  api:\n    image: docker.io/traefik/whoami:v1.11.0\n    env:\n      DB_PASSWORD: demo123\n    volumes:\n      - "@data:/data"\n' +
+      '  web:\n    image: docker.io/library/nginx:1.29-alpine\n    build: .\n';
+    const loaded = configForRunMode(await loadConfigFromText(config, path.join(tempDir, 'portler.yml'), tempDir), 'docker');
+    const manifest = helloManifest();
+    const images = manifest.images as Record<string, { ref: string }>;
+    const pinned = {
+      ...loaded,
+      services: {
+        ...loaded.services,
+        api: { ...loaded.services.api!, docker: { ...loaded.services.api!.docker!, image: images.api!.ref } },
+        web: { ...loaded.services.web!, docker: { ...loaded.services.web!.docker!, image: images.web!.ref } },
+      },
+    };
+    const release = parseReleaseManifest(manifest);
+    const rendered = renderCompose(pinned, ['api', 'web'], { release });
+    const services = rendered.document.services as Record<string, UnknownMap>;
+    assert.equal((services.api!.environment as Record<string, string>).DB_PASSWORD, '${DB_PASSWORD:?required}');
+    assert.deepEqual(rendered.document.volumes, {
+      data: { name: 'portler-hello-cloudler--data', labels: { 'portler.project': 'hello-cloudler', 'portler.volume': 'data' } },
+    });
+    assert.equal((services.api!.labels as Record<string, string>)['portler.release.name'], 'hello-cloudler');
+    assert.equal(services.web!.labels, undefined, 'Compose builds web, so it does not run the release image');
+  });
+
+  it('omits a release label whose value is not a plain identifier, with a warning that never prints the value', async () => {
+    const config = 'services:\n  api:\n    image: docker.io/traefik/whoami:v1.11.0\n';
+    const images = { api: (helloManifest().images as Record<string, unknown>).api };
+    const cases: Array<[Record<string, unknown>, string, string]> = [
+      [{ name: 'shop\nportler.project: other' }, 'name', 'portler.project: other'],
+      [{ name: 'https://deploy:hunter2@example.com/shop' }, 'name', 'hunter2'],
+      [{ version: '1.0.0-${HOME}' }, 'version', '${HOME}'],
+      [{ version: '1.0.0\u001b]8;;evil\u0007' }, 'version', 'evil'],
+      [{ version: `1.${'0'.repeat(200)}` }, 'version', '0'.repeat(200)],
+      [{ version: 'ghp_token with space' }, 'version', 'ghp_token'],
+      [{ source: { commit: 'main; rm -rf /' } }, 'source.commit', 'rm -rf'],
+      [{ source: { commit: 'f00d' } }, 'source.commit', 'f00d'],
+      [{ name: 'shop ' }, 'name', 'shop '],
+      [{ name: '@/x' }, 'name', '@/x'],
+      [{ name: `s${'h'.repeat(128)}` }, 'name', 'h'.repeat(128)],
+    ];
+    for (const [overrides, field, sentinel] of cases) {
+      const result = await captureMain(['compose', 'render', '--release', await writeManifest({ images, ...overrides }, config)]);
+      assert.equal(result.code, 0, result.stderr);
+      const labels = composeServices(result.stdout).api!.labels as Record<string, string>;
+      const label = field === 'source.commit' ? 'portler.release.commit' : `portler.release.${field}`;
+      assert.equal(Object.hasOwn(labels, label), false, `${field}: ${JSON.stringify(overrides)}`);
+      assert.equal(Object.keys(labels).length, 2, 'the other two labels stay');
+      assert.ok(result.stderr.includes(`release manifest ${field} is not`), result.stderr);
+      assert.equal(result.stdout.includes(sentinel), false, result.stdout);
+      assert.equal(result.stderr.includes(sentinel), false, result.stderr);
+    }
+  });
+
   it('supports older release manifests without embedded portler.config, uses portler.path, verifies raw bytes, and warns when sha256 is absent', async () => {
     const stack = path.join(tempDir, 'config', 'stack.yml');
     await fs.mkdir(path.dirname(stack), { recursive: true });

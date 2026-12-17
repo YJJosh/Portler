@@ -34,9 +34,14 @@ function servername(host: string): string | undefined {
   return net.isIP(host) ? undefined : host;
 }
 
-function describe(error: unknown): string {
+// Node rejects with an AggregateError without a message when every address of a host fails (autoSelectFamily).
+export function describeNetworkError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException).code;
-  const message = (error as Error).message;
+  let message = (error as Error).message;
+  if (!message && error instanceof AggregateError && error.errors.length > 0) {
+    message = `every address failed: ${[...new Set(error.errors.map((inner) => describeNetworkError(inner)))].join('; ')}`;
+  }
+  if (!message) message = 'the connection failed';
   return code && !message.includes(code) ? `${message} (${code})` : message;
 }
 
@@ -66,7 +71,7 @@ function tunnel(proxy: URL, target: URL, signal: AbortSignal): Promise<Duplex> {
       resolve(socket);
     });
     request.once('error', (error) => {
-      reject(signal.aborted ? signal.reason : new ConnectionError(`could not reach the proxy ${proxyLabel(proxy)}: ${describe(error)}`));
+      reject(signal.aborted ? signal.reason : new ConnectionError(`could not reach the proxy ${proxyLabel(proxy)}: ${describeNetworkError(error)}`));
     });
     request.end();
   });
@@ -108,7 +113,7 @@ export async function request(url: URL, options: RequestOptions): Promise<http.I
     outgoing.once('response', resolve);
     outgoing.once('error', (error) => {
       if (options.signal.aborted) reject(options.signal.reason);
-      else reject(new ConnectionError(`could not reach ${url.origin}${url.pathname}${proxy ? ` through the proxy ${proxyLabel(proxy)}` : ''}: ${describe(error)}`));
+      else reject(new ConnectionError(`could not reach ${url.origin}${url.pathname}${proxy ? ` through the proxy ${proxyLabel(proxy)}` : ''}: ${describeNetworkError(error)}`));
     });
     outgoing.end(options.body);
   });

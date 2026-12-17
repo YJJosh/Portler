@@ -80,7 +80,15 @@ async function checkEntry(target: string, problems: string[], kind: 'directory' 
   return 'file';
 }
 
-interface ProjectState {
+// In the machine's time zone, as `ls -l` shows times; `--json` keeps the ISO time in UTC.
+function localMinute(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '-';
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+export interface ProjectState {
   /** undefined: pids.json exists but could not be read, so what runs there is not known. */
   pids: PidsFile | null | undefined;
   /** state.json may be read. */
@@ -89,7 +97,7 @@ interface ProjectState {
   k8s: EntryCheck;
 }
 
-async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
+export async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
   const root = await checkEntry(portlerDir(dir), problems, 'directory');
   if (root === 'absent') return { pids: null, state: false, k8s: 'absent' };
   // Nothing in it is read, so nothing is known of a cluster either: the project is unknown through `pids`.
@@ -112,7 +120,8 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
   const file = known.record?.file;
   try {
     // This shell's PORTLER_VOLUME_SET is not another project's.
-    const config = await loadConfig(known.dir, file, { volumeSetEnv: false });
+    // A project without services lists what .portler/ still records, as in its own folder.
+    const config = await loadConfig(known.dir, file, { volumeSetEnv: false, allowNoServices: true });
     return { config, file: config.filePath, error: null };
   } catch (error) {
     // loadConfig speaks of the current directory, which is not this project's.
@@ -331,7 +340,7 @@ function printProjects(projects: ProjectView[]): void {
       ['STOPPED', 'LAST UP', 'FOLDER'],
       stopped.map((project) => [
         printable(project.name),
-        project.lastUpAt ? project.lastUpAt.slice(0, 16).replace('T', ' ') : '-',
+        project.lastUpAt ? localMinute(project.lastUpAt) : '-',
         `${printable(home(project.dir))}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
     );

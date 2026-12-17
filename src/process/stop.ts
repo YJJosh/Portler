@@ -13,6 +13,7 @@ import { removeOwnedContainer, removeOwnedNetwork, warnForeignResource } from '.
 import type { RemovalOutcome } from './ownership.ts';
 import { isPidAlive, isPidRunning, processGroupAlive, processGroupAliveAfterKill, projectPidStore, type PidStore } from './pids.ts';
 import type { PidServiceInfo } from '../types/index.ts';
+import type { CommandRunner } from '../util/exec.ts';
 
 // As long as a container gets (`docker stop -t 10`): a database run through `command:` needs it to shut down cleanly.
 const SIGTERM_GRACE_MS = 10_000;
@@ -89,6 +90,8 @@ export interface StopHooks {
   store?: PidStore;
   /** The command that retries this stop, for the messages; default "portler down", which also offers --force. */
   rerun?: string;
+  /** Runs the Docker commands (`down --all` gives them a deadline); default runCommand. */
+  run?: CommandRunner;
 }
 
 interface Probes {
@@ -101,6 +104,7 @@ interface Probes {
   graceMs: number;
   confirmMs: number;
   rerun: string | undefined;
+  run: CommandRunner | undefined;
 }
 
 function resolveHooks(hooks: StopHooks): Probes {
@@ -114,6 +118,7 @@ function resolveHooks(hooks: StopHooks): Probes {
     graceMs: hooks.graceMs ?? SIGTERM_GRACE_MS,
     confirmMs: hooks.confirmMs ?? SIGKILL_CONFIRM_MS,
     rerun: hooks.rerun,
+    run: hooks.run,
   };
 }
 
@@ -209,6 +214,7 @@ async function removeDockerContainers(
   projectDir: string,
   targets: Target[],
   rerun: string | undefined,
+  run: CommandRunner | undefined,
 ): Promise<{ keep: Set<string>; failures: string[]; removed: Set<string> }> {
   const byContainer = new Map<string, string[]>();
   for (const target of targets) {
@@ -223,7 +229,7 @@ async function removeDockerContainers(
 
   await Promise.all(
     [...byContainer].map(async ([container, services]) => {
-      const outcome = await removeOwnedContainer(container, projectDir, undefined, services);
+      const outcome = await removeOwnedContainer(container, projectDir, run, services);
       if (outcome.status === 'removed' && outcome.running === true) {
         for (const service of services) if (outcome.service === undefined || outcome.service === service) removed.add(service);
       }
@@ -266,6 +272,7 @@ async function removeDockerNetworks(
   projectDir: string,
   targets: Target[],
   rerun: string | undefined,
+  run: CommandRunner | undefined,
 ): Promise<{ keep: Set<string>; failures: string[] }> {
   const byNetwork = new Map<string, string[]>();
   for (const target of targets) {
@@ -279,7 +286,7 @@ async function removeDockerNetworks(
 
   await Promise.all(
     [...byNetwork].map(async ([network, services]) => {
-      const outcome = await removeOwnedNetwork(network, projectDir);
+      const outcome = await removeOwnedNetwork(network, projectDir, run);
       handleRemoval('network', network, services, outcome, keep, failures, rerun);
     }),
   );
@@ -351,6 +358,18 @@ function warnSecondRoundRefusal(target: Target): void {
       `it: ${reason}. It is NOT reported as stopped and its PID entry is kept. ` +
       `Inspect it with "ps -o pid,ppid,lstart,command -p ${info.pid}" and stop it yourself.\n`,
   );
+}
+
+// Gone is latched, as in the rounds: a stranger may lead the pgid once it is free.
+async function waitForGone(probes: Probes, targets: readonly Target[], deadline: number): Promise<Set<Target>> {
+  const gone = new Set<Target>();
+  for (;;) {
+    for (const target of targets) {
+      if (!gone.has(target) && probes.groupState(target.info.pid) === 'gone') gone.add(target);
+    }
+    if (gone.size === targets.length || Date.now() >= deadline) return gone;
+    await sleep(POLL_MS);
+  }
 }
 
 // Not alive (or a zombie), or a second identity check, which catches a pid reused since the
@@ -458,7 +477,7 @@ export async function stopServices(
   }
 
   if (fullTeardown && networkTargets.length > 0) {
-    const networkCleanup = await removeDockerNetworks(projectDir, networkTargets, hooks.rerun);
+    const networkCleanup = await removeDockerNetworks(projectDir, networkTargets, hooks.rerun, hooks.run);
     total.failures.push(...networkCleanup.failures);
     // A network not removed keeps the entries naming it: they are its only record.
     const restore = total.completed.filter((name) => networkCleanup.keep.has(name));
@@ -506,7 +525,7 @@ async function stopLevel(
 
   // Containers first: a `docker run` container can outlive its shell pid, and ownership comes
   // from its label, not the pid.
-  const containerCleanup = await removeDockerContainers(projectDir, targets, probes.rerun);
+  const containerCleanup = await removeDockerContainers(projectDir, targets, probes.rerun, probes.run);
   for (const name of containerCleanup.keep) keep.add(name);
   failures.push(...containerCleanup.failures);
 
@@ -552,9 +571,11 @@ async function stopLevel(
   );
   const termed: Target[] = [];
   const lateSettling: Target[] = [];
+  const rejected: Target[] = [];
 
   // Not signalled: 'reused' is a stale entry, dropped. 'unverifiable', or 'gone' with an
-  // unproven live group, keeps the entry visible. A failed kill (EPERM) is a failure.
+  // unproven live group, keeps the entry visible. A failed kill (EPERM) is a failure unless
+  // the group is gone right after (judged below).
   for (const target of targets) {
     if (settled.has(target)) continue;
     const result = termRound.get(target)!;
@@ -565,9 +586,7 @@ async function stopLevel(
     }
 
     if (result.status === 'error') {
-      process.stderr.write(`[portler] warning: ${result.message}\n`);
-      failures.push(`could not stop service "${target.name}": ${result.message}`);
-      keep.add(target.name);
+      rejected.push(target);
       continue;
     }
 
@@ -622,6 +641,20 @@ async function stopLevel(
     if (pendingLate.length > 0) await sleep(POLL_MS);
   }
 
+  // macOS answers EPERM to kill(-pgid) while every member is exiting or a zombie awaiting its
+  // reaper: a group gone within the confirm window, with its leader not runnable, is stopped.
+  const rejectedGone = await waitForGone(probes, rejected, Date.now() + probes.confirmMs);
+  for (const target of rejected) {
+    if (rejectedGone.has(target) && (await leaderNotRunnable(probes, target.info))) {
+      stopped.push(target.name);
+      continue;
+    }
+    const result = termRound.get(target) as { status: 'error'; message: string };
+    process.stderr.write(`[portler] warning: ${result.message}\n`);
+    failures.push(`could not stop service "${target.name}": ${result.message}`);
+    keep.add(target.name);
+  }
+
   // Gone is latched: an exited group cannot return, but a stranger may take its pid, and a
   // re-probe would turn a finished teardown into a failure.
   const confirmedGone = new Set<Target>();
@@ -646,7 +679,9 @@ async function stopLevel(
   const killDeadline = Date.now() + probes.confirmMs;
   const killed = survivors.filter((target) => killRound.get(target)!.status === 'signalled');
   for (const target of killed) sentKill.add(target);
-  while (Date.now() < killDeadline && !killed.every((target) => observe(target))) {
+  // A rejected SIGKILL (EPERM, see above) is waited for too: only a group still alive then fails.
+  const awaited = survivors.filter((target) => killRound.get(target)!.status !== 'refused');
+  while (Date.now() < killDeadline && !awaited.every((target) => observe(target))) {
     await sleep(POLL_MS);
   }
   for (const target of survivors) observe(target);
@@ -686,7 +721,7 @@ async function stopLevel(
   const isFullTeardown = targets.length === Object.keys(pids.services).length;
 
   if (cleanNetworks && isFullTeardown) {
-    const networkCleanup = await removeDockerNetworks(projectDir, targets, probes.rerun);
+    const networkCleanup = await removeDockerNetworks(projectDir, targets, probes.rerun, probes.run);
     for (const name of networkCleanup.keep) keep.add(name);
     failures.push(...networkCleanup.failures);
   }

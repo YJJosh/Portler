@@ -69,27 +69,41 @@ it for a service without Docker config; its setup steps then run in that build. 
 downloads reach a mirror: "portler help lock".
 
 A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
-was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").`,
+was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").
+
+Before anything starts, "up" refuses an existing "@" volume not labelled as this
+project's (portler.project), naming the label and the owner it expects; --volume-set
+<name> gives this checkout new, empty data instead. A Docker service counts as started
+only once its container runs: one that exits first fails with its exit code and the last
+lines of its log. Its healthcheck timeout counts from when the container runs, so an
+image pull does not use it up; after 10 s without the container, "up" says it waits.`,
   },
   down: {
     group: 'Run',
-    summary: 'Stop services and release their ports',
-    usage: ['down [docker|k8s] [service...] [--volumes] [--force]'],
+    summary: 'Stop services and release their ports (-a: every project on this machine)',
+    usage: ['down [docker|k8s] [service...] [--volumes] [--force]', 'down --all [--yes]'],
     about: 'Stops the services Portler started for this project (all of them, or the ones named) and releases their ports.\nNamed volumes are never deleted.',
     flags: [
       ['--volumes', 'For "down k8s": ALSO delete PersistentVolumeClaims. Without it, stored data survives a down/up cycle'],
       ['--force', `DANGEROUS last resort: also signal process groups whose identity cannot be
 proven (legacy entries, unreadable tokens), never one that provably belongs to
 someone else`],
+      ['-a, --all', 'From any folder: list what runs in every project Portler knows; with --yes, stop it'],
+      ['--yes', 'With --all: stop what it lists. Without it, nothing is stopped'],
     ],
-    examples: ['portler down', 'portler down web', 'portler down k8s'],
+    examples: ['portler down', 'portler down web', 'portler down k8s', 'portler down --all', 'portler down --all --yes'],
     notes: `"down" only signals a process group whose leader's recorded start token still matches,
 so a recycled pid is never killed. Inspect a pid first with
 "ps -o pid,ppid,lstart,command -p <pid>".
 
 "down k8s" uses the kubectl context "up k8s" deployed to, even after a context switch; a
 full "down k8s" clears it. A recorded launch also requires the original KUBECONFIG; names
-can collide across files.`,
+can collide across files.
+
+"down --all" stops each project by its own .portler/pids.json, as "down" there would,
+never with --force, and never loads its portler.yml. It deletes nothing from a cluster,
+and leaves what an earlier run or a deleted folder left (see "ps -a"; "clean --global"
+stops the latter). It exits 1 when anything listed was left running or not checked.`,
   },
   restart: {
     group: 'Run',
@@ -104,6 +118,8 @@ can collide across files.`,
       ['--volume-set <name>', 'Use the <volume>--<name> variant of managed "@" volumes'],
     ],
     examples: ['portler restart', 'portler restart web', 'portler restart --volume-set baseline'],
+    notes: `Like "up", it refuses an "@" volume not labelled as this project's before it stops
+anything, and a Docker service counts as started only once its container runs.`,
   },
   start: {
     group: 'Run',
@@ -123,7 +139,8 @@ when an export reads it.`,
     group: 'Run',
     summary: 'Run setup steps without starting anything',
     usage: ['setup [docker] [service...] [--prod] [--volume-set <name>]'],
-    about: 'Runs the setup steps (installs, builds, code generation) of the project and the named services again.',
+    about: `Runs the setup steps (installs, builds, code generation) of the project and the named services again.
+In a portler.yml without services, only the top-level setup runs.`,
     flags: [
       ['--prod', 'Use the production overrides'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of managed "@" volumes'],
@@ -140,7 +157,10 @@ env as seen from here (e.g. \${db.address} is localhost:<port>). Exits with the 
     examples: ['portler run migrate', 'portler run api -- npm test', "portler run api -- sh -c 'echo $DATABASE_URL'"],
     notes: `"run <service>" uses the mode, --prod and --image pin the service was last started with
 ("run docker <service>" keeps a recorded --prod too). A task without a service gets the
-development env unless --prod is given. Portler options go before "--".`,
+development env unless --prod is given. Portler options go before "--".
+
+A portler.yml without "services:" works when it has "tasks:", "runtime:" or "setup:";
+its tasks then run without a service.`,
   },
   exec: {
     group: 'Run',
@@ -154,7 +174,7 @@ above it, up to the git checkout root. Exits with the command's status.`,
     notes: `For a command that needs a service's env (DATABASE_URL), use
 "portler run <service> -- <command>". A missing version is downloaded first; with
 portler.lock exactly the locked one runs, and Portler never falls back to the shell's
-tools. Portler options go before "--".`,
+tools. Portler options go before "--". A portler.yml with only "runtime:" (no services) works.`,
   },
   ps: {
     group: 'Inspect',
@@ -215,7 +235,9 @@ uses the kubectl context "up k8s" deployed to.
 
 An env entry with "generate: true" gets a random value Portler generates once and keeps
 in ~/.portler/secrets/ (shared with git worktrees). Under --prod nothing is generated:
-the deployment must supply the key, also when an export reads it.`,
+the deployment must supply the key, also when an export reads it.
+
+In a portler.yml without services, "env" prints the PORTLER_* variables and the top-level env.`,
   },
   check: {
     group: 'Inspect',
@@ -227,7 +249,7 @@ the deployment must supply the key, also when an export reads it.`,
     examples: ['portler check', 'portler check --json'],
     notes: `Exits 1 when it finds something, and 3 when only a lookup failed. A source with nothing
 for a tool (OSV.dev for java, rust, dotnet, elixir, zig, swift) says "not covered" and
-does not fail it.`,
+does not fail it. A portler.yml with only "runtime:" (no services) works.`,
   },
   volumes: {
     group: 'Data',
@@ -236,32 +258,40 @@ does not fail it.`,
       'volumes [list] [--prod] [--json] [--volume-set <name>]',
       'volumes [list] --all [--json]',
       'volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]',
+      'volumes fork-set <new-set> [--prod] [--volume-set <from>]',
       'volumes remove <volume> [--force] [--prod] [--volume-set <name>]',
+      'volumes remove-set <set> [--yes] [--prod]',
       'volumes prune [--yes]',
     ],
     about: `Works on the Docker volumes Portler manages for "@name" volumes. "list" (or "ls") shows them
-with their set, size, users and checkout; "fork" copies one into a new volume set; "remove"
-(or "rm") deletes one this project owns; "prune" lists volumes of removed checkouts.
+with their set, size, users and checkout; "fork" copies one into a new volume set, and
+"fork-set" every volume of the active set (all or none); "remove" (or "rm") deletes one
+this project owns, and "remove-set" a whole set; "prune" lists volumes of removed checkouts.
 "list --all", from any folder, shows every Portler volume on this machine: its project and
 folder (also when the folder is gone), size, and whether a running container, a stopped one
 or nothing uses it.`,
     flags: [
       ['-a, --all', 'For "list": every Portler volume on this machine. Read-only; exits 3 when Docker does not answer'],
       ['--json', 'For "list": print one JSON value instead of the table'],
-      ['--volume-set <name>', 'The active volume set: a short <volume> name means its variant'],
+      ['--volume-set <name>', 'The active volume set: a short <volume> name means its variant, and "fork-set" copies it'],
       ['--prod', 'Work on the production volumes of a project that sets "name:"'],
       ['--force', `For "remove": bypass only the in-use check (ownership is always required, and it
 never runs in a worktree that shares the main checkout's volumes). For "fork": copy
 a volume a running container mounts (the copy may be inconsistent)`],
-      ['--yes', 'For "prune": delete what it lists'],
+      ['--yes', 'For "prune" and "remove-set": delete what it lists (without it, "remove-set" exits 1)'],
     ],
     examples: [
       'portler volumes',
       'portler volumes -a',
-      'portler volumes fork postgres-data migration',
+      'portler volumes fork-set migration',
       'portler up -d --volume-set migration',
-      'portler volumes remove postgres-data--migration',
+      'portler volumes remove-set migration --yes',
+      'portler volumes fork postgres-data experiment',
+      'portler volumes remove postgres-data--experiment',
     ],
+    notes: `"fork-set" refuses while a running container uses a volume of the set, and "remove-set"
+while any container does: stop it first (portler down). Neither takes --force. "remove-set"
+never removes the base set.`,
   },
   clean: {
     group: 'Data',
@@ -285,7 +315,7 @@ containers whose liveness cannot be checked; only --force stops them first.`,
     about: 'Prints a Docker Compose file for the project on stdout.',
     flags: [
       ['--prod', 'Use the production overrides'],
-      ['--release <path>', 'Render from a deploy.json release manifest (verifies the embedded portler.yml sha256 and pins image digests)'],
+      ['--release <path>', 'Render from a deploy.json release manifest (verifies the embedded portler.yml sha256 and pins image digests, labelling those services with the release)'],
       ['--image <service>=<image>', 'Render that Docker service from this image (repeatable)'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of managed "@" volumes'],
     ],
@@ -329,7 +359,7 @@ containers whose liveness cannot be checked; only --force stops them first.`,
     about: `Writes portler.lock: each "runtime:" entry's version and, for every machine, the upstream
 URL and checksum of its downloads. With that file, every command installs exactly that and
 refuses anything else; only "lock" writes it. mise: and swift entries are locked to their
-version only.`,
+version only. A portler.yml with only "runtime:" (no services) works.`,
     flags: [
       ['--upgrade', 'Resolve every entry again, not only new ones'],
       ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml'],

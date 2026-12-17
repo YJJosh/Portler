@@ -135,7 +135,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
   const { mode: requestedMode, requested } = parseRunMode(args.positionals);
   const modeExplicit = requested.length < args.positionals.length;
   if (requested.length > 1) throw new UsageError('env accepts at most one service name');
-  const loadedConfig = await loadConfig(process.cwd(), args.file);
+  const loadedConfig = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
 
   const serviceName = requested[0];
   if (serviceName && !loadedConfig.services[serviceName]) throw new Error(`unknown service "${serviceName}"`);

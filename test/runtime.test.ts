@@ -538,6 +538,43 @@ describe('runtime: commands on this machine', () => {
     assert.equal(await fs.readFile(path.join(dir, 'root-setup.txt'), 'utf8'), 'node 24.2.0\n');
   });
 
+  it('leaves a running service alone when restart meets an entry with no release or one portler.lock does not name', { timeout: 30_000 }, async () => {
+    const yaml = (entry: string) => [`runtime: ${entry}`, 'services:', '  api:', '    command: exec sleep 30'];
+    const dir = await project(yaml('node@24'));
+    cleanup.unshift(async () => void (await portler(dir, ['down'])));
+    assert.equal((await portler(dir, ['up', '-d'])).status, 0);
+    const pid = (await portler(dir, ['ps', '--json'])).stdout;
+
+    for (const [entry, error, lock] of [
+      ['node@99', /service "api": no node release matches node@99/, false],
+      ['node@24.1.0', /service "api": node@24\.1\.0 is not in portler\.lock/, true],
+    ] as const) {
+      if (lock) {
+        await fs.writeFile(path.join(dir, 'portler.yml'), [...yaml('node@24'), ''].join('\n'));
+        assert.equal((await portler(dir, ['lock'])).status, 0);
+      }
+      await fs.writeFile(path.join(dir, 'portler.yml'), [...yaml(entry), ''].join('\n'));
+      const restart = await portler(dir, ['restart', 'api']);
+      assert.equal(restart.status, 1, entry);
+      assert.match(restart.stderr, error);
+      assert.doesNotMatch(restart.stdout, /stopped: api/, `${entry}: nothing is stopped`);
+      assert.equal((await portler(dir, ['ps', '--json'])).stdout, pid, `${entry}: api still runs as before`);
+    }
+  });
+
+  it('downloads nothing while up decides whether to offer a restart of a running service', { timeout: 30_000 }, async () => {
+    const yaml = (entry: string) => [`runtime: ${entry}`, 'services:', '  api:', '    command: exec sleep 30', ''].join('\n');
+    const dir = await project([yaml('node@24')]);
+    cleanup.unshift(async () => void (await portler(dir, ['down'])));
+    assert.equal((await portler(dir, ['up', '-d'])).status, 0);
+    await fs.writeFile(path.join(dir, 'portler.yml'), yaml('node@22'));
+    const before = downloads().length;
+    const again = await portler(dir, ['up', '-d']);
+    assert.notEqual(again.status, 0);
+    assert.match(again.stderr, /already running/);
+    assert.deepEqual(downloads().slice(before), [], 'node 22 is not downloaded for the hint');
+  });
+
   it('asks no server anything for a project without runtime', async () => {
     const dir = await project(['services:', '  api:', '    command: x', 'tasks:', '  t: echo plain']);
     const before = upstream.requests.length;
@@ -933,7 +970,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       '    command: node server.js',
       '    setup: echo on-host > service-setup.txt',
     ]);
-    // A `docker` that owns the project network, has no containers, and runs one as a sleep.
+    // A `docker` that owns the project network and runs a container as a sleep, which `inspect` then reports running.
     const bin = path.join(dir, 'bin');
     await fs.mkdir(bin);
     const log = path.join(dir, 'docker-calls.log');
@@ -945,7 +982,9 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         'case "$1" in',
         `  build) echo "$DOCKER_BUILDKIT" > '${dir}/buildkit.txt'; exit 0 ;;`,
         `  network) echo '${dir}' ;;`,
-        '  run) exec sleep 30 ;;',
+        `  run) touch '${dir}/running'; exec sleep 30 ;;`,
+        `  inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;;`,
+        `  stop|rm) rm -f '${dir}/running' ;;`,
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
         'esac',
         '',
@@ -956,12 +995,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 
     const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin] });
     assert.equal(up.status, 0, up.stdout + up.stderr);
-    // The detached service shell reaches `docker run` after `up -d` has returned.
-    let calls: string[] = [];
-    for (let attempt = 0; attempt < 100 && !calls.some((call) => call.startsWith('run ')); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
-    }
+    // `up -d` returns once the container runs.
+    const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
     assert.equal(calls[0], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'the build is the first docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
@@ -998,7 +1033,10 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '  done',
         '  exit 0',
         'fi',
-        `case "$1" in network) echo '${dir}' ;; run) exec sleep 30 ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
+        `case "$1" in network) echo '${dir}' ;; run) touch '${dir}/running'; exec sleep 30 ;; ` +
+          `inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; ` +
+          `printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;; ` +
+          `stop|rm) rm -f '${dir}/running' ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
         '',
       ].join('\n'),
       { mode: 0o755 },
@@ -1202,10 +1240,19 @@ describe('portler check', () => {
     assert.match(result.stdout, /node@24 +24\.2\.0\n +advisories: none known to OSV\.dev\n +end of life: 24 gets fixes until 2099-04-30$/m);
     assert.match(result.stdout, /go@1\.27 +1\.27\.1\n +advisories: none known to OSV\.dev\n +end of life: 1\.27 gets fixes with no end date announced$/m);
     assert.match(result.stdout, /db +postgres@18 +gets fixes until 2030-11-14/);
-    assert.match(result.stdout, /Not checked: Docker images/);
+    assert.match(result.stdout, /Not checked: Docker images.*\. OSV\.dev lists most, not all, advisories for Node\.js\.$/m);
     const asked = upstream.requests.slice(before);
     assert.ok(!asked.some((request) => request.endsWith('.tar.gz')), asked.join('\n'));
     assert.equal(asked.filter((request) => request === 'POST /osv/v1/query').length, 4, 'Node by version and by commit, Go as stdlib and as toolchain');
+  });
+
+  it('says OSV.dev misses some Node.js advisories only when a node entry was checked', async () => {
+    eol({ 'go/1.27': { isEol: false, eolFrom: null } });
+    upstream.osv.clear();
+    const result = await portler(await project(['runtime: go@1.27']), ['check']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Not checked: Docker images/);
+    assert.doesNotMatch(result.stdout, /Node\.js/);
   });
 
   it('exits 1 and lists the advisories, fixed versions and a newer security release', async () => {

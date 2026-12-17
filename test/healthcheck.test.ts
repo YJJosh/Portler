@@ -164,6 +164,14 @@ describe('waitForServiceReady', () => {
     await waitForServiceReady(makeConfig(), makeService({}), {}, {}, undefined, notExited);
   });
 
+  it('still checks once when the wait starts after its timeout is used up, as after a slow image pull', async () => {
+    await waitForServiceReady(makeConfig(), commandService('true', 1_000), commandEnv, {}, undefined, notExited, 0, undefined, undefined, {}, Date.now() - 10_000);
+    await assert.rejects(
+      waitForServiceReady(makeConfig(), commandService('false', 1_000), commandEnv, {}, undefined, notExited, 0, undefined, undefined, {}, Date.now() - 10_000),
+      /service "api" was not ready after/,
+    );
+  });
+
   it('times out when nothing listens on the assigned port', async () => {
     await assert.rejects(
       waitForServiceReady(makeConfig(), tcpService(200), {}, {}, makeAssignment(await findFreePort()), notExited),
@@ -200,7 +208,12 @@ describe('waitForServiceReady', () => {
         },
       );
 
-      writeFileSync(logFile, 'panic: listen tcp: address already in use\n');
+      writeFileSync(logFile, `${'x'.repeat(9000)}\n${['one', 'two', '', 'three', 'four', 'five', 'six'].join('\n')}\npanic: listen tcp: address already in use\n`);
+      await assert.rejects(
+        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, logFile),
+        /exited before it became ready\. The last lines of its log:\n {2}three\n {2}four\n {2}five\n {2}six\n {2}panic: listen tcp: address already in use\nThe full output is in .*db\.log/,
+      );
+      writeFileSync(logFile, '');
       await assert.rejects(
         waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, logFile),
         /exited before it became ready\. Check .*db\.log \(or "portler logs api"\) for the cause/,

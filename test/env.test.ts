@@ -104,7 +104,7 @@ describe('resolveEnvValue', () => {
     // The hint names the text that failed, once: inside an export, not the reference that reads the export.
     const config = { services: { api: { name: 'api', exports: { conn: 'x-${spring.profile}' } } } } as unknown as PortlerConfig;
     const nested = message('${api.conn}', { config });
-    assert.match(nested, /^in export "api\.conn": unknown property "profile"/);
+    assert.match(nested, /^in export "api\.conn": cannot resolve "spring\.profile": service "spring" does not exist\./);
     assert.equal(nested.match(/itself, write/g)?.length, 1);
     assert.match(nested, /write "\$\$\{spring\.profile\}"\.$/);
     // A reference that is one, but cannot resolve here, is not text.
