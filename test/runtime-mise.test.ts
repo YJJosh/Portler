@@ -286,6 +286,8 @@ describe('mise: entries', () => {
     assert.equal(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: Connection refused (os error 111)'], () => undefined), undefined, 'not through a proxy');
     assert.match(proxyFailure(['mise ERROR https://dl.example/x: client error (Connect): tunnel error: proxy authorization required'], through)!, /through the proxy http:\/\/127\.0\.0\.1:9\): the proxy wants a login \(407\)/);
     assert.match(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: unsuccessful'], through)!, /: the proxy did not open a connection for it$/);
+    assert.equal(proxyFailure(['mise WARN  Remote versions cannot be fetched for a/b: failed to read GitHub releases of a/b from mise-versions.jdx.dev (tunnel error: unsuccessful), and from api.github.com after it: 403 Forbidden'], through), undefined, 'the last source failed otherwise');
+    assert.match(proxyFailure(['mise ERROR error sending request for url (https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64): client error (Connect): tunnel error: unsuccessful'], through)!, /^could not reach https:\/\/github\.com\/jqlang\/jq\/releases\/download\/jq-1\.7\.1\/jq-linux-amd64 \(through/);
   });
 
   it('still lets mise try a proxy Portler cannot use itself', async () => {

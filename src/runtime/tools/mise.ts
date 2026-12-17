@@ -215,8 +215,9 @@ interface MiseOutput {
 /** mise's retry lines for a download it could not get through the proxy, as the one line Portler's own downloads give
  * then, naming where the proxy was set; undefined when mise said nothing like that. */
 export function proxyFailure(said: readonly string[], proxyOf: (url: URL) => URL | undefined): string | undefined {
-  // Only when mise ended on it: a retry that failed through the proxy may not be what failed in the end.
-  const last = said.at(-1) ?? '';
+  // Only when mise ended on it: a retry, or a first source mise then left for another ("…, and from api.github.com
+  // after it: 403"), that failed through the proxy may not be what failed in the end.
+  const last = (said.at(-1) ?? '').split(/, and from /).at(-1)!;
   // reqwest: "tunnel error: failed to create underlying connection: tcp connect error: Connection refused (os error 111)",
   // or "tunnel error: unsuccessful" when the proxy answers the CONNECT with an error.
   const tunnel = /tunnel error: (?:failed to create underlying connection: )?(?:tcp connect error: )?([^()\n]*(?:\(os error \d+\))?)/i.exec(last);
