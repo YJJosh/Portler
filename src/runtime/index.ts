@@ -11,7 +11,7 @@ import { installedMatch, installDir, installRelease, log, planVersion, type Plan
 import { splitEntry } from './tools.ts';
 import type { EnvMap } from '../types/index.ts';
 
-export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from './dockerfile.ts';
+export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, resolveGeneratedRuntimes, writeGeneratedDockerfiles } from './dockerfile.ts';
 export { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from './audit.ts';
 export { projectLock, type RuntimeLock } from './lock.ts';
 

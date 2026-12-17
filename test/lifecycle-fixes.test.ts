@@ -43,6 +43,16 @@ describe('lifecycle fixes', () => {
     assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
   });
 
+  it('restart says the services it stopped are down when starting them fails after the stop', async () => {
+    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "true", always: true}]\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "exit 7", always: true}]\n');
+    const restart = portler('restart', 'api');
+    assert.equal(restart.status, 1);
+    assert.match(restart.stdout, /stopped: api/);
+    assert.match(restart.stderr, /error: .*Restart had stopped api, so it is not running now\.\n/);
+  });
+
   it('restart accepts proxy.url with an automatic proxy port, and checks the env of top-level setup before it stops', async () => {
     await config('proxy:\n  port: auto\n  routes: {/: api}\nservices:\n  api:\n    command: exec node -e "require(\'http\').createServer((q,s)=>s.end()).listen(process.env.PORT)"\n    port: 4000\n    port_env: PORT\n    env: {PUBLIC_ORIGIN: proxy.url}\n');
     assert.equal(portler('up', '-d').status, 0);

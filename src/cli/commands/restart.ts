@@ -15,7 +15,7 @@ import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
-import { checkLaunch, launchConfig, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
+import { checkLaunch, launchConfig, prepareRuntimes, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
   prod: boolean;
@@ -478,6 +478,8 @@ async function prepareRestart(
     }
     const projectEnv = projectSetup && runConfig.setup?.length ? buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv) : {};
     assertEnvRequirements(runConfig, names, baseEnv, { projectSetup, projectEnv, envs });
+    // Last, as it may download: a runtime entry with no release, or one portler.lock does not name, fails here.
+    await prepareRuntimes(runConfig, names, plan.setup);
   };
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
 }
@@ -604,7 +606,13 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
         });
         return 0;
       } catch (error) {
-        if (!(error instanceof StartSetChangedError)) throw error;
+        if (!(error instanceof StartSetChangedError)) {
+          // startPhase says "before any service started" of its own run; the services restart stopped are down too.
+          if (result.stopped.length > 0 && error instanceof Error) {
+            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText}, so ${stoppedVerb === 'is' ? 'it is' : 'they are'} not running now.`;
+          }
+          throw error;
+        }
         if (attempt >= 3) {
           throw new Error(
             `services kept exiting while restart was starting them (${error.message}); nothing was started, so ${stoppedText} ` +

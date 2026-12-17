@@ -538,6 +538,30 @@ describe('runtime: commands on this machine', () => {
     assert.equal(await fs.readFile(path.join(dir, 'root-setup.txt'), 'utf8'), 'node 24.2.0\n');
   });
 
+  it('leaves a running service alone when restart meets an entry with no release or one portler.lock does not name', { timeout: 30_000 }, async () => {
+    const yaml = (entry: string) => [`runtime: ${entry}`, 'services:', '  api:', '    command: exec sleep 30'];
+    const dir = await project(yaml('node@24'));
+    cleanup.unshift(async () => void (await portler(dir, ['down'])));
+    assert.equal((await portler(dir, ['up', '-d'])).status, 0);
+    const pid = (await portler(dir, ['ps', '--json'])).stdout;
+
+    for (const [entry, error, lock] of [
+      ['node@99', /service "api": no node release matches node@99/, false],
+      ['node@24.1.0', /service "api": node@24\.1\.0 is not in portler\.lock/, true],
+    ] as const) {
+      if (lock) {
+        await fs.writeFile(path.join(dir, 'portler.yml'), [...yaml('node@24'), ''].join('\n'));
+        assert.equal((await portler(dir, ['lock'])).status, 0);
+      }
+      await fs.writeFile(path.join(dir, 'portler.yml'), [...yaml(entry), ''].join('\n'));
+      const restart = await portler(dir, ['restart', 'api']);
+      assert.equal(restart.status, 1, entry);
+      assert.match(restart.stderr, error);
+      assert.doesNotMatch(restart.stdout, /stopped: api/, `${entry}: nothing is stopped`);
+      assert.equal((await portler(dir, ['ps', '--json'])).stdout, pid, `${entry}: api still runs as before`);
+    }
+  });
+
   it('asks no server anything for a project without runtime', async () => {
     const dir = await project(['services:', '  api:', '    command: x', 'tasks:', '  t: echo plain']);
     const before = upstream.requests.length;
