@@ -530,6 +530,27 @@ describe('down port release safety', () => {
 });
 
 describe('a moved or copied project folder', () => {
+  it('drops a copy\'s entries while the original tracks them or none runs, and refuses a moved folder whose old path was made again', async () => {
+    const original = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-original-')));
+    const startedAt = new Date().toISOString();
+    const listing = (pid: number) => ({ version: 1 as const, project: original, startedAt, services: { api: { pid, command: 'x', cwd: original, startedAt } } });
+    try {
+      // The old path is there again, but records nothing: only this file names a pid that still runs.
+      await writePids(projectDir, listing(process.pid));
+      await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run/);
+      // Nothing it lists runs any more: a copy made after the original stopped.
+      await writePids(projectDir, listing(424242));
+      assert.equal(await readPids(projectDir), null);
+      // The original records its own run: a copy made while it ran.
+      await fs.mkdir(path.join(original, '.portler'));
+      await fs.writeFile(path.join(original, '.portler', 'pids.json'), JSON.stringify(listing(process.pid)));
+      await writePids(projectDir, listing(process.pid));
+      assert.equal(await readPids(projectDir), null);
+    } finally {
+      await fs.rm(original, { recursive: true, force: true });
+    }
+  });
+
   it('names the folder pids.json was written for and the services it lists, also when clean --force goes ahead', async () => {
     const startedAt = new Date().toISOString();
     await writePids(projectDir, {

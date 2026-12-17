@@ -16,8 +16,9 @@ import {
   isPositiveInteger,
   isString,
 } from '../util/guards.ts';
-import { CorruptStateFileError, readValidatedJsonFile, readValidatedJsonFileOrNull, writeFileAtomic, writeJsonFile } from '../util/json-file.ts';
+import { CorruptStateFileError, readValidatedJsonFile, writeFileAtomic, writeJsonFile } from '../util/json-file.ts';
 import { isShareSettings } from '../share/settings.ts';
+import { printable } from '../util/terminal.ts';
 import { containerEngine } from './engine.ts';
 import { identityVerdict, recordedIdentity, startIdentity } from './identity.ts';
 import { ownedContainerLiveness } from './ownership.ts';
@@ -63,44 +64,50 @@ export function pidsPath(projectDir: string): string {
   return projectStatePath(projectDir, 'pids.json');
 }
 
-/** Written for another folder that still exists: a copy of it (`cp -r`, a backup restore), made while it ran or not. */
-function isCopiedFrom(value: unknown, projectDir: string): value is PidsFile {
-  return isPidsFile(value) && value.project !== projectDir && existsSync(value.project);
-}
-
-function belongsToProject(value: unknown, projectDir: string): value is PidsFile {
-  // A copy's entries are the original's, which tracks them itself (its pids.json and the run copy in the global
-  // folder): readPids drops them, so the copy starts fresh and never signals them.
-  if (isPidsFile(value) && value.project !== projectDir && !existsSync(value.project)) {
-    const listed = `the services it lists (${describeRecorded(value)})`;
-    throw new CorruptStateFileError(
-      pidsPath(projectDir),
-      'Portler PID file',
-      // Children can outlive the leader in its group, and a container its wrapper: either may still run.
-      Object.values(value.services).some((info) => isPidAlive(info.pid) || processGroupAlive(info.pid) || info.dockerContainer !== undefined)
-        ? `it was written for ${value.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
-            `run. Move the folder back to ${value.project} and run "portler down" there`
-        : `it was written for ${value.project}, which no longer exists, so this folder was moved; none of ${listed} ` +
-            'runs any more, so "portler clean --force" resets this state',
-      '',
-    );
-  }
-  return isPidsFile(value);
+// Children can outlive the leader in its group, and a container its wrapper: either may still run.
+function mayStillRun(pids: PidsFile): boolean {
+  return Object.values(pids.services).some((info) => isPidAlive(info.pid) || processGroupAlive(info.pid) || info.dockerContainer !== undefined);
 }
 
 const notedCopies = new Set<string>();
 
-/** Null for a copy's pids.json, with a note once per command: its services belong to the folder it was copied from. */
-function ownEntries(pids: PidsFile | null, projectDir: string): PidsFile | null {
-  if (pids === null || !isCopiedFrom(pids, projectDir)) return pids;
-  if (Object.keys(pids.services).length > 0 && !notedCopies.has(projectDir)) {
-    notedCopies.add(projectDir);
-    process.stderr.write(
-      `[portler] note: ${pidsPath(projectDir)} was copied from ${pids.project}; the services it lists ` +
-        `(${describeRecorded(pids)}) belong to that folder, so this folder ignores them. Manage them there.\n`,
-    );
+/**
+ * A pids.json written for another folder: null for a copy of a folder that still exists (`cp -r`, a backup restore),
+ * whose entries that folder tracks itself, so this one starts fresh and never signals them; a note says so once per
+ * command while any of them may run. Throws for a moved folder, whose entries may still run with no other folder
+ * that tracks them, also when its old path was made again.
+ */
+function foreignEntries(pids: PidsFile, projectDir: string): null {
+  const listed = `the services it lists (${describeRecorded(pids)})`;
+  const running = mayStillRun(pids);
+  // Checked once: the original could go between two checks.
+  const originalExists = existsSync(pids.project);
+  if (originalExists && (!running || existsSync(pidsPath(pids.project)))) {
+    if (running && !notedCopies.has(projectDir)) {
+      notedCopies.add(projectDir);
+      process.stderr.write(
+        printable(
+          `[portler] note: ${pidsPath(projectDir)} was copied from ${pids.project}; ${listed} belong to that folder, ` +
+            `so ${projectDir} ignores them. Manage them there.`,
+        ) + '\n',
+      );
+    }
+    return null;
   }
-  return null;
+  throw new CorruptStateFileError(
+    pidsPath(projectDir),
+    'Portler PID file',
+    originalExists
+      ? `it was written for ${pids.project}, which no longer records them, so this folder was moved and that path made ` +
+          `again: ${listed} may still run, and only this file names them. Stop them yourself ("kill -TERM -- -<pid>"), ` +
+          'then "portler clean --force" here resets this state'
+      : running
+        ? `it was written for ${pids.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
+            `run. Move the folder back to ${pids.project} and run "portler down" there`
+        : `it was written for ${pids.project}, which no longer exists, so this folder was moved; none of ${listed} ` +
+            'runs any more, so "portler clean --force" resets this state',
+    '',
+  );
 }
 
 /** `name (pid N)` for each recorded service. */
@@ -115,24 +122,20 @@ export async function recordedPidsFile(projectDir: string): Promise<PidsFile | n
 }
 
 export async function readPids(projectDir: string): Promise<PidsFile | null> {
-  // A copied checkout carries `.portler/pids.json` with matching start tokens, so a different
-  // `project` is rejected: `down` in the copy would kill the original's process groups.
-  const pids = await readValidatedJsonFile(
-    pidsPath(projectDir),
-    'Portler PID file',
-    (value): value is PidsFile => belongsToProject(value, projectDir),
-  );
-  return ownEntries(pids, projectDir);
+  // A copied or moved checkout carries `.portler/pids.json` with matching start tokens, so one written for another
+  // folder is never used here: `down` in the copy would kill the original's process groups.
+  const pids = await readValidatedJsonFile(pidsPath(projectDir), 'Portler PID file', isPidsFile);
+  return pids === null || pids.project === projectDir ? pids : foreignEntries(pids, projectDir);
 }
 
 /** Read the PID file, treating a corrupt/mismatched one as absent (recovery paths only). */
 export async function readPidsOrNull(projectDir: string): Promise<PidsFile | null> {
-  const pids = await readValidatedJsonFileOrNull(
-    pidsPath(projectDir),
-    'Portler PID file',
-    (value): value is PidsFile => belongsToProject(value, projectDir),
-  );
-  return ownEntries(pids, projectDir);
+  try {
+    return await readPids(projectDir);
+  } catch (error) {
+    if (error instanceof CorruptStateFileError) return null;
+    throw error;
+  }
 }
 
 export async function writePids(projectDir: string, pids: PidsFile): Promise<void> {
