@@ -66,6 +66,13 @@ describe('portler exec', () => {
     const dir = await write('p/portler.yml', `tasks: 5\nproxy: nonsense\n${SERVICES}  db:\n    use: postgres@18\n    env: 42\n`);
     const result0 = exec(dir, 'exec', '--', 'true');
     assert.equal(result0.status, 0, result0.stderr);
+    // Preset files are read from portler.yml's folder, also with --file; another service's broken one only loses its hint.
+    const presets = await write('presets/portler.yml', `${SERVICES}  db:\n    use: ./db.yml\n  gone:\n    use: ./missing.yml\n`);
+    await write('presets/db.yml', 'image: postgres:18\n');
+    const sub = await folder('presets/web');
+    const viaFile = exec(sub, 'exec', '--file', '../portler.yml', '--service', 'db', '--', 'true');
+    assert.equal(viaFile.status, 0, viaFile.stderr);
+    assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gone', '--', 'true').stderr, /services\.gone\.use: .*missing\.yml/);
     const bad = await write('bad/portler.yml', `runtime: node\n${SERVICES}`);
     const result = exec(bad, 'exec', '--', 'true');
     assert.equal(result.status, 1);
@@ -120,7 +127,9 @@ describe('portler exec', () => {
     const dir = await write('p/portler.yml', SERVICES);
     const named = exec(dir, 'exec', 'api', '--', 'true');
     assert.equal(named.status, 2);
-    assert.match(named.stderr, /exec takes its command after "--"; for a service's runtime: portler exec --service api -- \.\.\./);
+    assert.match(named.stderr, /exec takes its command after "--": for a service's runtime: portler exec --service api -- \.\.\./);
+    assert.match(exec(dir, 'x', 'node', 'app.js').stderr, /exec takes its command after "--": portler exec -- node app\.js\n/);
+    assert.match(exec(dir, 'x', 'node@24', '--', 'node').stderr, /after "--": usage: portler exec \[--service <name>\] -- <command>\.\.\.\n/);
     assert.equal(exec(dir, 'exec', '--').status, 2);
     assert.equal(exec(dir, 'exec').status, 2);
     const unknown = exec(dir, 'exec', '--service', 'ap', '--', 'true');

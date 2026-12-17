@@ -37,13 +37,16 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   const command = args.passthrough ?? [];
   const named = args.positionals.slice(0, args.positionals.length - command.length);
   if (named.length > 0) {
-    throw new UsageError(`exec takes its command after "--"${named.length === 1 ? `; for a service's runtime: portler exec --service ${named[0]} -- ...` : ''} (${USAGE})`);
+    const fix = args.passthrough === undefined
+      ? `portler exec -- ${named.map(shellQuote).join(' ')}`
+      : named.length === 1 && !named[0]!.includes('@') ? `for a service's runtime: portler exec --service ${shellQuote(named[0]!)} -- ...` : USAGE;
+    throw new UsageError(`exec takes its command after "--": ${fix}`);
   }
   if (command.length === 0) throw new UsageError(USAGE);
   const cwd = process.cwd();
   const filePath = args.file === undefined ? await findRuntimeProject(cwd) : await findConfigFile(cwd, args.file);
-  // As in every other command, --file keeps the current folder as the project folder.
-  const project = await loadRuntimeConfig(filePath, args.file === undefined ? path.dirname(filePath) : cwd);
+  // Preset files and a service's cwd are relative to portler.yml's folder, wherever exec runs.
+  const project = await loadRuntimeConfig(filePath, path.dirname(filePath), args.service);
   const service = args.service === undefined ? undefined : project.services[args.service];
   if (args.service !== undefined && !service) {
     const known = Object.keys(project.services);
