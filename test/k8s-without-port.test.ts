@@ -197,6 +197,9 @@ describe('Kubernetes services already in the cluster', () => {
 });
 
 describe('a foreground up k8s of a service without a port', () => {
+  // A `portler logs` call. The foreground run follows the pod logs too, and starts its `kubectl logs --follow` again
+  // whenever the fake one ends, at any time in between.
+  const ownLogs = (call: string[]): boolean => call[2] === 'logs' && !call.includes('--follow');
   it('stays until Ctrl-C and shows the pod logs, while ps, run and logs see the service in the cluster', async () => {
     const foreground = foregroundUp(['worker']);
     try {
@@ -227,13 +230,13 @@ describe('a foreground up k8s of a service without a port', () => {
       assert.equal(logs.status, 0, logs.stderr);
       assert.match(logs.stdout, /\[worker\] pod says hello/);
       assert.doesNotMatch(logs.stdout, /stale local line/);
-      const logCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).find((call) => call[2] === 'logs')!;
+      const logCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).find(ownLogs)!;
       assert.deepEqual(logCall.slice(0, 3), ['--context', 'docker-desktop', 'logs']);
       assert.ok(logCall.includes('--tail=-1'), JSON.stringify(logCall));
       assert.match(logCall[logCall.indexOf('--selector') + 1]!, /,app in \(worker\)$/);
       const tailed = portler(['logs', 'worker', '--tail', '5']);
       assert.equal(tailed.status, 0, tailed.stderr);
-      const tailCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast((call) => call[2] === 'logs')!;
+      const tailCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast(ownLogs)!;
       // kubectl takes the last --tail it is given.
       assert.equal(tailCall.at(-1), '--tail=5', JSON.stringify(tailCall));
 
