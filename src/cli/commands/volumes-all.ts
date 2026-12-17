@@ -10,16 +10,14 @@ import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson, printTable } from '../table.ts';
 import { folderState, home, type FolderState } from '../known-projects.ts';
-import { runnerWithDeadline } from './ps-all.ts';
+import { DEADLINE_TEXT, runnerWithDeadline } from '../bounded-runner.ts';
 
 const ENGINE_DEADLINE_MS = 15_000;
 // `docker volume inspect` takes names as arguments: chunks keep the command line short.
 const INSPECT_CHUNK = 100;
 const USER_LOOKUPS_AT_ONCE = 8;
-// What runnerWithDeadline says of a command that did not answer in time.
-const DEADLINE_TEXT = 'did not answer within';
 
-interface VolumeUser {
+export interface VolumeUser {
   container: string;
   /** As the engine says it: running, paused, exited, created, … */
   state: string;
@@ -84,7 +82,7 @@ async function usersOf(fullName: string): Promise<VolumeUser[] | string> {
 }
 
 /** Lookups `size` at a time; once one fails because the engine did not answer, the rest are not tried. */
-async function usersOfAll(names: string[], size: number): Promise<Array<VolumeUser[] | string>> {
+export async function usersOfAll(names: string[], size: number, lookup: (name: string) => Promise<VolumeUser[] | string> = usersOf): Promise<Array<VolumeUser[] | string>> {
   const results: Array<VolumeUser[] | string> = [];
   let stalled: string | undefined;
   for (let start = 0; start < names.length; start += size) {
@@ -93,7 +91,7 @@ async function usersOfAll(names: string[], size: number): Promise<Array<VolumeUs
       results.push(...batch.map(() => `not asked, after an earlier lookup ${stalled}`));
       continue;
     }
-    const found = await Promise.all(batch.map(usersOf));
+    const found = await Promise.all(batch.map(lookup));
     stalled = found.find((result): result is string => typeof result === 'string' && result.includes(DEADLINE_TEXT));
     if (stalled !== undefined) stalled = 'did not answer';
     results.push(...found);

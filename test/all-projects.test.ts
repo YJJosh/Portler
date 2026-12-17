@@ -7,7 +7,8 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { forgetGoneProjectRecords, recordKnownProject } from '../src/cli/known-projects.ts';
-import { runnerWithDeadline } from '../src/cli/commands/ps-all.ts';
+import { DEADLINE_TEXT, runnerWithDeadline } from '../src/cli/bounded-runner.ts';
+import { usersOfAll } from '../src/cli/commands/volumes-all.ts';
 import { startIdentity } from '../src/process/identity.ts';
 import { runCopyPath, updatePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
@@ -329,5 +330,87 @@ describe('runnerWithDeadline', () => {
     const result = await run(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"]);
     assert.equal(result.code, -1);
     assert.ok(Date.now() - started < 10_000);
+  });
+});
+
+describe('ps --all and a cluster', () => {
+  async function k8sProject(name: string, config: string, services = ['api']): Promise<string> {
+    const dir = await project(name, config);
+    await recordKnownProject(dir, path.join(dir, 'portler.yml'));
+    await fs.mkdir(path.join(dir, '.portler'), { recursive: true });
+    const kubeconfig = path.join(root, 'kubeconfig');
+    await fs.writeFile(kubeconfig, '');
+    const record = { version: 1, project: dir, context: 'kind-test', namespace: 'test', kubeconfig, recordedAt: new Date().toISOString(), services };
+    await fs.writeFile(path.join(dir, '.portler', 'k8s-context.json'), JSON.stringify(record));
+    return dir;
+  }
+  const k8sConfig = 'services:\n  api:\n    image: nginx\n    port: 80\n';
+
+  async function entryFor(dir: string, env: Record<string, string> = {}): Promise<{ code: number | null; entry: ProjectJson }> {
+    const { code, stdout } = await portler(['ps', '-a', '--json'], { env: { KUBECONFIG: path.join(root, 'kubeconfig'), ...env } });
+    return { code, entry: (JSON.parse(stdout) as { projects: ProjectJson[] }).projects.find((candidate) => candidate.dir === dir)! };
+  }
+
+  async function forget(dir: string): Promise<void> {
+    await fs.rm(dir, { recursive: true, force: true });
+    await forgetGoneProjectRecords();
+  }
+
+  it('gives up on a cluster that does not answer, and says the project may run there', { timeout: 40_000 }, async () => {
+    const dir = await k8sProject('hung-cluster', k8sConfig);
+    const kubectlDir = path.join(root, 'hung-kubectl');
+    await fs.mkdir(kubectlDir, { recursive: true });
+    await fs.writeFile(path.join(kubectlDir, 'kubectl'), '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
+    try {
+      const started = Date.now();
+      const { code, entry } = await entryFor(dir, { PATH: `${kubectlDir}${path.delimiter}${binDir}${path.delimiter}${process.env.PATH}` });
+      assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+      assert.equal(code, 3);
+      assert.equal(entry.status, 'unknown');
+      assert.deepEqual(entry.services.map((service) => [service.name, service.status]), [['api', 'unknown']]);
+    } finally {
+      await forget(dir);
+    }
+  });
+
+  it('counts a damaged launch record as a cluster that could not be asked', async () => {
+    const dir = await k8sProject('damaged-launch', k8sConfig);
+    await fs.writeFile(path.join(dir, '.portler', 'k8s-context.json'), '{broken');
+    try {
+      const { code, entry } = await entryFor(dir);
+      assert.equal(code, 3);
+      assert.equal(entry.status, 'unknown');
+    } finally {
+      await forget(dir);
+    }
+  });
+
+  it('with a broken portler.yml, lists what up k8s recorded once, as unknown', async () => {
+    const dir = await k8sProject('broken-k8s', 'services: [\n');
+    const exited = spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' });
+    const dead: PidServiceInfo = { pid: Number(exited.stdout.trim()), command: 'portler __k8s-forward', cwd: dir, runMode: 'k8s', startedAt: new Date().toISOString(), startToken: 'gone' };
+    await updatePids(dir, (pids) => Object.assign(pids.services, { api: dead }));
+    try {
+      const { code, entry } = await entryFor(dir);
+      assert.equal(code, 3);
+      assert.equal(entry.status, 'unknown');
+      assert.deepEqual(entry.services.map((service) => [service.name, service.status]), [['api', 'unknown']]);
+      assert.match(entry.problems.join('\n'), /was not asked/);
+    } finally {
+      await forget(dir);
+    }
+  });
+});
+
+describe('volumes --all and a stalled engine', () => {
+  it('stops asking once a lookup did not answer', async () => {
+    const asked: string[] = [];
+    const results = await usersOfAll(['a', 'b', 'c', 'd', 'e'], 2, async (name) => {
+      asked.push(name);
+      return name === 'b' ? `"docker ps" failed: docker ${DEADLINE_TEXT} 15 s` : [];
+    });
+    assert.deepEqual(asked, ['a', 'b']);
+    assert.equal(results.length, 5);
+    assert.ok(results.slice(2).every((result) => typeof result === 'string' && result.startsWith('not asked')));
   });
 });

@@ -10,7 +10,8 @@ import { pidsPath } from '../../process/pids.ts';
 import { launchContextPath, launchedServices, readLaunchContext } from '../../k8s/index.ts';
 import { portlerDir, readState, statePath } from '../../state/index.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile } from '../../types/index.ts';
-import { runCommand, type CommandRunner } from '../../util/exec.ts';
+import type { CommandRunner } from '../../util/exec.ts';
+import { runnerWithDeadline } from '../bounded-runner.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { folderState, home, knownProjects, type FolderState, type KnownProject } from '../known-projects.ts';
@@ -19,19 +20,8 @@ import { clusterRows, modeOf, sharedLabel, statusLabel, transportFromConfig } fr
 
 /** How long one `docker inspect` of another project's container may take before it counts as unknown. */
 const INSPECT_DEADLINE_MS = 10_000;
-
-/** A runner that gives up after `ms`: a hung Docker daemon must not hold up the list. */
-export function runnerWithDeadline(ms: number, run: CommandRunner = runCommand): CommandRunner {
-  return async (command, args, input) => {
-    const signal = AbortSignal.timeout(ms);
-    try {
-      return await run(command, args, input, signal);
-    } catch (error) {
-      if (!signal.aborted) throw error;
-      return { code: -1, stdout: '', stderr: `${command} did not answer within ${ms / 1000} s` };
-    }
-  };
-}
+/** How long one project's cluster lookups (several kubectl calls) may take together. */
+const CLUSTER_DEADLINE_MS = 15_000;
 
 interface ServiceView {
   name: string;
@@ -93,15 +83,17 @@ async function checkEntry(target: string, problems: string[], kind: 'directory' 
 interface ProjectState {
   /** undefined: pids.json exists but could not be read, so what runs there is not known. */
   pids: PidsFile | null | undefined;
-  /** state.json and k8s-context.json may be read. */
+  /** state.json may be read. */
   state: boolean;
-  k8s: boolean;
+  /** k8s-context.json: none, one that may be read, or one in its place that must not be. */
+  k8s: EntryCheck;
 }
 
 async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
   const root = await checkEntry(portlerDir(dir), problems, 'directory');
-  if (root === 'absent') return { pids: null, state: false, k8s: false };
-  if (root === 'unusable') return { pids: undefined, state: false, k8s: false };
+  if (root === 'absent') return { pids: null, state: false, k8s: 'absent' };
+  // Nothing in it is read, so nothing is known of a cluster either: the project is unknown through `pids`.
+  if (root === 'unusable') return { pids: undefined, state: false, k8s: 'absent' };
   const [pidsEntry, stateEntry, k8sEntry] = await Promise.all(
     [pidsPath(dir), statePath(dir), launchContextPath(dir)].map((target) => checkEntry(target, problems)),
   );
@@ -112,7 +104,7 @@ async function readProjectState(dir: string, problems: string[]): Promise<Projec
       return undefined;
     });
   }
-  return { pids, state: stateEntry === 'file', k8s: k8sEntry === 'file' };
+  return { pids, state: stateEntry === 'file', k8s: k8sEntry };
 }
 
 async function loadProjectConfig(known: KnownProject): Promise<{ config: PortlerConfig | null; file: string | null; error: string | null }> {
@@ -190,7 +182,7 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
   const current = known.copies.find((copy) => copy.kind === 'current')?.pids ?? null;
   const read: ProjectState = folder === 'present'
     ? await readProjectState(known.dir, problems)
-    : { pids: folder === 'unknown' ? current ?? undefined : current, state: false, k8s: false };
+    : { pids: folder === 'unknown' ? current ?? undefined : current, state: false, k8s: 'absent' };
   const pids = read.pids ?? null;
   // A folder whose pids.json is gone while the copy still records a run: what that run left is tracked nowhere else.
   const orphaned = folder === 'present' && read.pids === null && current ? [current] : [];
@@ -211,28 +203,39 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
   const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) => recordedService(config, name, info, entry, shared[index]!, earlierRun));
 
   let clusterUnreachable = false;
-  if (config && read.k8s) {
+  // As `ps`: the cluster is asked only while `up k8s` has a launch record. One that cannot be read may name a cluster
+  // that runs some of the services.
+  let launch: 'none' | 'recorded' | 'unreadable' = read.k8s === 'unusable' ? 'unreadable' : 'none';
+  if (read.k8s === 'file') {
+    launch = await readLaunchContext(known.dir).then(
+      (context) => (context === null ? 'none' : 'recorded'),
+      (launchError: Error) => {
+        problems.push(launchError.message);
+        return 'unreadable';
+      },
+    );
+  }
+  const replaceWithClusterRow = (name: string, status: 'running' | 'unknown'): void => {
+    // A dead local entry of a service that runs in the cluster shows as its cluster row, as in `ps`.
+    const dead = services.findIndex((service) => service.name === name && !service.earlierRun && service.status === 'dead');
+    if (dead >= 0) services.splice(dead, 1);
+    if (!services.some((service) => service.name === name && !service.earlierRun)) services.push(clusterService(name, status));
+  };
+  if (launch === 'unreadable') {
+    clusterUnreachable = true;
+  } else if (launch === 'recorded' && config) {
     const live = new Set(services.filter((service) => service.status !== 'dead' && !service.earlierRun).map((service) => service.name));
-    const cluster = await clusterRows(config, live, run).catch((clusterError: Error) => ({ rows: [], unreachable: clusterError.message }));
+    const cluster = await clusterRows(config, live, runnerWithDeadline(CLUSTER_DEADLINE_MS, { shared: true })).catch((clusterError: Error) => ({ rows: [], unreachable: clusterError.message }));
     if (cluster.unreachable !== undefined) {
       clusterUnreachable = true;
       problems.push(`could not reach the cluster this project runs in (${cluster.unreachable})`);
     }
-    for (const row of cluster.rows) {
-      // A dead local entry of a service that runs in the cluster shows as its cluster row, as in `ps`.
-      const dead = services.findIndex((service) => service.name === row.name && !service.earlierRun);
-      if (dead >= 0) services.splice(dead, 1);
-      services.push(clusterService(row.name, row.status));
-    }
-  } else if (!config && read.k8s) {
+    for (const row of cluster.rows) replaceWithClusterRow(row.name, row.status);
+  } else if (launch === 'recorded') {
     // Without a portler.yml the cluster cannot be asked which Deployments are this project's: what `up k8s` recorded may run.
-    const launched = await launchedServices(known.dir).catch(() => undefined);
-    const names = (launched ?? []).filter((name) => !services.some((service) => service.name === name && service.status !== 'dead'));
-    if (launched !== undefined || (await readLaunchContext(known.dir).catch(() => null)) !== null) {
-      clusterUnreachable = true;
-      problems.push('portler.yml cannot be loaded, so the cluster "up k8s" deployed to was not asked');
-      for (const name of names) services.push(clusterService(name, 'unknown'));
-    }
+    clusterUnreachable = true;
+    problems.push('portler.yml cannot be loaded, so the cluster "up k8s" deployed to was not asked');
+    for (const name of (await launchedServices(known.dir).catch(() => undefined)) ?? []) replaceWithClusterRow(name, 'unknown');
   }
 
   let state: StateFile | null = null;

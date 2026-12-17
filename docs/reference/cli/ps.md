@@ -62,7 +62,9 @@ For each project it checks, as `ps` does, whether each recorded service still ru
 - a `portler.yml` that cannot be loaded: the project is listed with the error, without the services that are not running;
 - a `.portler/` or `pids.json` that is a symbolic link, or that cannot be read: it is not read, and the project's status is `unknown`;
 - Docker that does not answer within 10 seconds: that container's service is `unknown`;
-- the cluster `up k8s` deployed to that cannot be asked: as in `ps`, and `ps --all` then exits 3.
+- the cluster `up k8s` deployed to that cannot be asked within 15 seconds (all of a project's kubectl calls together), a `k8s-context.json` that cannot be read, or a `portler.yml` that cannot be loaded while `up k8s` has a launch record: the services `up k8s` recorded are `unknown`, the project too, and `ps --all` exits 3.
+
+Ctrl-C stops the lookups it started and exits 130.
 
 Running projects come first, each with its running services, then the stopped ones in one table:
 
