@@ -65,6 +65,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.volumes ? ['--volumes'] : []),
     ...(args.json ? ['--json'] : []),
     ...(args.check ? ['--check'] : []),
+    ...(args.upgrade ? ['--upgrade'] : []),
     ...(args.yes ? ['--yes'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.share !== undefined ? ['--share'] : []),
