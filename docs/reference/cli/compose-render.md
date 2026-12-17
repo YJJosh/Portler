@@ -54,7 +54,7 @@ With `--release`, each rendered service that runs the image `deploy.json` pins f
 
 | Label | From `deploy.json` | Allowed value |
 | --- | --- | --- |
-| `portler.release.name` | `name` | up to 128 letters, digits, spaces and `._@/+-`, starting with a letter, digit or `@` and ending with a letter or digit |
+| `portler.release.name` | `name` | up to 128 letters, digits, spaces and `._@/+-`, starting with a letter or digit (after an optional `@`) and ending with one |
 | `portler.release.version` | `version` | up to 128 letters, digits and `._+-`, starting with a letter or digit |
 | `portler.release.commit` | `source.commit` | 7 to 64 hex digits, written in lowercase |
 

@@ -647,6 +647,9 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.deepEqual(next.db, services.db, 'a new release leaves an unpinned service as it was');
     assert.deepEqual(v2.parsed.volumes, v1.parsed.volumes);
 
+    const longest = await render({ name: 'n'.repeat(128), version: 'v'.repeat(128) });
+    assert.equal(Object.keys((longest.parsed.services as Record<string, UnknownMap>).api!.labels as object).length, 3, '128 characters still fit');
+
     const bare = await render({ version: undefined, source: undefined });
     assert.deepEqual((bare.parsed.services as Record<string, UnknownMap>).api!.labels, { 'portler.release.name': 'hello-cloudler' });
     assert.equal(bare.stderr.includes('portler.release'), false, 'a missing field is no warning');
@@ -698,6 +701,8 @@ describe('portler compose render --release round trip & determinism', () => {
       [{ source: { commit: 'main; rm -rf /' } }, 'source.commit', 'rm -rf'],
       [{ source: { commit: 'f00d' } }, 'source.commit', 'f00d'],
       [{ name: 'shop ' }, 'name', 'shop '],
+      [{ name: '@/x' }, 'name', '@/x'],
+      [{ name: `s${'h'.repeat(128)}` }, 'name', 'h'.repeat(128)],
     ];
     for (const [overrides, field, sentinel] of cases) {
       const result = await captureMain(['compose', 'render', '--release', await writeManifest({ images, ...overrides }, config)]);

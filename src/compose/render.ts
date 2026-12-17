@@ -19,8 +19,8 @@ const RELEASE_LABEL_FIELDS = [
   {
     label: 'portler.release.name',
     field: 'name',
-    pattern: /^[0-9A-Za-z@](?:[0-9A-Za-z ._@\/+-]{0,126}[0-9A-Za-z])?$/,
-    shape: 'up to 128 letters, digits, spaces and "._@/+-", starting with a letter, digit or "@" and ending with a letter or digit',
+    pattern: /^(?=.{1,128}$)@?[0-9A-Za-z](?:[0-9A-Za-z ._@\/+-]*[0-9A-Za-z])?$/,
+    shape: 'up to 128 letters, digits, spaces and "._@/+-", starting with a letter or digit (after an optional "@") and ending with one',
   },
   {
     label: 'portler.release.version',
