@@ -4,12 +4,13 @@
  * cache all projects share (store.ts). No other program is needed or run.
  */
 import { execFile } from 'node:child_process';
-import { constants as fsConstants } from 'node:fs';
+import { accessSync, constants, constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { lockedPlan, projectLock, type RuntimeLock } from './lock.ts';
+import { assertElixirFits } from './elixir-fit.ts';
 import { changedBins, installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
 import { InstallerError } from './tool.ts';
 import { splitEntry } from './tools.ts';
@@ -61,11 +62,35 @@ async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, sig
   }
 }
 
+function onPath(bin: string): boolean {
+  return (process.env.PATH ?? '').split(path.delimiter).some((dir) => {
+    if (dir === '') return false;
+    try {
+      accessSync(path.join(dir, bin), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Throws when an Elixir entry has no Erlang to run on: no `erlang` entry and no `erl` on PATH, before anything is
+ * downloaded. */
+function assertErlangForElixir(entries: readonly string[]): void {
+  const elixir = entries.find((entry) => splitEntry(entry)[0] === 'elixir');
+  if (elixir && !entries.some((entry) => splitEntry(entry)[0] === 'erlang') && !onPath('erl')) {
+    throw new Error(`${elixir} runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it`);
+  }
+}
+
 async function resolve(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeEnv> {
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
+  assertErlangForElixir(entries);
+  const versions = new Map<string, string>();
   for (const entry of entries) {
     const plan = await ensureInstalled(entry, lock, signal);
     await noteChangedInstall(plan);
+    versions.set(plan.tool.name, plan.version);
     const home = plan.tool.home?.(plan.dir) ?? plan.dir;
     await plan.tool.prepare?.(home, hostTarget());
     const env = plan.tool.env(home);
@@ -73,6 +98,7 @@ async function resolve(entries: readonly string[], lock: RuntimeLock | undefined
     Object.assign(result.env, env.env);
     Object.assign(result.defaults!, env.defaults);
   }
+  await assertElixirFits(entries, versions, signal);
   return result;
 }
 
