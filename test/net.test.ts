@@ -53,8 +53,11 @@ describe('connection errors', () => {
         server.close(() => resolve(port));
       });
     });
-    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal }), /could not reach http:\/\/localhost:\d+\/x: (every address failed: )?connect E[A-Z]+ \S+(; connect E[A-Z]+ \S+)*$/);
-    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal }), /ECONNREFUSED/);
+    const reason = String.raw`(every address failed: )?connect E[A-Z]+ \S+(; connect E[A-Z]+ \S+)*$`;
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal, proxy: undefined }), new RegExp(`^Error: ${reason}`));
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal, proxy: undefined }), /ECONNREFUSED/);
+    // The download names the request around that reason.
+    await assert.rejects(fetchText(`http://localhost:${closed}/x`), new RegExp(String.raw`could not reach http://localhost:\d+/x: ${reason}`));
   });
 });
 
