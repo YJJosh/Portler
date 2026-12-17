@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
-import { isPortFree } from '../src/ports/probe.ts';
+import { hostProblem, isPortFree } from '../src/ports/probe.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
 import { withRegistryLock } from '../src/ports/lock.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
@@ -220,6 +220,23 @@ describe('allocateAssignments', () => {
       await assert.rejects(allocateAssignments(shared, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.7" \(--share tailscale\) is not an address on this machine/);
     });
     assert.deepEqual((await readRegistry()).ports, {}, 'nothing reserved');
+  });
+
+  it('checks a host as the port probes use it, and skips a running service that keeps a known port', async () => {
+    assert.equal(await hostProblem('localhost'), undefined, 'localhost is probed on 127.0.0.1');
+    assert.equal(await hostProblem('127.0.0.1', 'udp'), undefined);
+    assert.equal(await hostProblem('127.0.0.1', 'tcp+udp'), undefined);
+    assert.match((await hostProblem('fe80::1'))!, /needs a zone|no network interface|has no IPv6/);
+    const bad = makeService('api', { host: '192.0.2.1' });
+    const running = new Set(['api']);
+    const kept = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running, { recorded: { api: { port: 23999 } } });
+    assert.equal(kept.api!.port, 23999, 'a running service with a recorded port keeps it, unchecked');
+    await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, [], running), /^Error: host "192\.0\.2\.1"/, 'without a known port it is probed, so its host is checked');
+    const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
+    await assert.rejects(
+      allocateAssignments({ ...makeConfig('/project-a', [makeService('web', { localUrlHost: 'localhost' })]), share }, null, ['web'], NO_RUNNING),
+      /--share tailscale\) is not an address on this machine: no network interface of this machine has it\. Run "portler down", then start again with --share/,
+    );
   });
 
   it('says a port_range is too small for the services, or below 1024 on Linux, instead of "no free ports"', async () => {

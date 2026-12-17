@@ -9,7 +9,7 @@ import { withRegistryLock } from './lock.ts';
 import { hostProblem, LOOKUP_FAILED, portBlocker } from './probe.ts';
 import { serviceTransport } from './transport.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from './registry.ts';
-import type { Assignments, PidServiceInfo, PortlerConfig, RegistryFile, ServiceAssignment, ServiceConfig, StateFile } from '../types/index.ts';
+import type { Assignments, PidServiceInfo, PortlerConfig, PortTransport, RegistryFile, ServiceAssignment, ServiceConfig, StateFile } from '../types/index.ts';
 
 function formatHostForUrl(host: string): string {
   if (host.includes(':') && !host.startsWith('[')) return `[${host}]`;
@@ -306,30 +306,42 @@ async function assertUsableHosts(
   state: StateFile | null,
   options: { signal?: AbortSignal; recorded?: Readonly<Record<string, Pick<PidServiceInfo, 'port'>>> },
 ): Promise<void> {
-  const checks = new Map<string, { transport: 'tcp' | 'udp' | 'tcp+udp'; keys: Set<string> }>();
-  const add = (host: string, transport: 'tcp' | 'udp' | 'tcp+udp', key: string): void => {
+  // Read without the lock: it only decides which hosts to check, by the ports the allocation below keeps unprobed.
+  const registry = await readRegistry().catch(() => null);
+  const registered = new Set(Object.values(registry?.ports ?? {}).filter((entry) => entry.project === config.projectDir).map((entry) => entry.service));
+  const keepsPort = (name: string): boolean => {
+    const statePort = state?.services?.[name]?.port;
+    const recordedPort = options.recorded?.[name]?.port;
+    return registered.has(name) || (statePort !== undefined && isPort(statePort)) || (recordedPort !== undefined && isPort(recordedPort));
+  };
+  const checks = new Map<string, { transport: PortTransport; keys: Set<string>; share: boolean }>();
+  const add = (host: string, transport: PortTransport, key: string, share = false): void => {
     const check = checks.get(host);
-    if (!check) checks.set(host, { transport, keys: new Set([key]) });
+    if (!check) checks.set(host, { transport, keys: new Set([key]), share });
     else {
       check.keys.add(key);
+      check.share ||= share;
       if (check.transport !== transport) check.transport = 'tcp+udp';
     }
   };
   for (const service of servicesToAllocate(config)) {
-    const knownPort = state?.services?.[service.name]?.port ?? options.recorded?.[service.name]?.port;
-    if (running.has(service.name) && !reserveServices.includes(service.name) && knownPort !== undefined) continue;
+    if (running.has(service.name) && !reserveServices.includes(service.name) && keepsPort(service.name)) continue;
     add(service.host, serviceTransport(service), hostKey(config, service));
     if (config.share && service.localUrlHost !== undefined) {
-      for (const address of config.share.addresses) add(address, 'tcp', `--share ${config.share.target}`);
+      for (const address of config.share.addresses) add(address, 'tcp', `--share ${config.share.target}`, true);
     }
   }
-  for (const [host, { transport, keys }] of checks) {
+  for (const [host, { transport, keys, share }] of checks) {
     options.signal?.throwIfAborted();
     const problem = await hostProblem(host, transport);
     if (problem === undefined) continue;
-    const where = `host "${host}" (${[...keys].join(', ')}${[...keys].some((key) => key.startsWith('--')) ? '' : ` in ${path.basename(config.filePath)}`})`;
+    const where = `host "${host}" (${[...keys].join(', ')}${share ? '' : ` in ${path.basename(config.filePath)}`})`;
     if (problem === LOOKUP_FAILED) throw new Error(`could not look up ${where}: ${problem}. Try again, or use an address such as 127.0.0.1`);
-    throw new Error(`${where} is not an address on this machine: ${problem}. Use an address this machine has, such as 127.0.0.1 or 0.0.0.0`);
+    // A recorded share replays an address the machine may have lost since (a VPN that went down).
+    const fix = share
+      ? 'Run "portler down", then start again with --share once that address is back, or without --share'
+      : 'Use an address this machine has, such as 127.0.0.1 or 0.0.0.0';
+    throw new Error(`${where} is not an address on this machine: ${problem}. ${fix}`);
   }
 }
 
