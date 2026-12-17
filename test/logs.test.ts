@@ -370,3 +370,87 @@ it('starts a follow at the last --tail lines, and prints a later run from its st
     }
   }
 });
+
+it("follows a Docker service into its next container, and into its log file when it next runs as a local process", async (t) => {
+  const pidsPath = path.join(projectDir, '.portler', 'pids.json');
+  const writeEntry = (entry: Record<string, unknown>) =>
+    fs.writeFile(
+      pidsPath,
+      JSON.stringify({
+        version: 1,
+        project: projectDir,
+        startedAt: new Date().toISOString(),
+        services: { db: { pid: 999999, command: 'docker', cwd: projectDir, startedAt: new Date().toISOString(), ...entry } },
+      }),
+    );
+  await writeEntry({ dockerContainer: 'portler-db', runMode: 'docker' });
+  const logPath = serviceLogPath(projectDir, 'db');
+  await fs.writeFile(logPath, 'DOCKER-RUN\n');
+  const labels = { 'portler.project': projectDir, 'portler.service': 'db' };
+  // `docker logs` prints and ends, as it does when its container is removed.
+  await fs.writeFile(
+    'docker',
+    `#!/bin/sh
+if [ "$1" = "inspect" ]; then
+  id=$(cat "${projectDir}/current-id") || { echo "Error: No such container: $6" >&2; exit 1; }
+  printf '{"id":"%s","labels":%s,"running":true}\\n' "$id" '${JSON.stringify(labels)}'
+  exit 0
+fi
+if [ "$1" = "logs" ]; then
+  eval "last=\\\${$#}"
+  printf 'OUT-%s\\n' "$last"
+  exit 0
+fi
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  await fs.writeFile('current-id', 'id1');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  let output = '';
+  t.mock.method(process.stdout, 'write', (chunk: string | Buffer) => ((output += chunk.toString()), true));
+  // Each mocked sleep marks a finished poll, and the test runs the next one.
+  let release: () => void;
+  let polled: () => void;
+  let pollFinished = new Promise<void>((resolve) => { polled = resolve; });
+  let ended: Promise<never>;
+  const nextPoll = async (): Promise<void> => {
+    pollFinished = new Promise<void>((resolve) => { polled = resolve; });
+    release!();
+    await Promise.race([pollFinished, ended]);
+  };
+  t.mock.method(globalThis, 'setTimeout', (callback: () => void) => {
+    release = callback;
+    polled();
+    return {};
+  });
+  const oldListeners = [...process.stdout.rawListeners('error'), ...process.stderr.rawListeners('error')];
+  ended = commandLogs(parseArgs(['db', '-f'], 'logs')).then((code) => {
+    throw new Error(`logs -f ended with exit code ${code}`);
+  });
+  try {
+    await Promise.race([pollFinished, ended]);
+    assert.equal(output, '[db] OUT-id1\n');
+    await nextPoll();
+    assert.equal(output, '[db] OUT-id1\n', 'the same container is not followed again');
+    await fs.writeFile('current-id', 'id2');
+    await nextPoll();
+    assert.equal(output, '[db] OUT-id1\n[db] OUT-id2\n');
+    await writeEntry({ runMode: 'local' });
+    await nextPoll();
+    await nextPoll();
+    assert.equal(output, '[db] OUT-id1\n[db] OUT-id2\n', "the Docker run's own log file is not printed again");
+    await fs.writeFile(`${logPath}.new`, 'LOCAL\n');
+    await fs.rename(`${logPath}.new`, logPath);
+    await nextPoll();
+    assert.equal(output, '[db] OUT-id1\n[db] OUT-id2\n[db] LOCAL\n');
+  } finally {
+    process.env.PATH = oldPath;
+    for (const stream of [process.stdout, process.stderr]) {
+      for (const listener of stream.rawListeners('error')) {
+        if (!oldListeners.includes(listener)) stream.removeListener('error', listener as (error: Error) => void);
+      }
+    }
+  }
+});

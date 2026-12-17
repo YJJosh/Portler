@@ -15,6 +15,8 @@ import { selectServiceNames, selectServiceTargets } from '../services.ts';
 import { containerEngineCommand } from '../../process/engine.ts';
 
 const FOLLOW_POLL_MS = 250;
+// Each look for a service's next container runs `docker inspect`; its lines are not lost, the new container prints from its start.
+const CONTAINER_POLL_MS = 1000;
 
 type LogSource =
   | { serviceName: string; kind: 'docker'; containerName: string }
@@ -27,8 +29,8 @@ async function ownedContainerId(containerName: string, projectDir: string, servi
   return ownershipVerdict(inspected.labels, projectDir) === 'owned' && inspected.labels[SERVICE_LABEL] === serviceName ? inspected.id : undefined;
 }
 
-// Resolves to 1 when the command fails, so `portler logs` fails with it.
-function streamCommandLogs(serviceName: string, command: string, args: string[]): Promise<number> {
+// Resolves to 1 when the command fails.
+function runCommandLogs(serviceName: string, command: string, args: string[]): Promise<0 | 1> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -36,18 +38,21 @@ function streamCommandLogs(serviceName: string, command: string, args: string[])
 
     if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
     if (child.stderr) prefixStream(serviceName, child.stderr, process.stderr);
-    // Set at once: under --follow a closed output pipe exits before every stream has ended.
-    const fail = (): void => {
-      process.exitCode = 1;
-      resolve(1);
-    };
     child.on('error', (error) => {
       process.stderr.write(`[portler] could not run ${command} for "${serviceName}": ${error.message}\n`);
-      fail();
+      resolve(1);
     });
     // 'close' waits for the output a slow reader held back, so the next service's lines come after it.
-    child.on('close', (code) => (code === 0 ? resolve(0) : fail()));
+    child.on('close', (code) => resolve(code === 0 ? 0 : 1));
   });
+}
+
+// Resolves to 1 when the command fails, so `portler logs` fails with it.
+async function streamCommandLogs(serviceName: string, command: string, args: string[]): Promise<number> {
+  const code = await runCommandLogs(serviceName, command, args);
+  // Set at once: under --follow a closed output pipe exits before every stream has ended.
+  if (code === 1) process.exitCode = 1;
+  return code;
 }
 
 // Read and printed in pieces: a log can outgrow memory and the longest string Node can hold.
@@ -146,9 +151,13 @@ async function printLogFile(serviceName: string, filePath: string, tail: number 
   return 0;
 }
 
+function fileGeneration(stats: Stats): string {
+  return `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
+}
+
 // Polls until the file cannot be read (then resolves to 1); a missing file is waited for. A restart replaces the
-// file, so start over on a new generation or a shrink.
-async function followLogFile(serviceName: string, filePath: string, tail: number | undefined): Promise<number> {
+// file, so start over on a new generation or a shrink. Nothing of the `skip` generation is printed.
+async function followLogFile(serviceName: string, filePath: string, tail: number | undefined, skip?: string): Promise<number> {
   const printer = createLinePrinter(serviceName, process.stdout);
   const buffer = Buffer.alloc(READ_CHUNK);
   // --tail applies to the file as it is when `logs` starts, not to a later run.
@@ -167,8 +176,10 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
       if (handle) {
         try {
           const stats = await logStats(handle, filePath);
-          const currentGeneration = `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
-          if (currentGeneration !== generation || stats.size < position) {
+          const currentGeneration = fileGeneration(stats);
+          if (currentGeneration === skip) {
+            position = stats.size;
+          } else if (currentGeneration !== generation || stats.size < position) {
             // Do not merge an old run's trailing partial line into the new run.
             printer.flush();
             position = firstTail === undefined ? 0 : await tailStart(handle, buffer, stats.size, firstTail);
@@ -186,6 +197,40 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
     firstTail = undefined;
 
     await sleep(FOLLOW_POLL_MS);
+  }
+}
+
+async function currentFileGeneration(filePath: string): Promise<string | undefined> {
+  return fs.stat(filePath).then(fileGeneration, () => undefined);
+}
+
+// `docker logs --follow` ends with its container, and each start of a Docker service runs a new one (`docker run
+// --rm`): follow the service's next container, or its next log file when it starts as a local process instead.
+async function followDockerService(projectDir: string, serviceName: string, containerId: string, tail: number | undefined): Promise<number> {
+  const filePath = serviceLogPath(projectDir, serviceName);
+  let tailArgs = tail === undefined ? [] : ['--tail', String(tail)];
+  for (;;) {
+    // A detached run also writes this file, with the lines `docker logs` prints.
+    const runFile = await currentFileGeneration(filePath);
+    const code = await runCommandLogs(serviceName, containerEngineCommand(), ['logs', '--follow', ...tailArgs, containerId]);
+    tailArgs = [];
+    if (code === 1 && (await ownedContainerId(containerId, projectDir, serviceName)) === containerId) {
+      process.exitCode = 1;
+      return 1;
+    }
+    for (;;) {
+      await sleep(CONTAINER_POLL_MS);
+      const entry = (await readPids(projectDir).catch(() => null))?.services[serviceName];
+      if (entry?.dockerContainer) {
+        const next = await ownedContainerId(entry.dockerContainer, projectDir, serviceName);
+        if (next !== undefined && next !== containerId) {
+          containerId = next;
+          break;
+        }
+      } else if (entry !== undefined && entry.runMode !== 'k8s') {
+        return followLogFile(serviceName, filePath, undefined, runFile);
+      }
+    }
   }
 }
 
@@ -308,8 +353,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
   exitOnClosedOutput();
 
   const { tail } = args;
-  const dockerArgs = (source: { containerName: string }): string[] =>
-    ['logs', ...(args.follow ? ['--follow'] : []), ...(tail === undefined ? [] : ['--tail', String(tail)]), source.containerName];
+  const dockerArgs = (source: { containerName: string }): string[] => ['logs', ...(tail === undefined ? [] : ['--tail', String(tail)]), source.containerName];
   // kubectl takes the last --tail it is given.
   const kubectlArgs = (source: { args: string[] }): string[] => (tail === undefined ? source.args : [...source.args, `--tail=${tail}`]);
 
@@ -317,7 +361,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
     // File followers end only when a file cannot be read; Ctrl+C ends the stream.
     const codes = await Promise.all(
       sources.map((source): Promise<number> => {
-        if (source.kind === 'docker') return streamCommandLogs(source.serviceName, containerEngineCommand(), dockerArgs(source));
+        if (source.kind === 'docker') return followDockerService(config.projectDir, source.serviceName, source.containerName, tail);
         if (source.kind === 'k8s') return streamCommandLogs(source.serviceName, 'kubectl', kubectlArgs(source));
         return followLogFile(source.serviceName, source.filePath, tail);
       }),

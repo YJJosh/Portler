@@ -202,7 +202,7 @@ Docker that does not answer is a warning, and the list goes on.`,
     usage: ['logs [service...] [-f|--follow] [--tail <n>]'],
     about: 'Prints what the services wrote, from .portler/logs/ (detached services), their containers or their pods.',
     flags: [
-      ['-f, --follow', 'Keep streaming new output (captured files are followed across service restarts). Here -f means --follow; use --file for a portler.yml'],
+      ['-f, --follow', 'Keep streaming new output, across service restarts (not for up k8s pods). Here -f means --follow; use --file for a portler.yml'],
       ['--tail <n>', 'Start at the last <n> lines of each service'],
     ],
     examples: ['portler logs web', 'portler logs -f --tail 100'],
