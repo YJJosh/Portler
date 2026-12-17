@@ -194,7 +194,13 @@ function assertUpstream(entry: string, url: string): void {
 
 /** Resolves `entry` for every machine: what `portler lock` records. Needs the network. `onLeftOut` hears each machine
  * whose release has a build Portler cannot take (two files fit, no checksum), which the lock then leaves out. */
-export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?: (machine: string, reason: string) => void): Promise<LockedRuntime> {
+export async function lockEntry(
+  entry: string,
+  signal?: AbortSignal,
+  onLeftOut?: (machine: string, reason: string) => void,
+  /** Lock this version again, as the release lists have it now, instead of the newest one that fits. */
+  version?: string,
+): Promise<LockedRuntime> {
   const [name, selector] = splitEntry(entry);
   const tool = runtimeTool(name);
   // Fresh lists, read once each: a kept one may predate a release, and one that cannot be read must not look like a
@@ -207,7 +213,7 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
     if (read.stale) throw new Error(`could not read the ${tool.name} release list: ${read.stale}`);
   }
   // The version this machine would run; when it has no build of it, the first machine's that has one.
-  let plan: Plan | undefined;
+  let plan: Pick<Plan, 'version'> | undefined = version === undefined ? undefined : { version };
   let failure: unknown;
   const own = targetName(hostTarget());
   // A tool that can say why this machine has no build (Swift: one per Linux distribution) takes no other's version.
@@ -215,7 +221,7 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
   // A machine Portler never installs the tool on (Swift on macOS) would hide why the others have no release.
   const installable = ALL_TARGETS.filter((target) => tool.unsupported?.(target) === undefined);
   const targets = [...(installable.length > 0 ? installable : ALL_TARGETS)].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
-  for (const target of ownOnly ? targets.slice(0, 1) : targets) {
+  for (const target of plan || ownOnly ? targets.slice(0, plan ? 0 : 1) : targets) {
     try {
       plan = await planVersion(name, selector, target, signal);
       break;
@@ -295,17 +301,18 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
   const want = locked.downloads?.[targetName(target)];
   if (!want) throw new Error(`${entry}: ${tool.name} ${version} in ${path.basename(lock.file)} has no download for ${targetName(target)}`);
   if (marker) {
+    const installed = markerDownloads(marker);
     // A marker of Portler 0.6 has no list of downloads.
-    if (!Array.isArray(marker.artifacts)) {
+    if (!installed) {
       throw new Error(
         `${entry}: the ${tool.name} ${version} installed in ${dir} is not the download ${path.basename(lock.file)} names; it is left as it is, since other projects may use it. Remove that folder to install the locked one`,
       );
     }
-    if (!sameDownloads(want, marker.artifacts as LockedDownload[])) {
+    if (!sameDownloads(want, installed)) {
       throw new Error(
         `${entry}: ${path.basename(lock.file)} names another download for ${tool.name} ${version} on ${targetName(target)} than the one ` +
-          `installed in ${dir}, which Portler checked against the release. If ${path.basename(lock.file)} was edited by hand or in a merge, ` +
-          `restore it from git or run "${lockCommand(lock.config)}" to write that entry again. The install is left as it is, since other projects may use it.`,
+          `installed in ${dir}. Run "${lockCommand(lock.config)}" to see which one the release has: it writes the entry again when ` +
+          `${path.basename(lock.file)} is wrong (a hand edit or a merge), and says to remove that folder when the install is.`,
       );
     }
     assertNamedFits(entry, lock, version, marker.lts === true);
@@ -333,8 +340,8 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   if (!sameDownloads(want, downloadsOf(artifacts))) {
     throw new Error(
       `${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names ` +
-        `(a different URL or checksum), so nothing was installed. If ${path.basename(lock.file)} was edited by hand or in a merge, restore it ` +
-        `from git or run "${lockCommand(lock.config)} --upgrade" to write it from the release lists again.`,
+        `(a different URL or checksum). If ${path.basename(lock.file)} was edited by hand or in a merge, restore it from git, or remove ` +
+        `its "${entry}" entry and run "${lockCommand(lock.config)}", which locks the newest ${entry} release.`,
     );
   }
   return artifacts;
@@ -347,8 +354,17 @@ export async function installDisagrees(entry: string, locked: LockedRuntime, tar
   const want = locked.downloads?.[targetName(target)];
   if (!want || tool.install || tool.signedOnly) return undefined;
   const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === locked.version);
-  if (!marker || !Array.isArray(marker.artifacts) || sameDownloads(want, marker.artifacts as LockedDownload[])) return undefined;
+  const installed = marker && markerDownloads(marker);
+  if (!installed || sameDownloads(want, installed)) return undefined;
   return installDir(tool.name, locked.version, target);
+}
+
+/** The downloads an install's marker lists; undefined for one of Portler 0.6, which has none, or a damaged one. */
+function markerDownloads(marker: { artifacts?: unknown }): LockedDownload[] | undefined {
+  const { artifacts } = marker;
+  if (!Array.isArray(artifacts)) return undefined;
+  const valid = artifacts.every((item) => isObject(item) && typeof item.url === 'string' && typeof item.algorithm === 'string' && typeof item.checksum === 'string');
+  return valid ? (artifacts as LockedDownload[]) : undefined;
 }
 
 /** The locked version of `entry`, whatever downloads the lock has for this machine: for an image, or `check`. */

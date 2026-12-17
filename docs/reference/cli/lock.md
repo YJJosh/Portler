@@ -14,9 +14,9 @@ portler lock [--upgrade | --check] [-f, --file <path>]
 wrote portler.lock (2 entries)
 ```
 
-- Entries already in the lock stay as they are (`kept`), unless the locked version does not fit the entry (`node@24` locked to a 22 release), or the lock names another download for this machine than the copy of that version Portler installed and checked here (a lock edited by hand or in a merge): then it writes the entry again. New entries are added, and entries `portler.yml` no longer has are dropped.
+- Entries already in the lock stay as they are (`kept`), unless the locked version does not fit the entry (`node@24` locked to a 22 release), or the lock names another download for this machine than the copy of that version installed here. Then the release lists decide, for the same version: when they agree with the install, the lock was wrong (a hand edit or a merge) and `lock` writes the entry again (`written again`); when they agree with the lock, the install is the odd one out and `lock` keeps the entry and says to remove that folder. New entries are added, and entries `portler.yml` no longer has are dropped.
 - `--upgrade` resolves every entry again, for example to move `node@24` to the newest 24 release.
-- `--check` writes nothing. It exits `1` when the lock is missing, lacks an entry of `portler.yml`, has one it no longer uses, names a version that does not fit its entry, names another download for the machine it runs on than the copy Portler installed and checked there, or has no download of an entry for that machine, and `0` when it covers them all. Run it in CI.
+- `--check` writes nothing. It exits `1` when the lock is missing, lacks an entry of `portler.yml`, has one it no longer uses, names a version that does not fit its entry, names another download for the machine it runs on than the copy installed there, or has no download of an entry for that machine, and `0` when it covers them all. Run it in CI.
 - A file Portler cannot read as its lock (broken JSON, or written by a newer Portler) is never overwritten: fix it, or remove it and run `portler lock` again.
 - `-f, --file <path>` locks another config file. Its lock sits next to it: `staging.portler.lock` for `staging.yml`.
 
@@ -24,8 +24,8 @@ With `portler.lock` next to `portler.yml`, `up`, `restart`, `run`, `exec` (`x`),
 
 - an entry is not in the lock, or the locked version does not fit it (run `portler lock`);
 - the lock has no download for this machine;
-- the release list names a different URL or checksum for the download, or no longer lists the version. Nothing is installed. When the lock was edited by hand or in a merge, restore it from git or run `portler lock --upgrade`;
-- the installed copy of that version came from a different download. Portler checked that copy against the release when it installed it, so the lock is the likely culprit: restore it from git, or run `portler lock`, which writes that entry again. The copy is shared with other projects, so it is left as it is.
+- the release list names a different URL or checksum for the download, or no longer lists the version. When the lock was edited by hand or in a merge, restore it from git, or remove that entry from it and run `portler lock`, which locks the newest matching release (`--upgrade` would move every entry);
+- the installed copy of that version came from a different download. Run `portler lock`: it asks the release which side is wrong and either writes the entry again or says to remove that copy's folder. The copy is shared with other projects, so Portler leaves it as it is.
 
 The lock holds the upstream URLs (`https://nodejs.org/dist/…`), never a mirror's: [mirror rules](/guide/mirrors) still apply when downloading, so the same lock works inside and outside a company network. When a release names a download on a mirror (a forge's API read through a mirror can), or one with a login in its URL, `portler lock` stops instead of writing it. Only `portler lock` writes the file. Other commands only read it.
 
