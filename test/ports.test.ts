@@ -220,6 +220,8 @@ describe('allocateAssignments', () => {
       { holder: '127.0.0.1', service: { host: '0.0.0.0', urlHost: '192.0.2.1' }, probeHost: '0.0.0.0' },
       { holder: '::', ipv6Only: false, service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
       { holder: '::', ipv6Only: true, service: { host: '::1', urlHost: '::1' }, probeHost: '::1' },
+      { holder: '0.0.0.0', service: { host: '::' }, probeHost: '::' },
+      { holder: '127.0.0.1', service: { host: '::' }, probeHost: '::' },
     ];
     for (const { holder, ipv6Only, service, probeHost } of cases) {
       const label = `held on ${holder}${ipv6Only ? ' (IPv6 only)' : ''}, service ${JSON.stringify(service)}`;

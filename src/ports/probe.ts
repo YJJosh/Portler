@@ -10,7 +10,8 @@ import type { PortTransport } from '../types/index.ts';
 function checkHosts(host: string): string[] {
   if (host === 'localhost') return ['127.0.0.1', '0.0.0.0', '::1', '::'];
   if (host === '0.0.0.0') return [host, '127.0.0.1'];
-  if (host === '::') return [host, '::1'];
+  // A process on `::` usually also takes IPv4 (dual stack), which macOS lets another program share on 0.0.0.0.
+  if (host === '::') return [host, '::1', '0.0.0.0', '127.0.0.1'];
   if (net.isIPv4(host)) return [host, '0.0.0.0'];
   if (net.isIPv6(host)) return [host, '::'];
   return [host];
