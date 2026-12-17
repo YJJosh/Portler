@@ -119,7 +119,7 @@ export async function commandK8s(args: ParsedArgs): Promise<number> {
   const config = configForRunMode(rawConfig, 'k8s');
 
   validateK8sMode(config, selectedNames);
-  validateImages(config, selectedNames, true);
+  validateImages(config, selectedNames, { fromBlock: true, imageFlag: false });
   // As `up k8s`: an image Portler would build from runtime: entries it cannot install is refused here, not at deploy.
   generatedEntries(config, selectedNames);
 

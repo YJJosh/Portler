@@ -421,7 +421,7 @@ export function launchConfig(
 export function checkLaunch(config: PortlerConfig, mode: RunMode, selectedNames: string[]): void {
   if (mode === 'docker') validateDockerMode(config, selectedNames);
   else validateGeneratedBuilds(config, selectedNames);
-  validateImages(config, selectedNames, mode !== 'local');
+  validateImages(config, selectedNames, { fromBlock: mode !== 'local', imageFlag: true });
   validateCommands(config, selectedNames);
   validateServiceDirectories(config, selectedNames);
   validateDockerContainerNames(config);

@@ -115,8 +115,8 @@ describe('a Docker service counts as started once its container runs', () => {
 });
 
 describe('a service in a container with no image', () => {
-  const noImage = /^service "web" runs in a container \(it has volumes: or type: docker\) but names no image\. Add image: or build: to services\.web, or a runtime: so Portler builds the image\.$/;
-  const blockWithoutImage = /^service "web": its docker: block names no image\. Give it image: or build: \(or write "docker: <image>"\), or give services\.web a runtime: so Portler builds the image\.$/;
+  const noImage = /^service "web" runs in a container \(it has volumes: or type: docker\) but names no image\. Add image: or build: to services\.web, or a runtime: so Portler builds the image\. Or pass --image web=<image>\.$/;
+  const blockWithoutImage = /^service "web": its docker: block names no image\. Give it image: or build: \(or write "docker: <image>"\), or give services\.web a runtime: so Portler builds the image\.( Or pass --image web=<image>\.)?$/;
 
   async function web(keys: string): Promise<Awaited<ReturnType<typeof loadConfig>>> {
     await fs.writeFile(path.join(dir, 'portler.yml'), `services:\n  web:\n    command: node server.js\n    port: 3000\n${keys.split('\n').map((line) => `    ${line}`).join('\n')}\n`);
@@ -143,7 +143,7 @@ describe('a service in a container with no image', () => {
 
   it('is refused in up k8s and k8s render too, and a run with an image, a build, a runtime or a pinned image passes', async () => {
     const k8s = configForRunMode(await web('docker: { volumes: ["@data:/data"] }'), 'k8s');
-    assert.throws(() => validateImages(k8s, ['web'], true), (error: Error) => blockWithoutImage.test(error.message));
+    assert.throws(() => validateImages(k8s, ['web'], { fromBlock: true, imageFlag: false }), (error: Error) => blockWithoutImage.test(error.message));
     validateK8sMode(configForRunMode(await web('volumes: ["@data:/data"]'), 'k8s'), ['web']);
 
     for (const [mode, keys] of [

@@ -496,7 +496,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
   reportImageOverrides(modeConfig, args.images ?? {});
 
   validateK8sMode(config, selectedNames);
-  validateImages(config, selectedNames, true);
+  validateImages(config, selectedNames, { fromBlock: true, imageFlag: true });
   validateK8sForwards(config, selectedNames);
 
   // As in local mode (startServices in up.ts): a foreground run that gets Ctrl-C, SIGTERM
