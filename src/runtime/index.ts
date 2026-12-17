@@ -14,6 +14,7 @@ import { assertElixirFits } from './elixir-fit.ts';
 import { changedBins, installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
 import { InstallerError } from './tool.ts';
 import { splitEntry } from './tools.ts';
+import { UserConfigError } from '../net/settings.ts';
 import type { EnvMap } from '../types/index.ts';
 import { printable } from '../util/terminal.ts';
 
@@ -163,7 +164,7 @@ export async function withOwnerRuntime(
   try {
     result = await withRuntime(env, entries, project, signal);
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof UserConfigError) throw error;
     throw new Error(`${owner}: ${(error as Error).message}`);
   }
   // A caller that only installs passes an env without PATH; the run that follows has the env to judge by.

@@ -11,11 +11,11 @@ import { compareVersions, type VersionScheme } from '../versions.ts';
 import { InstallerError, type Release, type RuntimeTool } from '../tool.ts';
 import { extraCaFiles, trustedCertificates } from '../../net/ca.ts';
 import { loginFor, mirrorHosts, mirrorRules } from '../../net/mirrors.ts';
-import { isLoopbackHost, proxyEnv } from '../../net/proxy.ts';
+import { isLoopbackHost, proxyEnv, proxyFor, proxyLabel, proxySource } from '../../net/proxy.ts';
 import { isPidAlive } from '../../process/pids.ts';
 import { fnv1aBase36 } from '../../util/hash.ts';
 import { stopChildOnAbort } from '../../util/exec.ts';
-import { userNetwork } from '../../net/settings.ts';
+import { UserConfigError, userNetwork } from '../../net/settings.ts';
 import { maskUrlCredentials } from '../../util/url-credentials.ts';
 import { globalStatePath } from '../../ports/locations.ts';
 
@@ -212,9 +212,60 @@ interface MiseOutput {
   said: string[];
 }
 
+const URL_PATTERN = /https?:\/\/[^\s?#)]+/g;
+
+/** The URL of the request that failed last: one in `last` itself, else the newest one to the host `last` names
+ * ("api.github.com after it: …"), else the newest one at all. */
+function failedUrl(last: string, text: string): string | undefined {
+  const own = last.match(URL_PATTERN)?.[0];
+  if (own !== undefined) return own;
+  const all = text.match(URL_PATTERN) ?? [];
+  const host = /^(?:.*\bfrom )?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i.exec(last)?.[1]?.toLowerCase();
+  if (host !== undefined) {
+    const ofHost = all.filter((url) => {
+      try {
+        return new URL(url).hostname === host;
+      } catch {
+        return false;
+      }
+    });
+    return ofHost.at(-1) ?? `https://${host}/`;
+  }
+  return all.at(-1);
+}
+
+/** mise's retry lines for a download it could not get through the proxy, as the one line Portler's own downloads give
+ * then, naming where the proxy was set; undefined when mise said nothing like that. */
+export function proxyFailure(said: readonly string[], proxyOf: (url: URL) => URL | undefined): string | undefined {
+  // Only when mise ended on it: a retry, or a first source mise then left for another ("…, and from api.github.com
+  // after it: 403"), that failed through the proxy may not be what failed in the end.
+  const last = (said.at(-1) ?? '').split(/, and from /).at(-1)!;
+  // reqwest: "tunnel error: failed to create underlying connection: tcp connect error: Connection refused (os error 111)",
+  // or "tunnel error: unsuccessful" when the proxy answers the CONNECT with an error.
+  const tunnel = /tunnel error: (?:failed to create underlying connection: )?(?:tcp connect error: )?([^()\n]*(?:\(os error \d+\))?)/i.exec(last);
+  if (!tunnel) return undefined;
+  const url = failedUrl(last, said.join('\n'));
+  let target: URL;
+  try {
+    target = new URL(url ?? 'https://github.com/');
+  } catch {
+    return undefined;
+  }
+  const proxy = proxyOf(target);
+  if (proxy === undefined) return undefined;
+  const reason = tunnel[1]!.trim();
+  const source = proxySource(proxy);
+  const why = /os error \d+|dns error|timed out|refused|unreachable/i.test(reason)
+    ? `cannot connect to the proxy: ${reason}`
+    : /authori[sz]ation required|\b407\b/i.test(reason)
+      ? 'the proxy wants a login (407); a login goes in the proxy URL, as http://user:password@host:port'
+      : `the proxy did not open a connection for it${reason && reason !== 'unsuccessful' ? ` (${reason})` : ''}`;
+  return `could not reach ${url ?? 'the download'} (through the proxy ${proxyLabel(proxy)}${source ? ` from ${source}` : ''}): ${why}`;
+}
+
 /** Runs mise in a process group of its own, so a cancel also stops what it started before the install is rolled
  * back. Rejects with the end of what mise said. */
-function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<MiseOutput> {
+function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, proxyOf: (url: URL) => URL | undefined, signal?: AbortSignal): Promise<MiseOutput> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     // Without a signal nothing could stop the group, so it stays in Portler's and gets its Ctrl-C.
@@ -227,8 +278,12 @@ function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.Proces
       stderr = (stderr + chunk.toString()).slice(-8192);
     });
     // mise may name a proxy with its login, or a signed download URL whose query holds a key.
-    const said = (): string[] => stderr.split('\n').map((line) => maskUrlCredentials(line.trim()).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?…'))
-      .filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]|Run with --verbose or MISE_VERBOSE=1/.test(line));
+    const said = (): string[] => {
+      const lines = stderr.split('\n').map((line) => maskUrlCredentials(line.trim()).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?…'))
+        .filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]|Run with --verbose or MISE_VERBOSE=1/.test(line));
+      const short = proxyFailure(lines, proxyOf);
+      return short === undefined ? lines : [short];
+    };
     const finish = (error: Error | undefined): void => {
       void cleanup().then(() => {
         if (signal?.aborted) reject(signal.reason);
@@ -250,7 +305,16 @@ async function runMise(mise: string, dataDir: string, args: string[], signal?: A
   await fs.mkdir(miseHome('runs'), { recursive: true, mode: 0o700 });
   const runDir = await fs.mkdtemp(path.join(miseHome('runs'), `run-${process.pid}-`));
   try {
-    return await spawnMise(mise, args, runDir, await miseEnv(dataDir, runDir), signal);
+    // The proxy of the URL mise named, as Portler picks it, for the message; a proxy Portler cannot use itself (a
+    // socks5:// one) is still mise's to try, and then gets no message of Portler's.
+    const proxyOf = (url: URL): URL | undefined => {
+      try {
+        return proxyFor(url, proxyEnv());
+      } catch {
+        return undefined;
+      }
+    };
+    return await spawnMise(mise, args, runDir, await miseEnv(dataDir, runDir), proxyOf, signal);
   } finally {
     await fs.rm(runDir, { recursive: true, force: true });
   }
@@ -294,7 +358,7 @@ async function binary(entry: string, signal?: AbortSignal): Promise<string> {
   try {
     return path.join(await installRelease(miseBinary, miseRelease, hostTarget(), signal), 'bin', 'mise');
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof UserConfigError) throw error;
     throw new InstallerError(`could not get mise ${MISE_VERSION}, the program Portler installs ${entry} with: ${(error as Error).message}`, { cause: error });
   }
 }

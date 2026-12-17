@@ -15,6 +15,7 @@ import { InstallerError, keepFile } from './tool.ts';
 import { findTool, runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
+import { UserConfigError } from '../net/settings.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import { withDirLock } from '../util/lock.ts';
@@ -253,7 +254,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   try {
     index = await releaseIndex(tool, target, signal, false, selector);
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof UserConfigError) throw error;
     const fallback = await installedMatch(tool, selector, target);
     if (fallback === undefined && error instanceof InstallerError) throw error;
     if (fallback === undefined) throw new Error(`${(error as Error).message}. No installed version matches ${selectorLabel(tool.name, selector)} either.`);

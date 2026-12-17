@@ -1235,6 +1235,44 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(up.stderr.includes(`warning: network.proxy.https in the admin policy ${policyFile} points at this machine`), up.stderr);
   });
 
+  it('reads a failed download from progress lines, and keeps a proxy login out of the message', async () => {
+    const { downloadFailure } = await import('../src/k8s/build.ts');
+    assert.equal(
+      downloadFailure('progress\r#7 0.1 curl: (7) Failed to connect to proxy http://alice:secret@proxy.example:3128\r#7 0.2 portler: could not download jq 1.7.1\r#7 ERROR', 'app', undefined),
+      'the image build for app could not download jq 1.7.1: curl: (7) Failed to connect to proxy http://alice:***@proxy.example:3128',
+    );
+    assert.equal(downloadFailure('#7 ERROR: exit code: 1\n', 'app', undefined), undefined, 'not a download');
+  });
+
+  it('ends a failed runtime download in the image build with the tool, curl\'s error and the proxy hint', { timeout: 30_000 }, async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node server.js']);
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    // As BuildKit shows a RUN step whose download failed: curl's line, then the line the install step adds.
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = build ]; then',
+        '  file=$(printf "%s\\n" "$@" | grep -A1 -x -- -f | tail -n 1)',
+        '  echo "#7 [4/6] RUN [sh -c set -eu ...]" >&2',
+        '  echo "#7 0.300 curl: (7) Failed to connect to 127.0.0.1 port 3128 after 0 ms: Could not connect to server" >&2',
+        `  echo "#7 0.301 $(grep -o "portler: could not download [^']*" "$file" | head -n 1)" >&2`,
+        '  echo "#7 ERROR: process did not complete successfully: exit code: 1" >&2',
+        '  echo "ERROR: failed to solve: exit code: 1" >&2',
+        '  exit 1',
+        'fi',
+        'case "$1" in network) echo x ;; *) echo "Error: No such object" >&2; exit 1 ;; esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin], env: { HTTPS_PROXY: 'http://127.0.0.1:3128' } });
+    assert.equal(up.status, 1, up.stdout + up.stderr);
+    const last = up.stderr.trimEnd().split('\n').at(-1)!;
+    assert.match(last, /^\[portler\] error: the image build for api could not download node 24\.\d+\.\d+: curl: \(7\) Failed to connect to 127\.0\.0\.1 port 3128 after 0 ms: Could not connect to server\. HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach/);
+  });
+
   // The image's own tools: Debian has them all; a Mac without GNU coreutils lacks sha512sum.
   const imageTools = ['tar', 'xz', 'unzip', 'sha256sum', 'sha512sum'].every((tool) => {
     try {

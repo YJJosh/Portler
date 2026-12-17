@@ -6,9 +6,10 @@ import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv, proxyVariableSource } from '../net/proxy.ts';
 import { currentPolicy } from '../net/settings.ts';
-import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
+import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
+import { maskUrlCredentials } from '../util/url-credentials.ts';
 import { containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
@@ -120,6 +121,20 @@ export async function buildSecrets(network: ImageNetwork | undefined): Promise<B
   return { args, env, cleanup: () => fs.rm(dir, { recursive: true, force: true }) };
 }
 
+/** For a generated build that failed on a runtime download: which tool, and curl's last error line before that, so the
+ * cause ends the output instead of hiding among docker's copies of the RUN script. The proxy hint comes again. */
+export function downloadFailure(output: string, serviceName: string, proxyHint: string | undefined): string | undefined {
+  // BuildKit prefixes each line with its step and time ("#7 0.300 ").
+  // Progress lines end in a bare \r.
+  const lines = output.split(/\r\n|\r|\n/).map((line) => line.replace(/^#\d+ (?:\d+(?:\.\d+)? )?/, '').trim());
+  const at = lines.findLastIndex((line) => line.startsWith(`${DOWNLOAD_FAILED} `));
+  if (at < 0) return undefined;
+  const what = lines[at]!.slice(DOWNLOAD_FAILED.length + 1);
+  const cause = lines.slice(0, at).findLast((line) => /^curl: \(\d+\)/.test(line));
+  // curl names the proxy it could not use, login and all.
+  return `the image build for ${serviceName} could not download ${what}${cause ? `: ${maskUrlCredentials(cause)}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
+}
+
 export async function buildServiceImages(
   config: PortlerConfig,
   selectedNames: string[],
@@ -149,14 +164,16 @@ export async function buildServiceImages(
       ? { ...proxied, ...build.env, ...secrets.env, DOCKER_BUILDKIT: '1' }
       : { ...process.env, ...build.env };
     const args = build.args;
+    const loopback = proxied ? loopbackProxy(env) : undefined;
+    const proxyHint = loopback ? `${proxyVariableSource(loopback, proxied!)} points at this machine, which a Docker build cannot reach; use an address the build container can reach` : undefined;
     try {
       if (proxied) {
-        const loopback = loopbackProxy(env);
-        if (loopback) process.stderr.write(`[portler] warning: ${proxyVariableSource(loopback, proxied)} points at this machine, which a Docker build cannot reach; use an address the build container can reach\n`);
+        if (proxyHint) process.stderr.write(`[portler] warning: ${proxyHint}\n`);
         // Before the context, which docker build takes last.
         args.splice(args.length - 1, 0, ...proxyBuildArgs(env, currentPolicy()?.locked.has('proxy') === true), ...secrets.args);
       }
-      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env);
+      const explain = generated ? (output: string) => downloadFailure(output, serviceName, proxyHint) : undefined;
+      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain);
     } finally {
       await secrets.cleanup();
     }
