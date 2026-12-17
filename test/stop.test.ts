@@ -466,6 +466,36 @@ describe('stopServices: the SIGKILL round', () => {
     }
   });
 
+  // macOS answers EPERM to kill(-pgid) while every member of the group is exiting or a zombie.
+  it('reports "stopped" when the kernel refuses a signal and the group is gone right after', async () => {
+    for (const refused of ['SIGTERM', 'SIGKILL'] as const) {
+      await writePidsFile({ api: pidInfo(PID, TOKEN) });
+      let goneAt = Number.POSITIVE_INFINITY;
+      const alive = () => Date.now() < goneAt;
+      const signals: NodeJS.Signals[] = [];
+      const result = await stopServices(
+        projectDir,
+        undefined,
+        {},
+        stubbornHooks({
+          pidRunning: alive,
+          groupState: () => (alive() ? 'alive' : 'gone'),
+          sendSignal: (_pid, signal) => {
+            signals.push(signal);
+            if (signal !== refused) return { status: 'sent' };
+            goneAt = Date.now() + 15;
+            return { status: 'error', message: `could not send ${signal} to process group ${PID}: EPERM` };
+          },
+        }),
+      );
+
+      assert.deepEqual(signals, refused === 'SIGTERM' ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL'], refused);
+      assert.deepEqual(result.failures, [], refused);
+      assert.deepEqual(result.stopped, ['api'], refused);
+      assert.equal(await readPids(projectDir), null, `${refused}: the entry is pruned`);
+    }
+  });
+
   it('reports "stopped" and prunes the entry when the SIGKILL round confirms the group gone, or it vanished on its own (ESRCH)', async () => {
     for (const vanishes of [false, true]) {
       const name = vanishes ? 'ESRCH' : 'SIGKILL confirmed';
