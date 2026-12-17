@@ -138,7 +138,7 @@ async function volumeSizes(): Promise<Map<string, string>> {
 
 // A failed query throws: it is no proof that nothing uses the volume, so fork and remove refuse.
 // `bestEffort` (the `volumes` listing) shows nobody instead.
-async function containersUsing(fullName: string, bestEffort = false): Promise<string[]> {
+export async function containersUsing(fullName: string, bestEffort = false): Promise<string[]> {
   const query = ['ps', '--filter', `volume=${fullName}`, '--format', '{{.Names}}'];
   let output: string;
   if (bestEffort) {
@@ -412,9 +412,21 @@ export async function volumeLabels(fullName: string, options: DockerCommandOptio
   return parseInspectLabels(result.stdout);
 }
 
+/** The set a `volumes fork-set` copies into `target` while its batch is not done, from its copy record. */
+export async function unfinishedForkSet(target: string): Promise<string | undefined> {
+  let record: { batch?: unknown; forkSet?: unknown };
+  try {
+    record = JSON.parse(await fs.readFile(copyRecordPath(target), 'utf8')) as typeof record;
+  } catch {
+    return undefined;
+  }
+  if (typeof record.forkSet !== 'string' || typeof record.batch !== 'string') return undefined;
+  return existsSync(copyBatchPath(record.batch)) ? record.forkSet : undefined;
+}
+
 /** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services
  * exists in the active set but is not labelled as this project's: the `docker run` script would refuse it and the
- * service would die at once. Volumes that do not exist yet pass. */
+ * service would die at once, or when one holds part of a `volumes fork-set` copy. Volumes that do not exist yet pass. */
 export async function assertVolumesOwned(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   const dockerNames = serviceNames.filter((name) => config.services[name]?.docker !== undefined);
   const { prefix, owner } = volumeScope(config);
@@ -422,8 +434,18 @@ export async function assertVolumesOwned(config: PortlerConfig, serviceNames: re
   for (const name of managedVolumesFor(config, dockerNames)) {
     const fullName = volumeFullName(prefix, name, config.volumeSet);
     const labels = await volumeLabels(fullName);
-    if (labels === null || ownershipVerdict(labels, owner) === 'owned') continue;
-    foreign.push({ name, fullName, label: labels[PROJECT_LABEL] });
+    if (labels === null) continue;
+    if (ownershipVerdict(labels, owner) !== 'owned') {
+      foreign.push({ name, fullName, label: labels[PROJECT_LABEL] });
+      continue;
+    }
+    const forkSet = await unfinishedForkSet(fullName);
+    if (forkSet !== undefined) {
+      throw new Error(
+        `volume @${name} (${fullName}) holds only part of a copy by "portler volumes fork-set", which is still running or was ` +
+          `cut short. Once it is not running, remove the set with "portler volumes remove-set ${forkSet} --yes" and fork it again.`,
+      );
+    }
   }
   if (foreign.length === 0) return;
 
@@ -451,23 +473,28 @@ export async function assertVolumesOwned(config: PortlerConfig, serviceNames: re
   throw new Error(lines.join('\n'));
 }
 
+/** In development, a worktree with `worktrees.volumes: share` uses the main checkout's volumes: throws, naming `what`
+ * and the command that deletes it from the main checkout (`portler volumes <rest>`). */
+export function refuseSharedRemoval(config: PortlerConfig, what: string, rest: string, dockerNames: string): void {
+  if (config.production || config.volumeRoot === config.projectDir) return;
+  const configFile = path.relative(config.projectDir, config.filePath);
+  const mainHasConfig = existsSync(path.join(config.volumeRoot, configFile));
+  const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : `--file ${shellQuote(configFile)} `;
+  throw new Error(
+    `${what} shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
+      'from this worktree. ' +
+      (mainHasConfig
+        ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes ${fileArg}${rest}`
+        : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "${engineCommandHint()} volume inspect ` +
+          `${dockerNames}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: ${engineCommandHint()} volume rm ${dockerNames}`),
+  );
+}
+
 /** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a worktree
  * with `worktrees.volumes: share` even with `force`: its volumes are the main checkout's. */
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {
   const fullName = resolveVolumeName(config, volumeArg);
-  if (!config.production && config.volumeRoot !== config.projectDir) {
-    const configFile = path.relative(config.projectDir, config.filePath);
-    const mainHasConfig = existsSync(path.join(config.volumeRoot, configFile));
-    const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : `--file ${shellQuote(configFile)} `;
-    throw new Error(
-      `volume ${fullName} is shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
-        'from this worktree. ' +
-        (mainHasConfig
-          ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${fileArg}${shellQuote(fullName)}`
-          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "${engineCommandHint()} volume inspect ` +
-            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: ${engineCommandHint()} volume rm ${shellQuote(fullName)}`),
-    );
-  }
+  refuseSharedRemoval(config, `volume ${fullName} is`, `remove ${shellQuote(fullName)}`, shellQuote(fullName));
   await ensureDockerRunning();
 
   if (!(await volumeExists(fullName))) {
@@ -587,9 +614,9 @@ export async function warnMissingVolumeSetVariants(config: PortlerConfig, servic
     const suggestion = didYouMean(config.volumeSet, otherSets);
     process.stderr.write(
       `[portler] warning: volume set "${config.volumeSet}" does not exist for "${name}" — creating a new EMPTY volume. ` +
-        `Existing sets: ${[...otherSets, ...(hasBase ? ['base'] : [])].join(', ')}.` +
+        `Existing sets: ${[...otherSets, ...(hasBase ? ['the base set (no --volume-set)'] : [])].join(', ')}.` +
         (suggestion ? ` Did you mean "${suggestion}"?` : '') +
-        ` Fork one first with "portler volumes fork" if you wanted its data.\n`,
+        ` Fork one first with "portler volumes fork-set" (or "portler volumes fork") if you wanted its data.\n`,
     );
   }
 }

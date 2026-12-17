@@ -1,7 +1,7 @@
-import { loadConfig, volumeScope } from '../../config/index.ts';
+import { loadConfig, normalizeVolumeSet, volumeScope } from '../../config/index.ts';
 import { applyProduction } from '../../config/production.ts';
-import { forkVolume, linkedCheckoutVolumes, listProjectVolumes, pruneCheckoutVolumes, removeVolume } from '../../volumes/index.ts';
-import type { CheckoutVolume } from '../../volumes/index.ts';
+import { forkVolume, forkVolumeSet, linkedCheckoutVolumes, listProjectVolumes, pruneCheckoutVolumes, removeVolume, removeVolumeSet } from '../../volumes/index.ts';
+import type { CheckoutVolume, VolumesCommand } from '../../volumes/index.ts';
 import { shellQuote } from '../../process/docker.ts';
 import type { PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -76,10 +76,16 @@ export function forkUpCommand(volumeSet: string, args: Pick<ParsedArgs, 'file' |
   return parts.join(' ');
 }
 
+/** `portler volumes <rest>` in the same scope (--file, --prod). */
+function volumesCommand(args: Pick<ParsedArgs, 'file' | 'prod'>): VolumesCommand {
+  const scope = [...(args.file ? ['--file', shellQuote(args.file)] : []), ...(args.prod ? ['--prod'] : [])];
+  return (rest) => ['portler', 'volumes', rest, ...scope].join(' ');
+}
+
 export async function commandVolumes(args: ParsedArgs): Promise<number> {
   const [subcommand = 'list', ...rest] = args.positionals;
   if (args.json && !['list', 'ls'].includes(subcommand)) throw new UsageError('--json only applies to "portler volumes list"');
-  if (args.yes && subcommand !== 'prune') throw new UsageError('--yes only applies to "portler volumes prune"');
+  if (args.yes && !['prune', 'remove-set'].includes(subcommand)) throw new UsageError('--yes only applies to "portler volumes prune" and "portler volumes remove-set"');
   if (args.force && !['remove', 'rm', 'fork'].includes(subcommand)) {
     throw new UsageError('--force only applies to "portler volumes remove" and "portler volumes fork"');
   }
@@ -110,12 +116,29 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       return 0;
     }
 
+    case 'fork-set': {
+      const [newSet, extra] = rest;
+      if (!newSet || extra !== undefined) throw new UsageError('usage: portler volumes fork-set <new-set> [--volume-set <from>]');
+      await forkVolumeSet(config, newSet, volumesCommand(args));
+      const target = normalizeVolumeSet(newSet)!;
+      process.stdout.write(`[portler] forked ${config.volumeSet === undefined ? 'the base set' : `set "${config.volumeSet}"`} into set "${target}"\n`);
+      process.stdout.write(`[portler] run against it with "${forkUpCommand(target, args)}" (or PORTLER_VOLUME_SET=${target} instead of --volume-set)\n`);
+      return 0;
+    }
+
+    case 'remove-set': {
+      const [set, extra] = rest;
+      if (!set || extra !== undefined) throw new UsageError('usage: portler volumes remove-set <set> [--yes]');
+      if (args.volumeSet !== undefined) throw new UsageError('"portler volumes remove-set" takes the set as its argument, not --volume-set');
+      return removeVolumeSet(config, set, args.yes, volumesCommand(args));
+    }
+
     case 'prune':
       if (rest.length > 0) throw new UsageError('usage: portler volumes prune [--yes]');
       if (args.volumeSet !== undefined) throw new UsageError('"portler volumes prune" covers every volume set; it does not take --volume-set');
       return pruneCheckoutVolumes(config, args.yes);
 
     default:
-      throw new UsageError(`unknown volumes subcommand "${subcommand}" (expected list, fork, remove, or prune)`);
+      throw new UsageError(`unknown volumes subcommand "${subcommand}" (expected list, fork, fork-set, remove, remove-set, or prune)`);
   }
 }

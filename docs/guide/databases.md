@@ -192,4 +192,4 @@ portler run api -- pnpm prisma studio   # any command with api's env
 
 ## Copying a database
 
-`portler volumes fork db-data experiment` copies the database's volume so a branch can try a destructive migration. Copying files under a running database can give a broken copy, so the fork refuses while a running container uses the volume: stop the database first (`portler down db`), or pass `--force` if you accept the risk. See [Volumes](/guide/volumes#forking-a-volume).
+`portler volumes fork-set experiment` copies every `@` volume of the active set (the database's and any others, all at one point in time) into the set `experiment`, so a branch can try a destructive migration with `portler up --volume-set experiment`, and `portler volumes remove-set experiment --yes` throws it away after. `portler volumes fork db-data experiment` copies just the database's volume. Copying files under a running database can give a broken copy, so both refuse while a running container uses the volume: stop the database first (`portler down db`); only `fork` takes `--force`, if you accept the risk. See [Volumes](/guide/volumes#forking-a-volume).

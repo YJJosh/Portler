@@ -80,7 +80,7 @@ async function pathExists(file: string): Promise<boolean> {
   return fs.stat(file).then(() => true, () => false);
 }
 
-async function writeRecord(file: string, value: unknown): Promise<void> {
+export async function writeRecord(file: string, value: unknown): Promise<void> {
   const temp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(temp, JSON.stringify(value));
   await fs.rename(temp, file);
@@ -137,7 +137,7 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
 
 // Node ends the process on these signals when nothing listens, which would skip the unpause (`up -d` listens to
 // none). While `fn` runs they abort its signal instead, which stops the copy container.
-async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly string[], fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly string[], fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   // Like `up`: a second signal gets the default handling, so a stuck cleanup can still be interrupted; the pause
   // and copy records let a later command finish it. The first one says so, since `up -d` prints nothing else.

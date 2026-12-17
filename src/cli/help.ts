@@ -258,32 +258,39 @@ does not fail it. A portler.yml with only "runtime:" (no services) works.`,
       'volumes [list] [--prod] [--json] [--volume-set <name>]',
       'volumes [list] --all [--json]',
       'volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]',
+      'volumes fork-set <new-set> [--prod] [--volume-set <from>]',
       'volumes remove <volume> [--force] [--prod] [--volume-set <name>]',
+      'volumes remove-set <set> [--yes] [--prod]',
       'volumes prune [--yes]',
     ],
     about: `Works on the Docker volumes Portler manages for "@name" volumes. "list" (or "ls") shows them
-with their set, size, users and checkout; "fork" copies one into a new volume set; "remove"
-(or "rm") deletes one this project owns; "prune" lists volumes of removed checkouts.
+with their set, size, users and checkout; "fork" copies one into a new volume set, and
+"fork-set" every volume of the active set (all or none); "remove" (or "rm") deletes one
+this project owns, and "remove-set" a whole set; "prune" lists volumes of removed checkouts.
 "list --all", from any folder, shows every Portler volume on this machine: its project and
 folder (also when the folder is gone), size, and whether a running container, a stopped one
 or nothing uses it.`,
     flags: [
       ['-a, --all', 'For "list": every Portler volume on this machine. Read-only; exits 3 when Docker does not answer'],
       ['--json', 'For "list": print one JSON value instead of the table'],
-      ['--volume-set <name>', 'The active volume set: a short <volume> name means its variant'],
+      ['--volume-set <name>', 'The active volume set: a short <volume> name means its variant, and "fork-set" copies it'],
       ['--prod', 'Work on the production volumes of a project that sets "name:"'],
       ['--force', `For "remove": bypass only the in-use check (ownership is always required, and it
 never runs in a worktree that shares the main checkout's volumes). For "fork": copy
 a volume a running container mounts (the copy may be inconsistent)`],
-      ['--yes', 'For "prune": delete what it lists'],
+      ['--yes', 'For "prune" and "remove-set": delete what it lists (without it, "remove-set" exits 1)'],
     ],
     examples: [
       'portler volumes',
       'portler volumes -a',
-      'portler volumes fork postgres-data migration',
+      'portler volumes fork-set migration',
       'portler up -d --volume-set migration',
-      'portler volumes remove postgres-data--migration',
+      'portler volumes remove-set migration --yes',
+      'portler volumes fork postgres-data experiment',
+      'portler volumes remove postgres-data--experiment',
     ],
+    notes: `"fork-set" and "remove-set" refuse while a running container uses a volume of the set:
+stop it first (portler down). Neither takes --force. "remove-set" never removes the base set.`,
   },
   clean: {
     group: 'Data',
