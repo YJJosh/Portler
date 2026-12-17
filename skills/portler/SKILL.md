@@ -17,7 +17,7 @@ portler init                              # write a starter portler.yml
 portler up [docker|k8s] [service...] -d   # allocate ports, run setup (local/Docker), start detached
 portler ps [service...]                   # status, pid, port, URL, container
 portler ps -a [--json]                    # every project on this machine: running ones with their services, then stopped ones (read-only, any folder)
-portler logs [service...] [--follow] [--tail <n>]  # detached logs, `proxy` included; pod logs for up k8s (--follow follows local logs across restarts)
+portler logs [service...] [--follow] [--tail <n>]  # detached logs, `proxy` included; pod logs for up k8s (--follow follows local and Docker services across restarts)
 portler env [service]                     # resolved env as started (mode, --prod)
 portler run [task]                        # list/run a "tasks:" entry with its service's env; a task without a service needs --prod for the prod env
 portler run <service> -- <command>        # run any command on host with that service's env (as it was last started: mode, --prod, --image pin)
