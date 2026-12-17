@@ -74,7 +74,7 @@ healthcheck:
 Healthcheck commands run with the service's full resolved environment, so `PORTLER_*` variables and references work — the sample uses `$PORTLER_POSTGRES_CONTAINER` to exec into the right container.
 
 ::: info Kubernetes mode
-`command` healthchecks are ignored under `portler up k8s` — they usually shell into Docker containers that don't exist there. Readiness falls back to the Deployment rollout plus a TCP check through the port-forward. See [Kubernetes mode](/guide/kubernetes).
+`command` healthchecks are ignored under `portler up k8s`: they usually shell into Docker containers that don't exist there. `http` and `tcp` healthchecks run from this machine through the port-forward, after the Deployment rollout; the manifests of local Kubernetes mode hold no `readinessProbe`. See [Kubernetes mode](/guide/kubernetes#ports-and-readiness).
 :::
 
 ## What startup looks like
