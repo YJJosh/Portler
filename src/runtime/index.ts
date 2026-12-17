@@ -136,8 +136,8 @@ export async function withOwnerRuntime(
     if (signal?.aborted) throw error;
     throw new Error(`${owner}: ${(error as Error).message}`);
   }
-  // A caller that only installs passes an env without PATH: the shell's then says whether there is a Java.
-  await noteMissingJava(entries, owner, env.PATH === undefined ? { ...process.env, ...result, PATH: [result.PATH, process.env.PATH].filter(Boolean).join(path.delimiter) } as EnvMap : result);
+  // A caller that only installs passes an env without PATH; the run that follows has the env to judge by.
+  if (env.PATH !== undefined) await noteMissingJava(entries, owner, result);
   return result;
 }
 

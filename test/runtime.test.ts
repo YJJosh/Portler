@@ -414,6 +414,10 @@ describe('runtime: commands on this machine', () => {
     }
     const own = await portler(dir, ['env', 'api'], { env: { GOTOOLCHAIN: 'go1.30.0' } });
     assert.doesNotMatch(own.stdout, /^GOTOOLCHAIN=/m, 'a GOTOOLCHAIN of the shell stays the service\'s, as for run');
+    await fs.writeFile(path.join(dir, '.env'), 'GOTOOLCHAIN=auto\n');
+    await fs.writeFile(path.join(dir, 'portler.yml'), `use_env: .env\n${await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')}`);
+    assert.doesNotMatch((await portler(dir, ['env', 'api'])).stdout, /^GOTOOLCHAIN=local$/m, 'nor does one of a use_env file');
+    await fs.writeFile(path.join(dir, 'portler.yml'), (await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')).replace('use_env: .env\n', ''));
 
     await fs.writeFile(path.join(dir, 'portler.yml'), (await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')).replace('go@1.27', 'go@9'));
     const unknown = await portler(dir, ['env', 'api']);
@@ -1684,7 +1688,7 @@ describe('portler lock', () => {
     assert.equal((await portler(dir, ['lock', 'api'])).status, 2);
   });
 
-  it('names the lock after the config without taking another program\'s, refuses mirror URLs, and checks this machine\'s download in check', async () => {
+  it('names the lock after the config without taking another program\'s, refuses mirror URLs, and checks the locked version without a download for this machine', async () => {
     const dir = await project([], { 'yarn.yml': ['runtime: node@24', 'services:', '  x:', '    command: x', ''].join('\n'), 'yarn.lock': 'yarn lock\n' });
     const locked = await portler(dir, ['lock', '--file', 'yarn.yml']);
     assert.equal(locked.status, 0, locked.stderr);
@@ -1707,11 +1711,13 @@ describe('portler lock', () => {
 
     const lock = JSON.parse(await fs.readFile(path.join(dir, 'yarn.portler.lock'), 'utf8')) as Awaited<ReturnType<typeof readLockFile>>;
     delete lock.runtimes['node@24']!.downloads![HOST];
+    // An older version than node@24 picks without the lock, so the check shows it read the lock.
+    lock.runtimes['node@24']!.version = '24.1.0';
     await fs.writeFile(path.join(dir, 'yarn.portler.lock'), JSON.stringify(lock));
     // check only needs the version, so a lock made for other machines is fine.
     const check = await portler(dir, ['check', '--file', 'yarn.yml']);
     assert.notEqual(check.status, 3, check.stdout + check.stderr);
-    assert.match(check.stdout, /^ {2}node@24 {2}24\.2\.0$/m);
+    assert.match(check.stdout, /^ {2}node@24 {2}24\.1\.0$/m);
   });
 
   it('builds the image from the locked downloads, and refuses one that differs', async () => {

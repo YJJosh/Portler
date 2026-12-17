@@ -263,7 +263,7 @@ export function forgeTool(name: string): RuntimeTool | undefined {
               const files = release.files.filter((file) => !CHECKSUM_FILE.test(file.name)).map((file) => file.name);
               if (files.length === 0) return 'the release has no files';
               const shown = files.length > 8 ? `${files.slice(0, 8).join(', ')} and ${files.length - 8} more` : files.join(', ');
-              return `its files (${shown}) name no ${target.os} ${target.arch}${target.libc === 'musl' ? ' musl' : ''} build, which Portler needs to pick one`;
+              return `none of its files (${shown}) is an archive or program for ${target.os} ${target.arch}${target.libc === 'musl' ? ' musl' : ''} by its name`;
             },
             async artifacts(target, signal) {
               let file: ReleaseFile | undefined;

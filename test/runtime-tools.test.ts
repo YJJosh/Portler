@@ -993,6 +993,8 @@ describe('runtime tools: images', () => {
     assert.equal(java.version, 'temurin-21.0.9+10');
     assert.deepEqual(Object.keys(java.downloads).sort(), ['amd64', 'arm64']);
     assert.equal(java.downloads[image]![0]!.url, `https://example.test/jdk-21.0.9+10-${cpu}.tar.gz`);
+    // Releases of all vendors sort by vendor first, so none of them is named as the newest for java@99.
+    await assert.rejects(planVersion('java', '99', LINUX_X64), (error: Error) => /no java release matches java@99; java versions are/.test(error.message));
   });
 });
 
@@ -1148,10 +1150,14 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
   });
 
   it('names the files of a forge release when none of them names this machine', async () => {
+    const assets = (tag: string, names: string[]) => names.map((name) => ({ name, browser_download_url: `https://github.com/acme/plain/releases/download/${tag}/${name}`, digest: `sha256:${'a'.repeat(64)}` }));
     serve('https://api.github.com/repos/acme/plain/releases?per_page=100', JSON.stringify([
-      { tag_name: '3.28.1', assets: ['plain', 'plain.sigstore', 'checksums.txt'].map((name) => ({ name, browser_download_url: `https://github.com/acme/plain/releases/download/3.28.1/${name}` })) },
+      { tag_name: '3.29.1', assets: assets('3.29.1', ['plain', 'plain.sigstore', 'checksums.txt']) },
+      { tag_name: '3.28.2', assets: assets('3.28.2', ['plain-3.28.2.dmg']) },
+      { tag_name: '3.28.1', assets: assets('3.28.1', ['plain-linux-amd64']) },
     ]));
-    await assert.rejects(planVersion('github:acme/plain', '3', LINUX_X64), /^Error: github:acme\/plain 3\.28\.1 \(github:acme\/plain@3\) has no download for linux-x64: its files \(plain, plain\.sigstore\) name no linux x64 build, which Portler needs to pick one$/);
+    await assert.rejects(planVersion('github:acme/plain', '3.29', LINUX_X64), /^Error: github:acme\/plain 3\.29\.1 \(github:acme\/plain@3\.29\) has no download for linux-x64: none of its files \(plain, plain\.sigstore\) is an archive or program for linux x64 by its name$/);
+    await assert.rejects(planVersion('github:acme/plain', '3.28.2', LINUX_X64), /: none of its files \(plain-3\.28\.2\.dmg\) is an archive or program for linux x64 by its name; the newest 3\.28 with one is 3\.28\.1 \(github:acme\/plain@3\.28\)$/);
   });
 
   it('installs a bare program from Codeberg checked by the release\'s checksum list, and refuses a file without one', async () => {

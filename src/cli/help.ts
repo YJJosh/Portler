@@ -232,6 +232,8 @@ to see what runs.`,
     notes: `"env <service>" uses the mode, --prod and --image pin the service was last started
 with. "env" keeps the ports of running services. "env k8s" refuses UDP-only services and
 uses the kubectl context "up k8s" deployed to.
+On this machine it adds what the runtime: entries set (GOROOT, JAVA_HOME), installing
+a missing one first; when that fails, it warns and leaves them out.
 
 An env entry with "generate: true" gets a random value Portler generates once and keeps
 in ~/.portler/secrets/ (shared with git worktrees). Under --prod nothing is generated:

@@ -270,13 +270,15 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   if (matching.length > 0) {
     const latest = newest(scheme, matching.map((release) => release.version))!;
     const latestRelease = matching.find((release) => release.version === latest);
-    const why = tool.noBuild?.(target, latestRelease) ?? newestInLineHere(tool, scheme, latest, index.releases, target) ?? latestRelease?.missing?.(target);
+    const reasons = [latestRelease?.missing?.(target), newestInLineHere(tool, scheme, latest, index.releases, target)];
+    const why = tool.noBuild?.(target, latestRelease) ?? (reasons.filter(Boolean).join('; ') || undefined);
     throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}${why ? `: ${why}` : ''}`);
   }
-  throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}${releaseRange(scheme, selector, index.releases, target)}; ${tool.name} versions are ${tool.selectorHelp}`);
+  throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}${tool.versions ? '' : releaseRange(scheme, selector, index.releases, target)}; ${tool.name} versions are ${tool.selectorHelp}`);
 }
 
-/** What a selector that matches nothing could have named: the newest release here, and the oldest when the selector is below it. */
+/** What a selector that matches nothing could have named: the newest release here, and the oldest when the selector is below
+ * it. Only for plain version numbers: a scheme of its own (Java's vendors) orders releases that are no choice for it. */
 function releaseRange(scheme: VersionScheme, selector: string, releases: readonly Release[], target: RuntimeTarget): string {
   const here = releases.filter((release) => release.has(target) && scheme.isStable(release.version)).map((release) => release.version).sort((a, b) => scheme.compare(a, b));
   if (here.length === 0) return '';
