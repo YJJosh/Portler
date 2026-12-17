@@ -51,6 +51,8 @@ describe('the install script in a failed image build', () => {
     assert.equal(installScriptNote('#5 [2/7] RUN apt-get update', DOCKERFILE), '#5 [2/7] RUN apt-get update');
     const two = 'a # portler:install node 24.2.0\\nset -eu\\n# portler:end b # portler:install go 1.27.1\\nx\\n# portler:end c';
     assert.equal(installScriptNote(two, DOCKERFILE), `a [install script for node 24.2.0, see ${DOCKERFILE}] b [install script for go 1.27.1, see ${DOCKERFILE}] c`);
+    const cut = 'a # portler:install node 24.2.0\\nset -eu b ERROR: real # portler:install go 1.27.1\\nx\\n# portler:end c';
+    assert.equal(installScriptNote(cut, DOCKERFILE), `a # portler:install node 24.2.0\\nset -eu b ERROR: real [install script for go 1.27.1, see ${DOCKERFILE}] c`, 'a cut-off script keeps what follows it');
     const raw = await fs.readFile(FIXTURE, 'utf8');
     assert.equal(printed(raw), raw.split('\n').filter((line, index, all) => index < all.length - 1 || line.length > 0).map((line) => `[app] ${line}\n`).join(''), 'a plain build prints every line');
   });

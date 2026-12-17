@@ -139,7 +139,8 @@ export function installScriptNote(line: string, dockerfile: string): string {
   if (!line.includes(INSTALL_START) || !line.includes(INSTALL_END)) return line;
   const start = INSTALL_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const end = INSTALL_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return line.replace(new RegExp(`${start} (\\S+) (\\S+?)(?:\\\\n|\\n).*?${end}`, 'g'), (_, tool: string, version: string) => `[install script for ${tool} ${version}, see ${dockerfile}]`);
+  // A script's text holds no second start marker, so a cut-off script does not swallow what comes after it.
+  return line.replace(new RegExp(`${start} (\\S+) (\\S+?)(?:\\\\n|\\n)(?:(?!${start}).)*?${end}`, 'g'), (_, tool: string, version: string) => `[install script for ${tool} ${version}, see ${dockerfile}]`);
 }
 
 export function downloadFailure(output: string, serviceName: string, proxyHint: string | undefined): string | undefined {
@@ -196,14 +197,9 @@ export async function buildServiceImages(
       const explain = generated ? (output: string) => downloadFailure(output, serviceName, proxyHint) : undefined;
       const dockerfile = path.relative(config.projectDir, generatedDockerfilePath(config.projectDir, serviceName));
       // Only Portler's own Dockerfile: the output of a project's own build is printed as it comes.
-      const rewrite = generated ? (line: string) => installScriptNote(line, dockerfile) : undefined;
+      const rewrite = generated ? (line: string) => maskUrlCredentials(installScriptNote(line, dockerfile)) : undefined;
       const rawLog = generated ? projectStatePath(config.projectDir, 'build', `${serviceName}.build.log`) : undefined;
-      try {
-        await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain, rewrite, rawLog);
-      } catch (error) {
-        if (rawLog === undefined || signal?.aborted || !(error instanceof Error)) throw error;
-        throw new Error(`${error.message}. Docker's whole output, as it printed it: ${path.relative(config.projectDir, rawLog)}`);
-      }
+      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain, rewrite, rawLog);
     } finally {
       await secrets.cleanup();
     }
