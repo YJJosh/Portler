@@ -371,86 +371,137 @@ it('starts a follow at the last --tail lines, and prints a later run from its st
   }
 });
 
-it("follows a Docker service into its next container, and into its log file when it next runs as a local process", async (t) => {
-  const pidsPath = path.join(projectDir, '.portler', 'pids.json');
-  const writeEntry = (entry: Record<string, unknown>) =>
-    fs.writeFile(
-      pidsPath,
-      JSON.stringify({
-        version: 1,
-        project: projectDir,
-        startedAt: new Date().toISOString(),
-        services: { db: { pid: 999999, command: 'docker', cwd: projectDir, startedAt: new Date().toISOString(), ...entry } },
-      }),
-    );
-  await writeEntry({ dockerContainer: 'portler-db', runMode: 'docker' });
-  const logPath = serviceLogPath(projectDir, 'db');
-  await fs.writeFile(logPath, 'DOCKER-RUN\n');
-  const labels = { 'portler.project': projectDir, 'portler.service': 'db' };
-  // `docker logs` prints and ends, as it does when its container is removed.
+// A fake `docker`: `inspect` answers from files in the project (container-id, container-running, container-service;
+// docker-down makes it fail as an unreachable daemon), `logs` prints OUT-<id> (+since with --since) and exits with logs-exit.
+async function fakeFollowDocker(projectDir: string): Promise<{ set: (name: string, value: string) => Promise<void> }> {
   await fs.writeFile(
     'docker',
     `#!/bin/sh
+d="${projectDir}"
 if [ "$1" = "inspect" ]; then
-  id=$(cat "${projectDir}/current-id") || { echo "Error: No such container: $6" >&2; exit 1; }
-  printf '{"id":"%s","labels":%s,"running":true}\\n' "$id" '${JSON.stringify(labels)}'
+  [ -f "$d/docker-down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+  id=$(cat "$d/container-id" 2>/dev/null) || { echo "Error: No such container: $6" >&2; exit 1; }
+  printf '{"id":"%s","labels":{"portler.project":"%s","portler.service":"%s"},"running":%s}\\n' "$id" "$d" "$(cat "$d/container-service")" "$(cat "$d/container-running")"
   exit 0
 fi
 if [ "$1" = "logs" ]; then
   eval "last=\\\${$#}"
-  printf 'OUT-%s\\n' "$last"
-  exit 0
+  case "$*" in *--since*) printf 'OUT-%s+since\\n' "$last" ;; *) printf 'OUT-%s\\n' "$last" ;; esac
+  exit "$(cat "$d/logs-exit" 2>/dev/null || echo 0)"
 fi
 exit 1
 `,
     { mode: 0o755 },
   );
-  await fs.writeFile('current-id', 'id1');
-  const oldPath = process.env.PATH;
-  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  const set = (name: string, value: string) => fs.writeFile(path.join(projectDir, name), value);
+  await set('container-service', 'db');
+  await set('container-running', 'true');
+  await set('container-id', 'id1');
+  await fs.writeFile(
+    path.join(projectDir, '.portler', 'pids.json'),
+    JSON.stringify({
+      version: 1,
+      project: projectDir,
+      startedAt: new Date().toISOString(),
+      services: { db: { pid: 999999, command: 'docker', cwd: projectDir, startedAt: new Date().toISOString(), dockerContainer: 'portler-db', runMode: 'docker' } },
+    }),
+  );
+  return { set };
+}
+
+// Runs `logs <argv>` with each one-second sleep of the follower held until the test lets it go.
+function followPolls(t: TestContext, argv: string[]): { output: () => string; errors: () => string; started: Promise<unknown>; nextPoll: () => Promise<unknown>; ended: Promise<number> } {
   let output = '';
+  let errors = '';
   t.mock.method(process.stdout, 'write', (chunk: string | Buffer) => ((output += chunk.toString()), true));
-  // Each mocked sleep marks a finished poll, and the test runs the next one.
+  t.mock.method(process.stderr, 'write', (chunk: string | Buffer) => ((errors += chunk.toString()), true));
   let release: () => void;
   let polled: () => void;
   let pollFinished = new Promise<void>((resolve) => { polled = resolve; });
-  let ended: Promise<never>;
-  const nextPoll = async (): Promise<void> => {
-    pollFinished = new Promise<void>((resolve) => { polled = resolve; });
-    release!();
-    await Promise.race([pollFinished, ended]);
-  };
   t.mock.method(globalThis, 'setTimeout', (callback: () => void) => {
     release = callback;
     polled();
     return {};
   });
   const oldListeners = [...process.stdout.rawListeners('error'), ...process.stderr.rawListeners('error')];
-  ended = commandLogs(parseArgs(['db', '-f'], 'logs')).then((code) => {
-    throw new Error(`logs -f ended with exit code ${code}`);
-  });
-  try {
-    await Promise.race([pollFinished, ended]);
-    assert.equal(output, '[db] OUT-id1\n');
-    await nextPoll();
-    assert.equal(output, '[db] OUT-id1\n', 'the same container is not followed again');
-    await fs.writeFile('current-id', 'id2');
-    await nextPoll();
-    assert.equal(output, '[db] OUT-id1\n[db] OUT-id2\n');
-    await writeEntry({ runMode: 'local' });
-    await nextPoll();
-    await nextPoll();
-    assert.equal(output, '[db] OUT-id1\n[db] OUT-id2\n', "the Docker run's own log file is not printed again");
-    await fs.writeFile(`${logPath}.new`, 'LOCAL\n');
-    await fs.rename(`${logPath}.new`, logPath);
-    await nextPoll();
-    assert.equal(output, '[db] OUT-id1\n[db] OUT-id2\n[db] LOCAL\n');
-  } finally {
-    process.env.PATH = oldPath;
+  t.after(() => {
     for (const stream of [process.stdout, process.stderr]) {
       for (const listener of stream.rawListeners('error')) {
         if (!oldListeners.includes(listener)) stream.removeListener('error', listener as (error: Error) => void);
       }
     }
-  }
+  });
+  const ended = commandLogs(parseArgs(argv, 'logs'));
+  const failOnEnd = ended.then((code) => {
+    throw new Error(`logs -f ended with exit code ${code}`);
+  });
+  failOnEnd.catch(() => {});
+  return {
+    output: () => output,
+    errors: () => errors,
+    started: Promise.race([pollFinished, failOnEnd]),
+    nextPoll: () => {
+      pollFinished = new Promise<void>((resolve) => { polled = resolve; });
+      release!();
+      return Promise.race([pollFinished, failOnEnd]);
+    },
+    ended,
+  };
+}
+
+it('follows a Docker service into its next container once it runs, the same one again since it stopped, and its next log file', async (t) => {
+  const logPath = serviceLogPath(projectDir, 'db');
+  await fs.writeFile(logPath, 'DOCKER-RUN\n');
+  const { set } = await fakeFollowDocker(projectDir);
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  t.after(() => {
+    process.env.PATH = oldPath;
+  });
+  const follow = followPolls(t, ['db', '-f']);
+  await follow.started;
+  assert.equal(follow.output(), '[db] OUT-id1\n');
+  await set('container-running', 'false');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n', 'a stopped container is not followed again');
+  await set('container-id', 'id2');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n', 'a new container is followed only once it runs');
+  await set('container-service', 'api');
+  await set('container-running', 'true');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n', "another service's container is never followed");
+  await set('container-service', 'db');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n[db] OUT-id2\n');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n[db] OUT-id2\n[db] OUT-id2+since\n', 'the same container running again: only what it printed since');
+  await set('docker-down', '');
+  await follow.nextPoll();
+  assert.match(follow.errors(), /warning: could not ask Docker about the container of "db": Cannot connect to the Docker daemon; still waiting for it/);
+  await fs.rm(path.join(projectDir, 'docker-down'));
+  await set('container-running', 'false');
+  // A detached run writes its own file, also when its container exits between two looks.
+  await fs.writeFile(`${logPath}.new`, 'NEXT-RUN\n');
+  await fs.rename(`${logPath}.new`, logPath);
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n[db] OUT-id2\n[db] OUT-id2+since\n[db] NEXT-RUN\n');
+});
+
+it('ends a Docker follow with 1 when docker logs fails on a container that still runs, and waits when it stopped', async (t) => {
+  const { set } = await fakeFollowDocker(projectDir);
+  await set('logs-exit', '1');
+  await set('container-running', 'false');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  t.after(() => {
+    process.env.PATH = oldPath;
+    process.exitCode = undefined;
+  });
+  const follow = followPolls(t, ['db', '-f']);
+  await follow.started;
+  assert.equal(follow.output(), '[db] OUT-id1\n', 'a container being removed: keep waiting');
+  await set('container-running', 'true');
+  await follow.nextPoll().catch(() => {});
+  assert.equal(await follow.ended, 1);
 });
