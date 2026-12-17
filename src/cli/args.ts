@@ -463,6 +463,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     // A typo or another tool's flag would otherwise read as a service name.
     if (arg.startsWith('-') && arg !== '-') {
+      if (command === 'exec' && positionals.length > 0) throw new Error(`exec takes its command after "--": portler exec -- ${[...positionals, ...args.slice(index)].join(' ')}`);
       const name = arg.split('=')[0]!;
       throw new Error(`unknown flag "${name}"${didYouMean(name, KNOWN_FLAGS)}. Run "portler --help" to see the available flags.`);
     }

@@ -128,6 +128,7 @@ describe('portler exec', () => {
     const named = exec(dir, 'exec', 'api', '--', 'true');
     assert.equal(named.status, 2);
     assert.match(named.stderr, /exec takes its command after "--": for a service's runtime: portler exec --service api -- \.\.\./);
+    assert.match(exec(dir, 'x', 'node', '-v').stderr, /error: exec takes its command after "--": portler exec -- node -v\n/);
     assert.match(exec(dir, 'x', 'node', 'app.js').stderr, /exec takes its command after "--": portler exec -- node app\.js\n/);
     assert.match(exec(dir, 'x', 'node@24', '--', 'node').stderr, /after "--": usage: portler exec \[--service <name>\] -- <command>\.\.\.\n/);
     assert.equal(exec(dir, 'exec', '--').status, 2);

@@ -4,6 +4,7 @@ import { runtimeToolName } from '../../config/runtime.ts';
 import { shellQuote } from '../../process/docker.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
+import { findTool } from '../../runtime/tools.ts';
 import { didYouMean } from '../../util/suggest.ts';
 import { printable } from '../../util/terminal.ts';
 import type { EnvMap } from '../../types/index.ts';
@@ -16,6 +17,14 @@ function inside(dir: string, folder: string): boolean {
   return !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+// The names an entry's programs likely have: `node`, `cargo` (rust), `bunx` (bun), `jq` (mise:jq), `cli` (github:cli/cli).
+function programNames(entry: string): Set<string> {
+  const name = runtimeToolName(entry);
+  const tool = findTool(name);
+  const files = [...(tool?.bins ?? []), ...Object.keys(tool?.links ?? {})];
+  return new Set([name.split(/[:/]/).pop()!, ...files.map((file) => path.basename(file))]);
+}
+
 /** Services with entries of their own that this command likely wants: it runs in the service's `cwd`, or its
  * program is one of those tools. */
 function serviceHints(project: RuntimeProject, cwd: string, program: string): string[] {
@@ -25,7 +34,7 @@ function serviceHints(project: RuntimeProject, cwd: string, program: string): st
     const own = (service.runtime ?? []).filter((entry) => !shared.has(entry));
     if (own.length === 0) continue;
     const inServiceFolder = service.cwd !== project.projectDir && inside(cwd, service.cwd);
-    if (!inServiceFolder && !own.some((entry) => runtimeToolName(entry) === program)) continue;
+    if (!inServiceFolder && !own.some((entry) => programNames(entry).has(program))) continue;
     hints.push(`service "${name}" has ${own.join(', ')} of its own: "portler exec --service ${shellQuote(name)} -- ..." runs with it`);
   }
   return hints;
@@ -56,7 +65,9 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   const owner = args.service === undefined ? 'the project' : `service "${args.service}"`;
   if (!entries?.length) process.stderr.write(`[portler] ${printable(owner)} has no "runtime:" entries in ${printable(filePath)}; the command runs with this shell's PATH\n`);
   if (!service) {
-    for (const hint of serviceHints(project, cwd, path.basename(command[0]!))) process.stderr.write(`[portler] ${printable(hint)}\n`);
+    // A program given by its path (./go) is not one of the tools.
+    const program = command[0]!.includes('/') ? '' : command[0]!;
+    for (const hint of serviceHints(project, cwd, program)) process.stderr.write(`[portler] ${printable(hint)}\n`);
   }
   const env = await withOwnerRuntime(process.env as EnvMap, entries, owner, project);
   // `exec` makes the shell run the program from PATH, never a builtin or keyword of the same name (printf, if).
