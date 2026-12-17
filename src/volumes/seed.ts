@@ -64,7 +64,10 @@ async function addInterruptedBatchmates(config: PortlerConfig, needed: Copy[], s
     if ((await pendingAttempt(target)) === undefined) continue;
     let name: unknown;
     try {
-      name = (JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { name?: unknown }).name;
+      const record = JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { name?: unknown; forkSet?: unknown };
+      // A `volumes fork-set` copy is not this checkout's copy from its source: `up` refuses it (assertVolumesOwned).
+      if (record.forkSet !== undefined) continue;
+      name = record.name;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
     }
