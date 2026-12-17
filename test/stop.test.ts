@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { isPidAlive, isPidRunning, processGroupAliveAfterKill, readPids, writePids } from '../src/process/pids.ts';
 import { signalDecision, stopOrder, stopServices } from '../src/process/stop.ts';
-import type { StopHooks } from '../src/process/stop.ts';
+import type { StopHooks, StopOptions } from '../src/process/stop.ts';
 import type { PidsFile, PidServiceInfo } from '../src/types/index.ts';
 import { startZombieGroup } from './zombie-group.ts';
 import './own-global-dir.ts';
@@ -418,6 +418,36 @@ describe('stopServices: the SIGKILL round', () => {
 
   beforeEach(async () => {
     await writePidsFile({ api: pidInfo(PID, TOKEN) });
+  });
+
+  it('signals a group whose leader is gone only for a service this process started, and never a reused pid', async () => {
+    const run = async (options: StopOptions, leader: 'gone' | 'reused') => {
+      await writePidsFile({ api: pidInfo(PID, TOKEN) });
+      const signals: NodeJS.Signals[] = [];
+      let alive = true;
+      const result = await stopServices(projectDir, undefined, options, stubbornHooks({
+        pidRunning: () => leader === 'reused',
+        readStartToken: async () => (leader === 'reused' ? 'a-stranger-took-this-pid' : null),
+        groupState: () => (alive ? 'alive' : 'gone'),
+        sendSignal: (_pid, signal) => {
+          signals.push(signal);
+          alive = false;
+          return { status: 'sent' };
+        },
+      }));
+      return { signals, result };
+    };
+    const watched = (name: string, pid: number) => (asked: string, info: PidServiceInfo) => asked === name && info.pid === pid;
+    const own = await run({ startedHere: watched('api', PID) }, 'gone');
+    assert.deepEqual(own.signals, ['SIGTERM']);
+    assert.deepEqual(own.result.stopped, ['api']);
+    const other = await run({ startedHere: watched('web', PID) }, 'gone');
+    assert.deepEqual(other.signals, [], 'another service\'s start proves nothing');
+    assert.deepEqual(other.result.unverified, ['api']);
+    const lost = await run({ startedHere: () => false }, 'gone');
+    assert.deepEqual(lost.signals, [], 'a watch that saw the group empty proves nothing');
+    const reused = await run({ startedHere: watched('api', PID) }, 'reused');
+    assert.deepEqual(reused.signals, [], 'a pid another process holds is never signalled');
   });
 
   it('keeps the entry and never SIGKILLs when the token is RECYCLED or UNREADABLE before SIGKILL', async () => {

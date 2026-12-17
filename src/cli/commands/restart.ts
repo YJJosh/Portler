@@ -7,7 +7,7 @@ import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvRea
 import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { assertContainerEnv } from '../../process/docker.ts';
-import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
@@ -559,10 +559,19 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
     // proven, or teardown failed): refuse rather than start a second copy, as `down` does.
     if (result.unverified.length > 0 || result.failures.length > 0) {
       const stuck = [...result.unverified, ...result.failures];
+      // A pid that is gone shows nothing in `ps -p`; what is left is its group.
+      const leaderless = result.unverified.filter((name) => {
+        const pid = before?.services[name]?.pid;
+        return pid !== undefined && !isPidAlive(pid);
+      });
+      const group = `"ps -eo pid,pgid,command | awk '$2 == <pid>'"`;
+      const check =
+        leaderless.length === stuck.length
+          ? `list each group with ${group} (its first process is gone)`
+          : `check each pid with "ps -o pid,ppid,lstart,command -p <pid>"${leaderless.length > 0 ? ` (for ${list(leaderless)}, whose first process is gone, list the group with ${group})` : ''}`;
       throw new Error(
         `restart could not stop: ${stuck.join('; ')} — those services are (or may still be) running, so restart will ` +
-          'not start a second copy on top of them. Stop them yourself: check each pid with ' +
-          '"ps -o pid,ppid,lstart,command -p <pid>" and, once you have confirmed it is your service, stop it ' +
+          `not start a second copy on top of them. Stop them yourself: ${check} and, once you have confirmed it is your service, stop it ` +
           '("kill -TERM -<pid>" signals its whole process group), then re-run restart.',
       );
     }

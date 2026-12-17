@@ -24,6 +24,10 @@ const POLL_MS = 50;
 export interface StopOptions {
   /** Signal unverifiable pids (no start token, failed capture); a 'reused' pid never. */
   force?: boolean;
+  /** Whether this process started the entry's group in the startup now rolled back and has found it alive at every
+   * check since its leader exited: then it is still theirs, as the kernel keeps a pgid with members reserved. Asked
+   * right before the first signal, as the watch goes on during the stop. */
+  startedHere?: (name: string, info: PidServiceInfo) => boolean;
 }
 
 export interface StopResult {
@@ -159,6 +163,8 @@ interface Target {
   info: PidServiceInfo;
   /** The start token matched at some point during this stop. */
   provenOurs: boolean;
+  /** StopOptions.startedHere for this entry, asked right before each signal. */
+  watched?: () => boolean;
   /** --force: an unverifiable pid may be signalled. */
   forced: boolean;
   /** The latest verdict; decides which bookkeeping is safe to drop. */
@@ -322,7 +328,7 @@ async function signalRound(
       // or an unproven live group with a gone leader), never a 'reused' pid.
       const unprovable = verdict === 'unverifiable' || (verdict === 'gone' && group === 'alive');
       const forcedSignal = target.forced && unprovable;
-      const action: SignalAction = forcedSignal ? 'group' : signalDecision(verdict, group, target.provenOurs);
+      const action: SignalAction = forcedSignal ? 'group' : signalDecision(verdict, group, target.provenOurs || (target.watched?.() ?? false));
 
       if (action === 'none') {
         // A deferred refusal is the caller's to judge (and warn about) later.
@@ -522,6 +528,7 @@ async function stopLevel(
       name,
       info,
       provenOurs: false,
+      ...(options.startedHere ? { watched: () => options.startedHere!(name, info) } : {}),
       forced: options.force === true,
       verdict: 'gone' as IdentityVerdict,
       group: 'gone' as GroupState,

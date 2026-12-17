@@ -6,13 +6,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readProcessStartToken } from '../src/process/identity.ts';
 import { serviceLiveness } from '../src/process/liveness.ts';
 import { isPidAlive, isPidRunning, processGroupAlive, readPids } from '../src/process/pids.ts';
 import { startZombieGroup, waitFor } from './zombie-group.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 
-it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000 }, async (t) => {
+it('up refuses to overwrite an orphan group retained by down', { timeout: 40_000 }, async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-orphan-live-')));
   const groups = new Set<number>();
   const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
@@ -56,6 +57,11 @@ it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000
     const ps = run('ps');
     assert.match(ps.stdout, /running \(group\)/);
     assert.match(ps.stderr, /ownership cannot be verified/);
+    const restart = run('restart', 'worker');
+    assert.equal(restart.status, 1, restart.stderr);
+    assert.match(restart.stderr, /restart could not stop: worker .*Stop them yourself: list each group with "ps -eo pid,pgid,command \| awk '\$2 == <pid>'" \(its first process is gone\)/);
+    assert.doesNotMatch(restart.stderr, /ps -o pid,ppid,lstart,command -p/, 'that pid is gone');
+    assert.equal(await fs.readFile(pidsPath, 'utf8'), retained);
     const clean = run('clean');
     assert.equal(clean.status, 1, clean.stderr);
     assert.equal(await fs.readFile(pidsPath, 'utf8'), retained);
@@ -72,6 +78,42 @@ it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000
       try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
     }
     for (const pid of groups) await waitFor(() => processGroupAlive(pid), false);
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('the rollback of a failed startup stops the group its exited service left behind', { timeout: 30_000 }, async () => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-orphan-rollback-')));
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+  });
+  // Only the member this test saw, and only while its start token still matches.
+  let member: { pid: number; token: string | null } | undefined;
+  const readMember = async () => {
+    const pid = Number(await fs.readFile(path.join(dir, 'member'), 'utf8').catch(() => '0'));
+    return pid > 0 ? { pid, token: await readProcessStartToken(pid) } : undefined;
+  };
+  try {
+    // The leader exits during startup; the member it started stays in its group, as a build server does.
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {api: {command: "sleep 60 & echo $! > member; exit 1", port: 8080, port_env: PORT}}\n');
+    const first = run('up', '-d');
+    member = await readMember();
+    assert.equal(first.status, 1, first.stderr);
+    assert.ok(member, first.stderr);
+    assert.match(first.stderr, /service "api" exited before it became ready/);
+    assert.doesNotMatch(first.stderr, /did not verify that group|rollback was incomplete/);
+    assert.equal(await waitFor(() => isPidAlive(member!.pid), false), false, 'the member was stopped with its group');
+    member = undefined;
+    assert.equal((await readPids(dir))?.services.api, undefined);
+    // Nothing is left that would make the next up refuse.
+    const again = run('up', '-d');
+    assert.doesNotMatch(again.stderr, /already running/);
+    assert.match(again.stderr, /service "api" exited before it became ready/);
+    member = await readMember();
+  } finally {
+    if (member?.token && await readProcessStartToken(member.pid) === member.token) {
+      try { process.kill(member.pid, 'SIGKILL'); } catch { /* already gone */ }
+    }
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
