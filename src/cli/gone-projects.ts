@@ -10,6 +10,7 @@ import { portlerDir } from '../state/index.ts';
 import { withProjectLock } from '../state/lock.ts';
 import type { PidsFile } from '../types/index.ts';
 import { CorruptStateFileError } from '../util/json-file.ts';
+import { printable } from '../util/terminal.ts';
 
 /** 'missing': removed since the folder was listed, by its project's own `down` or `clean`. */
 async function readCopy(file: string): Promise<{ pids: PidsFile; text: string } | 'missing' | null> {
@@ -63,12 +64,12 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
   const kind = pids ? runCopyKind(file, pids.project) : null;
   // A copy that does not belong where its name says is nobody's record: never acted on.
   if (!copy || !pids || !kind) {
-    process.stderr.write(`[portler] warning: ${file} is not a readable copy of a project's pids.json; nothing was stopped by it. Remove it yourself.\n`);
+    process.stderr.write(`${printable(`[portler] warning: ${file} is not a readable copy of a project's pids.json; nothing was stopped by it. Remove it yourself.`)}\n`);
     return 1;
   }
   const folder = await folderState(pids.project);
   if (folder instanceof Error) {
-    process.stderr.write(`[portler] warning: cannot tell whether ${pids.project} still exists (${folder.message}); nothing of it was stopped.\n`);
+    process.stderr.write(`${printable(`[portler] warning: cannot tell whether ${pids.project} still exists (${folder.message}); nothing of it was stopped.`)}\n`);
     return 1;
   }
   if (folder === 'present') {
@@ -86,17 +87,19 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
   }
   const result = await stopServices(pids.project, undefined, {}, { store: runCopyStore(file, copy), rerun: 'portler clean --global' });
   const gone = `${pids.project} is gone`;
-  if (result.stopped.length > 0) process.stdout.write(`[portler] ${gone}: stopped ${result.stopped.join(', ')}\n`);
+  if (result.stopped.length > 0) process.stdout.write(`${printable(`[portler] ${gone}: stopped ${result.stopped.join(', ')}`)}\n`);
   if (result.unverified.length > 0) {
     const one = result.unverified.length === 1;
     process.stderr.write(
-      `[portler] warning: ${gone}, but ${result.unverified.join(', ')} could not be proven to be its own, so ${one ? 'it was' : 'they were'} ` +
-        `left running. Check ${one ? 'it' : 'them'} with "ps" and stop ${one ? 'it' : 'them'} yourself.\n`,
+      printable(
+        `[portler] warning: ${gone}, but ${result.unverified.join(', ')} could not be proven to be its own, so ${one ? 'it was' : 'they were'} ` +
+          `left running. Check ${one ? 'it' : 'them'} with "ps" and stop ${one ? 'it' : 'them'} yourself.`,
+      ) + '\n',
     );
     code = 1;
   }
   for (const failure of result.failures) {
-    process.stderr.write(`[portler] ${gone}: ${failure}\n`);
+    process.stderr.write(`${printable(`[portler] ${gone}: ${failure}`)}\n`);
     code = 1;
   }
   // Nothing of it runs any more: its reservations are nobody's, unless the folder came back meanwhile (a new run's), or
@@ -105,7 +108,7 @@ async function handleCopy(file: string, force: boolean): Promise<number> {
     // An unreadable registry is the prune's to report, and with --force the prune that follows resets it.
     await releasePorts(pids.project).catch((error: Error) => {
       if (force && error instanceof CorruptStateFileError) return;
-      process.stderr.write(`[portler] warning: could not release the ports of ${pids.project}: ${error.message}\n`);
+      process.stderr.write(`${printable(`[portler] warning: could not release the ports of ${pids.project}: ${error.message}`)}\n`);
       code = 1;
     });
   }
@@ -129,7 +132,7 @@ export async function stopGoneProjects(force = false): Promise<number> {
   const dir = globalStatePath('runs');
   // Portler writes a real folder of plain files there; a link is nothing it made, and never read.
   if ((await fs.lstat(dir).catch(() => null))?.isSymbolicLink()) {
-    process.stderr.write(`[portler] warning: ${dir} is a symbolic link, not Portler's; nothing was stopped by it. Remove the link.\n`);
+    process.stderr.write(`${printable(`[portler] warning: ${dir} is a symbolic link, not Portler's; nothing was stopped by it. Remove the link.`)}\n`);
     return 1;
   }
   let names: string[];
@@ -138,7 +141,7 @@ export async function stopGoneProjects(force = false): Promise<number> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
     // The prune and its --force reset still run.
-    process.stderr.write(`[portler] warning: cannot read ${dir} (${(error as Error).message}); nothing was stopped by it.\n`);
+    process.stderr.write(`${printable(`[portler] warning: cannot read ${dir} (${(error as Error).message}); nothing was stopped by it.`)}\n`);
     return 1;
   }
   let code = 0;
@@ -148,7 +151,7 @@ export async function stopGoneProjects(force = false): Promise<number> {
     code = Math.max(
       code,
       await handleCopy(file, force).catch((error: Error) => {
-        process.stderr.write(`[portler] warning: ${file}: ${error.message}\n`);
+        process.stderr.write(`${printable(`[portler] warning: ${file}: ${error.message}`)}\n`);
         return 1;
       }),
     );

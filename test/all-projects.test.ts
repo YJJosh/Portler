@@ -360,7 +360,7 @@ describe('volumes --all', () => {
     const { stdout } = await portler(['volumes', '-a'], { env });
     assert.match(stdout, /^PROJECT +VOLUME +SET +SIZE +USE +USED BY +OWNER$/m);
     assert.match(stdout, /^shop +db +demo +- +stopped +shop-db-old \(exited\) +\/nowhere\/shop \(gone\)$/m);
-    assert.match(stdout, /^site +data .*site \(production name\)$/m);
+    assert.match(stdout, /^\(name: site\) +data .*site \(production name\)$/m, 'a production name:, written as ps --all writes one');
   });
 
   it('says so and exits 3 when Docker is not reachable', async () => {

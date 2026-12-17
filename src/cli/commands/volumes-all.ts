@@ -117,7 +117,8 @@ function ownerLabel(volume: VolumeView): string {
 
 function projectLabel(volume: VolumeView): string {
   if (volume.owner === null) return '?';
-  return volume.ownerKind === 'name' ? volume.owner : folderLabel(volume.owner);
+  // Its label holds only the production `name:`, written as `ps --all` writes a `name:`.
+  return volume.ownerKind === 'name' ? `(name: ${volume.owner})` : folderLabel(volume.owner);
 }
 
 export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
