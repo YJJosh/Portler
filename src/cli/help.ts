@@ -119,7 +119,11 @@ stops the latter). It exits 1 when anything listed was left running or not check
     ],
     examples: ['portler restart', 'portler restart web', 'portler restart --volume-set baseline'],
     notes: `Like "up", it refuses an "@" volume not labelled as this project's before it stops
-anything, and a Docker service counts as started only once its container runs.`,
+anything, and a Docker service counts as started only once its container runs.
+
+Setup steps and image builds run before anything is stopped, while the old copies still run:
+one that fails stops nothing. A step that cannot run next to the old copy (a busy binary,
+a migration the old code cannot handle) needs "down", then "up -d".`,
   },
   start: {
     group: 'Run',

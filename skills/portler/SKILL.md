@@ -23,7 +23,7 @@ portler run [task]                        # list/run a "tasks:" entry with its s
 portler run <service> -- <command>        # run any command on host with that service's env (as it was last started: mode, --prod, --image pin)
 portler x [--service <s>] -- <command>    # run any command with only the runtime: tools first on PATH, in the current folder (exec; no env)
 portler ports                             # this project's assigned ports, also while nothing runs (use ps for what runs)
-portler restart [docker] [service...]     # restart local/Docker detached, keeping ports and launch flags
+portler restart [docker] [service...]     # restart local/Docker detached, keeping ports and launch flags; setup and builds run before the stop
 portler down [docker|k8s] [service...]    # stop services and release ports
 portler down -a [--yes]                   # list what runs in every project; --yes stops it all (only when the user asks)
 portler setup [docker] [service...]       # run setup steps without starting services
