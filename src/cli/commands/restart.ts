@@ -516,6 +516,63 @@ export async function restartAccepts(
   }
 }
 
+/** restart's setup and image builds before its stop (setupBeforeStop). Returns what ran, or the exit code of a
+ * Ctrl-C (nothing stopped). A failure throws, saying that nothing was stopped. */
+async function setupWhileRunning(
+  rawConfig: PortlerConfig,
+  launch: RestartLaunch,
+  starting: readonly string[],
+  runningNow: ReadonlySet<string>,
+  before: PidsFile | null,
+  stopping: readonly string[],
+  stoppingNow: readonly string[],
+  named: readonly string[],
+): Promise<EarlySetup | number | undefined> {
+  const stoppingSet = new Set(stopping);
+  const kept = [...runningNow].filter((name) => !stoppingSet.has(name)).flatMap((name) => before?.services[name] ?? []);
+  const recorded = new Map(stoppingNow.flatMap((name) => (before?.services[name] ? [[name, before.services[name]!] as const] : [])));
+  const cancel = new AbortController();
+  const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP') => () => cancel.abort(signal);
+  const handlers = { SIGINT: onSignal('SIGINT'), SIGTERM: onSignal('SIGTERM'), SIGHUP: onSignal('SIGHUP') } as const;
+  for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
+  try {
+    const early = await setupBeforeStop(withVolumeSet(rawConfig, launch), launch.mode, starting, runningNow, recorded, kept, {
+      prod: launch.prod,
+      ...(launch.setup !== undefined ? { setup: launch.setup } : {}),
+      images: launch.images,
+      ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
+      signal: cancel.signal,
+    });
+    // A signal a step did not see (a Docker query, a file write) still stops the restart here.
+    cancel.signal.throwIfAborted();
+    if ('done' in early) return early.done;
+    if (early.skipped !== undefined) process.stdout.write(`[portler] ${early.skipped}\n`);
+    return undefined;
+  } catch (error) {
+    // What runs now: a step can have made an old copy exit.
+    const live = new Set(await liveServiceNames(rawConfig.projectDir, await readPids(rawConfig.projectDir)).catch(() => [...runningNow]));
+    const still = stoppingNow.filter((name) => live.has(name));
+    const running = still.length > 0 ? ` ${list(still)} ${still.length === 1 ? 'is' : 'are'} still running.` : '';
+    if (cancel.signal.aborted) {
+      const signal = String(cancel.signal.reason);
+      process.stderr.write(`[portler] restart stopped by ${signal} before it stopped anything.${running}\n`);
+      return signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    // Only for a step command that ran and failed, of an owner whose old copy ran next to it.
+    const failed = /^setup (project|service:([^:]+)): command ".*" failed \(exit code \d+\)$/s.exec(message);
+    const besideOldCopy = failed !== null && (failed[2] === undefined ? still.length > 0 : still.includes(failed[2]));
+    const names = named.length > 0 ? ` ${named.join(' ')}` : '';
+    const up = `portler up${launch.mode === 'docker' ? ' docker' : ''} -d${launch.prod ? ' --prod' : ''}${launch.volumeSet ? ` --volume-set ${launch.volumeSet}` : ''}${names}`;
+    const hint = besideOldCopy
+      ? ` If the step fails only because the old copy still runs (a file in use, ETXTBSY, a database it holds), run "portler down${names}", then "${up}".`
+      : '';
+    throw new Error(`${message.replace(/\.?$/, '.')} Restart stopped nothing.${running}${hint}`);
+  } finally {
+    for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
+  }
+}
+
 /** Stops the requested services (all by default) and starts them again detached, without releasing
  * their ports in between. Stopped dependencies start too; running ones are left alone. */
 export async function commandRestart(args: ParsedArgs): Promise<number> {
@@ -550,41 +607,12 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
     }
     await preflight(launch, starting, runningNow);
 
-    // Setup and image builds run while the old copies still run: a step that fails then stops nothing.
+    // Setup and image builds run while the old copies still run: a step that fails then stops nothing. With nothing to
+    // stop there is nothing to keep running, and the start runs them as up does.
     const { stopping } = startingFor(rawConfig, runningNow);
     const stoppingNow = stopping.filter((name) => runningNow.has(name));
-    const stoppingSet = new Set(stopping);
-    const kept = [...runningNow].filter((name) => !stoppingSet.has(name)).flatMap((name) => before?.services[name] ?? []);
-    const cancel = new AbortController();
-    const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP') => () => cancel.abort(signal);
-    const handlers = { SIGINT: onSignal('SIGINT'), SIGTERM: onSignal('SIGTERM'), SIGHUP: onSignal('SIGHUP') } as const;
-    for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
-    let earlySetup: EarlySetup | undefined;
-    try {
-      const early = await setupBeforeStop(withVolumeSet(rawConfig, launch), launch.mode, starting, runningNow, kept, {
-        prod: launch.prod,
-        ...(launch.setup !== undefined ? { setup: launch.setup } : {}),
-        images: launch.images,
-        ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
-        signal: cancel.signal,
-      });
-      if ('done' in early) earlySetup = early.done;
-      else if (early.skipped !== undefined) process.stdout.write(`[portler] setup runs after the stop: ${early.skipped}\n`);
-    } catch (error) {
-      const still = stoppingNow.length > 0 ? `${list(stoppingNow)} ${stoppingNow.length === 1 ? 'is' : 'are'} still running` : 'nothing was running';
-      if (cancel.signal.aborted) {
-        const signal = String(cancel.signal.reason);
-        process.stderr.write(`[portler] restart stopped by ${signal} before it stopped anything: ${still}\n`);
-        return signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      const hint = message.startsWith('setup ')
-        ? ' The step ran while the old copy still runs; if it fails only because of that (a file in use, ETXTBSY, a database it holds), run "portler down", then "portler up".'
-        : '';
-      throw new Error(`${message.replace(/\.?$/, '.')} Restart stopped nothing: ${still}.${hint}`);
-    } finally {
-      for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
-    }
+    const earlySetup = stoppingNow.length === 0 ? undefined : await setupWhileRunning(rawConfig, launch, starting, runningNow, before, stopping, stoppingNow, requested.length > 0 ? requestedRootNames : []);
+    if (typeof earlySetup === 'number') return earlySetup;
 
     // With no names, stop everything in pids.json, as `down` does, so services removed
     // from the config do not linger.

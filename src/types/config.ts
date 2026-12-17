@@ -29,6 +29,8 @@ export interface DockerBuildConfig {
   args: UnknownMap;
   /** Portler writes this Dockerfile from the service's `runtime`, setup steps and cwd, and builds it before the service starts. */
   generated?: true;
+  /** restart built it before its stop: the service shell does not build it again. */
+  prebuilt?: true;
 }
 
 export interface DockerConfig {

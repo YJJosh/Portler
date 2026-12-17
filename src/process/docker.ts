@@ -255,7 +255,7 @@ function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig): stri
   const docker = service.docker;
   const build = docker?.build;
   // A generated image is built before the service starts, outside its readiness timeout.
-  if (!docker || !build || build.generated) return undefined;
+  if (!docker || !build || build.generated || build.prebuilt) return undefined;
 
   const args = [containerEngineCommand(), 'build', '-t', docker.image];
 
