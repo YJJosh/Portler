@@ -59,14 +59,17 @@ import {
 // The `docker run` script prints its notices before the container starts, so the start of the log holds them.
 const LOG_START_BYTES = 64 * 1024;
 
+// Best effort: a log that cannot be read only means no notice is relayed, never a failed start.
 async function readLogStart(logFilePath: string): Promise<string> {
   const file = await fs.open(logFilePath, 'r').catch(() => undefined);
   if (!file) return '';
   try {
     const { buffer, bytesRead } = await file.read(Buffer.alloc(LOG_START_BYTES), 0, LOG_START_BYTES, 0);
     return buffer.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
   } finally {
-    await file.close();
+    await file.close().catch(() => {});
   }
 }
 

@@ -447,7 +447,8 @@ async function prepareRestart(
   const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>, resolveRuntimes = true): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
-    if (plan.mode !== 'k8s' && names.some((name) => runConfig.services[name]?.docker)) await assertEngineReachable();
+    // up's hint path has probed the engine already; a second probe there could not be cancelled.
+    if (resolveRuntimes && plan.mode !== 'k8s' && names.some((name) => runConfig.services[name]?.docker)) await assertEngineReachable();
     await assertVolumesFree(runConfig, names);
     await assertVolumesOwned(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
