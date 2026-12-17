@@ -3,7 +3,7 @@
 Write `portler.lock`, which pins every `runtime` entry to one version and its exact downloads.
 
 ```bash
-portler lock [--upgrade | --check]
+portler lock [--upgrade | --check] [-f, --file <path>]
 ```
 
 `portler lock` resolves each `runtime` entry of `portler.yml` (top-level and per service) as `up` would, from release lists it reads again, not from the copies kept for a day. For every machine Portler supports (Linux x64 and arm64, with glibc and musl, and macOS x64 and arm64), it then records the release's download URLs and checksums. It downloads no runtime. Commit the file. A `portler.yml` with only a top-level `runtime:` and no services works ([a file without services](/reference/configuration#a-file-without-services)).
@@ -18,8 +18,9 @@ wrote portler.lock (2 entries)
 - `--upgrade` resolves every entry again, for example to move `node@24` to the newest 24 release.
 - `--check` writes nothing. It exits `1` when the lock is missing, lacks an entry of `portler.yml`, has one it no longer uses, or names a version that does not fit its entry, and `0` when it covers them all. Run it in CI.
 - A file Portler cannot read as its lock (broken JSON, or written by a newer Portler) is never overwritten: fix it, or remove it and run `portler lock` again.
+- `-f, --file <path>` locks another config file. Its lock sits next to it: `staging.portler.lock` for `staging.yml`.
 
-With `portler.lock` next to `portler.yml`, `up`, `run`, `setup`, `start`, the image `up docker` and `up k8s` build, and `check` all use the locked versions. They stop with an error, and never pick another version, when:
+With `portler.lock` next to `portler.yml`, `up`, `restart`, `run`, `exec` (`x`), `setup`, `start`, the image `up docker` and `up k8s` build, and `check` all use the locked versions. They stop with an error, and never pick another version, when:
 
 - an entry is not in the lock, or the locked version does not fit it (run `portler lock`);
 - the lock has no download for this machine;
