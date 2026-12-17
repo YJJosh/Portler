@@ -39,7 +39,9 @@ export function provenanceDigests(text: string): Map<string, string> {
 
 export const ruby: RuntimeTool = {
   name: 'ruby',
-  unsupported: noMuslBuilds('ruby'),
+  unsupported: (target) =>
+    noMuslBuilds('ruby')(target) ??
+    (target.os === 'darwin' && target.arch === 'x64' ? "ruby has no builds for Intel Macs, only for Apple silicon; use the system's ruby without an entry for it" : undefined),
   source: () => REPO,
   indexUrl() {
     return `${this.source()}.git/info/refs?service=git-upload-pack`;

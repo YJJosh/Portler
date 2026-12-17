@@ -352,6 +352,8 @@ describe('runtime tools: Python, Java, Rust', () => {
       assert.equal(tool(name).unsupported!(LINUX_X64), undefined);
     }
     assert.match(tool('swift').unsupported!(MUSL_X64)!, /^swift\.org has no build for musl Linux \(such as Alpine\)/);
+    assert.match(tool('ruby').unsupported!(MAC_X64)!, /^ruby has no builds for Intel Macs/);
+    assert.equal(tool('ruby').unsupported!(MAC_ARM64), undefined);
   });
 
   it('Python: a release without a build for this machine names that, and the newest of its line that has one', async () => {
