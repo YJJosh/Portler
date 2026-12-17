@@ -235,7 +235,7 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
   for (const target of ALL_TARGETS) {
     const release = await exactRelease(tool, plan.version, target, signal);
     if (!release?.has(target)) {
-      const missing = release?.missing?.(target);
+      const missing = release?.unchecked?.(target);
       if (missing) {
         leftOut.push(`${targetName(target)}: ${missing}`);
         onLeftOut?.(targetName(target), missing);

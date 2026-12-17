@@ -551,8 +551,8 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.deepEqual(tool('erlang').parseIndex(builds).map((entry) => entry.version), ['27.0', '28.1'], 'a branch is left out');
     const unchecked = release('erlang', builds, '27.0');
     assert.equal(unchecked.has(LINUX_X64), false, 'a build without a checksum is not installed');
-    assert.match(unchecked.missing!(LINUX_X64)!, /Hex\.pm lists its Linux build without a checksum/);
-    assert.equal(release('erlang', builds, '28.1').missing?.(LINUX_X64), undefined);
+    assert.match(unchecked.unchecked!(LINUX_X64)!, /Hex\.pm lists its Linux build without a checksum/);
+    assert.equal(release('erlang', builds, '28.1').unchecked?.(LINUX_X64), undefined);
     assert.deepEqual(await release('erlang', builds, '28.1').artifacts(LINUX_ARM64), [
       { url: 'https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/OTP-28.1.tar.gz', checksum: { algorithm: 'sha256', hex: sum('9') }, format: 'tar.gz', root: 'OTP-28.1' },
     ]);
@@ -577,11 +577,11 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     await assert.rejects(planVersion('erlang', '26.0.2', LINUX_X64), /^Error: erlang 26\.0\.2 \(erlang@26\.0\.2\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 26 with one is 26\.2\.5\.21 \(erlang@26\)$/);
     await assert.rejects(planVersion('erlang', '26.2.5.6', LINUX_X64), /without a checksum, so Portler does not install it; the newest 26\.2 with one is 26\.2\.5\.21 \(erlang@26\.2\)$/);
     await assert.rejects(planVersion('erlang', '27.2.0', LINUX_X64), /^Error: erlang 27\.2 \(erlang@27\.2\.0\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 27\.2 with one is 27\.2\.4 \(erlang@27\.2\)$/, 'a release named with two numbers');
-    await assert.rejects(planVersion('erlang', '23.3', LINUX_X64), /^Error: no erlang release matches erlang@23\.3; erlang versions are a version such as 28, 28\.1 or 28\.1\.1/);
+    await assert.rejects(planVersion('erlang', '23.3', LINUX_X64), /^Error: no erlang release matches erlang@23\.3 \(the oldest here is 26\.2\.5\.7, the newest 27\.2\.4\); erlang versions are a version such as 28, 28\.1 or 28\.1\.1/);
     // macOS has builds from OTP 25 on: a version only Linux lists has no macOS build, and is not a version that does not exist.
     serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-27.0', 'OTP-28.1']));
     await assert.rejects(planVersion('erlang', '26.2.5.6', MAC_ARM64), /^Error: erlang 26\.2\.5\.6 \(erlang@26\.2\.5\.6\) has no download for darwin-arm64: only the Linux release list has it$/);
-    await assert.rejects(planVersion('erlang', '23.3', MAC_ARM64), /^Error: no erlang release matches erlang@23\.3;/, 'a version no list has');
+    await assert.rejects(planVersion('erlang', '23.3', MAC_ARM64), /^Error: no erlang release matches erlang@23\.3 \(the oldest here is 27\.0, the newest 28\.1\);/, 'a version no list has');
 
     serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-26.0.2']));
     serve('https://github.com/erlef/otp_builds/releases/download/OTP-26.0.2/otp-x86_64-apple-darwin.tar.gz.sigstore', bundle({ 'otp.tar.gz': sum('1') }));
@@ -1187,7 +1187,7 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
       { tag_name: '3.28.2', assets: assets('3.28.2', ['plain-3.28.2.dmg']) },
       { tag_name: '3.28.1', assets: assets('3.28.1', ['plain-linux-amd64']) },
     ]));
-    await assert.rejects(planVersion('github:acme/plain', '3.29', LINUX_X64), /^Error: github:acme\/plain 3\.29\.1 \(github:acme\/plain@3\.29\) has no download for linux-x64: none of its files \(plain, plain\.sigstore\) is an archive or program for linux x64 by its name$/);
+    await assert.rejects(planVersion('github:acme/plain', '3.29', LINUX_X64), /^Error: github:acme\/plain 3\.29\.1 \(github:acme\/plain@3\.29\) has no download for linux-x64: none of its files \(plain, plain\.sigstore\) is an archive or program for linux x64 by its name; the newest 3 with one is 3\.28\.1 \(github:acme\/plain@3\)$/);
     await assert.rejects(planVersion('github:acme/plain', '3.28.2', LINUX_X64), /: none of its files \(plain-3\.28\.2\.dmg\) is an archive or program for linux x64 by its name; the newest 3\.28 with one is 3\.28\.1 \(github:acme\/plain@3\.28\)$/);
   });
 

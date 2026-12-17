@@ -272,7 +272,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
     const latest = newest(scheme, matching.map((release) => release.version))!;
     const latestRelease = matching.find((release) => release.version === latest);
     // A release only another OS lists (Erlang 24 on macOS) has no build here at all; why that list lacks one says nothing here.
-    const missing = elsewhere ? `only the ${OS_NAMES[elsewhere.os]} release list has it` : latestRelease?.missing?.(target);
+    const missing = elsewhere ? `only the ${OS_NAMES[elsewhere.os]} release list has it` : (latestRelease?.unchecked?.(target) ?? latestRelease?.missing?.(target));
     const nearest = newestInLineHere(tool, scheme, latest, index.releases, target);
     const why = tool.noBuild?.(target, latestRelease) ?? ([missing, nearest].filter(Boolean).join('; ') || undefined);
     throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}${why ? `: ${why}` : ''}`);

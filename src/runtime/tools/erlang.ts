@@ -33,7 +33,7 @@ function hexReleases(text: string): Release[] {
           lts: false,
           security: false,
           has: () => false,
-          missing: (target) => (target.os === 'linux' && target.libc !== 'musl' ? NO_CHECKSUM : undefined),
+          unchecked: (target) => (target.os === 'linux' && target.libc !== 'musl' ? NO_CHECKSUM : undefined),
           async artifacts(target) {
             throw fail('erlang', version, target);
           },

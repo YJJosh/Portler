@@ -41,9 +41,11 @@ export interface Release {
   security: boolean;
   /** Whether the index lists a build for `target`. */
   has(target: RuntimeTarget): boolean;
-  /** Why the release has no build for `target`, when it says more than "none": a forge release's files, or a
-   * build the index lists without a checksum Portler can check. */
-  missing?(target: RuntimeTarget): string | undefined;
+  /** Why the release has no build for `target`, when its files say more than "none" (a forge release). */
+  missing?(target: RuntimeTarget): string;
+  /** Why Portler does not take the build the index lists for `target` (Erlang's builds without a checksum); undefined
+   * when there is none, or Portler takes it. `portler lock` names such a machine as left out. */
+  unchecked?(target: RuntimeTarget): string | undefined;
   artifacts(target: RuntimeTarget, signal?: AbortSignal): Promise<Artifact[]>;
 }
 
