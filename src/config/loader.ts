@@ -256,7 +256,9 @@ export interface LoadConfigOptions {
 }
 
 /** portler.yml has no services, only tasks, a top-level runtime or setup, and the command needs a service. */
-export class NoServicesError extends Error {}
+export class NoServicesError extends Error {
+  override name = 'NoServicesError';
+}
 
 /** Top-level keys that give portler.yml something to do without a service, with the command that does it. */
 const WORK_WITHOUT_SERVICES: ReadonlyArray<[key: string, command: string]> = [

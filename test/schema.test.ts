@@ -20,6 +20,14 @@ const source = async (file: string) => fs.readFile(new URL(`../src/config/${file
 const readKeys = (text: string, variable: string) => new Set([...text.matchAll(new RegExp(`\\b${variable}\\.([A-Za-z_][A-Za-z0-9_]*)`, 'g'))].map((match) => match[1]!));
 
 describe('portler.yml JSON schema', () => {
+  it('needs services, or tasks, a top-level runtime or setup, as the loader does', async () => {
+    const alternatives = (schema as { anyOf?: Array<{ required: string[] }> }).anyOf?.map((entry) => entry.required);
+    assert.deepEqual(alternatives, [['services'], ['tasks'], ['runtime'], ['setup']]);
+    assert.equal((schema as { required?: unknown }).required, undefined);
+    const loader = await source('loader.ts');
+    for (const key of ['tasks', 'runtime', 'setup']) assert.match(loader, new RegExp(`\\['${key}', 'portler `), `the loader takes ${key} instead of services`);
+  });
+
   it('names every key the loader reads, and lists the same top-level and service keys it accepts', async () => {
     const rootKeys = readKeys((await Promise.all(['loader.ts', 'proxy.ts', 'volumes.ts'].map(source))).join('\n'), 'root');
     assert.ok(rootKeys.size > 10);

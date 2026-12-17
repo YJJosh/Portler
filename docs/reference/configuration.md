@@ -29,7 +29,7 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 | `runtime` | string \| list | — | Language versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`, `java@corretto-21`): node, go, python, java, maven, gradle, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, swift, release files of `github:owner/repo`, `gitlab:group/project` or `forgejo:owner/repo`, and any tool mise installs (`mise:jq@1.7`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
 | `prod` | object | — | Production `setup` replacement, `env` overrides, `require` (keys the deployment must supply) and `services` (which services run), used with `--prod` |
-| `services` | mapping | — (required) | The services to run; see [Service options](#service-options) |
+| `services` | mapping | — (required unless the file has `tasks`, `runtime` or `setup`) | The services to run; see [Service options](#service-options) and [a file without services](#a-file-without-services) |
 | `tasks` | mapping | — | Named commands for [`portler run`](/reference/cli/run); see [tasks](#tasks) |
 | `use_env` | string \| list | `[]` | `.env` file(s) loaded for all services, later files win. Alias: `env_file` |
 | `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
@@ -256,7 +256,7 @@ $ portler up
 [portler] error: portler.yml has no services, which this command needs. It only has "tasks:" and "runtime:"; use portler run <task> or portler exec -- <command>
 ```
 
-`portler ps` and `portler down` say the same as a warning and go by what `.portler/` records, so they still stop what an earlier version of the file started. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
+Where `.portler/` exists, `portler ps` and `portler down` say the same as a warning and go by what it records, so they still stop what an earlier version of the file started; without it they fail like `up`. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
 
 ## depends_on
 
