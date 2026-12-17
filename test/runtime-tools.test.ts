@@ -647,6 +647,8 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
       await fs.writeFile(path.join(empty, 'erl'), '#!/bin/sh\n', { mode: 0o755 });
       assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}${empty}`);
       assert.throws(() => assertErlangForElixir(['elixir@1.18'], '/nowhere'), /no erl on PATH/);
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}tools/bin`);
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}`);
       assertErlangForElixir(['erlang@28', 'elixir@1.18'], '/nowhere');
       assertErlangForElixir(['mise:erlang@28', 'elixir@1.18'], '/nowhere');
     } finally {

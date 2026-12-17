@@ -62,9 +62,11 @@ async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, sig
   }
 }
 
+// A relative or empty entry (`tools/bin`) counts from the command's own folder, which this check does not know: it may
+// hold `bin`, so it counts as found.
 function onPath(bin: string, searchPath: string): boolean {
   return searchPath.split(path.delimiter).some((dir) => {
-    if (dir === '') return false;
+    if (!path.isAbsolute(dir)) return true;
     try {
       accessSync(path.join(dir, bin), constants.X_OK);
       return true;
