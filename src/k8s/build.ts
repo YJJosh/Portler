@@ -34,7 +34,7 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
   const env: EnvMap = {};
   for (const [key, value] of Object.entries(build.args)) {
     args.push('--build-arg', key);
-    env[key] = resolveEnvValue(value, assignments, resolveOptions);
+    env[key] = resolveEnvValue(value, assignments, { ...resolveOptions, envValue: true });
   }
 
   args.push(path.resolve(config.projectDir, build.context));

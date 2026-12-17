@@ -26,16 +26,16 @@ Lists this project's volumes with their volume set, declaring services, size, th
 
 `portler volumes --all` (or `-a`, also `volumes list --all`) lists every Portler volume on this machine, from any folder: every Docker volume whose name starts with `portler-`. It reads only, and takes no `--prod`, `--volume-set` or `--file`.
 
-For each volume it shows its project and owner (the `portler.project` label: the folder, also when it is gone, or a production `name:`), its volume set, its size, and what uses it: a running container (`running`), only stopped ones (`stopped`), or nothing (`none`). Every Docker call has a deadline of 15 seconds. When Docker does not answer, it says so and exits 3; when only some lookups fail, it lists what it found, warns, and exits 3.
+For each volume it shows its project (its folder's name, as `ps --all` calls it, or `(name: <name>)` for a production volume, whose label holds only the `name:`) and owner (the `portler.project` label: the folder, also when it is gone, or a production `name:`), its volume set, its size, and what uses it: a running container (`running`), only stopped ones (`stopped`), or nothing (`none`). Every Docker call has a deadline of 15 seconds. When Docker does not answer, it says so and exits 3; when only some lookups fail, it lists what it found, warns, and exits 3.
 
 ```text
 $ portler volumes -a
-PROJECT   VOLUME         SET   SIZE     USE      USED BY                  OWNER
---------  -------------  ----  -------  -------  -----------------------  ---------------------------
-proj      cache-data     -     89B      none     -                        ~/.cache/proj (gone)
-cloudler  postgres-data  -     51.44MB  none     -                        ~/code/cloudler
-shop      pgdata         demo  40.79MB  running  portler-shop-1f6x0wc-db  ~/code/shop
-site      website        -     1.393kB  none     -                        site (production name)
+PROJECT       VOLUME         SET   SIZE     USE      USED BY                  OWNER
+------------  -------------  ----  -------  -------  -----------------------  ---------------------------
+proj          cache-data     -     89B      none     -                        ~/.cache/proj (gone)
+cloudler      postgres-data  -     51.44MB  none     -                        ~/code/cloudler
+shop          pgdata         demo  40.79MB  running  portler-shop-1f6x0wc-db  ~/code/shop
+(name: site)  website        -     1.393kB  none     -                        site (production name)
 ```
 
 `--json` prints `{"engine": {"name", "reachable", "error"}, "volumes": [...], "problems": [...]}`. Each volume has `fullName`, `name` (the `portler.volume` label, or `null`), `volumeSet` (or `null`), `owner` (the `portler.project` label value, or `null` without one), `ownerKind` (`folder`, `name` for a production `name:`, `unknown` when its labels could not be read, or `null` without a label), `ownerFolder` (`present`, `gone` or `unknown` for a folder, else `null`), `source` (the checkout a [linked checkout](/guide/volumes#git-worktrees-and-clones)'s volume was copied from, or `null`), `size` (or `null`), `use` (`running`, `stopped`, `none`, or `unknown` when its containers could not be listed) and `users`: one `{"container", "state", "project", "service"}` per container that mounts it, stopped ones too. In a [worktree that shares volumes](/guide/volumes#git-worktrees-and-clones), the owner is the main checkout; `users[].project` names the checkout each container belongs to.
@@ -53,6 +53,7 @@ portler volumes fork postgres-data migration
 - Set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 - A volume that a running container mounts is refused, since copying files under a running database can give a broken copy. Stop the container first (`portler down db`); `--force` copies anyway, with a warning. When Docker cannot say which containers use the volume (`docker ps` fails), the fork is refused too: no answer is not proof that nothing uses it. `remove` refuses in that case the same way; the `volumes` list just shows no users.
 - The target must not exist yet. If two forks into the same target race, only the one that created it copies; the other fails with "another fork created target volume … at the same time" rather than mixing two datasets.
+- In a git worktree that was moved without `git worktree repair`, `fork` and `fork-set` refuse, as `up` does, until `git -C <worktree> worktree repair` ran ([moved worktrees](/guide/volumes#git-worktrees-and-clones)).
 
 Run the stack against the fork with `portler up --volume-set migration`. A fork made with `--prod` (or `--file`) lives in that scope, so run `up` with the same flags: `portler up --prod --volume-set migration`. Without them `up` would mount the development variant instead. The command Portler prints after the fork already includes them.
 

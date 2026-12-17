@@ -407,6 +407,24 @@ services:
     assert.deepEqual(await warnings('services:\n  db:\n    image: example/db:1\n    volumes: ["plain:/data", "./local:/local"]\n', true), [], 'no managed volume, no path in the file');
   });
 
+  it('passes ${} and an unclosed ${a.b on as written in a healthcheck command, which a shell or script may mean', async () => {
+    const loaded = await loadConfigFromText(
+      `services:
+  api:
+    image: node:24-alpine
+    port: 3000
+    healthcheck:
+      command: "node -e 'console.log(/[.*+?^\${}()|]/)' && echo \${api.port"
+`,
+      path.join(tempDir, 'portler.yml'),
+      tempDir,
+    );
+    const rendered = renderCompose(configForRunMode(loaded, 'docker'), ['api']);
+    const api = (parseYaml(rendered.yaml, 'compose.yaml').services as Record<string, UnknownMap>).api!;
+    // Compose reads `$$` as one `$`.
+    assert.deepEqual((api.healthcheck as UnknownMap).test, ['CMD-SHELL', "node -e 'console.log(/[.*+?^$${}()|]/)' && echo $${api.port"]);
+  });
+
   it('suppresses setup warnings when prod.setup is empty and warns on host-only docker exec healthchecks', async () => {
     const loaded = await loadConfigFromText(
       `setup: [npm ci]

@@ -17,7 +17,7 @@ portler init                              # write a starter portler.yml
 portler up [docker|k8s] [service...] -d   # allocate ports, run setup (local/Docker), start detached
 portler ps [service...]                   # status, pid, port, URL, container
 portler ps -a [--json]                    # every project on this machine: running ones with their services, then stopped ones (read-only, any folder)
-portler logs [service...] [--follow] [--tail <n>]  # detached logs, `proxy` included; pod logs for up k8s (--follow follows local logs across restarts)
+portler logs [service...] [--follow] [--tail <n>]  # detached logs, `proxy` included; pod logs for up k8s (--follow follows local and Docker services across restarts)
 portler env [service]                     # resolved env as started (mode, --prod)
 portler run [task]                        # list/run a "tasks:" entry with its service's env; a task without a service needs --prod for the prod env
 portler run <service> -- <command>        # run any command on host with that service's env (as it was last started: mode, --prod, --image pin)
@@ -74,6 +74,7 @@ Check `portler --version` and `portler help volumes` first: Portler 0.6 and olde
   - `fork` (default): a git worktree or Workler clone gets its own copy of each `@` volume on its first `up`, from the checkout it was made from, in the same set (pausing that checkout's containers briefly). One the source lacks starts empty. Writes never reach the source.
   - `empty`: its volumes start empty.
   - `share`: a git worktree uses the main checkout's volumes (same data); `up` refuses while another checkout's container uses them. A Workler clone starts empty.
+  - A git worktree moved by hand (`mv`, not `git worktree move`): `up`, `restart` and `volumes fork`/`fork-set` refuse to make its `@` volumes until `git -C <worktree> worktree repair` ran, so the main checkout can list and prune them. Its data from before the move stays in the volumes of the old path.
 - **Volume sets:** `--volume-set <name>` (or `PORTLER_VOLUME_SET`) on `up` switches every `@` volume to its `<name>` variant; without it you are on the base set. A name never used starts empty (`up` warns when other sets exist). Stop the stack before switching; `restart` stays on the set it was started on. Check with `portler volumes` (column `SET`).
 - **Before a risky migration, fork the whole set**, try it there, and throw the fork away. `fork-set` copies the active set (the base set when `PORTLER_VOLUME_SET` is unset; its first line says which; `--volume-set <from>` for another) and refuses while a container uses it, and `up` switches sets only for a stopped stack, so stop the stack first (ask the user if it is not yours):
 

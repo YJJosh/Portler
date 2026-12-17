@@ -32,7 +32,7 @@ import {
   optionalPort,
   optionalString,
 } from './scalars.ts';
-import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap, WorktreeVolumes } from '../types/index.ts';
+import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap, UnlinkedWorktree, WorktreeVolumes } from '../types/index.ts';
 
 const PORT_RANGE_KEYS = ['start', 'end'];
 
@@ -247,8 +247,13 @@ function warnOnce(message: string): void {
 }
 
 async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolumes = 'fork'): Promise<Pick<PortlerConfig,
-  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource'>> {
-  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, warnOnce), releaseVolumeRoot(projectDir)]);
+  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource' | 'unlinkedWorktree'>> {
+  let unlinked: UnlinkedWorktree | undefined;
+  const untrusted = (message: string, worktree?: UnlinkedWorktree): void => {
+    unlinked = worktree;
+    warnOnce(message);
+  };
+  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, untrusted), releaseVolumeRoot(projectDir)]);
   // A Workler clone never writes to its source, so it cannot share the source's volumes.
   const shares = linked?.kind === 'worktree' && worktreeVolumes === 'share';
   const volumeRoot = shares ? linked.source : projectDir;
@@ -262,6 +267,7 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
     // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
     ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
     ...(sourceSecrets !== undefined && release !== sourceSecrets ? { secretsSource: sourceSecrets } : {}),
+    ...(unlinked === undefined ? {} : { unlinkedWorktree: unlinked }),
   };
 }
 
@@ -355,8 +361,20 @@ function noServices(root: UnknownMap, file: string): NoServicesError {
   return error;
 }
 
+/**
+ * A URL scheme (RFC 3986): Portler cannot know which ones the app speaks, only that the URL it prints is one. Schemes
+ * are case-insensitive; Portler writes them in lowercase, as URLs usually do.
+ */
+function optionalProtocol(value: unknown, name: string): string | undefined {
+  const protocol = optionalString(value, name);
+  if (protocol === undefined || /^[a-z][a-z0-9+.-]*$/i.test(protocol)) return protocol?.toLowerCase();
+  const scheme = /^([a-z][a-z0-9+.-]*):\/*$/i.exec(protocol)?.[1]?.toLowerCase();
+  throw new Error(`${name} "${protocol}" is not a URL scheme: use letters, digits, "+", "." or "-", starting with a letter${scheme ? ` ("${scheme}", without "://")` : ''}`);
+}
+
 // `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
 // so PROJECT_NAME_BOUNDARY stays unambiguous.
+
 function normalizeProjectName(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string' || !/^[a-z0-9](?:[a-z0-9_.-]{0,38}[a-z0-9])?$/.test(value) || value.includes(VOLUME_SET_SEPARATOR)) {
@@ -392,7 +410,7 @@ export async function loadConfigFromText(
 
   const host = optionalString(root.host, 'host') ?? '127.0.0.1';
   const urlHost = optionalString(root.url_host, 'url_host') ?? 'localhost';
-  const protocol = optionalString(root.protocol, 'protocol') ?? 'http';
+  const protocol = optionalProtocol(root.protocol, 'protocol') ?? 'http';
   const preferDeclaredPort = optionalBoolean(root.prefer_declared_port, 'prefer_declared_port', false);
   const name = normalizeProjectName(root.name);
   const dockerNetwork = optionalString(root.docker_network, 'docker_network');
@@ -455,7 +473,7 @@ export async function loadConfigFromText(
 
     const serviceHost = optionalString(rawService.host, `services.${serviceName}.host`) ?? host;
     const serviceUrlHost = optionalString(rawService.url_host, `services.${serviceName}.url_host`) ?? urlHost;
-    const serviceProtocol = optionalString(rawService.protocol, `services.${serviceName}.protocol`) ?? protocol;
+    const serviceProtocol = optionalProtocol(rawService.protocol, `services.${serviceName}.protocol`) ?? protocol;
     const port = optionalPort(rawService.port, `services.${serviceName}.port`);
     const transport = normalizeTransport(rawService.transport, serviceName, port);
     const command = optionalString(rawService.command, `services.${serviceName}.command`);

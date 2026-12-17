@@ -262,6 +262,41 @@ describe('ps --all', () => {
     assert.doesNotMatch((await portler(['ps', '-a'])).stdout, /volume set: \)/);
   });
 
+  it('calls a project by its folder\'s name, as down --all does, with a name: that differs next to it', async () => {
+    const config = (name: string) => `name: ${name}\nservices:\n  web:\n    command: node -e "${SERVER}"\n    port: 3000\n    port_env: PORT\n`;
+    // Two checkouts of one app: the same name:, two folders.
+    const bar = await project('bar', config('foo'));
+    await recordKnownProject(bar, path.join(bar, 'portler.yml'));
+    const web = await runningService(bar);
+    await updatePids(bar, (pids) => Object.assign(pids.services, { web }));
+    const copy = await project('bar-copy', config('foo'));
+    await recordKnownProject(copy, path.join(copy, 'portler.yml'));
+    const same = await project('same', config('same'));
+    await recordKnownProject(same, path.join(same, 'portler.yml'));
+
+    const { stdout } = await portler(['ps', '-a']);
+    assert.match(stdout, /^bar \(name: foo\) {2}running {2}/m);
+    assert.match(stdout, /^bar-copy \(name: foo\) +\d{4}-\d\d-\d\d /m);
+    assert.match(stdout, /^same +\d{4}-\d\d-\d\d /m, 'no note when name: is the folder\'s name');
+    const projects = (JSON.parse((await portler(['ps', '-a', '--json'])).stdout) as { projects: Array<ProjectJson & { folderName: string }> }).projects;
+    const names = (dir: string) => projects.filter((entry) => entry.dir === dir).map((entry) => [entry.name, entry.folderName]);
+    assert.deepEqual([names(bar), names(copy), names(same), names(shop)], [[['foo', 'bar']], [['foo', 'bar-copy']], [['same', 'same']], [['shop', 'shop']]]);
+
+    const down = await portler(['down', '--all']);
+    assert.match(down.stdout, /^ {2}bar +.*\/bar +web /m, 'down --all lists it by the same name');
+    // The root folder: `name` stays what it was (the last part of the path, ""), `folderName` is "/". Only read.
+    await recordKnownProject('/', '/portler.yml');
+    const rootEntry = (JSON.parse((await portler(['ps', '-a', '--json'])).stdout) as { projects: Array<ProjectJson & { folderName: string }> }).projects.find((entry) => entry.dir === '/');
+    assert.deepEqual([rootEntry?.name, rootEntry?.folderName], ['', '/']);
+    assert.match((await portler(['ps', '-a'])).stdout, /^\/ +(\d{4}-|-)/m, 'no "(name: )" note');
+    // Warnings name it the same way.
+    await fs.writeFile(path.join(copy, '.portler', 'pids.json'), '{', { flag: 'w' }).catch(async () => {
+      await fs.mkdir(path.join(copy, '.portler'), { recursive: true });
+      await fs.writeFile(path.join(copy, '.portler', 'pids.json'), '{');
+    });
+    assert.match((await portler(['ps', '-a'])).stderr, /^\[portler\] warning: bar-copy \(name: foo\) \(/m);
+  });
+
   it('takes no service names and no --file', async () => {
     assert.equal((await portler(['ps', '-a', 'web'])).code, 2);
     assert.equal((await portler(['ps', '--all', '--file', 'x.yml'])).code, 2);
@@ -330,7 +365,7 @@ describe('volumes --all', () => {
     const { stdout } = await portler(['volumes', '-a'], { env });
     assert.match(stdout, /^PROJECT +VOLUME +SET +SIZE +USE +USED BY +OWNER$/m);
     assert.match(stdout, /^shop +db +demo +- +stopped +shop-db-old \(exited\) +\/nowhere\/shop \(gone\)$/m);
-    assert.match(stdout, /^site +data .*site \(production name\)$/m);
+    assert.match(stdout, /^\(name: site\) +data .*site \(production name\)$/m, 'a production name:, written as ps --all writes one');
   });
 
   it('says so and exits 3 when Docker is not reachable', async () => {

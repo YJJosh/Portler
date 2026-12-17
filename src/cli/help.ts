@@ -69,7 +69,8 @@ it for a service without Docker config; its setup steps then run in that build. 
 downloads reach a mirror: "portler help lock".
 
 A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
-was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").
+was made from on its first "up" ("worktrees: { volumes: fork | empty | share }"). A worktree
+moved without "git worktree repair" is refused until it is repaired.
 
 Before anything starts, "up" refuses an existing "@" volume not labelled as this
 project's (portler.project), naming the label and the owner it expects; --volume-set
@@ -182,7 +183,8 @@ tools. Portler options go before "--". A portler.yml with only "runtime:" (no se
     usage: ['ps [service...] [--json]', 'ps --all [--json]'],
     about: `Lists the services Portler started for this project: mode, pid, status, port, URL and container.
 With --all, from any folder: every project Portler knows on this machine (each that "up" or
-"restart" ran in, and what still runs), running ones first, then the stopped ones.`,
+"restart" ran in, and what still runs), running ones first, then the stopped ones. Each is
+named by its folder, as in "down --all", with its "name:" after it when that differs.`,
     flags: [
       ['-a, --all', 'Every project on this machine, not only this one. Read-only: starts, stops and changes nothing'],
       ['--json', 'Print one JSON value instead of the table'],
@@ -202,7 +204,7 @@ Docker that does not answer is a warning, and the list goes on.`,
     usage: ['logs [service...] [-f|--follow] [--tail <n>]'],
     about: 'Prints what the services wrote, from .portler/logs/ (detached services), their containers or their pods.',
     flags: [
-      ['-f, --follow', 'Keep streaming new output (captured files are followed across service restarts). Here -f means --follow; use --file for a portler.yml'],
+      ['-f, --follow', 'Keep streaming new output, across service restarts (not for up k8s pods). Here -f means --follow; use --file for a portler.yml'],
       ['--tail <n>', 'Start at the last <n> lines of each service'],
     ],
     examples: ['portler logs web', 'portler logs -f --tail 100'],
