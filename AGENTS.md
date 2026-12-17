@@ -138,7 +138,8 @@ path in the PR description.
     rollback of a failed startup also counts a group whose leader it spawned
     and whose group it found alive at every check (each 50 ms) since that leader
     exited, for the same pid and start identity (`startedHere` in `src/process/stop.ts`, the
-    group watch in `startPhase`, `src/cli/commands/up.ts`).
+    group watch in `startPhase`, `src/cli/commands/up.ts`). Its limit: a group
+    id emptied and reused within one 50 ms gap would go unseen.
     The same check runs on the copy of a project's `pids.json` in
     `~/.portler/runs/` (`src/process/pids.ts`), a second record of what it
     started: `clean --global` stops a project whose folder is gone by it
