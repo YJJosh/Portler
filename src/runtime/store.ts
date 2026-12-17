@@ -141,9 +141,13 @@ export interface IndexRead {
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
+// Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
+function keptIndexFile(tool: RuntimeTool, url: string): string {
+  return path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+}
+
 async function readIndex(tool: RuntimeTool, url: string, selector: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
-  // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
-  const file = path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+  const file = keptIndexFile(tool, url);
   let cached: { releases: Release[]; age: number } | undefined;
   try {
     const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
@@ -163,6 +167,22 @@ async function readIndex(tool: RuntimeTool, url: string, selector: string, signa
     if (signal?.aborted) throw error;
     if (!cached) throw error instanceof InstallerError ? error : new Error(`could not read the ${tool.name} release list: ${(error as Error).message}`);
     return { releases: cached.releases, stale: (error as Error).message };
+  }
+}
+
+/** The release list this process has read, else the copy kept on disk, of any age; undefined when there is none. Never
+ * asks the server. `current` is false for a copy older than a day, or one kept because the server could not be read. */
+export async function keptReleases(tool: RuntimeTool, target: RuntimeTarget): Promise<{ releases: Release[]; current: boolean } | undefined> {
+  const url = tool.indexUrl(target);
+  const read = indexes.get(url);
+  if (read) return read.then((index) => ({ releases: index.releases, current: index.stale === undefined }), () => undefined);
+  try {
+    const file = keptIndexFile(tool, url);
+    const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
+    const age = Date.now() - stat.mtimeMs;
+    return { releases: tool.parseIndex(text), current: age >= 0 && age < INDEX_MAX_AGE_MS };
+  } catch {
+    return undefined;
   }
 }
 

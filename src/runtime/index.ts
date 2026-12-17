@@ -4,12 +4,13 @@
  * cache all projects share (store.ts). No other program is needed or run.
  */
 import { execFile } from 'node:child_process';
-import { constants as fsConstants } from 'node:fs';
+import { accessSync, constants, constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { lockedPlan, projectLock, type RuntimeLock } from './lock.ts';
+import { assertElixirFits } from './elixir-fit.ts';
 import { changedBins, installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
 import { InstallerError } from './tool.ts';
 import { splitEntry } from './tools.ts';
@@ -61,11 +62,37 @@ async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, sig
   }
 }
 
+// A relative or empty entry (`tools/bin`) counts from the command's own folder, which this check does not know: it may
+// hold `bin`, so it counts as found.
+function onPath(bin: string, searchPath: string): boolean {
+  return searchPath.split(path.delimiter).some((dir) => {
+    if (!path.isAbsolute(dir)) return true;
+    try {
+      accessSync(path.join(dir, bin), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Throws when an Elixir entry has no Erlang to run on: no `erlang` entry and no `erl` on `searchPath`, the PATH the
+ * command gets (a project may set it in `.env` or `env:`). */
+export function assertErlangForElixir(entries: readonly string[], searchPath: string): void {
+  const elixir = entries.find((entry) => splitEntry(entry)[0] === 'elixir');
+  // A mise: entry may bring Erlang (mise:erlang@28): only a run can tell.
+  if (elixir && !entries.some((entry) => splitEntry(entry)[0] === 'erlang' || entry.startsWith('mise:')) && !onPath('erl', searchPath)) {
+    throw new Error(`${elixir} runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it`);
+  }
+}
+
 async function resolve(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeEnv> {
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
+  const versions = new Map<string, string>();
   for (const entry of entries) {
     const plan = await ensureInstalled(entry, lock, signal);
     await noteChangedInstall(plan);
+    versions.set(plan.tool.name, plan.version);
     const home = plan.tool.home?.(plan.dir) ?? plan.dir;
     await plan.tool.prepare?.(home, hostTarget());
     const env = plan.tool.env(home);
@@ -73,6 +100,7 @@ async function resolve(entries: readonly string[], lock: RuntimeLock | undefined
     Object.assign(result.env, env.env);
     Object.assign(result.defaults!, env.defaults);
   }
+  await assertElixirFits(entries, versions, signal);
   return result;
 }
 
@@ -118,6 +146,8 @@ export function applyRuntime(env: EnvMap, runtime: RuntimeEnv | undefined): EnvM
  * has one; unchanged without entries. */
 export async function withRuntime(env: EnvMap, entries: readonly string[] | undefined, project: { filePath: string }, signal?: AbortSignal): Promise<EnvMap> {
   if (!entries?.length) return env;
+  // Before anything is downloaded. An env without PATH only prepares the tools; the command's own env is checked later.
+  if (env.PATH !== undefined) assertErlangForElixir(entries, env.PATH);
   return applyRuntime(env, await resolveRuntime(entries, await projectLock(project), signal));
 }
 

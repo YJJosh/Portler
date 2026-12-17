@@ -34,6 +34,8 @@ import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.
 import { hostPlatform } from '../src/runtime/tools/swift.ts';
 import { lockedPlan, lockEntry, lockMismatch, missingMachine } from '../src/runtime/lock.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
+import { elixirOtpBuilds, elixirOtpMismatch } from '../src/runtime/tools/elixir.ts';
+import { assertErlangForElixir, withRuntime } from '../src/runtime/index.ts';
 
 trustTestKey(TEST_KEY);
 
@@ -594,6 +596,65 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.equal(missingMachine('erlang@26.0.2', locked, LINUX_X64), 'erlang 26.0.2 has no download for this machine (linux-x64)');
     assert.equal(missingMachine('erlang@26.0.2', locked, MAC_ARM64), undefined);
     assert.equal(missingMachine('swift@6', { version: '6.0.3' }, LINUX_X64), undefined, 'a tool that checks its own signature has no downloads in the lock');
+  });
+
+  it('Elixir: a release with builds per OTP only is its oldest one, and a build says which Erlang it cannot run on', async () => {
+    const line = (ref: string, char: string) => `${ref} ${'a'.repeat(40)} d ${sum(char)}`;
+    const builds = [
+      line('v1.18.4', 'c'), line('v1.18.4-otp-25', 'd'), line('v1.18.4-otp-28', 'e'),
+      line('v1.18.6', '1'), line('v1.18.6-otp-25', '2'), line('v1.18.6-otp-26', '3'), line('v1.18.6-otp-27', '4'),
+      line('v1.19.0-otp-27', '5'), line('v1.19.0-otp-26', '6'), line('v1.19.0-otp-28', '7'),
+      line('v1.20.5', '8'), line('v1.20.5-otp-27', '9'), line('v1.20.5-otp-28', 'a'), line('v1.20.5-otp-29', 'b'),
+    ].join('\n');
+    const releases = tool('elixir').parseIndex(builds);
+    assert.deepEqual(await release('elixir', builds, '1.19.0').artifacts(LINUX_X64), [
+      { url: 'https://builds.hex.pm/builds/elixir/v1.19.0-otp-26.zip', checksum: { algorithm: 'sha256', hex: sum('6') }, format: 'zip', root: '' },
+    ]);
+    assert.equal(releases.filter((entry) => entry.version === '1.18.6').length, 1, 'a plain build is kept as it is');
+    assert.deepEqual(elixirOtpBuilds(releases, '1.19.0'), [26, 27, 28]);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 27, 'erlang@27'), undefined);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 28, 'erlang@28'), undefined, 'its line has a build for OTP 28 (1.18.4), so it runs there too');
+    assert.equal(elixirOtpMismatch(releases, '1.19.0', 28, 'erlang@28'), undefined);
+    assert.equal(elixirOtpMismatch(releases, '1.20.5-otp-28', 29, 'erlang@29'), undefined, 'a build for OTP 28 runs on a newer OTP that release supports');
+    assert.equal(
+      elixirOtpMismatch(releases, '1.20.5-otp-28', 27, 'erlang@27.3.4 (27.3.4)'),
+      'elixir 1.20.5-otp-28 is built for Erlang/OTP 28, and erlang@27.3.4 (27.3.4) is OTP 27: list erlang@28, or elixir@1.20.5-otp-27',
+    );
+    assert.equal(
+      elixirOtpMismatch(releases, '1.18.6', 29, 'erlang@29 (29.0)'),
+      'elixir 1.18.6 runs on Erlang/OTP 25 to 28, and erlang@29 (29.0) is OTP 29: list an erlang in that range, or another elixir',
+    );
+    assert.match(elixirOtpMismatch([], '1.20.5-otp-28', 27, 'erlang@27')!, /built for Erlang\/OTP 28, and erlang@27 is OTP 27: list erlang@28$/, 'without the list, the build still names its own OTP');
+    assert.equal(elixirOtpMismatch([], '1.18.6', 29, 'erlang@29'), undefined, 'without the list, a plain build is not judged');
+    assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25')!, /^elixir 1\.19\.0 runs on Erlang\/OTP 26 to 28, and erlang@25 is OTP 25/);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 29, 'erlang@29', false), undefined, 'an old list may predate builds for a newer OTP');
+    assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25', false)!, /runs on Erlang\/OTP 26 to 28/, 'an old list still tells the oldest');
+    assert.equal(
+      elixirOtpMismatch(releases.filter((release) => release.version !== '1.18.4-otp-28'), '1.18.4-otp-28', 28, 'erlang@28'),
+      undefined,
+      'a list without the build itself still lets it run on its own OTP',
+    );
+    assert.match(elixirOtpMismatch(releases, '1.19.0-otp-28', 29, 'erlang@29')!, /^elixir 1\.19\.0-otp-28 runs on Erlang\/OTP 28, and erlang@29 is OTP 29/, 'a build for one OTP starts there');
+  });
+
+  it('Elixir without an erlang entry, on a machine without erl, is refused before anything is downloaded', async () => {
+    const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-no-erl-'));
+    const saved = process.env.PATH;
+    process.env.PATH = empty;
+    try {
+      await assert.rejects(withRuntime({ PATH: empty }, ['elixir@1.18'], { filePath: path.join(empty, 'portler.yml') }), /^Error: elixir@1\.18 runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it$/);
+      // The command's PATH counts, not Portler's own: a project may put its Erlang there in .env.
+      await fs.writeFile(path.join(empty, 'erl'), '#!/bin/sh\n', { mode: 0o755 });
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}${empty}`);
+      assert.throws(() => assertErlangForElixir(['elixir@1.18'], '/nowhere'), /no erl on PATH/);
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}tools/bin`);
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}`);
+      assertErlangForElixir(['erlang@28', 'elixir@1.18'], '/nowhere');
+      assertErlangForElixir(['mise:erlang@28', 'elixir@1.18'], '/nowhere');
+    } finally {
+      process.env.PATH = saved;
+      await fs.rm(empty, { recursive: true, force: true });
+    }
   });
 
   it('Elixir: tagged builds only, for any OTP or one', async () => {

@@ -32,6 +32,42 @@ function portler(...args: string[]) {
 const config = (text: string) => fs.writeFile(path.join(projectDir, 'portler.yml'), text, 'utf8');
 
 describe('lifecycle fixes', () => {
+  it('restart refuses an elixir entry without Erlang before it stops anything', async () => {
+    // A PATH with the shell tools and node, and no erl (skipped on a machine whose system folders have one).
+    const searchPath = [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+    if (searchPath.split(path.delimiter).some((dir) => spawnSync('test', ['-x', path.join(dir, 'erl')]).status === 0)) return;
+    env.PATH = searchPath;
+    // A use_env file without PATH leaves the commands Portler's PATH.
+    await fs.writeFile(path.join(projectDir, '.env'), 'GREETING=hi\n');
+    await config('use_env: [.env]\nservices:\n  api:\n    command: exec sleep 30\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('use_env: [.env]\nservices:\n  api:\n    command: exec sleep 30\n    runtime: elixir@1.18\n');
+    const restart = portler('restart', 'api');
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /elixir@1\.18 runs on Erlang, and this machine has no erl on PATH/);
+    assert.doesNotMatch(restart.stdout, /stopped/);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
+  it('restart checks erl on the PATH that env: gives the command, before it stops anything', async () => {
+    const searchPath = [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+    if (searchPath.split(path.delimiter).some((dir) => spawnSync('test', ['-x', path.join(dir, 'erl')]).status === 0)) return;
+    const withErl = path.join(projectDir, 'fake-bin');
+    await fs.mkdir(withErl, { recursive: true });
+    await fs.writeFile(path.join(withErl, 'erl'), '#!/bin/sh\n', { mode: 0o755 });
+    // The shell has erl; the command's own PATH from env: does not.
+    env.PATH = [withErl, searchPath].join(path.delimiter);
+    const api = `services:\n  api:\n    command: exec sleep 30\n    env: {PATH: "${searchPath}"}\n`;
+    await config(api);
+    assert.equal(portler('up', '-d').status, 0);
+    await config(`${api}    runtime: elixir@1.18\n`);
+    const restart = portler('restart', 'api');
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /elixir@1\.18 runs on Erlang, and this machine has no erl on PATH/);
+    assert.doesNotMatch(restart.stdout, /stopped/);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
   it('restart checks references before it stops anything', async () => {
     await config('services:\n  api:\n    command: exec sleep 30\n');
     const up = portler('up', '-d');

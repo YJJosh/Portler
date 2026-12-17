@@ -20,6 +20,7 @@ import { IMAGE_UID } from '../constants.ts';
 import { projectStatePath } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 import { mirroredImage } from '../net/images.ts';
+import { assertElixirFits } from './elixir-fit.ts';
 
 // Fully named, as Podman does not read a bare name as Docker Hub without a terminal.
 const BASE_IMAGE = 'docker.io/library/debian:13-slim';
@@ -497,6 +498,16 @@ export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNam
   const { generated, rootTools, entries } = generatedEntries(config, serviceNames);
   if (generated.length === 0) return { generated, rootTools: [], runtimes: new Map<string, ImageRuntime>() };
   const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
+  // Each list on its own, as each runs in its own image (or step).
+  for (const [owner, list] of [['the top-level runtime', rootTools], ...generated.map((service) => [`service "${service.name}"`, service.runtime ?? []] as const)] as const) {
+    const versions = new Map(list.map((entry) => [runtimes.get(entry)!.tool, runtimes.get(entry)!.version]));
+    try {
+      await assertElixirFits(list, versions, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error(`${owner}: ${(error as Error).message}`);
+    }
+  }
   return { generated, rootTools, runtimes };
 }
 
