@@ -1,6 +1,6 @@
 /** The proxy for a download, from HTTPS_PROXY / HTTP_PROXY / NO_PROXY as curl reads them (lowercase first). */
 import net from 'node:net';
-import { userNetwork } from './settings.ts';
+import { networkLayers, parseProxyUrl, type NetworkLayer, type NetworkSource } from './settings.ts';
 
 /** The lowercase spelling, else the uppercase one; an empty one counts as not set, as in curl. */
 function variable(name: string, env: NodeJS.ProcessEnv): string | undefined {
@@ -12,12 +12,10 @@ function spelling(name: string, env: NodeJS.ProcessEnv): string {
   return env[name.toLowerCase()]?.trim() ? name.toLowerCase() : name.toUpperCase();
 }
 
-/** For each env proxyEnv made, the variables it took from the user config, with where they are written there. */
-const configSources = new WeakMap<NodeJS.ProcessEnv, Record<string, string>>();
 /** Where each proxy proxyFor returned was set, so a message about it can say so. */
 const proxySources = new WeakMap<URL, string>();
 
-/** Where a proxy was set: `proxy.https in ~/.portler/config.yml`, or the variable (`HTTPS_PROXY`). */
+/** Where a proxy was set: the variable (`HTTPS_PROXY`), `proxy.https in ~/.portler/config.yml`, or the admin policy's key. */
 export function proxySource(proxy: URL): string | undefined {
   return proxySources.get(proxy);
 }
@@ -78,17 +76,12 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
   const name = variable(own, env) !== undefined ? own : 'all_proxy';
   const value = variable(name, env);
   if (value === undefined) return undefined;
-  const source = configSources.get(env)?.[name] ?? spelling(name, env);
+  const source = proxyVariableSource(name, env);
   const port = url.port || DEFAULT_PORTS[url.protocol] || '';
   const noProxy = variable('no_proxy', env);
   if (noProxy !== undefined && noProxy.split(/[,\s]+/).some((entry) => bypassedBy(entry, host, port))) return undefined;
-  let proxy: URL;
-  try {
-    // A bare `host:port` is an http proxy, as curl reads it.
-    proxy = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
-  } catch {
-    throw new Error(`the proxy from ${source} is not a URL`);
-  }
+  const proxy = parseProxyUrl(value);
+  if (!proxy) throw new Error(`the proxy from ${source} is not a URL`);
   if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
     throw new Error(`Portler connects through http and https proxies, not ${proxy.protocol.slice(0, -1)} ones (the proxy from ${source})`);
   }
@@ -96,23 +89,75 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
   return proxy;
 }
 
-/** The environment's proxy variables, and from the user config's `proxy:` each one the environment does not set, so the
- * environment wins per protocol. ALL_PROXY in the environment names a proxy for both protocols: the config's https and
- * http then count for neither, so the config never overrides a proxy the environment picked. */
+const PROXY_URLS = ['https_proxy', 'http_proxy', 'all_proxy'];
+const PROXY_NAMES = [...PROXY_URLS, 'no_proxy'];
+
+export interface ProxySetting {
+  value: string;
+  source: NetworkSource;
+  /** Where it is written, for messages: the variable (`HTTPS_PROXY`), or the key and its file. */
+  where: string;
+}
+
+// `proxy.https in ~/.portler/config.yml`, `network.proxy.https in the admin policy /etc/portler/policy.yml`.
+function writtenAt(name: string, layer: NetworkLayer<Record<string, string>>, env: NodeJS.ProcessEnv): string {
+  if (layer.source === 'environment') return spelling(name, env);
+  const key = `proxy.${name === 'no_proxy' ? 'no_proxy' : name.replace(/_proxy$/, '')}`;
+  if (layer.source === 'user config') return `${key} in ${layer.file ?? 'the user config'}`;
+  return `network.${key} in the admin policy ${layer.file}`;
+}
+
+/**
+ * Each proxy variable that is set, lowercase, and where it comes from. A policy that locks the proxy sets all of it,
+ * NO_PROXY too, and nothing else counts. Otherwise each variable comes from the first layer of `networkLayers` that
+ * sets it, so a later layer fills in the protocols an earlier one leaves out. ALL_PROXY (only the environment has it)
+ * names a proxy for both protocols: later layers' https and http then count for neither, so they never override a
+ * proxy an earlier layer picked.
+ */
+export function proxySettings(env: NodeJS.ProcessEnv = process.env): Record<string, ProxySetting> {
+  const fromEnv: Record<string, string> = {};
+  for (const name of PROXY_NAMES) {
+    const value = variable(name, env);
+    if (value !== undefined) fromEnv[name] = value;
+  }
+  const all = networkLayers('proxy', fromEnv, (network) => network.proxy, env);
+  const layers = all[0]!.source === 'policy (locked)' ? [all[0]!] : all;
+  const result: Record<string, ProxySetting> = {};
+  let bothPicked = false;
+  for (const layer of layers) {
+    for (const name of PROXY_NAMES) {
+      const value = layer.value[name]?.trim();
+      if (!value || result[name] || (bothPicked && name !== 'no_proxy')) continue;
+      result[name] = { value, source: layer.source, where: writtenAt(name, layer, env) };
+    }
+    if (layer.value.all_proxy?.trim()) bothPicked = true;
+  }
+  return result;
+}
+
+/** For each env proxyEnv made, where each of its proxy variables was set. */
+const settingSources = new WeakMap<NodeJS.ProcessEnv, Record<string, string>>();
+
+/** Where proxy variable `name` of an env from proxyEnv was set, for messages; else its spelling there. */
+export function proxyVariableSource(name: string, env: NodeJS.ProcessEnv): string {
+  return settingSources.get(env)?.[name.toLowerCase()] ?? spelling(name, env);
+}
+
+/** `env` with the proxy variables `proxySettings` picks in place of its own, each in both spellings: curl reads the
+ * lowercase one first, mise (Rust's reqwest) the uppercase one, and both must see the same proxy. */
 export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const network = userNetwork(env);
-  const configured = network.proxy;
   const merged: NodeJS.ProcessEnv = { ...env };
-  const sources: Record<string, string> = {};
-  configSources.set(merged, sources);
-  const envHasAll = variable('all_proxy', env) !== undefined;
-  for (const [name, value] of Object.entries(configured)) {
-    if (variable(name, env) !== undefined || (name !== 'no_proxy' && envHasAll)) continue;
-    merged[name] = value;
-    sources[name] = `proxy.${name === 'no_proxy' ? 'no_proxy' : name.replace(/_proxy$/, '')} in ${network.file ?? 'the user config'}`;
-    // An empty uppercase one counts as not set here, but a program that reads it first (mise) may not skip it.
+  for (const name of PROXY_NAMES) {
+    delete merged[name];
     delete merged[name.toUpperCase()];
   }
+  const sources: Record<string, string> = {};
+  for (const [name, setting] of Object.entries(proxySettings(env))) {
+    merged[name] = setting.value;
+    merged[name.toUpperCase()] = setting.value;
+    sources[name] = setting.where;
+  }
+  settingSources.set(merged, sources);
   return merged;
 }
 
