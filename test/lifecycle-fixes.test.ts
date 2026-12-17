@@ -32,6 +32,21 @@ function portler(...args: string[]) {
 const config = (text: string) => fs.writeFile(path.join(projectDir, 'portler.yml'), text, 'utf8');
 
 describe('lifecycle fixes', () => {
+  it('restart refuses an elixir entry without Erlang before it stops anything', async () => {
+    // A PATH with the shell tools and node, and no erl (skipped on a machine whose system folders have one).
+    const searchPath = [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+    if (searchPath.split(path.delimiter).some((dir) => spawnSync('test', ['-x', path.join(dir, 'erl')]).status === 0)) return;
+    env.PATH = searchPath;
+    await config('services:\n  api:\n    command: exec sleep 30\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('services:\n  api:\n    command: exec sleep 30\n    runtime: elixir@1.18\n');
+    const restart = portler('restart', 'api');
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /elixir@1\.18 runs on Erlang, and this machine has no erl on PATH/);
+    assert.doesNotMatch(restart.stdout, /stopped/);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
   it('restart checks references before it stops anything', async () => {
     await config('services:\n  api:\n    command: exec sleep 30\n');
     const up = portler('up', '-d');

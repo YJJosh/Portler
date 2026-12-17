@@ -78,7 +78,8 @@ function onPath(bin: string, searchPath: string): boolean {
  * command gets (a project may set it in `.env` or `env:`). */
 export function assertErlangForElixir(entries: readonly string[], searchPath: string): void {
   const elixir = entries.find((entry) => splitEntry(entry)[0] === 'elixir');
-  if (elixir && !entries.some((entry) => splitEntry(entry)[0] === 'erlang') && !onPath('erl', searchPath)) {
+  // A mise: entry may bring Erlang (mise:erlang@28): only a run can tell.
+  if (elixir && !entries.some((entry) => splitEntry(entry)[0] === 'erlang' || entry.startsWith('mise:')) && !onPath('erl', searchPath)) {
     throw new Error(`${elixir} runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it`);
   }
 }

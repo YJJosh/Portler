@@ -627,6 +627,7 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.match(elixirOtpMismatch([], '1.20.5-otp-28', 27, 'erlang@27')!, /built for Erlang\/OTP 28, and erlang@27 is OTP 27: list erlang@28$/, 'without the list, the build still names its own OTP');
     assert.equal(elixirOtpMismatch([], '1.18.6', 29, 'erlang@29'), undefined, 'without the list, a plain build is not judged');
     assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25')!, /^elixir 1\.19\.0 runs on Erlang\/OTP 26 to 28, and erlang@25 is OTP 25/);
+    assert.match(elixirOtpMismatch(releases, '1.19.0-otp-28', 29, 'erlang@29')!, /^elixir 1\.19\.0-otp-28 runs on Erlang\/OTP 28, and erlang@29 is OTP 29/, 'a build for one OTP starts there');
   });
 
   it('Elixir without an erlang entry, on a machine without erl, is refused before anything is downloaded', async () => {
@@ -640,6 +641,7 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
       assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}${empty}`);
       assert.throws(() => assertErlangForElixir(['elixir@1.18'], '/nowhere'), /no erl on PATH/);
       assertErlangForElixir(['erlang@28', 'elixir@1.18'], '/nowhere');
+      assertErlangForElixir(['mise:erlang@28', 'elixir@1.18'], '/nowhere');
     } finally {
       process.env.PATH = saved;
       await fs.rm(empty, { recursive: true, force: true });

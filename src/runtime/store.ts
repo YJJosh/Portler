@@ -168,6 +168,11 @@ async function readIndex(tool: RuntimeTool, url: string, selector: string, signa
 
 /** The tool's releases for `target`: the cached index while under a day old (unless `refresh`), else a fresh one,
  * else the old copy. Once per process and list. `selector` matters only to a tool with listVersions. */
+/** The release list this process has read already, if any; never asks the server. */
+export function readReleaseIndex(tool: RuntimeTool, target: RuntimeTarget): Promise<IndexRead> | undefined {
+  return indexes.get(tool.indexUrl(target));
+}
+
 export function releaseIndex(tool: RuntimeTool, target: RuntimeTarget, signal?: AbortSignal, refresh = false, selector = ''): Promise<IndexRead> {
   const key = tool.listVersions ? `${tool.indexUrl(target)}#${selector}` : tool.indexUrl(target);
   let pending = refresh ? undefined : indexes.get(key);

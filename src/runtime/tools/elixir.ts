@@ -51,10 +51,10 @@ export function elixirOtpMismatch(releases: readonly Release[], version: string,
     const match = /^(\d+\.\d+\.\d+)-otp-(\d+)$/.exec(release.version);
     return match && line !== undefined && match[1]!.startsWith(line) ? [Number(match[2])] : [];
   });
-  const oldest = builds[0]!;
+  const oldest = Math.max(builds[0]!, Number(builtFor ?? 0));
   const newest = Math.max(...builds, ...inLine);
   if (otp >= oldest && otp <= newest) return undefined;
-  return `elixir ${base} runs on Erlang/OTP ${oldest === newest ? oldest : `${oldest} to ${newest}`}, and ${erlangEntry} is OTP ${otp}: list an erlang in that range, or another elixir`;
+  return `elixir ${builtFor === undefined ? base : version} runs on Erlang/OTP ${oldest === newest ? oldest : `${oldest} to ${newest}`}, and ${erlangEntry} is OTP ${otp}: list an erlang in that range, or another elixir`;
 }
 
 export const elixir: RuntimeTool = {

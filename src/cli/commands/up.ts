@@ -437,11 +437,14 @@ function runsTopLevelSetup(config: PortlerConfig, setup: boolean | undefined): b
 /** Resolves the `runtime:` entries startPhase uses for `names`, installing what is missing, so `restart` can refuse a
  * bad or unlocked entry before it stops anything. Throws as startPhase would. */
 export async function prepareRuntimes(config: PortlerConfig, names: readonly string[], setup: boolean | undefined): Promise<void> {
+  // The commands' PATH, for the checks that need one (Elixir's erl): Portler's own, unless the project may set another,
+  // which only the start itself knows.
+  const pathEnv = (env: Record<string, unknown>): EnvMap => (config.useEnv.length > 0 || 'PATH' in config.env || 'PATH' in env ? {} : { PATH: process.env.PATH ?? '' });
   for (const name of names) {
     const service = config.services[name]!;
-    if (usesHostRuntime(service, setup)) await withOwnerRuntime({}, service.runtime, `service "${name}"`, config);
+    if (usesHostRuntime(service, setup)) await withOwnerRuntime(pathEnv(service.env), service.runtime, `service "${name}"`, config);
   }
-  if (runsTopLevelSetup(config, setup)) await withOwnerRuntime({}, config.runtime, 'top-level setup', config);
+  if (runsTopLevelSetup(config, setup)) await withOwnerRuntime(pathEnv({}), config.runtime, 'top-level setup', config);
   await resolveGeneratedRuntimes(config, names.filter((name) => config.services[name]!.docker?.build?.generated));
 }
 
