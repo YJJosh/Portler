@@ -2,6 +2,7 @@
 import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
+import { topLevelSetupMatters } from '../config/production.ts';
 import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
@@ -555,7 +556,7 @@ export function renderCompose(
   const releaseName = options.releaseName ?? options.release?.name;
   const withhold = config.production === true || releaseName !== undefined;
 
-  if ((config.setup?.length ?? 0) > 0) {
+  if ((config.setup?.length ?? 0) > 0 && topLevelSetupMatters(config, selectedNames)) {
     const count = config.setup!.length;
     warnings.push(
       `top-level setup has ${count} ${count === 1 ? 'step' : 'steps'} that Docker Compose cannot run; omitted (bake build steps into the image or run migrations separately).`,

@@ -6,6 +6,7 @@ import { releaseProjectName } from '../compose/release.ts';
 import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName, slug } from '../config/naming.ts';
 import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '../config/volumes.ts';
+import { topLevelSetupMatters } from '../config/production.ts';
 import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
@@ -936,7 +937,7 @@ export function renderK8sProd(
   const warnings: string[] = [];
   const instanceName = resolveInstanceName(config, options, warnings);
 
-  if ((config.setup?.length ?? 0) > 0) {
+  if ((config.setup?.length ?? 0) > 0 && topLevelSetupMatters(config, selectedNames)) {
     const count = config.setup!.length;
     warnings.push(
       `top-level setup has ${count} ${count === 1 ? 'step' : 'steps'} that Kubernetes manifests cannot run; omitted (bake build steps into the image or run migrations as a Job).`,

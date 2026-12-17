@@ -10,6 +10,7 @@ import {
 } from '../compose/index.ts';
 import { findConfigFile, loadConfig, loadConfigFromText, withReleaseVolumeRoot } from '../config/index.ts';
 import { defaultDockerContainer } from '../config/naming.ts';
+import { ownBuild } from '../config/docker.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 import { noCommandForImage } from './services.ts';
@@ -113,10 +114,11 @@ export function applyPinnedImages(
     if (!service) continue;
 
     const docker: DockerConfig = service.docker
-      ? { ...service.docker, image, imageExplicit: true }
+      ? { ...service.docker, image, imageExplicit: true, ...(ownBuild(service.docker) ? { pinnedBuild: true as const } : {}) }
       : {
           image,
           imageExplicit: true,
+          pinnedBuild: true,
           containerName: defaultDockerContainer(config.projectDir, name),
           volumes: [],
           env: {},

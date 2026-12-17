@@ -1,6 +1,7 @@
 import { mergeEnvMaps, normalizeEnvSpecs, withoutGeneratedValues } from './env-spec.ts';
 import { assertKnownKeys } from './keys.ts';
 import { isObject, normalizeEnvObject, optionalBoolean, optionalString } from './scalars.ts';
+import { ownBuild } from './docker.ts';
 import { namedDockerContainer, namedDockerNetwork } from './naming.ts';
 import { withReleaseVolumeRoot } from './volumes.ts';
 import type { PortlerConfig, ProductionConfig, SetupStep } from '../types/index.ts';
@@ -156,4 +157,18 @@ export function applyProduction(config: PortlerConfig, prod = false): PortlerCon
       } : undefined,
     }])),
   });
+}
+
+/** Whether a render leaves out top-level setup that a selected service needs. An image built from `runtime:` runs
+ * those steps in its build, and a plain image (such as a `use:` preset) has no build to run them in. So the warning
+ * stays when no service is built from `runtime:`, or when another service builds its own image (or a pinned image
+ * stands in for that), or mounts a project folder the steps may fill (`./dist`). */
+export function topLevelSetupMatters(config: PortlerConfig, selectedNames: readonly string[]): boolean {
+  const dockers = selectedNames.map((name) => config.services[name]?.docker);
+  if (!dockers.some((docker) => docker?.fromRuntime)) return true;
+  return dockers.some((docker) => !docker || (!docker.fromRuntime && (docker.pinnedBuild || ownBuild(docker) || docker.volumes.some(isBindMount))));
+}
+
+function isBindMount(volume: string): boolean {
+  return /^[./~]/.test(volume);
 }
