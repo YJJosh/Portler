@@ -218,7 +218,7 @@ export const DOWNLOAD_FAILED = 'portler: could not download';
 /** Downloads the files for the image's architecture, checks each against the checksum this machine read, unpacks them.
  * A login comes in as a curl config from a BuildKit secret, so it never ends up in a layer; curl sends its
  * Authorization header to that host only, not across a redirect. */
-function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
+function installStep(projectDir: string, service: ServiceConfig, runtime: ImageRuntime, network: ImageNetwork): { line: string; script: InstallScript } {
   const dir = imageRuntimeDir(runtime.tool, runtime.version);
   const secretOf = (url: string): string | undefined => {
     const index = network.loginHosts.indexOf(downloadHost(url));
@@ -279,8 +279,40 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     // Owned by the image user, so a setup step such as `npm install -g pnpm` can write into it, as it can on the host.
     `chown -R ${IMAGE_USER} "$dir"`,
   ];
-  const mounts = secrets.map((secret) => `--mount=type=secret,id=${secret},required=true `).join('');
-  return run(script.join('\n')).replace(/^RUN /, `RUN ${mounts}`);
+  const content = `${script.join('\n')}\n`;
+  // Named by what it holds, so a changed script changes the step and its build cache, with any engine.
+  const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
+  // Letters a --mount option and a file name can hold: no `,` or `=`.
+  const name = `${toolFolder(runtime.tool)}-${runtime.version}`.replace(/[^\w.+-]/g, '+');
+  const file = `${installScriptsDir(projectDir, service.name)}/${name}-${hash}.sh`;
+  const id = installSecret(hash);
+  const mounts = [id, ...secrets].map((secret) => `--mount=type=secret,id=${secret},required=true`);
+  // The script comes in as a secret, not in the step: Docker prints a failed step several times, and this one stays
+  // short. Not from the build context either, which `COPY . .` would put into the image.
+  return { line: `RUN ${mounts.map((mount) => `${mount} `).join('')}${JSON.stringify(['sh', `/run/secrets/${id}`])}`, script: { id, file, content } };
+}
+
+/** The secret id of an install script: Docker's build cache ignores what a secret holds, so the id has its hash. */
+function installSecret(hash: string): string {
+  return `portler-install-${hash}`;
+}
+
+/** An install step's script: the build gets it as the secret `id`; `file` (relative to the project) is a copy to
+ * read. */
+export interface InstallScript {
+  id: string;
+  file: string;
+  content: string;
+}
+
+/** What a generated build needs from this machine: its network setup and the install steps' scripts. */
+export interface GeneratedBuild extends ImageNetwork {
+  scripts: readonly InstallScript[];
+}
+
+/** The folder of a service's install scripts in `.portler/build`, relative to the project with `/` separators. */
+function installScriptsDir(projectDir: string, serviceName: string): string {
+  return path.relative(projectDir, projectStatePath(projectDir, 'build', `${serviceName}.install`)).split(path.sep).join('/');
 }
 
 /** What the image installs with apt: curl and the CA store for the downloads, git for the project, and what the tools need. */
@@ -322,12 +354,12 @@ function activateStep(runtimes: readonly ImageRuntime[]): string {
  * `runtimes` holds every entry of the top-level and the service's `runtime`, as resolveImageRuntimes returns them.
  * Top-level setup steps run with the top-level tools and the service's steps with its own, as on this machine.
  */
-export function renderDockerfile(
+export function renderDockerBuild(
   config: PortlerConfig,
   service: ServiceConfig,
   runtimes: ReadonlyMap<string, ImageRuntime>,
   network: ImageNetwork = NO_IMAGE_NETWORK,
-): string {
+): { dockerfile: string; scripts: InstallScript[] } {
   const pick = (entries: readonly string[]): ImageRuntime[] =>
     entries.map((entry) => {
       const runtime = runtimes.get(entry);
@@ -343,6 +375,7 @@ export function renderDockerfile(
   const rootTools = switchTools ? pick(config.runtime ?? []) : [];
   // One install per version, before the project is copied in, so a source change does not download the tools again.
   const installs = [...new Map([...(switchTools ? rootTools : []), ...tools].map((runtime) => [`${runtime.tool}@${runtime.version}`, runtime])).values()];
+  const steps = installs.map((runtime) => installStep(config.projectDir, service, runtime, network));
   const lines = [
     `# Written by Portler for service "${service.name}" from its runtime, setup and cwd in the Portler config.`,
     '# Portler overwrites this file on every build.',
@@ -361,7 +394,7 @@ export function renderDockerfile(
     // The setup steps and the command run as a user that is not root, as they do on the host, so a cluster that
     // requires runAsNonRoot runs the image. A passwd entry, because some tools look the user up (Node's os.userInfo).
     `RUN groupadd --gid ${IMAGE_UID} app && useradd --uid ${IMAGE_UID} --gid ${IMAGE_UID} --home-dir ${HOME_DIR} --create-home --shell /bin/sh app && install -d -o ${IMAGE_UID} -g ${IMAGE_UID} ${APP_DIR}`,
-    ...installs.map((runtime) => installStep(runtime, network)),
+    ...steps.map((step) => step.line),
     activateStep(switchTools ? rootTools : tools),
     ...volumeFolders(service),
     `ENV HOME=${HOME_DIR}`,
@@ -376,7 +409,17 @@ export function renderDockerfile(
     ...(workdir === APP_DIR ? [] : [`WORKDIR ${workdir.replace(/[\\$'"]/g, '\\$&')}`]),
     ...(service.setup ?? []).map(runStep),
   ];
-  return `${lines.join('\n')}\n`;
+  return { dockerfile: `${lines.join('\n')}\n`, scripts: steps.map((step) => step.script) };
+}
+
+/** renderDockerBuild's Dockerfile alone. */
+export function renderDockerfile(
+  config: PortlerConfig,
+  service: ServiceConfig,
+  runtimes: ReadonlyMap<string, ImageRuntime>,
+  network: ImageNetwork = NO_IMAGE_NETWORK,
+): string {
+  return renderDockerBuild(config, service, runtimes, network).dockerfile;
 }
 
 /** Resolves each entry as this machine does (so the image gets the same version), or as `lock` names it, and reads
@@ -517,8 +560,8 @@ export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNam
 
 /** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
  * build needs from this machine's network setup. Caller holds the lifecycle lock. */
-export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
-  const networks = new Map<string, ImageNetwork>();
+export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, GeneratedBuild>> {
+  const networks = new Map<string, GeneratedBuild>();
   const { generated, rootTools, runtimes } = await resolveGeneratedRuntimes(config, serviceNames, signal);
   if (generated.length === 0) return networks;
   // The ignore file written next to the Dockerfile replaces the project's own, which for Podman is .containerignore
@@ -536,9 +579,15 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
     const dockerfile = generatedDockerfilePath(config.projectDir, service.name);
     await fs.mkdir(path.dirname(dockerfile), { recursive: true, mode: 0o700 });
     const own = imageNetwork([...new Set([...rootTools, ...(service.runtime ?? [])])].map((entry) => runtimes.get(entry)).filter((runtime) => runtime !== undefined));
-    await fs.writeFile(dockerfile, renderDockerfile(config, service, runtimes, own));
+    const build = renderDockerBuild(config, service, runtimes, own);
+    // A copy of each install script to read, as the Dockerfile; only this build's.
+    const scriptsDir = projectStatePath(config.projectDir, 'build', `${service.name}.install`);
+    await fs.rm(scriptsDir, { recursive: true, force: true });
+    if (build.scripts.length > 0) await fs.mkdir(scriptsDir, { recursive: true, mode: 0o700 });
+    for (const script of build.scripts) await fs.writeFile(path.join(config.projectDir, script.file), script.content);
+    await fs.writeFile(dockerfile, build.dockerfile);
     await fs.writeFile(dockerfileIgnorePath(config.projectDir, service.name), renderDockerignore(config, service, existing));
-    networks.set(service.name, own);
+    networks.set(service.name, { ...own, scripts: build.scripts });
   }
   return networks;
 }
