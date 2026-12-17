@@ -998,7 +998,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     // `up -d` returns once the container runs.
     const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
-    assert.equal(calls[0], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'the build is the first docker call');
+    assert.equal(calls[0], 'version --format {{.Server.Version}}', 'up first asks whether Docker answers');
+    assert.equal(calls[1], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'then the build comes before any other docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
     assert.equal(await fs.readFile(path.join(dir, 'buildkit.txt'), 'utf8'), '1\n', 'only BuildKit reads the Dockerfile\'s own ignore file');
     assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc node server.js`)), calls.join('\n'));
