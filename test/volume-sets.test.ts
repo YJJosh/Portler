@@ -6,7 +6,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { loadConfig } from '../src/config/loader.ts';
 import { projectVolumePrefix } from '../src/config/naming.ts';
-import { assertVolumesOwned, copyBatchPath, copyRecordPath } from '../src/volumes/manager.ts';
+import { assertVolumesOwned, copyBatchPath, copyRecordPath, scopedVolumesCommand } from '../src/volumes/manager.ts';
+import { projectStatePath } from '../src/state/index.ts';
 import { forkVolumeSet, removeVolumeSet } from '../src/volumes/sets.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
@@ -234,6 +235,27 @@ describe('volumes remove-set', () => {
 
     assert.equal(await removeVolumeSet(await config(), 'trial', true, command), 0);
     assert.deepEqual(Object.keys(await volumes()).sort(), [`${prefix()}notes--trial`, `${prefix()}pgdata`]);
+  });
+
+  it('forgets the setup receipts of the removed set only, also when no @ volume is declared any more', async () => {
+    await docker({ volumes: { [`${prefix()}pgdata--trial`]: owned('pgdata', 'trial') } });
+    const setupFile = projectStatePath(projectDir, 'setup.json');
+    await fs.mkdir(path.dirname(setupFile), { recursive: true });
+    const steps = { 'docker:dev@trial:a': ['x'], 'local:dev@trial:b': ['x'], 'docker:dev:a': ['x'], 'docker:dev@other:a': ['x'] };
+    await fs.writeFile(setupFile, JSON.stringify({ version: 2, project: projectDir, steps }));
+    assert.equal(await removeVolumeSet({ ...(await config()), volumes: [] }, 'trial', true, command), 0);
+    const left = JSON.parse(await fs.readFile(setupFile, 'utf8')) as { steps: Record<string, unknown> };
+    assert.deepEqual(Object.keys(left.steps).sort(), ['docker:dev:a', 'docker:dev@other:a']);
+  });
+
+  it('names the config file again in its hints unless Portler would find that one by itself', async () => {
+    const yaml = path.join(projectDir, 'portler.yaml');
+    await fs.copyFile(path.join(projectDir, 'portler.yml'), yaml);
+    assert.equal(scopedVolumesCommand(await config(), 'remove-set trial --yes'), 'portler volumes remove-set trial --yes');
+    const fromYaml = await loadConfig(projectDir, 'portler.yaml', { volumeSet: '' });
+    assert.equal(scopedVolumesCommand(fromYaml, 'remove-set trial --yes'), 'portler volumes remove-set trial --yes --file portler.yaml');
+    await fs.rm(path.join(projectDir, 'portler.yml'));
+    assert.equal(scopedVolumesCommand(fromYaml, 'remove-set trial --yes'), 'portler volumes remove-set trial --yes');
   });
 
   it('refuses the whole set while a container uses one volume, a set with no volumes, and the base set', async () => {

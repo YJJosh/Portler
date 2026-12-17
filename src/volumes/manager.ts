@@ -11,6 +11,7 @@ import {
   volumeLabelArgs,
   volumeScope,
 } from '../config/index.ts';
+import { CONFIG_FILE_NAMES } from '../config/loader.ts';
 import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
@@ -427,9 +428,9 @@ export async function unfinishedForkSet(target: string, labels: Record<string, s
 
 /** `portler volumes <rest>` with the `--file` and `--prod` that give `config`'s volume scope. */
 export function scopedVolumesCommand(config: PortlerConfig, rest: string): string {
-  const file = ['portler.yml', 'portler.yaml'].includes(path.relative(config.projectDir, config.filePath))
-    ? []
-    : ['--file', shellQuote(path.relative(process.cwd(), config.filePath) || config.filePath)];
+  // Without --file, Portler reads the first of these that exists; any other file must be named again.
+  const found = CONFIG_FILE_NAMES.map((name) => path.join(config.projectDir, name)).find((filePath) => existsSync(filePath));
+  const file = config.filePath === found ? [] : ['--file', shellQuote(path.relative(config.projectDir, config.filePath))];
   return ['portler', 'volumes', rest, ...file, ...(config.production ? ['--prod'] : [])].join(' ');
 }
 

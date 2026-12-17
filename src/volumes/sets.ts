@@ -263,6 +263,8 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
       const result = await runDocker(['volume', 'rm', volume.fullName]);
       if (result.code === 0) {
         await dropCopyRecord(volume.fullName);
+        // At once: a set made under this name again starts empty, so its setup steps must run again.
+        if (!removed) await forgetVolumeSetupReceipts({ ...config, volumeSet: set });
         removed = true;
         process.stdout.write(`[portler] removed ${volume.fullName}\n`);
       } else {
@@ -271,8 +273,6 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
       }
     }
     await dropSetRecords(config, set);
-    // A set made again under this name starts empty, so its setup steps must run again.
-    if (removed) await forgetVolumeSetupReceipts({ ...config, volumeSet: set });
     return failed ? 1 : 0;
   });
 }
