@@ -266,12 +266,15 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   if (fallback !== undefined) return plan(fallback);
   // A tool with a list per machine (Python) lists a release only where it has a build: another machine's list tells
   // a release without one here from a version that does not exist.
-  if (matching.length === 0) matching = await matchingElsewhere(tool, target, (releases) => pick(releases).matching, signal);
+  let elsewhere: RuntimeTarget | undefined;
+  if (matching.length === 0) ({ matching, elsewhere } = await matchingElsewhere(tool, target, (releases) => pick(releases).matching, signal));
   if (matching.length > 0) {
     const latest = newest(scheme, matching.map((release) => release.version))!;
     const latestRelease = matching.find((release) => release.version === latest);
-    const reasons = [latestRelease?.missing?.(target), newestInLineHere(tool, scheme, latest, index.releases, target)];
-    const why = tool.noBuild?.(target, latestRelease) ?? (reasons.filter(Boolean).join('; ') || undefined);
+    // A release only another OS lists (Erlang 24 on macOS) has no build here at all; why that list lacks one says nothing here.
+    const missing = elsewhere ? `only the ${OS_NAMES[elsewhere.os]} release list has it` : latestRelease?.missing?.(target);
+    const nearest = newestInLineHere(tool, scheme, latest, index.releases, target);
+    const why = tool.noBuild?.(target, latestRelease) ?? ([missing, nearest].filter(Boolean).join('; ') || undefined);
     throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}${why ? `: ${why}` : ''}`);
   }
   throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}${tool.versions ? '' : releaseRange(scheme, selector, index.releases, target)}; ${tool.name} versions are ${tool.selectorHelp}`);
@@ -286,11 +289,20 @@ function releaseRange(scheme: VersionScheme, selector: string, releases: readonl
   return below ? ` (the oldest here is ${here[0]}, the newest ${here.at(-1)})` : ` (the newest is ${here.at(-1)})`;
 }
 
-async function matchingElsewhere(tool: RuntimeTool, target: RuntimeTarget, match: (releases: readonly Release[]) => Release[], signal?: AbortSignal): Promise<Release[]> {
+const OS_NAMES: Record<RuntimeTarget['os'], string> = { linux: 'Linux', darwin: 'macOS' };
+
+/** The releases another machine's list has that match; `elsewhere` is set when only another OS lists them. */
+async function matchingElsewhere(
+  tool: RuntimeTool,
+  target: RuntimeTarget,
+  match: (releases: readonly Release[]) => Release[],
+  signal?: AbortSignal,
+): Promise<{ matching: Release[]; elsewhere?: RuntimeTarget }> {
   const read = new Set([tool.indexUrl(target)]);
-  // Only this OS, the other C library first: the likeliest to have the build, and few lists to read for a version
-  // that does not exist at all.
+  // This OS first, the other C library before the other arch: the likeliest to have the build. Then the other OS,
+  // whose list may have a release this one has no build of at all. Only on the way to an error.
   const others = ALL_TARGETS.filter((other) => other.os === target.os).sort((a, b) => Number(b.arch === target.arch) - Number(a.arch === target.arch));
+  others.push(...ALL_TARGETS.filter((other) => other.os !== target.os && other.libc !== 'musl'));
   for (const other of others) {
     if (read.has(tool.indexUrl(other))) continue;
     read.add(tool.indexUrl(other));
@@ -302,9 +314,9 @@ async function matchingElsewhere(tool: RuntimeTool, target: RuntimeTarget, match
       continue;
     }
     const found = match(releases);
-    if (found.length > 0) return found;
+    if (found.length > 0) return { matching: found, ...(other.os === target.os ? {} : { elsewhere: other }) };
   }
-  return [];
+  return { matching: [] };
 }
 
 // `the newest 3.13 with one is 3.13.18 (python@3.13)`, for a numbered version whose line has a build for this machine.

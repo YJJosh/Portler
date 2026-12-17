@@ -578,6 +578,10 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     await assert.rejects(planVersion('erlang', '26.2.5.6', LINUX_X64), /without a checksum, so Portler does not install it; the newest 26\.2 with one is 26\.2\.5\.21 \(erlang@26\.2\)$/);
     await assert.rejects(planVersion('erlang', '27.2.0', LINUX_X64), /^Error: erlang 27\.2 \(erlang@27\.2\.0\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 27\.2 with one is 27\.2\.4 \(erlang@27\.2\)$/, 'a release named with two numbers');
     await assert.rejects(planVersion('erlang', '23.3', LINUX_X64), /^Error: no erlang release matches erlang@23\.3; erlang versions are a version such as 28, 28\.1 or 28\.1\.1/);
+    // macOS has builds from OTP 25 on: a version only Linux lists has no macOS build, and is not a version that does not exist.
+    serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-27.0', 'OTP-28.1']));
+    await assert.rejects(planVersion('erlang', '26.2.5.6', MAC_ARM64), /^Error: erlang 26\.2\.5\.6 \(erlang@26\.2\.5\.6\) has no download for darwin-arm64: only the Linux release list has it$/);
+    await assert.rejects(planVersion('erlang', '23.3', MAC_ARM64), /^Error: no erlang release matches erlang@23\.3;/, 'a version no list has');
 
     serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-26.0.2']));
     serve('https://github.com/erlef/otp_builds/releases/download/OTP-26.0.2/otp-x86_64-apple-darwin.tar.gz.sigstore', bundle({ 'otp.tar.gz': sum('1') }));
