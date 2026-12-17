@@ -183,6 +183,23 @@ describe('a set a killed fork-set left', () => {
     await assert.rejects(fs.access(copyBatchPath('b1')), 'and the batch marker with it');
     await assertVolumesOwned(await config('trial'), ['db']);
   });
+
+  it('is not copied again by another fork-set, and a record without its volume does not block a volume up makes later', async () => {
+    const partial = `${prefix()}pgdata--trial`;
+    await docker({ volumes: { [partial]: { ...owned('pgdata', 'trial'), 'portler.fork-attempt': 'a1' } } });
+    await fs.mkdir(path.dirname(copyRecordPath(partial)), { recursive: true });
+    await fs.writeFile(copyBatchPath('b1'), '');
+    await fs.writeFile(copyRecordPath(partial), JSON.stringify({ attempt: 'a1', batch: 'b1', name: 'pgdata', forkSet: 'trial' }));
+    const never = `${prefix()}uploads--trial`;
+    await fs.writeFile(copyRecordPath(never), JSON.stringify({ attempt: 'a2', batch: 'b1', name: 'uploads', forkSet: 'trial' }));
+
+    await assert.rejects(forkVolumeSet(await config('trial'), 'second', command), /pgdata--trial holds only part of an earlier fork-set copy.*remove-set trial --yes/);
+    assert.equal((await volumes())[`${prefix()}pgdata--second`], undefined);
+
+    // `up` made uploads--trial after the fork was killed before it got there: not that copy.
+    await docker({ volumes: { [never]: owned('uploads', 'trial') } });
+    await assertVolumesOwned(await config('trial'), ['db']);
+  });
 });
 
 describe('volumes remove-set', () => {

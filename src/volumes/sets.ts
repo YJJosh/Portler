@@ -18,6 +18,7 @@ import {
   FORK_ATTEMPT_LABEL,
   parseProjectVolumeName,
   refuseSharedRemoval,
+  unfinishedForkSet,
   volumeLabels,
 } from './manager.ts';
 import { interruptible, writeRecord } from './seed.ts';
@@ -27,6 +28,7 @@ interface SetVolume {
   name: string;
   fullName: string;
   owned: boolean;
+  labels: Record<string, string>;
 }
 
 /** How a command line names a `portler volumes` subcommand: with the `--file` and `--prod` the scope needs. */
@@ -46,7 +48,7 @@ async function volumesOfSet(config: PortlerConfig, set: string | undefined): Pro
     if (parsed === undefined || parsed.volumeSet !== set) continue;
     const labels = await volumeLabels(fullName);
     if (labels === null) continue;
-    volumes.push({ name: parsed.name, fullName, owned: ownershipVerdict(labels, owner) === 'owned' });
+    volumes.push({ name: parsed.name, fullName, owned: ownershipVerdict(labels, owner) === 'owned', labels });
   }
   return volumes.sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -106,6 +108,15 @@ export async function forkVolumeSet(config: PortlerConfig, rawTarget: string, co
     }
     const copies = volumes.filter((volume) => volume.owned).map((volume) => ({ ...volume, to: volumeFullName(prefix, volume.name, target) }));
     if (copies.length === 0) throw new Error(`${setLabel(source)} has no volumes of this project to copy. ${await otherSets(config)}`);
+    for (const copy of copies) {
+      const partial = await unfinishedForkSet(copy.fullName, copy.labels);
+      if (partial !== undefined) {
+        throw new Error(
+          `${copy.fullName} holds only part of an earlier fork-set copy, so Portler does not copy it. Remove that set with ` +
+            `"${command(`remove-set ${shellQuote(partial)} --yes`)}" and fork it again.`,
+        );
+      }
+    }
 
     const existing = await volumesOfSet(config, target);
     if (existing.length > 0) {
@@ -206,13 +217,23 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
   }
 
   return withVolumeLock(volumeScope(config).prefix, set, `removing set "${set}" of ${config.projectDir}`, async () => {
+    // A fork into the set can have finished while this waited for the lock.
+    const now = (await volumesOfSet(config, set)).filter((volume) => volume.owned).map((volume) => volume.fullName);
+    if (now.length !== owned.length || owned.some((volume) => !now.includes(volume.fullName))) {
+      throw new Error(`set "${set}" changed while Portler waited for it; nothing was removed. Run the same command again to see it as it is now.`);
+    }
     refuseUsed(await usersOf(owned));
     let failed = false;
     for (const volume of owned) {
-      // The name can be reused between the listing and now.
+      if ((await containersUsing(volume.fullName)).length > 0) {
+        process.stderr.write(`[portler] ${volume.fullName} is in use now; left alone\n`);
+        failed = true;
+        continue;
+      }
+      // Right before the removal: the name can be reused while `docker ps` runs.
       const labels = await volumeLabels(volume.fullName);
       if (labels === null) continue;
-      if (ownershipVerdict(labels, owner) !== 'owned' || (await containersUsing(volume.fullName)).length > 0) {
+      if (ownershipVerdict(labels, owner) !== 'owned') {
         process.stderr.write(`[portler] ${volume.fullName} changed since it was listed; left alone\n`);
         failed = true;
         continue;

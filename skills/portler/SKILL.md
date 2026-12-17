@@ -75,13 +75,12 @@ portler help <command>                    # one command's flags, examples and no
 - **Before a risky migration, fork the whole set**, try it there, and throw the fork away. `fork-set` copies the active set (the base set here; `--volume-set <from>` for another) and refuses while a container uses it, and `up` switches sets only for a stopped stack, so stop the stack first (ask the user if it is not yours):
 
 ```bash
-portler down                              # the whole stack
-portler volumes fork-set try-migration    # all volumes of the set or none
-portler up -d --volume-set try-migration
+portler down                                     # the whole stack
+portler volumes fork-set mig-issue-42 && portler up -d --volume-set mig-issue-42   # a new name per task; stop if either fails
 portler run <service> -- <migration command>
 portler down
-portler volumes remove-set try-migration         # lists what would go, removes nothing, exits 1
-portler volumes remove-set try-migration --yes   # deletes the set; never the base set
+portler volumes remove-set mig-issue-42          # lists what would go, removes nothing, exits 1: check it is only your set
+portler volumes remove-set mig-issue-42 --yes    # deletes that set; never the base set
 ```
 
 - **Delete only what you made:** `remove-set` only sets you forked; never the base set's volumes or the user's sets. `portler volumes remove <vol>--<set>` deletes one volume. If `up` says a volume is labelled as another checkout's or has no label, do not delete it: add `--volume-set <new>` for your own empty data, or ask the user. No `--force` on `volumes fork`/`remove` (a copy of a running database can be broken).

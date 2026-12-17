@@ -412,16 +412,24 @@ export async function volumeLabels(fullName: string, options: DockerCommandOptio
   return parseInspectLabels(result.stdout);
 }
 
-/** The set a `volumes fork-set` copies into `target` while its batch is not done, from its copy record. */
-export async function unfinishedForkSet(target: string): Promise<string | undefined> {
-  let record: { batch?: unknown; forkSet?: unknown };
+/** The set a `volumes fork-set` copies into `target` while its batch is not done, from its copy record, when `labels`
+ * (the target's) carry that copy's attempt: a volume `up` made later under the name is not that copy. */
+export async function unfinishedForkSet(target: string, labels: Record<string, string>): Promise<string | undefined> {
+  let record: { attempt?: unknown; batch?: unknown; forkSet?: unknown };
   try {
     record = JSON.parse(await fs.readFile(copyRecordPath(target), 'utf8')) as typeof record;
   } catch {
     return undefined;
   }
-  if (typeof record.forkSet !== 'string' || typeof record.batch !== 'string') return undefined;
+  if (typeof record.forkSet !== 'string' || typeof record.batch !== 'string' || labels[FORK_ATTEMPT_LABEL] !== record.attempt) return undefined;
   return existsSync(copyBatchPath(record.batch)) ? record.forkSet : undefined;
+}
+
+/** `portler volumes <rest>` with the `--file` and `--prod` that give `config`'s volume scope. */
+export function scopedVolumesCommand(config: PortlerConfig, rest: string): string {
+  const configFile = path.relative(config.projectDir, config.filePath);
+  const file = ['portler.yml', 'portler.yaml'].includes(configFile) ? [] : ['--file', shellQuote(configFile)];
+  return ['portler', 'volumes', rest, ...file, ...(config.production ? ['--prod'] : [])].join(' ');
 }
 
 /** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services
@@ -439,11 +447,11 @@ export async function assertVolumesOwned(config: PortlerConfig, serviceNames: re
       foreign.push({ name, fullName, label: labels[PROJECT_LABEL] });
       continue;
     }
-    const forkSet = await unfinishedForkSet(fullName);
+    const forkSet = await unfinishedForkSet(fullName, labels);
     if (forkSet !== undefined) {
       throw new Error(
         `volume @${name} (${fullName}) holds only part of a copy by "portler volumes fork-set", which is still running or was ` +
-          `cut short. Once it is not running, remove the set with "portler volumes remove-set ${forkSet} --yes" and fork it again.`,
+          `cut short. Once it is not running, remove the set with "${scopedVolumesCommand(config, `remove-set ${shellQuote(forkSet)} --yes`)}" and fork it again.`,
       );
     }
   }

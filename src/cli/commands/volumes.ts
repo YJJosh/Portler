@@ -1,7 +1,10 @@
 import { loadConfig, normalizeVolumeSet, volumeScope } from '../../config/index.ts';
 import { applyProduction } from '../../config/production.ts';
 import { forkVolume, forkVolumeSet, linkedCheckoutVolumes, listProjectVolumes, pruneCheckoutVolumes, removeVolume, removeVolumeSet } from '../../volumes/index.ts';
-import type { CheckoutVolume, VolumesCommand } from '../../volumes/index.ts';
+import type { CheckoutVolume } from '../../volumes/index.ts';
+import { scopedVolumesCommand } from '../../volumes/manager.ts';
+import { forgetVolumeSetupReceipts } from '../../setup/index.ts';
+import { withLifecycleLock } from '../../state/lock.ts';
 import { shellQuote } from '../../process/docker.ts';
 import type { PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -76,12 +79,6 @@ export function forkUpCommand(volumeSet: string, args: Pick<ParsedArgs, 'file' |
   return parts.join(' ');
 }
 
-/** `portler volumes <rest>` in the same scope (--file, --prod). */
-function volumesCommand(args: Pick<ParsedArgs, 'file' | 'prod'>): VolumesCommand {
-  const scope = [...(args.file ? ['--file', shellQuote(args.file)] : []), ...(args.prod ? ['--prod'] : [])];
-  return (rest) => ['portler', 'volumes', rest, ...scope].join(' ');
-}
-
 export async function commandVolumes(args: ParsedArgs): Promise<number> {
   const [subcommand = 'list', ...rest] = args.positionals;
   if (args.json && !['list', 'ls'].includes(subcommand)) throw new UsageError('--json only applies to "portler volumes list"');
@@ -91,6 +88,7 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
   }
 
   const config = applyProduction(await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet }), args.prod);
+  const command = (rest: string): string => scopedVolumesCommand(config, rest);
 
   switch (subcommand) {
     case 'list':
@@ -119,10 +117,15 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
     case 'fork-set': {
       const [newSet, extra] = rest;
       if (!newSet || extra !== undefined) throw new UsageError('usage: portler volumes fork-set <new-set> [--volume-set <from>]');
-      await forkVolumeSet(config, newSet, volumesCommand(args));
-      const target = normalizeVolumeSet(newSet)!;
+      const target = normalizeVolumeSet(newSet);
+      // Under the lifecycle lock, as `up` takes it before the volume locks: setup receipts an earlier set of this name
+      // left would say its steps ran on data they never saw.
+      await withLifecycleLock(config.projectDir, async () => {
+        await forkVolumeSet(config, newSet, command);
+        await forgetVolumeSetupReceipts({ ...config, volumeSet: target });
+      });
       process.stdout.write(`[portler] forked ${config.volumeSet === undefined ? 'the base set' : `set "${config.volumeSet}"`} into set "${target}"\n`);
-      process.stdout.write(`[portler] run against it with "${forkUpCommand(target, args)}" (or PORTLER_VOLUME_SET=${target} instead of --volume-set)\n`);
+      process.stdout.write(`[portler] run against it with "${forkUpCommand(target!, args)}" (or PORTLER_VOLUME_SET=${target} instead of --volume-set)\n`);
       return 0;
     }
 
@@ -130,7 +133,11 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       const [set, extra] = rest;
       if (!set || extra !== undefined) throw new UsageError('usage: portler volumes remove-set <set> [--yes]');
       if (args.volumeSet !== undefined) throw new UsageError('"portler volumes remove-set" takes the set as its argument, not --volume-set');
-      return removeVolumeSet(config, set, args.yes, volumesCommand(args));
+      return withLifecycleLock(config.projectDir, async () => {
+        const code = await removeVolumeSet(config, set, args.yes, command);
+        if (args.yes) await forgetVolumeSetupReceipts({ ...config, volumeSet: normalizeVolumeSet(set) });
+        return code;
+      });
     }
 
     case 'prune':

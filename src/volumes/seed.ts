@@ -9,7 +9,7 @@ import { ownershipVerdict, PROJECT_LABEL } from '../process/ownership.ts';
 import { runDocker } from './docker.ts';
 import { linkedCheckoutVolumes } from './checkouts.ts';
 import { withVolumeLock } from './in-use.ts';
-import { copyBatchPath, copyIntoNewVolume, copyRecordPath, dropCopyRecord, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
+import { copyBatchPath, copyIntoNewVolume, copyRecordPath, dropCopyRecord, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, unfinishedForkSet, volumeLabels, volumeOwnership } from './manager.ts';
 import { whilePaused } from './pause.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -229,6 +229,10 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
         process.stdout.write(`[portler] @${copy.name}: ${source} has no data to copy (${copy.from}), so it starts empty\n`);
         await dropCopyRecord(copy.to);
         continue;
+      }
+      const fromLabels = await volumeLabels(copy.from);
+      if (fromLabels !== null && (await unfinishedForkSet(copy.from, fromLabels)) !== undefined) {
+        throw new Error(`volume ${copy.from} of ${source} holds only part of a "portler volumes fork-set" copy, so Portler does not copy it; fix it in ${source} first`);
       }
       if ((await volumeOwnership(copy.from, source)) !== 'owned') {
         throw new Error(
