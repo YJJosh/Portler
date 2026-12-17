@@ -134,9 +134,7 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       if (!set || extra !== undefined) throw new UsageError('usage: portler volumes remove-set <set> [--yes]');
       if (args.volumeSet !== undefined) throw new UsageError('"portler volumes remove-set" takes the set as its argument, not --volume-set');
       return withLifecycleLock(config.projectDir, async () => {
-        const code = await removeVolumeSet(config, set, args.yes, command);
-        if (args.yes) await forgetVolumeSetupReceipts({ ...config, volumeSet: normalizeVolumeSet(set) });
-        return code;
+        return removeVolumeSet(config, set, args.yes, command);
       });
     }
 

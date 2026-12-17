@@ -241,7 +241,7 @@ describe('volumes remove-set', () => {
       volumes: { [`${prefix()}pgdata--trial`]: owned('pgdata', 'trial'), [`${prefix()}uploads--trial`]: owned('uploads', 'trial') },
       users: { [`${prefix()}uploads--trial`]: ['shop-files'] },
     });
-    await assert.rejects(removeVolumeSet(await config(), 'trial', true, command), /uploads--trial is in use by shop-files\. Nothing was removed\. Stop the containers that use it/);
+    await assert.rejects(removeVolumeSet(await config(), 'trial', true, command), /uploads--trial is in use by shop-files\. Nothing was removed\. Stop and remove the containers that use it, also stopped ones/);
     assert.equal(Object.keys(await volumes()).length, 2);
     await assert.rejects(removeVolumeSet(await config(), 'other', true, command), /set "other" has no volumes\. Its volume sets: trial\./);
     await assert.rejects(removeVolumeSet(await config(), '', true, command), /it never removes the base set/);

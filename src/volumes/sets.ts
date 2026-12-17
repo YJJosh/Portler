@@ -22,6 +22,7 @@ import {
   volumeLabels,
 } from './manager.ts';
 import { interruptible, writeRecord } from './seed.ts';
+import { forgetVolumeSetupReceipts } from '../setup/index.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
 interface SetVolume {
@@ -88,11 +89,13 @@ function usedText(used: Awaited<ReturnType<typeof usersOf>>): string {
 }
 
 // The copy container a killed fork or worktree copy left runs on until `cp` ends.
-function stopHint(used: Awaited<ReturnType<typeof usersOf>>, what: string): string {
+function stopHint(used: Awaited<ReturnType<typeof usersOf>>, what: string, stopped = false): string {
   const copies = used.some(({ users }) => users.some((user) => user.startsWith('portler-copy-')));
   return copies
     ? `A portler-copy-… container is a copy a killed Portler left; wait until it has ended, then ${what} again.`
-    : `Stop the containers that use it (portler down, in the checkout that started them), then ${what} again.`;
+    : stopped
+      ? `Stop and remove the containers that use it, also stopped ones (portler down, in the checkout that started them, removes its own), then ${what} again.`
+      : `Stop the containers that use it (portler down, in the checkout that started them), then ${what} again.`;
 }
 
 /** Drops the copy records of `set`'s volumes in this scope, also of targets a killed fork never made. */
@@ -226,7 +229,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
   }
   if (owned.length === 0) throw new Error(`no volume of set "${set}" is this project's, so Portler removes none`);
   const refuseUsed = (used: Awaited<ReturnType<typeof usersOf>>): void => {
-    if (used.length > 0) throw new Error(`${usedText(used)}. Nothing was removed. ${stopHint(used, 'remove the set')}`);
+    if (used.length > 0) throw new Error(`${usedText(used)}. Nothing was removed. ${stopHint(used, 'remove the set', true)}`);
   };
   refuseUsed(await usersOf(owned, true));
   if (!yes) {
@@ -242,6 +245,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
     }
     refuseUsed(await usersOf(owned, true));
     let failed = false;
+    let removed = false;
     for (const volume of owned) {
       if ((await containersUsing(volume.fullName)).length > 0) {
         process.stderr.write(`[portler] ${volume.fullName} is in use now; left alone\n`);
@@ -259,6 +263,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
       const result = await runDocker(['volume', 'rm', volume.fullName]);
       if (result.code === 0) {
         await dropCopyRecord(volume.fullName);
+        removed = true;
         process.stdout.write(`[portler] removed ${volume.fullName}\n`);
       } else {
         process.stderr.write(`[portler] could not remove ${volume.fullName}: ${result.stderr.trim() || `exit code ${result.code}`}\n`);
@@ -266,6 +271,8 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
       }
     }
     await dropSetRecords(config, set);
+    // A set made again under this name starts empty, so its setup steps must run again.
+    if (removed) await forgetVolumeSetupReceipts({ ...config, volumeSet: set });
     return failed ? 1 : 0;
   });
 }

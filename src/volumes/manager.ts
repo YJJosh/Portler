@@ -427,8 +427,9 @@ export async function unfinishedForkSet(target: string, labels: Record<string, s
 
 /** `portler volumes <rest>` with the `--file` and `--prod` that give `config`'s volume scope. */
 export function scopedVolumesCommand(config: PortlerConfig, rest: string): string {
-  const configFile = path.relative(config.projectDir, config.filePath);
-  const file = ['portler.yml', 'portler.yaml'].includes(configFile) ? [] : ['--file', shellQuote(configFile)];
+  const file = ['portler.yml', 'portler.yaml'].includes(path.relative(config.projectDir, config.filePath))
+    ? []
+    : ['--file', shellQuote(path.relative(process.cwd(), config.filePath) || config.filePath)];
   return ['portler', 'volumes', rest, ...file, ...(config.production ? ['--prod'] : [])].join(' ');
 }
 
