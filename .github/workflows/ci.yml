@@ -65,6 +65,46 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
         run: npm pack --dry-run
 
+  interactive:
+    # The portler-interactive package (interactive/): its own dependencies, tests and build. Its contract test runs
+    # this checkout's Portler from source, so a JSON change the app cannot read fails here.
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node-version: [22, 24]
+
+    defaults:
+      run:
+        working-directory: interactive
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: interactive/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck, test, build and smoke test
+        run: npm run verify
+        env:
+          PORTLER_GLOBAL_DIR: ${{ runner.temp }}/portler-global
+
+      - name: Check package contents
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 24
+        run: npm pack --dry-run
+
   binary:
     uses: ./.github/workflows/binaries.yml
 

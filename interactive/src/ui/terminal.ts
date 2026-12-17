@@ -1,0 +1,129 @@
+// The real terminal: pi-tui's alternate screen draws the app; a command runs on the normal screen, as if typed.
+import { ProcessTerminal, TuiAltScreen, type Component, type TuiMouseEvent, type TuiMouseEventResult } from '@earendil-works/pi-tui';
+import { describeStep, type Plan } from '../commands.ts';
+import { readSnapshot, runInTerminal, type Runner } from '../portler.ts';
+import { App, type Host, type Screen } from './app.ts';
+import type { Theme } from './theme.ts';
+
+class Root implements Component {
+  capturesViewportInput = true;
+  app: App | undefined;
+  rows: () => number;
+
+  constructor(rows: () => number) {
+    this.rows = rows;
+  }
+
+  render(width: number): string[] {
+    return this.app ? this.app.render(width, Math.max(5, this.rows())) : [];
+  }
+
+  handleInput(data: string): void {
+    this.app?.handleInput(data);
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (!this.app) return undefined;
+    if (event.type === 'click' && event.button === 'left') this.app.click(event.y);
+    else if (event.type === 'wheel' && event.wheelDelta) this.app.wheel(event.wheelDelta);
+    else return undefined;
+    return { handled: true };
+  }
+
+  invalidate(): void {}
+}
+
+function waitForKey(): Promise<string> {
+  return new Promise((resolve) => {
+    const stdin = process.stdin;
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.once('data', (data: Buffer) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      resolve(data.toString('utf8'));
+    });
+  });
+}
+
+export interface StartOptions {
+  runner: Runner;
+  theme: Theme;
+  home: string;
+  cwd: string;
+  first: Screen;
+  /** After a plan's last step, quit with its exit code instead of going back (`portler up -i`). */
+  quitAfterUp?: boolean;
+}
+
+/** Runs the app until the person quits; resolves with the exit code. */
+export function startApp(options: StartOptions): Promise<number> {
+  const terminal = new ProcessTerminal();
+  const root = new Root(() => terminal.rows);
+  const tui = new TuiAltScreen(terminal, false, undefined, { mouse: true, copyOnSelect: false });
+  let finish: (code: number) => void = () => {};
+  const done = new Promise<number>((resolve) => (finish = resolve));
+  let loads = 0;
+
+  const host: Host = {
+    home: options.home,
+    requestRender: () => tui.requestRender(),
+    quit: (code) => {
+      tui.stop({ preserveScreen: true });
+      finish(code);
+    },
+    reload: async () => {
+      const load = ++loads;
+      app.loading = true;
+      tui.requestRender();
+      try {
+        const snapshot = await readSnapshot(options.runner, options.cwd, (projects) => {
+          if (load === loads) app.setSnapshot(projects, undefined, true);
+        });
+        if (load === loads) app.setSnapshot(snapshot);
+      } catch (error) {
+        if (load === loads) app.setSnapshot(undefined, (error as Error).message);
+      }
+    },
+    run: async (plan: Plan) => {
+      tui.stop({ preserveScreen: true });
+      const { bold, dim } = options.theme;
+      let code = 0;
+      for (const [index, step] of plan.steps.entries()) {
+        process.stdout.write(`\n${bold('$ ' + describeStep(step, options.home))}\n`);
+        code = await runInTerminal(options.runner, step);
+        if (code !== 0) break;
+        if (index === 0 && plan.confirmAfterFirst && plan.steps.length > 1) {
+          process.stdout.write(`\n${bold(plan.confirmAfterFirst)} [y/N] `);
+          const answer = await waitForKey();
+          process.stdout.write('\n');
+          if (answer !== 'y' && answer !== 'Y') break;
+        }
+      }
+      const isUp = plan.steps.at(-1)?.args[0] === 'up' || plan.steps.at(-1)?.args[0] === 'restart';
+      if (options.quitAfterUp && isUp) {
+        finish(code);
+        return code;
+      }
+      process.stdout.write(`\n${dim(code === 0 ? 'done.' : `exit code ${code}.`)} ${dim('Press any key to go back, q to quit.')}`);
+      const key = await waitForKey();
+      process.stdout.write('\n');
+      if (key === 'q') {
+        finish(code);
+        return code;
+      }
+      tui.start();
+      tui.requestRender(true);
+      void host.reload();
+      return code;
+    },
+  };
+
+  const app = new App(host, options.theme, options.first);
+  root.app = app;
+  tui.addChild(root);
+  tui.setFocus(root);
+  tui.start();
+  void host.reload();
+  return done;
+}

@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict';
+import { visibleWidth } from '@earendil-works/pi-tui';
+import { describe, it } from 'node:test';
+import type { Plan } from '../src/commands.ts';
+import { App, type Host, type Screen } from '../src/ui/app.ts';
+import { ProjectListScreen, ProjectScreen, VolumesScreen } from '../src/ui/screens.ts';
+import { makeTheme, PLAIN_THEME } from '../src/ui/theme.ts';
+import { HOME, PS, TODO, VOLUMES } from './fixtures.ts';
+
+const ESC = '\x1b';
+const DOWN = '\x1b[B';
+const ENTER = '\r';
+
+class FakeHost implements Host {
+  readonly home = HOME;
+  runs: Plan[] = [];
+  quitWith: number | undefined;
+  reloads = 0;
+  async run(plan: Plan): Promise<number> {
+    this.runs.push(plan);
+    return 0;
+  }
+  async reload(): Promise<void> {
+    this.reloads += 1;
+  }
+  quit(code: number): void {
+    this.quitWith = code;
+  }
+  requestRender(): void {}
+}
+
+function start(first: Screen = new ProjectListScreen()): { app: App; host: FakeHost } {
+  const host = new FakeHost();
+  const app = new App(host, PLAIN_THEME, first);
+  app.setSnapshot({ ps: PS, volumes: VOLUMES, warnings: [] });
+  return { app, host };
+}
+
+function text(app: App, width = 100, height = 24): string {
+  return app.render(width, height).join('\n');
+}
+
+function type(app: App, ...keys: string[]): void {
+  for (const key of keys) app.handleInput(key);
+}
+
+describe('project list', () => {
+  it('lists running projects first, with services, volume set, share and folder', () => {
+    const { app } = start();
+    const lines = app.render(100, 24);
+    assert.match(lines[2]!, /PROJECT\s+STATE\s+SERVICES\s+VOLUME SET\s+SHARED\s+FOLDER/);
+    assert.match(lines[3]!, /^> shop\s+running\s+1\/2\s+-\s+-\s+~\/dev\/shop/);
+    assert.match(lines[4]!, /^  todo\s+running\s+2\/2\s+work-123\s+tailscale\s+~\/dev\/todo/);
+    assert.match(text(app), /blog\s+gone.*~\/dev\/blog \(gone\)/);
+    assert.match(lines.at(-1)!, /enter open\s+u up\s+d down/);
+    assert.equal(lines.length, 24);
+  });
+
+  it('fits a narrow terminal by cutting the folder, then dropping columns, never wider than the width', () => {
+    const { app } = start();
+    for (const width of [60, 40, 24]) {
+      for (const line of app.render(width, 20)) assert.ok(visibleWidth(line) <= width, `${width}: "${line}"`);
+    }
+    assert.doesNotMatch(app.render(40, 20).join('\n'), /FOLDER/);
+  });
+
+  it('filters by name or folder', () => {
+    const { app } = start();
+    type(app, '/', 'o', 'l', 'd', ENTER);
+    assert.match(text(app), /> old-app/);
+    assert.doesNotMatch(text(app), /todo/);
+    assert.match(text(app), /filter: old/);
+    type(app, ESC);
+    assert.match(text(app), /todo/);
+  });
+
+  it('asks before down, then runs portler down in the project folder', () => {
+    const { app, host } = start();
+    type(app, DOWN, 'd');
+    assert.match(text(app), /Stop todo \(2 services\)\?/);
+    assert.match(text(app), /\$ cd ~\/dev\/todo && portler down/);
+    type(app, 'n');
+    assert.equal(host.runs.length, 0);
+    type(app, 'd', 'y');
+    assert.deepEqual(host.runs[0]!.steps, [{ cwd: TODO.dir, args: ['down'] }]);
+  });
+
+  it('shows why an action is refused instead of running it', () => {
+    const { app, host } = start();
+    type(app, 'G', 'd');
+    assert.match(text(app), /old-app is not running/);
+    assert.equal(host.runs.length, 0);
+  });
+
+  it('opens a project with enter or a click on the selected row, and quits with q', () => {
+    const { app, host } = start();
+    type(app, DOWN, ENTER);
+    assert.ok(app.screen instanceof ProjectScreen);
+    type(app, ESC);
+    assert.ok(app.screen instanceof ProjectListScreen);
+    text(app);
+    app.click(5);
+    assert.ok(app.screen instanceof ProjectListScreen, 'the first click selects');
+    app.click(5);
+    assert.ok(app.screen instanceof ProjectScreen);
+    assert.equal((app.screen as ProjectScreen).dir, `${HOME}/dev/blog`);
+    type(app, ESC, 'q');
+    assert.equal(host.quitWith, 0);
+  });
+});
+
+describe('project screen', () => {
+  it('shows services, the volume set and share it runs with, and the command u runs', () => {
+    const { app } = start(new ProjectScreen(TODO.dir));
+    const screen = text(app);
+    assert.match(screen, /todo\s+running\s+~\/dev\/todo/);
+    assert.match(screen, /\[ \] db\s+docker\s+running\s+51013\s+http:\/\/localhost:51013/);
+    assert.match(screen, /Volume set\s+work-123/);
+    assert.match(screen, /Share\s+tailscale/);
+  });
+
+  it('picks an existing volume set, then asks before it stops the stack for up', () => {
+    const { app, host } = start(new ProjectScreen(TODO.dir));
+    type(app, DOWN, DOWN, ENTER);
+    assert.match(text(app), /Volume set for the next up/);
+    assert.match(text(app), /> work-123\s+in use now/);
+    assert.match(text(app), /baseline/);
+    type(app, 'k', ENTER);
+    assert.match(text(app), /work-123 -> baseline/);
+    assert.match(text(app), /u runs: portler down && portler up -d --volume-set baseline --share tailscale/);
+    type(app, 'u');
+    assert.match(text(app), /Stop todo and start it again with volume set baseline\?/);
+    type(app, 'y');
+    assert.deepEqual(host.runs[0]!.steps.map((step) => step.args), [['down'], ['up', '-d', '--volume-set', 'baseline', '--share', 'tailscale']]);
+  });
+
+  it('makes a new volume set from a typed name, and refuses a name Portler would refuse', () => {
+    const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
+    type(app, DOWN, ENTER);
+    assert.match(text(app), /> base\s+no --volume-set/);
+    type(app, DOWN, ENTER);
+    assert.match(text(app), /Name of the new volume set/);
+    type(app, 'B', 'a', 'd', ENTER);
+    assert.match(text(app), /only a-z/);
+    type(app, '\x7f', '\x7f', '\x7f', ...'x-1'.split(''), ENTER);
+    assert.match(text(app), /Volume set\s+- -> x-1/);
+    assert.match(text(app), /u runs: portler up -d --volume-set x-1/);
+  });
+
+  it('picks a share target or an IP address', () => {
+    const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
+    type(app, DOWN, DOWN, ENTER);
+    assert.match(text(app), /Share with a network on the next up/);
+    type(app, DOWN, DOWN, DOWN, ENTER, ...'192.168.1.20'.split(''), ENTER);
+    assert.match(text(app), /u runs: portler up -d --share 192.168.1.20/);
+  });
+
+  it('starts only the picked services', () => {
+    const { app, host } = start(new ProjectScreen(`${HOME}/dev/shop`));
+    type(app, DOWN, ' ', 'u');
+    assert.deepEqual(host.runs[0]!.steps[0]!.args, ['restart', 'worker']);
+  });
+
+  it('follows the logs of the service under the cursor', () => {
+    const { app, host } = start(new ProjectScreen(TODO.dir));
+    type(app, DOWN, 'l');
+    assert.deepEqual(host.runs[0]!.steps[0]!.args, ['logs', 'api', '--follow', '--tail', '100']);
+  });
+
+  it('for a folder that never ran, starts all services and says why it cannot list them', () => {
+    const { app, host } = start(new ProjectScreen(`${HOME}/dev/fresh`, { upOnly: true }));
+    assert.match(text(app), /all services in portler.yml/);
+    assert.match(text(app), /esc quit/);
+    type(app, 'u');
+    assert.deepEqual(host.runs[0]!.steps, [{ cwd: `${HOME}/dev/fresh`, args: ['up', '-d'] }]);
+    type(app, ESC);
+    assert.equal(host.quitWith, 0);
+  });
+});
+
+describe('all volumes', () => {
+  it('lists every volume with its project, set, use and owner, in use first', () => {
+    const { app } = start(new VolumesScreen());
+    const lines = app.render(120, 24);
+    assert.match(lines[0]!, /All volumes\s+7 Portler volumes, 5 unused/);
+    assert.match(lines[3]!, /^> db-data\s+work-123\s+todo\s+running/);
+    assert.match(lines.join('\n'), /cache\s+-\s+old-app\s+stopped/);
+    assert.match(lines.join('\n'), /data\s+-\s+blog\s+none\s+1MB\s+~\/dev\/blog \(gone\)/);
+    assert.match(lines.join('\n'), /website\s+-\s+site\s+none\s+1MB\s+production name/);
+    assert.match(lines.join('\n'), /used by portler-todo-abc-db \(running, db\)/);
+  });
+
+  it('refuses to remove a volume in use, and asks before removing an unused one', () => {
+    const { app, host } = start(new VolumesScreen());
+    type(app, 'x');
+    assert.match(text(app, 120), /in use by portler-todo-abc-db/);
+    type(app, '/', ...'baseline'.split(''), ENTER, 'x');
+    assert.match(text(app, 120), /Delete volume portler-todo-abc-db-data--baseline/);
+    type(app, 'y');
+    assert.deepEqual(host.runs[0]!.steps, [{ cwd: TODO.dir, args: ['volumes', 'remove', 'portler-todo-abc-db-data--baseline'] }]);
+  });
+
+  it('says when Docker cannot be asked', () => {
+    const { app } = start(new VolumesScreen());
+    app.setSnapshot({ ps: PS, volumes: undefined, warnings: ['portler volumes --all --json: Cannot connect to the Docker daemon'] });
+    app.snapshot!.volumes = undefined;
+    assert.match(text(app), /volumes cannot be listed/);
+    assert.match(text(app), /Cannot connect to the Docker daemon/);
+  });
+});
+
+describe('theme', () => {
+  it('drops colors for NO_COLOR and keeps inverse for the selection', () => {
+    const plain = makeTheme({ NO_COLOR: '1' });
+    assert.equal(plain.green('x'), 'x');
+    assert.equal(plain.inverse('x'), '\x1b[7mx\x1b[27m');
+    assert.equal(makeTheme({}).green('x'), '\x1b[32mx\x1b[39m');
+  });
+
+  it('uses ASCII for the ellipsis and the rule without a UTF-8 locale', () => {
+    assert.equal(makeTheme({ LANG: 'en_US.UTF-8' }).ellipsis, '…');
+    assert.equal(makeTheme({ LC_ALL: 'C', LANG: 'en_US.UTF-8' }).ellipsis, '~');
+    assert.equal(makeTheme({}).rule, '-');
+  });
+});

@@ -1,0 +1,44 @@
+{
+  "name": "portler-interactive",
+  "version": "0.1.0",
+  "description": "A terminal app for Portler: open a project, pick its volume set and share, start and stop it, and see every volume on this machine.",
+  "type": "module",
+  "bin": {
+    "portler-interactive": "dist/bin/portler-interactive.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc && chmod +x dist/bin/portler-interactive.js",
+    "check": "tsc -p tsconfig.test.json",
+    "clean": "rm -rf dist",
+    "dev": "node --experimental-strip-types ./bin/portler-interactive.ts",
+    "test": "env -u NO_COLOR PORTLER_GLOBAL_DIR=\"${PORTLER_GLOBAL_DIR:-$(mktemp -d)}\" node --experimental-strip-types --test \"test/*.test.ts\"",
+    "smoke": "node ./dist/bin/portler-interactive.js --help && node ./dist/bin/portler-interactive.js --version",
+    "verify": "npm run check && npm test && npm run build && npm run smoke"
+  },
+  "dependencies": {
+    "@earendil-works/pi-tui": "1.10.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.14",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.19"
+  },
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/YJJosh/Portler.git",
+    "directory": "interactive"
+  },
+  "homepage": "https://yjjosh.github.io/Portler/guide/interactive"
+}

@@ -1,0 +1,268 @@
+// The app without a terminal: screens, dialogs and what runs. `Host` is the terminal side (src/ui/terminal.ts), and a
+// fake one in the tests, so every screen can be rendered and driven as text.
+import { decodePrintableKey, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
+import { describeStep, isBlocked, type Outcome, type Plan } from '../commands.ts';
+import type { Snapshot } from '../portler.ts';
+import type { Theme } from './theme.ts';
+
+export interface Host {
+  /** Runs the plan's steps in the terminal, with the app put away, then reloads. Resolves with the last exit code. */
+  run(plan: Plan): Promise<number>;
+  reload(): Promise<void>;
+  quit(code: number): void;
+  requestRender(): void;
+  readonly home: string;
+}
+
+export interface Screen {
+  /** The body, at most `height` lines. */
+  render(app: App, width: number, height: number): string[];
+  /** The key hints at the bottom. */
+  keys(app: App): string;
+  handleKey(app: App, key: string): void;
+  /** A click on body line `line`. */
+  click?(app: App, line: number): void;
+  wheel?(app: App, delta: number): void;
+}
+
+export interface PickerOption<T> {
+  label: string;
+  value: T;
+  note?: string;
+}
+
+interface ConfirmDialog {
+  kind: 'confirm';
+  question: string;
+  detail: string[];
+  onYes: () => void;
+}
+
+interface PickerDialog {
+  kind: 'picker';
+  title: string;
+  options: Array<PickerOption<unknown>>;
+  selected: number;
+  onPick: (value: unknown) => void;
+}
+
+interface InputDialog {
+  kind: 'input';
+  title: string;
+  value: string;
+  problem: (value: string) => string | undefined;
+  error?: string;
+  onDone: (value: string) => void;
+}
+
+type Dialog = ConfirmDialog | PickerDialog | InputDialog;
+
+/** A key as text: a printable character, or pi-tui's name for it. */
+export function keyName(data: string): string {
+  for (const key of ['enter', 'escape', 'up', 'down', 'left', 'right', 'space', 'backspace', 'tab', 'pageUp', 'pageDown', 'home', 'end', 'ctrl+c'] as const) {
+    if (matchesKey(data, key)) return key;
+  }
+  return decodePrintableKey(data) ?? (data.length === 1 && data >= ' ' ? data : '');
+}
+
+export class App {
+  readonly host: Host;
+  readonly theme: Theme;
+  snapshot: Snapshot | undefined;
+  loading = true;
+  loadError: string | undefined;
+  /** One line of feedback: why an action was refused, or what failed. */
+  message: string | undefined;
+  private readonly stack: Screen[] = [];
+  private dialog: Dialog | undefined;
+  private bodyLines = 0;
+
+  constructor(host: Host, theme: Theme, first: Screen) {
+    this.host = host;
+    this.theme = theme;
+    this.stack.push(first);
+  }
+
+  get screen(): Screen {
+    return this.stack.at(-1)!;
+  }
+
+  get depth(): number {
+    return this.stack.length;
+  }
+
+  push(screen: Screen): void {
+    this.stack.push(screen);
+    this.message = undefined;
+    this.host.requestRender();
+  }
+
+  /** Back one screen; on the first screen, quits. */
+  back(): void {
+    if (this.stack.length === 1) {
+      this.host.quit(0);
+      return;
+    }
+    this.stack.pop();
+    this.message = undefined;
+    this.host.requestRender();
+  }
+
+  say(message: string | undefined): void {
+    this.message = message;
+    this.host.requestRender();
+  }
+
+  /** `stillLoading`: the volume list is still to come; until then the previous one stays. */
+  setSnapshot(snapshot: Snapshot | undefined, error?: string, stillLoading = false): void {
+    if (snapshot && stillLoading && this.snapshot?.volumes) snapshot = { ...snapshot, volumes: this.snapshot.volumes };
+    this.snapshot = snapshot ?? this.snapshot;
+    this.loadError = error;
+    this.loading = stillLoading;
+    this.host.requestRender();
+  }
+
+  /** Shows why the action is refused, or asks first when the plan says so, then runs it. */
+  act(outcome: Outcome): void {
+    if (isBlocked(outcome)) {
+      this.say(outcome.blocked);
+      return;
+    }
+    const run = (): void => {
+      this.message = undefined;
+      void this.host.run(outcome);
+    };
+    if (outcome.confirm) this.confirm(outcome.confirm, outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), run);
+    else run();
+  }
+
+  confirm(question: string, detail: string[], onYes: () => void): void {
+    this.dialog = { kind: 'confirm', question, detail, onYes };
+    this.host.requestRender();
+  }
+
+  pick<T>(title: string, options: Array<PickerOption<T>>, selected: number, onPick: (value: T) => void): void {
+    this.dialog = { kind: 'picker', title, options, selected: Math.max(0, selected), onPick: onPick as (value: unknown) => void };
+    this.host.requestRender();
+  }
+
+  ask(title: string, problem: (value: string) => string | undefined, onDone: (value: string) => void): void {
+    this.dialog = { kind: 'input', title, value: '', problem, onDone };
+    this.host.requestRender();
+  }
+
+  get hasDialog(): boolean {
+    return this.dialog !== undefined;
+  }
+
+  handleInput(data: string): void {
+    const key = keyName(data);
+    if (key === 'ctrl+c') {
+      this.host.quit(130);
+      return;
+    }
+    if (this.dialog) this.dialogKey(this.dialog, key);
+    else {
+      this.message = undefined;
+      this.screen.handleKey(this, key);
+    }
+    this.host.requestRender();
+  }
+
+  private dialogKey(dialog: Dialog, key: string): void {
+    if (key === 'escape') {
+      this.dialog = undefined;
+      return;
+    }
+    if (dialog.kind === 'confirm') {
+      if (key === 'y' || key === 'Y') {
+        this.dialog = undefined;
+        dialog.onYes();
+      } else if (key === 'n' || key === 'N' || key === 'enter') this.dialog = undefined;
+    } else if (dialog.kind === 'picker') {
+      if (key === 'up' || key === 'k') dialog.selected = Math.max(0, dialog.selected - 1);
+      else if (key === 'down' || key === 'j') dialog.selected = Math.min(dialog.options.length - 1, dialog.selected + 1);
+      else if (key === 'enter' || key === 'space') {
+        this.dialog = undefined;
+        dialog.onPick(dialog.options[dialog.selected]!.value);
+      }
+    } else if (key === 'enter') {
+      const error = dialog.problem(dialog.value);
+      if (error) dialog.error = error;
+      else {
+        this.dialog = undefined;
+        dialog.onDone(dialog.value);
+      }
+    } else if (key === 'backspace') {
+      dialog.value = dialog.value.slice(0, -1);
+      dialog.error = undefined;
+    } else if (key.length === 1) {
+      dialog.value += key;
+      dialog.error = undefined;
+    }
+  }
+
+  click(line: number): void {
+    if (this.dialog) {
+      if (this.dialog.kind === 'picker') {
+        const index = line - this.bodyLines - 2;
+        if (index >= 0 && index < this.dialog.options.length) {
+          const dialog = this.dialog;
+          this.dialog = undefined;
+          dialog.onPick(dialog.options[index]!.value);
+        }
+      }
+    } else if (line < this.bodyLines) {
+      this.message = undefined;
+      this.screen.click?.(this, line);
+    }
+    this.host.requestRender();
+  }
+
+  wheel(delta: number): void {
+    if (!this.dialog) this.screen.wheel?.(this, delta);
+    this.host.requestRender();
+  }
+
+  /** The whole frame: body, then a dialog or the message, then the key hints. */
+  render(width: number, height: number): string[] {
+    const { theme } = this;
+    const bottom: string[] = [];
+    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width));
+    else bottom.push(this.message ? theme.yellow(this.message) : '');
+    bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
+    const bodyHeight = Math.max(1, height - bottom.length);
+    const body = this.screen.render(this, width, bodyHeight).slice(0, bodyHeight);
+    this.bodyLines = body.length;
+    const padding = Array<string>(Math.max(0, bodyHeight - body.length)).fill('');
+    return [...body, ...padding, ...bottom].map((line) => truncateToWidth(line, width, theme.ellipsis));
+  }
+
+  private renderDialog(dialog: Dialog, width: number): string[] {
+    const { theme } = this;
+    const rule = theme.dim(theme.rule.repeat(Math.max(1, Math.min(width, 80))));
+    if (dialog.kind === 'confirm') return [rule, theme.bold(dialog.question), ...dialog.detail.map((line) => theme.dim(line))];
+    if (dialog.kind === 'picker') {
+      return [
+        rule,
+        theme.bold(dialog.title),
+        ...dialog.options.map((option, index) => {
+          const label = `${index === dialog.selected ? '> ' : '  '}${option.label}${option.note ? theme.dim('  ' + option.note) : ''}`;
+          return index === dialog.selected ? theme.inverse(label) : label;
+        }),
+      ];
+    }
+    return [rule, theme.bold(dialog.title), `> ${dialog.value}_`, dialog.error ? theme.red(dialog.error) : ''];
+  }
+
+  private dialogKeys(dialog: Dialog): string {
+    if (dialog.kind === 'confirm') return 'y yes   n no';
+    if (dialog.kind === 'picker') return 'enter pick   esc cancel';
+    return 'enter done   esc cancel';
+  }
+
+  /** Lines the dialog adds below the body, for click handling in tests. */
+  get dialogTop(): number {
+    return this.bodyLines;
+  }
+}
