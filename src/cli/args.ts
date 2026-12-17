@@ -5,6 +5,8 @@ import { parseResourceAmounts, parseRunAsUser, type PodSettings } from '../k8s/s
 
 export interface ParsedArgs {
   file?: string;
+  /** `exec`: the service whose `runtime:` entries the command gets. */
+  service?: string;
   /** `compose render` / `k8s render`: render from a Cloudler-style `deploy.json` release manifest. */
   release?: string;
   prod?: boolean;
@@ -86,6 +88,7 @@ const KNOWN_FLAGS = [
   '--image',
   '--share',
   '--namespace',
+  '--service',
   '--secret',
   '--pvc-size',
   '--ingress-host',
@@ -389,6 +392,15 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       continue;
     }
 
+    if (arg === '--service' || arg.startsWith('--service=')) {
+      const value = arg === '--service' ? flagValue(args, index) : arg.slice('--service='.length);
+      if (!value) throw new Error('--service requires a service name');
+      if (parsed.service !== undefined) throw new Error('--service given twice');
+      parsed.service = value;
+      if (arg === '--service') index += 1;
+      continue;
+    }
+
     if (arg === '--namespace' || arg.startsWith('--namespace=')) {
       const value = arg === '--namespace' ? flagValue(args, index) : arg.slice('--namespace='.length);
       if (!value) throw new Error('--namespace requires a name');
@@ -451,6 +463,11 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     // A typo or another tool's flag would otherwise read as a service name.
     if (arg.startsWith('-') && arg !== '-') {
+      if (command === 'exec' && positionals.length > 0 && !args.includes('--')) {
+        const quote = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`);
+        const flags = [...(parsed.service === undefined ? [] : ['--service', parsed.service]), ...(parsed.file === undefined ? [] : ['--file', parsed.file])];
+        throw new Error(`exec takes its command after "--": portler exec ${[...flags, '--', ...positionals, ...args.slice(index)].map(quote).join(' ')}`);
+      }
       const name = arg.split('=')[0]!;
       throw new Error(`unknown flag "${name}"${didYouMean(name, KNOWN_FLAGS)}. Run "portler --help" to see the available flags.`);
     }

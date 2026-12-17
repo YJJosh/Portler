@@ -15,6 +15,7 @@ portler logs [service...] [-f|--follow] [--tail <n>]
 portler ports [--json]
 portler env [docker|k8s] [service] [--prod] [--reveal] [--json]
 portler run [docker|k8s] [task|service] [--prod] [-- <command>...]
+portler exec [--service <name>] -- <command>...    (short: portler x)
 portler clean [--ports] [--global] [--force]
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
@@ -33,7 +34,7 @@ portler update [--check [--json] | --force]
 | `-h, --help` | Show help (also `portler help`) |
 | `-v, --version` | Print the version (also `portler version`) |
 
-Portler options go before `--`: everything after it is the command `run` runs.
+Portler options go before `--`: everything after it is the command `run` or `exec` runs.
 
 ## Command options
 
@@ -46,6 +47,7 @@ Portler options go before `--`: everything after it is the command `run` runs.
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
 | `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update`, `lock` | Only say whether a newer release exists / write nothing and exit 1 unless `portler.lock` covers `portler.yml` |
+| `--service <name>` | `exec` | Run with that service's `runtime:` entries instead of the top-level ones |
 | `--upgrade` | `lock` | Resolve every entry again, not only new ones |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--tail <n>` | `logs` | Start at the last `<n>` lines of each service |
@@ -83,7 +85,7 @@ portler up k8s         # everything runs in a local Kubernetes cluster
 
 A command keeps doing its work when the program reading its output stops early, as in `portler restart | head -1`: Portler drops the rest of its output and exits with the command's own status. When a write fails for another reason, such as a full disk, the command still finishes but exits 1. Setup steps keep running too, because Portler passes their output on through its own pipe. When a setup step leaves a process in the background that still holds that pipe, Portler warns, drops that process's output, and the process may stop once Portler exits; send its output to a file. `logs` ends quietly instead, and so does `logs --follow` at its next line.
 
-The command you give `portler run` writes to the pipe directly, so it may stop early, as it would without Portler.
+The command you give `portler run` or `portler exec` writes to the pipe directly, so it may stop early, as it would without Portler.
 
 ## JSON output
 
@@ -103,7 +105,7 @@ portler env api --json | jq -r .DATABASE_URL
 | `2` | Portler could not read the command line: an unknown command, subcommand or flag, a flag the command or subcommand does not take, a missing flag value |
 | `3` | A lookup could not be made: `check` when a network lookup failed (network, rate limit) and nothing else was found; `ps` and `logs` when the cluster `up k8s` deployed to could not be asked, so what they show may be incomplete |
 
-[`portler run`](/reference/cli/run) and [`portler start`](/reference/cli/start) exit with the status of the command they run. A foreground `portler up` stopped with Ctrl-C exits 130, and 143 when it gets SIGTERM.
+[`portler run`](/reference/cli/run), [`portler exec`](/reference/cli/exec) and [`portler start`](/reference/cli/start) exit with the status of the command they run. A foreground `portler up` stopped with Ctrl-C exits 130, and 143 when it gets SIGTERM.
 
 ## Commands
 
@@ -119,6 +121,7 @@ portler env api --json | jq -r .DATABASE_URL
 | [`portler ports`](/reference/cli/ports) | Show assigned ports |
 | [`portler env`](/reference/cli/env) | Print resolved environment values |
 | [`portler run`](/reference/cli/run) | Run a task or a command with a service's environment |
+| [`portler exec`](/reference/cli/exec) | Run any command with the `runtime:` tools first on `PATH` (short: `portler x`) |
 | [`portler clean`](/reference/cli/clean) | Remove runtime files and release ports |
 | [`portler volumes`](/reference/cli/volumes) | List, fork, and remove managed volumes |
 | [`portler compose render`](/reference/cli/compose-render) | Render a plain Docker Compose file from `portler.yml` or `deploy.json` |

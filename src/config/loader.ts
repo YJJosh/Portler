@@ -227,6 +227,8 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
   };
 }
 
+export const CONFIG_FILE_NAMES = ['portler.yml', 'portler.yaml'] as const;
+
 export async function findConfigFile(projectDir: string, explicitFile?: string): Promise<string> {
   if (explicitFile) {
     const filePath = path.resolve(projectDir, explicitFile);
@@ -234,8 +236,7 @@ export async function findConfigFile(projectDir: string, explicitFile?: string):
     return filePath;
   }
 
-  const candidates = ['portler.yml', 'portler.yaml'];
-  for (const candidate of candidates) {
+  for (const candidate of CONFIG_FILE_NAMES) {
     const filePath = path.join(projectDir, candidate);
     if (await pathExists(filePath)) return filePath;
   }
