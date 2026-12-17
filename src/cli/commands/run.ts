@@ -17,7 +17,8 @@ import { k8sForwardConfig } from './up-k8s.ts';
 function listTasks(config: PortlerConfig): number {
   const tasks = Object.entries(config.tasks ?? {});
   if (tasks.length === 0) {
-    process.stdout.write('[portler] no tasks. Define them under "tasks:" in portler.yml, or run "portler run <service> -- <command>".\n');
+    const instead = Object.keys(config.services).length > 0 ? '"portler run <service> -- <command>"' : '"portler exec -- <command>"';
+    process.stdout.write(`[portler] no tasks. Define them under "tasks:" in portler.yml, or run ${instead}.\n`);
     return 0;
   }
   const width = Math.max(...tasks.map(([name]) => name.length));
