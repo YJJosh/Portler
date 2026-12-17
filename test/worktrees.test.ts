@@ -115,18 +115,14 @@ describe('worktree detection', () => {
     const repaired = await loadConfig(app);
     assert.deepEqual([repaired.unlinkedWorktree, repaired.checkoutSource], [undefined, path.join(main, 'app')]);
 
-    // `git worktree add --relative-paths`, then moved one folder deeper: its `.git` names an entry that is not there.
+    // `git worktree add --relative-paths`, then moved one folder deeper: its `.git` names an entry that is not there, as
+    // a copy on a machine without the main checkout does. That stays a project of its own.
     await write(path.join(moved, '.git'), 'gitdir: ../main/.git/worktrees/wt3\n');
     const deeper = path.join(dir, 'deep', 'wt3');
     await fs.mkdir(path.dirname(deeper));
     await fs.rename(moved, deeper);
-    const broken = await loadConfig(path.join(deeper, 'app'));
-    assert.equal(
-      broken.unlinkedWorktree,
-      `${deeper}/.git names git's worktree entry ${path.join(dir, 'deep', 'main', '.git', 'worktrees', 'wt3')}, which does not exist. If the ` +
-        `worktree or its main checkout was moved, run "git worktree repair ${deeper}" in the main checkout. Then its volumes count as the ` +
-        `worktree's. If this folder is a copy that is no worktree any more, remove its .git file.`,
-    );
+    const copy = await loadConfig(path.join(deeper, 'app'));
+    assert.deepEqual([copy.unlinkedWorktree, copy.volumeRoot], [undefined, path.join(deeper, 'app')]);
   });
 
   it('keeps its own directory outside git, in a submodule, and when git files cannot be read', async () => {

@@ -127,13 +127,12 @@ export async function resolveLinkedCheckout(
     if (!match) return undefined;
     const gitDir = path.resolve(checkoutRoot, match[1]!);
     if (path.basename(path.dirname(gitDir)) === 'worktrees' && (await missing(gitDir))) {
-      // A worktree made with `--relative-paths` and moved to another depth, or one whose main checkout moved.
-      const fix = `If the worktree or its main checkout was moved, run "git worktree repair ${shellWord(checkoutRoot)}" in the main checkout.`;
-      onUntrusted?.(`${checkoutRoot}/.git names git's worktree entry ${gitDir}, which does not exist. ${fix}`, {
-        reason:
-          `${checkoutRoot}/.git names git's worktree entry ${gitDir}, which does not exist. ${fix} Then its volumes count as the ` +
-          `worktree's. If this folder is a copy that is no worktree any more, remove its .git file.`,
-      });
+      // A worktree made with `--relative-paths` and moved to another depth, one whose main checkout moved, or a copy
+      // on a machine without the main checkout, which stays a project of its own: only a warning.
+      onUntrusted?.(
+        `${checkoutRoot}/.git names git's worktree entry ${gitDir}, which does not exist, so it gets its own volumes and secrets. ` +
+          `If the worktree or its main checkout was moved, run "git worktree repair ${shellWord(checkoutRoot)}" in the main checkout before "portler up".`,
+      );
       return undefined;
     }
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
