@@ -53,6 +53,10 @@ import {
   validateGeneratedBuilds,
   validateImageOverrideTargets,
 } from '../services.ts';
+import { sleep } from '../../util/sleep.ts';
+
+// How long the one look at a container that did not run by its deadline may take.
+const CONTAINER_LAST_LOOK_MS = 1_000;
 
 function warnMissingPortEnv(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
@@ -690,6 +694,7 @@ export async function startPhase(
         let childExited = false;
         const logFilePath = options.detach ? serviceLogPath(config.projectDir, serviceName) : undefined;
         let containerRunning: Promise<boolean> | undefined;
+        let staleId: string | undefined;
         let spawnedAt = Date.now();
         const needsReady = readinessNames.has(serviceName);
         const check = service.healthcheck ?? defaultHealthcheck(service, assignments[serviceName]);
@@ -700,6 +705,7 @@ export async function startPhase(
           const stale = service.docker
             ? await ownedContainerLiveness(service.docker.containerName, config.projectDir, serviceName).catch(() => undefined)
             : undefined;
+          staleId = stale?.status === 'running' ? stale.id : undefined;
           spawnedAt = Date.now();
           const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
           child.once('exit', () => {
@@ -712,12 +718,14 @@ export async function startPhase(
           children.set(serviceName, child);
           if (options.detach) child.unref();
           if (service.docker) {
+            // No deadline here: the volume lock stays held until the container runs or the `docker run` script has
+            // ended, also after a timeout, when the rollback ends it.
             containerRunning = waitForContainerRunning(
               service.docker.containerName,
               config.projectDir,
               serviceName,
-              () => childExited || options.signal?.aborted === true || pastDeadline(),
-              stale?.status === 'running' ? stale.id : undefined,
+              () => childExited || options.signal?.aborted === true,
+              staleId,
             );
             // A throw below leaves it unawaited; its own awaiters still see the rejection.
             containerRunning.catch(() => {});
@@ -735,9 +743,27 @@ export async function startPhase(
         }, () => containerRunning ?? Promise.resolve(), options.signal);
         // A Docker service has started once its container runs: the `docker run` script can refuse a volume or the
         // container can exit at once, and a readiness check such as `true` must not pass before that.
+        const runsByDeadline = async (waiting: Promise<boolean>): Promise<boolean> => {
+          if (timeoutMs === undefined) return waiting;
+          let timer: NodeJS.Timeout | undefined;
+          const late = new Promise<'late'>((resolve) => {
+            timer = setTimeout(() => resolve('late'), Math.max(0, spawnedAt + timeoutMs - Date.now()));
+          });
+          try {
+            const first = await Promise.race([waiting, late]);
+            if (first !== 'late') return first;
+          } finally {
+            clearTimeout(timer);
+          }
+          // The poll can be between two looks at the deadline: one more look, which a hung engine cannot hold up.
+          const look = ownedContainerLiveness(service.docker!.containerName, config.projectDir, serviceName)
+            .then((liveness) => liveness.status === 'running' && liveness.id !== staleId)
+            .catch(() => false);
+          return Promise.race([look, sleep(CONTAINER_LAST_LOOK_MS).then(() => false)]);
+        };
         const untilContainerRuns = async (): Promise<void> => {
           if (containerRunning === undefined) return;
-          const running = await containerRunning;
+          const running = await runsByDeadline(containerRunning);
           options.signal?.throwIfAborted();
           if (!running && !childExited && pastDeadline()) {
             throw new Error(
