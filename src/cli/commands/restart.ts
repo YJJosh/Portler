@@ -460,11 +460,13 @@ async function prepareRestart(
     const assignments = provisionalAssignments(runConfig, (await readState(runConfig.projectDir))?.services ?? {});
     const generatedEnv = buildGeneratedEnv(assignments, runConfig);
     const envs = new Map<string, EnvMap>();
+    const hostEnvs = new Map<string, EnvMap>();
     for (const name of names) {
       const service = runConfig.services[name]!;
       const built = buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments);
       if (service.docker && plan.mode !== 'k8s') assertContainerEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, runConfig.production === true));
       envs.set(name, built.env);
+      hostEnvs.set(name, service.docker ? buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env : built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(runConfig, service, baseEnv, generatedEnv, assignments));
       // As the image build resolves them (src/process/docker.ts).
       const buildArgs = service.docker?.build?.args ?? {};
@@ -483,7 +485,7 @@ async function prepareRestart(
     const projectEnv = projectSetup && runConfig.setup?.length ? buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv) : {};
     assertEnvRequirements(runConfig, names, baseEnv, { projectSetup, projectEnv, envs });
     // Last, as it may download: a runtime entry with no release, or one portler.lock does not name, fails here.
-    if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup);
+    if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup, hostEnvs, projectEnv);
   };
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
 }

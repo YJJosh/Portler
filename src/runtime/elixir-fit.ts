@@ -12,9 +12,11 @@ export async function assertElixirFits(entries: readonly string[], versions: Rea
   const otp = Number(/^\d+/.exec(versions.get('erlang') ?? '')?.[0]);
   if (elixir === undefined || erlang === undefined || !Number.isInteger(otp)) return;
   // The list (the one this run read, or the copy kept from the install) tells which OTP versions the release has builds
-  // for. It is never fetched for this: without a copy, only an `-otp-N` build's own OTP is known.
-  const releases: Release[] = (await keptReleases(runtimeTool('elixir'), hostTarget())) ?? [];
+  // for. It is never fetched for this: without a copy, only an `-otp-N` build's own OTP is known. Hex.pm adds builds for
+  // a newer OTP later, so an old copy only tells the oldest OTP.
+  const kept = await keptReleases(runtimeTool('elixir'), hostTarget());
   signal?.throwIfAborted();
-  const mismatch = elixirOtpMismatch(releases, elixir, otp, `${erlang} (${versions.get('erlang')})`);
+  const releases: Release[] = kept?.releases ?? [];
+  const mismatch = elixirOtpMismatch(releases, elixir, otp, `${erlang} (${versions.get('erlang')})`, kept?.current ?? false);
   if (mismatch) throw new Error(mismatch);
 }

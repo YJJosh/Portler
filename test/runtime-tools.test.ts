@@ -627,6 +627,13 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.match(elixirOtpMismatch([], '1.20.5-otp-28', 27, 'erlang@27')!, /built for Erlang\/OTP 28, and erlang@27 is OTP 27: list erlang@28$/, 'without the list, the build still names its own OTP');
     assert.equal(elixirOtpMismatch([], '1.18.6', 29, 'erlang@29'), undefined, 'without the list, a plain build is not judged');
     assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25')!, /^elixir 1\.19\.0 runs on Erlang\/OTP 26 to 28, and erlang@25 is OTP 25/);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 29, 'erlang@29', false), undefined, 'an old list may predate builds for a newer OTP');
+    assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25', false)!, /runs on Erlang\/OTP 26 to 28/, 'an old list still tells the oldest');
+    assert.equal(
+      elixirOtpMismatch(releases.filter((release) => release.version !== '1.18.4-otp-28'), '1.18.4-otp-28', 28, 'erlang@28'),
+      undefined,
+      'a list without the build itself still lets it run on its own OTP',
+    );
     assert.match(elixirOtpMismatch(releases, '1.19.0-otp-28', 29, 'erlang@29')!, /^elixir 1\.19\.0-otp-28 runs on Erlang\/OTP 28, and erlang@29 is OTP 29/, 'a build for one OTP starts there');
   });
 

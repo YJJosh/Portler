@@ -171,13 +171,16 @@ async function readIndex(tool: RuntimeTool, url: string, selector: string, signa
 }
 
 /** The release list this process has read, else the copy kept on disk, of any age; undefined when there is none. Never
- * asks the server. */
-export async function keptReleases(tool: RuntimeTool, target: RuntimeTarget): Promise<Release[] | undefined> {
+ * asks the server. `current` is false for a copy older than a day, or one kept because the server could not be read. */
+export async function keptReleases(tool: RuntimeTool, target: RuntimeTarget): Promise<{ releases: Release[]; current: boolean } | undefined> {
   const url = tool.indexUrl(target);
   const read = indexes.get(url);
-  if (read) return read.then((index) => index.releases, () => undefined);
+  if (read) return read.then((index) => ({ releases: index.releases, current: index.stale === undefined }), () => undefined);
   try {
-    return tool.parseIndex(await fs.readFile(keptIndexFile(tool, url), 'utf8'));
+    const file = keptIndexFile(tool, url);
+    const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
+    const age = Date.now() - stat.mtimeMs;
+    return { releases: tool.parseIndex(text), current: age >= 0 && age < INDEX_MAX_AGE_MS };
   } catch {
     return undefined;
   }

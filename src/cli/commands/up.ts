@@ -435,17 +435,20 @@ function runsTopLevelSetup(config: PortlerConfig, setup: boolean | undefined): b
 }
 
 /** Resolves the `runtime:` entries startPhase uses for `names`, installing what is missing, so `restart` can refuse a
- * bad or unlocked entry before it stops anything. Throws as startPhase would. */
-export async function prepareRuntimes(config: PortlerConfig, names: readonly string[], setup: boolean | undefined): Promise<void> {
-  // The commands' PATH, for the checks that need one (Elixir's erl): the use_env files', else Portler's own. A PATH in
-  // `env:` may hold references only the start resolves; the start checks it then.
-  const filePath = (await loadBaseEnv(config, { allowMissing: true, quiet: true })).PATH ?? process.env.PATH ?? '';
-  const pathEnv = (env: Record<string, unknown>): EnvMap => ('PATH' in config.env || 'PATH' in env ? {} : { PATH: filePath });
+ * bad or unlocked entry before it stops anything. Throws as startPhase would. `hostEnvs` and `projectEnv` are the envs
+ * startPhase gives the tools (a container service's host view), so a check that reads PATH (Elixir's erl) sees its PATH. */
+export async function prepareRuntimes(
+  config: PortlerConfig,
+  names: readonly string[],
+  setup: boolean | undefined,
+  hostEnvs: ReadonlyMap<string, EnvMap>,
+  projectEnv: EnvMap,
+): Promise<void> {
   for (const name of names) {
     const service = config.services[name]!;
-    if (usesHostRuntime(service, setup)) await withOwnerRuntime(pathEnv(service.env), service.runtime, `service "${name}"`, config);
+    if (usesHostRuntime(service, setup)) await withOwnerRuntime(hostEnvs.get(name) ?? {}, service.runtime, `service "${name}"`, config);
   }
-  if (runsTopLevelSetup(config, setup)) await withOwnerRuntime(pathEnv({}), config.runtime, 'top-level setup', config);
+  if (runsTopLevelSetup(config, setup)) await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config);
   await resolveGeneratedRuntimes(config, names.filter((name) => config.services[name]!.docker?.build?.generated));
 }
 

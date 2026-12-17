@@ -36,9 +36,10 @@ export function elixirOtpBuilds(releases: readonly Release[], version: string): 
  * Why Elixir `version` cannot run on Erlang/OTP `otp` (a major version), from the builds Hex.pm lists; undefined when
  * it can, or when the list does not tell. The oldest OTP is the release's own oldest build (its plain build is made
  * with that one). The newest is the newest build of any release in its line: Hex.pm made no `-otp-28` build of 1.18.5
- * and later, which run on OTP 28 as 1.18.4 does.
+ * and later, which run on OTP 28 as 1.18.4 does. Without `checkNewest` (an old list, which may predate builds for a newer
+ * OTP) only the oldest is checked.
  */
-export function elixirOtpMismatch(releases: readonly Release[], version: string, otp: number, erlangEntry: string): string | undefined {
+export function elixirOtpMismatch(releases: readonly Release[], version: string, otp: number, erlangEntry: string, checkNewest = true): string | undefined {
   const builds = elixirOtpBuilds(releases, version);
   const builtFor = /-otp-(\d+)$/.exec(version)?.[1];
   const base = version.replace(/-otp-\d+$/, '');
@@ -52,8 +53,8 @@ export function elixirOtpMismatch(releases: readonly Release[], version: string,
     return match && line !== undefined && match[1]!.startsWith(line) ? [Number(match[2])] : [];
   });
   const oldest = Math.max(builds[0]!, Number(builtFor ?? 0));
-  const newest = Math.max(...builds, ...inLine);
-  if (otp >= oldest && otp <= newest) return undefined;
+  const newest = Math.max(oldest, ...builds, ...inLine);
+  if (otp >= oldest && (otp <= newest || !checkNewest)) return undefined;
   return `elixir ${builtFor === undefined ? base : version} runs on Erlang/OTP ${oldest === newest ? oldest : `${oldest} to ${newest}`}, and ${erlangEntry} is OTP ${otp}: list an erlang in that range, or another elixir`;
 }
 
