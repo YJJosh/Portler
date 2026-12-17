@@ -324,6 +324,13 @@ describe('runnerWithDeadline', () => {
     assert.match(result.stderr, /did not answer within/);
   });
 
+  it('with shared, gives all its commands one deadline', async () => {
+    const run = runnerWithDeadline(600, { shared: true });
+    const wait = ['-e', 'setTimeout(() => {}, 400)'];
+    assert.equal((await run(process.execPath, wait)).code, 0);
+    assert.match((await run(process.execPath, wait)).stderr, /did not answer within/);
+  });
+
   it('also ends a command that ignores SIGTERM', async () => {
     const run = runnerWithDeadline(200);
     const started = Date.now();
