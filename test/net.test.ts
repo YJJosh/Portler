@@ -15,6 +15,7 @@ import { parseUserNetwork, resetNetworkSettings } from '../src/net/settings.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { proxyEnv, proxyFor } from '../src/net/proxy.ts';
 import { downloadVerified, fetchText } from '../src/runtime/http.ts';
+import { describeNetworkError, request } from '../src/net/request.ts';
 
 const TLS = path.resolve(import.meta.dirname, 'fixtures/tls');
 const VARIABLES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'PORTLER_CA_CERTS', 'NODE_EXTRA_CA_CERTS', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'NETRC', 'PORTLER_CONFIG', 'PORTLER_GLOBAL_DIR', 'PORTLER_RELEASES_URL', 'TEST_TOKEN'];
@@ -35,6 +36,25 @@ afterEach(() => {
   }
   resetNetrcCache();
   resetNetworkSettings();
+});
+
+describe('connection errors', () => {
+  it('give a reason when every address of a host failed', async () => {
+    const timedOut = (address: string) => Object.assign(new Error(`connect ETIMEDOUT ${address}`), { code: 'ETIMEDOUT' });
+    const every = Object.assign(new AggregateError([timedOut('192.0.2.1:443'), timedOut('[2001:db8::1]:443')], ''), { code: 'ETIMEDOUT' });
+    assert.equal(describeNetworkError(every), 'every address failed: connect ETIMEDOUT 192.0.2.1:443; connect ETIMEDOUT [2001:db8::1]:443');
+    assert.equal(describeNetworkError(Object.assign(new Error(''), { code: 'ECONNRESET' })), 'the connection failed (ECONNRESET)');
+    assert.equal(describeNetworkError(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })), 'socket hang up (ECONNRESET)');
+
+    // localhost has one or two addresses here; either way the reason names the refusal.
+    const closed = await new Promise<number>((resolve) => {
+      const server = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = server.address() as net.AddressInfo;
+        server.close(() => resolve(port));
+      });
+    });
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal }), /could not reach http:\/\/localhost:\d+\/x: (every address failed: )?connect ECONNREFUSED \S+(; connect ECONNREFUSED \S+)*$/);
+  });
 });
 
 describe('proxyFor', () => {
