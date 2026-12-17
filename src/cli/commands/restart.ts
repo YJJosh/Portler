@@ -10,7 +10,7 @@ import { assertContainerEnv } from '../../process/docker.ts';
 import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
-import { withLifecycleLock } from '../../state/lock.ts';
+import { RESTART_PURPOSE, withLifecycleLock } from '../../state/lock.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
@@ -639,5 +639,5 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
         }
       }
     }
-  });
+  }, { purpose: RESTART_PURPOSE });
 }

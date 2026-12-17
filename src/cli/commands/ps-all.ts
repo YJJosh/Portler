@@ -10,6 +10,7 @@ import type { ServiceLiveness } from '../../process/index.ts';
 import { pidsPath } from '../../process/pids.ts';
 import { launchContextPath, launchedServices, readLaunchContext } from '../../k8s/index.ts';
 import { assertUsablePortlerDir, portlerDir, readState, statePath } from '../../state/index.ts';
+import { lifecycleLockHolder, STARTING_PURPOSES } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
@@ -42,6 +43,8 @@ interface ServiceView {
   share: string | null;
   startedAt: string | null;
   earlierRun: boolean;
+  /** The run that recorded it still waits for it to be ready (as in `ps`). */
+  starting: boolean;
   /** For the table: the ps status label. */
   label: string;
 }
@@ -61,6 +64,8 @@ interface ProjectView {
   problems: string[];
   /** The cluster `up k8s` deployed to could not be asked. */
   clusterUnreachable: boolean;
+  /** An `up` or `restart` holds the project's lifecycle lock now: what it does, for the table. */
+  startingBy: string | null;
 }
 
 type EntryCheck = 'absent' | 'file' | 'unusable';
@@ -142,6 +147,7 @@ function recordedService(
   liveness: ServiceLiveness,
   shared: string,
   earlierRun: boolean,
+  starting: boolean,
 ): ServiceView {
   const mode = modeOf(info);
   return {
@@ -151,6 +157,7 @@ function recordedService(
     pid: info.pid,
     status: liveness.status,
     via: liveness.status === 'running' ? liveness.via : null,
+    starting,
     port: info.port ?? null,
     transport: info.port === undefined ? null : mode === 'k8s' ? 'tcp' : transportFromConfig(config, name),
     url: info.url ?? null,
@@ -162,13 +169,13 @@ function recordedService(
     share: info.share?.target ?? null,
     startedAt: info.startedAt,
     earlierRun,
-    label: statusLabel(liveness),
+    label: starting ? 'starting' : statusLabel(liveness),
   };
 }
 
 function clusterService(name: string, status: 'running' | 'unknown'): ServiceView {
   return {
-    name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', port: null, transport: null, url: null,
+    name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', starting: false, port: null, transport: null, url: null,
     shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false,
     label: status === 'running' ? 'running (cluster)' : 'unknown (cluster unreachable)',
   };
@@ -177,7 +184,7 @@ function clusterService(name: string, status: 'running' | 'unknown'): ServiceVie
 function stoppedService(config: PortlerConfig, name: string, state: StateFile | null): ServiceView {
   const assignment = state?.services[name];
   return {
-    name, mode: null, prod: false, pid: null, status: 'stopped', via: null,
+    name, mode: null, prod: false, pid: null, status: 'stopped', via: null, starting: false,
     port: assignment?.port ?? null,
     transport: assignment ? assignment.transport ?? 'tcp' : name === PROXY_SERVICE_NAME ? 'tcp' : transportFromConfig(config, name),
     url: assignment?.url ?? null,
@@ -222,7 +229,11 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     if (entry.status === 'running' && entry.via === 'group') problems.push(`${name}: ${entry.message}`);
   }
   const shared = await Promise.all(kept.map(({ name, info, liveness: entry }) => sharedLabel(config, name, info, entry)));
-  const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) => recordedService(config, name, info, entry, shared[index]!, earlierRun));
+  // Also with nothing recorded yet: `up` may still be in its setup steps.
+  const holder = folder === 'present' && unsafe === null ? await lifecycleLockHolder(known.dir).catch(() => null) : null;
+  const startingBy = holder?.purpose !== undefined && STARTING_PURPOSES.includes(holder.purpose) ? `${holder.purpose}, pid ${holder.pid}` : null;
+  const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) =>
+    recordedService(config, name, info, entry, shared[index]!, earlierRun, holder !== null && !earlierRun && info.startingBy === holder.pid && entry.status === 'running'));
 
   let clusterUnreachable = false;
   // As `ps`: the cluster is asked only while `up k8s` has a launch record. One that cannot be read may name a cluster
@@ -291,6 +302,7 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     services,
     problems,
     clusterUnreachable,
+    startingBy,
   };
 }
 
@@ -306,7 +318,8 @@ const STATUS_ORDER = { running: 0, unknown: 1, stopped: 2 } as const;
 function folderNote(project: ProjectView): string {
   if (project.folder === 'gone') return project.status === 'stopped' ? 'folder gone' : 'folder gone; "portler clean --global" stops what still runs';
   if (project.folder === 'unknown') return 'folder cannot be checked';
-  return project.config.error ? 'portler.yml cannot be loaded' : '';
+  if (project.config.error) return 'portler.yml cannot be loaded';
+  return project.status === 'stopped' && project.startingBy ? project.startingBy : '';
 }
 
 /** The folder's name, and the `name:` from portler.yml when that differs. */
@@ -399,6 +412,7 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
         config: project.config,
         projectUrl: project.projectUrl,
         lastUpAt: project.lastUpAt,
+        starting: project.startingBy !== null,
         services: project.services.map(serviceJson),
         problems: project.problems,
       })),

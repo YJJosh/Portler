@@ -281,7 +281,7 @@ async function downFromRecord(projectDir: string, args: ParsedArgs): Promise<num
       process.stderr.write('[portler] warning: what "portler up k8s" deployed may still run in the cluster; fix portler.yml and run "portler down k8s"\n');
     }
     return reportStop(result, false);
-  });
+  }, { purpose: 'portler down is stopping services' });
 }
 
 // Plain `down` stops only port-forwards. A port-less Kubernetes service has no entry, so while `up k8s` has a
@@ -376,5 +376,5 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
       const deployed = cluster ? ((await deployedK8sServices(cluster, target)) ?? []) : [];
       await warnAboutDependents(config, takenAway, before, mode, args.file, new Set(result.remaining), deployed);
     });
-  });
+  }, { purpose: 'portler down is stopping services' });
 }
