@@ -474,7 +474,7 @@ export interface EarlySetup {
 /** Runs, before `restart` stops anything, the image builds and setup steps its start would run, with the ports the
  * services have now, so a failing one leaves the old copies running. Returns why not when that start could differ: a
  * port not known for sure, another mode or volume set, a volume still to be made. A service with a dependency that this
- * restart starts, or that is not running, keeps its setup (and its plain build) for after the stop, as before. */
+ * restart starts, or that is not running, keeps its setup (and its plain build after it) for after the stop, as before. */
 export async function setupBeforeStop(
   rawConfig: PortlerConfig,
   mode: RunMode,
@@ -554,8 +554,10 @@ export async function setupBeforeStop(
   const plainBuilds = new Set<string>();
   for (const name of names) {
     const service = config.services[name]!;
-    // Its setup may need them (a migration needs its database): it waits for the start, as before.
-    if (expandAndOrderServices(config, [name]).some((other) => other !== name && !kept(other))) continue;
+    // Its setup may need them (a migration needs its database): it waits for the start, as before, and so does a build
+    // that may use what that setup writes. A build alone needs no dependency.
+    const waits = expandAndOrderServices(config, [name]).some((other) => other !== name && !kept(other));
+    if (waits && stepsFor(service)) continue;
     if (stepsFor(service)) {
       const hostEnv = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env;
       const env = usesHostRuntime(service, options.setup)
@@ -580,12 +582,15 @@ async function earlySetupFor(
   assignments: Assignments,
   setupMode: string,
   newVolumes: readonly string[] | undefined,
+  /** A dependency this start starts that early steps ran beside, as `service`'s dependency `started`. */
+  replanned: { service: string; started: string } | undefined,
 ): Promise<EarlySetup | undefined> {
   if (early === undefined) return undefined;
   const moved = Object.keys({ ...early.ports, ...assignments }).find((name) => early.ports[name] !== assignments[name]?.port);
   const reason = moved !== undefined
     ? `the port of ${moved} is ${assignments[moved]?.port ?? 'gone'}, not ${early.ports[moved] ?? 'none'} as before the stop`
-    : newVolumes?.length ? `volume ${newVolumes.join(', ')} is new` : early.setupMode !== setupMode ? 'the setup mode changed' : undefined;
+    : newVolumes?.length ? `volume ${newVolumes.join(', ')} is new` : early.setupMode !== setupMode ? 'the setup mode changed'
+    : replanned ? `${replanned.started}, which ${replanned.service} needs, starts again` : undefined;
   if (reason === undefined) return early;
   // Receipts the early steps wrote held for the other ports: those steps run again too.
   const receipts = projectStatePath(config.projectDir, 'setup.json');
@@ -820,9 +825,16 @@ export async function startPhase(
     const projectSetupEnv = runsTopLevelSetup(config, options.setup)
       ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config, options.signal) : projectEnv;
 
-    const early = await earlySetupFor(options.earlySetup, config, assignments, setupModeKey(config, mode, options.prod), newVolumes);
-    // Only without a dependency this start starts: its setup ran against the old copy of that one.
-    const startedDependency = (name: string): boolean => expandAndOrderServices(config, [name]).some((other) => other !== name && selectedNames.includes(other));
+    // A dependency of a service whose setup ran before the stop exited since, and this start starts it: that setup (and a
+    // build after it) ran against the old copy, so all runs again.
+    const hasSteps = (name: string): boolean => options.setup !== false && (config.services[name]?.setup?.length ?? 0) > 0;
+    const leaned = options.earlySetup
+      ? [...options.earlySetup.services, ...[...options.earlySetup.plainBuilds].filter(hasSteps)].flatMap((service) => {
+        const started = config.services[service] && expandAndOrderServices(config, [service]).find((other) => other !== service && selectedNames.includes(other));
+        return started ? [{ service, started }] : [];
+      })[0]
+      : undefined;
+    const early = await earlySetupFor(options.earlySetup, config, assignments, setupModeKey(config, mode, options.prod), newVolumes, leaned);
     // Before setup and before anything starts: a failed build then leaves nothing behind.
     const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated && !early?.builds.has(name));
     if (generatedBuilds.length > 0) {
@@ -911,7 +923,7 @@ export async function startPhase(
         const { env: serviceEnv, explicitKeys } = serviceEnvs.get(serviceName)!;
         const hostEnv = hostEnvs.get(serviceName)!;
         // An image built from `runtime` runs the service's setup steps in its build.
-        const ranEarly = (done: ReadonlySet<string> | undefined): boolean => done?.has(serviceName) === true && !startedDependency(serviceName);
+        const ranEarly = (done: ReadonlySet<string> | undefined): boolean => done?.has(serviceName) === true;
         if (options.setup !== false && !service.docker?.fromRuntime && !ranEarly(early?.services)) {
           await runSetupStep(config, service, setupEnvs.get(serviceName) ?? hostEnv, setupMode, options.setup, options.signal, setupReferences(service));
         }

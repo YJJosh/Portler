@@ -334,6 +334,46 @@ describe('restart runs setup before it stops', () => {
     assert.doesNotMatch(failed.stderr, /Restart stopped nothing|old copy/);
   });
 
+  it('runs a step again after the stop when the dependency it ran beside before the stop exited in between', async () => {
+    // The step stops db the first time, as a dependency can exit while restart runs.
+    await config('services:\n  db:\n    command: echo $$ > dbpid; exec sleep 300\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    depends_on: [db]\n    healthcheck: none\n    setup: [{run: "[ ! -e arm ] || [ -e killed ] || { touch killed; kill $(cat dbpid); }; echo ran >> api-step"}]\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await fs.writeFile(path.join(projectDir, 'arm'), '');
+    await config('services:\n  db:\n    command: echo $$ > dbpid; exec sleep 300\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    depends_on: [db]\n    healthcheck: none\n    setup: [{run: "[ ! -e arm ] || [ -e killed ] || { touch killed; kill $(cat dbpid); }; echo ran >> api-step  "}]\n');
+    const restarted = portler('restart', 'api');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.ok(await fs.access(path.join(projectDir, 'killed')).then(() => true, () => false), restarted.stdout);
+    // Once beside the old db, once after db started again.
+    assert.deepEqual((await fs.readFile(path.join(projectDir, 'api-step'), 'utf8')).trim().split('\n'), ['ran', 'ran', 'ran'], restarted.stdout);
+    assert.ok(restarted.stdout.lastIndexOf('db: started') < restarted.stdout.lastIndexOf('setup service:api'), restarted.stdout);
+  });
+
+  it('builds a plain image with no setup steps before the stop, also when its dependency restarts', async () => {
+    const bin = path.join(projectDir, 'bin');
+    await fs.mkdir(bin);
+    const calls = path.join(projectDir, 'docker-calls');
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\n[ "$1" = build ] && [ -e ${JSON.stringify(path.join(projectDir, 'broken'))} ] && { echo "COMPILE ERROR" >&2; exit 1; }\nexit 0\n`, { mode: 0o755 });
+    await config('services:\n  api:\n    command: exec sleep 300\n    healthcheck: none\n  web:\n    image: portler-test-web\n    build: {context: .}\n    command: sleep 30\n    depends_on: [api]\n    healthcheck: none\n');
+    const { loadConfig } = await import('../src/config/loader.ts');
+    const { setupBeforeStop } = await import('../src/cli/commands/up.ts');
+    const oldPath = process.env.PATH;
+    const oldGlobal = process.env.PORTLER_GLOBAL_DIR;
+    process.env.PATH = `${bin}${path.delimiter}${env.PATH}`;
+    process.env.PORTLER_GLOBAL_DIR = env.PORTLER_GLOBAL_DIR;
+    try {
+      const loaded = await loadConfig(projectDir);
+      const entry = { pid: 1, command: 'x', cwd: projectDir, startedAt: '', runMode: 'local' as const };
+      const running = new Map([['api', entry], ['web', entry]]);
+      const early = await setupBeforeStop(loaded, 'local', ['api', 'web'], new Set(['api', 'web']), running, [], {});
+      assert.ok('done' in early && early.done.plainBuilds.has('web'), JSON.stringify(early));
+      await fs.writeFile(path.join(projectDir, 'broken'), '');
+      await assert.rejects(setupBeforeStop(loaded, 'local', ['api', 'web'], new Set(['api', 'web']), running, [], {}), /exit 1/);
+    } finally {
+      process.env.PATH = oldPath;
+      process.env.PORTLER_GLOBAL_DIR = oldGlobal;
+    }
+  });
+
   it('builds a plain image after its setup steps and before the stop, so a failed build stops nothing', async () => {
     const bin = path.join(projectDir, 'bin');
     await fs.mkdir(bin);
