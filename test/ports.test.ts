@@ -189,7 +189,7 @@ describe('allocateAssignments', () => {
       const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
       await assert.rejects(
         allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
-        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use on this machine\\. Stop what holds them, or make port_range ${busyPort}-${busyPort} larger`),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 could not be opened on 127\\.0\\.0\\.1 \\(another program holds them, or this user or host cannot use them\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
       );
     } finally {
       await close();

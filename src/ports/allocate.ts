@@ -116,21 +116,26 @@ async function choosePort(
 function noFreePortMessage(config: PortlerConfig, service: ServiceConfig, size: number, reserved: number): string {
   const { start, end } = config.portRange;
   const range = `port_range ${start}-${end}`;
-  const needing = servicesToAllocate(config).map((each) => each.name);
-  if (needing.length > size) {
-    return `${range} has ${size} ${size === 1 ? 'port' : 'ports'}, but ${needing.length} services need one (${needing.join(', ')}); make the range larger`;
-  }
-  const busy = size - reserved;
   // Below ip_unprivileged_port_start (1024 unless lowered) Linux lets only root open a port, so every probe there fails.
   const unprivileged = process.platform === 'linux' && process.getuid?.() !== 0 ? unprivilegedPortStart() : 0;
   if (end < unprivileged && reserved === 0) {
     return `${range} lies below ${unprivileged}, where on Linux only root may open a port, so no port in it could be used for ${service.name}; use a range from ${unprivileged} up`;
   }
+  // A service that prefers a declared port outside the range takes it when it is free.
+  const needing = servicesToAllocate(config)
+    .filter((each) => !(each.preferDeclaredPort && each.port !== undefined && !inPortRange(config, each.port)))
+    .map((each) => each.name);
+  if (needing.length > size) {
+    return `${range} has ${size} ${size === 1 ? 'port' : 'ports'}, but ${needing.length} services need one (${needing.join(', ')}); make the range larger`;
+  }
+  const failed = size - reserved;
   const why = [
     ...(reserved > 0 ? [`${reserved} reserved by Portler (other services of this project, or other projects)`] : []),
-    ...(busy > 0 ? [`${busy} in use on this machine`] : []),
+    // A bind can fail for more than a program that holds the port: an address this machine does not have, or a port
+    // only root may open.
+    ...(failed > 0 ? [`${failed} could not be opened on ${service.host} (another program holds them, or this user or host cannot use them)`] : []),
   ];
-  return `no free ports available in range ${start}-${end} for ${service.name}: ${why.join(', ')}. Stop what holds them, or make ${range} larger`;
+  return `no free ports available in range ${start}-${end} for ${service.name}: ${why.join(', ')}. Free some, or make ${range} larger`;
 }
 
 /** Assigns every declared port; only `reserveServices` get registry entries and are re-probed, so never list
