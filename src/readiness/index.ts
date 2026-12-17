@@ -354,11 +354,12 @@ export async function waitForServiceReady(
 
   process.stdout.write(`[portler] waiting for ${service.name} to be ready (${healthcheck.type})...\n`);
 
-  while (Date.now() - startedAt <= healthcheck.timeoutMs) {
+  // At least one check: a container that took the whole timeout to start may be ready at once.
+  for (let first = true; first || Date.now() - startedAt <= healthcheck.timeoutMs; first = false) {
     signal?.throwIfAborted();
     if (childHasExited()) throw exitedError(service, logFile);
 
-    const remainingMs = Math.max(1, healthcheck.timeoutMs - (Date.now() - startedAt));
+    const remainingMs = Math.max(first ? Math.min(healthcheck.timeoutMs, 1_000) : 1, healthcheck.timeoutMs - (Date.now() - startedAt));
     const ready = await checkReady(config, service, env, assignments, assignment, healthcheck, remainingMs, tcpHoldMs, signal, resolve);
     // A probe can pass after the process died (Docker's proxy keeps accepting), so the exit wins.
     signal?.throwIfAborted();

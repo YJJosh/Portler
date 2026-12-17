@@ -705,6 +705,10 @@ export async function startPhase(
           child.once('exit', () => {
             childExited = true;
           });
+          // A spawn that fails emits only 'error', never 'exit'.
+          child.once('error', () => {
+            childExited = true;
+          });
           children.set(serviceName, child);
           if (options.detach) child.unref();
           if (service.docker) {
