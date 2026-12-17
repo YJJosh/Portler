@@ -476,7 +476,7 @@ async function prepareRestart(
       };
       for (const [key, value] of Object.entries(buildArgs)) {
         try {
-          resolveEnvValue(value, assignments, buildOptions);
+          resolveEnvValue(value, assignments, { ...buildOptions, envValue: true });
         } catch (error) {
           throw new Error(`services.${name}.build.args.${key}: ${(error as Error).message}`);
         }

@@ -7,7 +7,7 @@ The `portler.yml` format is being improved and can change in breaking ways in up
 :::
 
 ::: info YAML subset
-Portler uses its own hand-rolled YAML parser covering a practical subset: mappings, block and inline lists, scalars, quoting, and comments. Anchors, multi-document files, and other exotic features are not supported.
+Portler uses its own hand-rolled YAML parser covering a practical subset: mappings, block and inline lists, scalars, quoting, and comments. Outside `{…}` and `[…]`, a quoted string must close on the line it starts on; for text over several lines use a block scalar (`|` or `>`). Anchors, multi-document files, and other exotic features are not supported.
 :::
 
 ::: tip Editor autocomplete
@@ -35,7 +35,7 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 | `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
 | `host` | string | `127.0.0.1` | Default bind/probe host for all services |
 | `url_host` | string | `localhost` | Default host used in generated URLs |
-| `protocol` | string | `http` | Default URL scheme |
+| `protocol` | string | `http` | Default URL scheme: letters, digits, `+`, `.` or `-`, starting with a letter (`https`, `postgres`), without `://`. Portler writes it in lowercase |
 | `port_range` | `{start, end}` | `51000`–`59999` | Range scanned for free ports |
 | `port_start` / `port_end` | integer | `51000` / `59999` | Flat alternative to `port_range` |
 | `prefer_declared_port` | boolean | `false` | Try each service's declared `port:` first when free |
@@ -69,11 +69,11 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | `prefer_declared_port` | boolean | top-level value | Try the declared `port:` first when free |
 | `depends_on` | string \| list \| mapping | `[]` | Dependencies; see [depends_on](#depends-on) |
 | `healthcheck` | string \| object \| `none`/`false` | tcp when `port` is set | Readiness check; see [healthcheck](#healthcheck). Alias: `ready` |
-| `image` | string | — | Docker image; makes this a Docker service |
+| `image` | string | — | Docker image; makes this a Docker service. A name Docker cannot pull or tag (`x:::`, uppercase in the repository path, a short digest, empty) is refused when the file loads |
 | `build` | string \| object | — | Docker build config; makes this a Docker service. See [build](#build) |
 | `dockerfile` | string | — | Shorthand for `build: {context: ., dockerfile: ...}` |
 | `volumes` | list | `[]` | Docker volumes; makes this a Docker service. See [volumes](#volumes) |
-| `container_name` | string | `portler-<project>-<hash>-<service>` | Docker container name; must be unique across the project's services in a run mode. Alias: `containerName` |
+| `container_name` | string | `portler-<project>-<hash>-<service>` | Docker container name (two or more characters: letters, digits, `_`, `.` or `-`, starting with a letter or digit); must be unique across the project's services in a run mode. Alias: `containerName` |
 | `type` | `docker` | — | Force Docker service without other Docker keys; it still needs an image, a build or a `runtime:` |
 | `docker` | `true` \| string \| object | — | Docker-mode override, used only by `portler up docker`. See [docker](#docker-mode-override) |
 | `k8s` | `true` \| object | — | Kubernetes-mode config, used only by `portler up k8s`. See [k8s](#k8s) |
@@ -392,7 +392,7 @@ See [Proxy: one project URL](/guide/proxy).
 
 ## Service references
 
-Env values (top-level and per-service) can reference other services, either as the whole value (`backend.url`) or interpolated (`${postgres.port}`). Valid properties: `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports). `self` names the service whose env, setup, healthcheck or exports it is (`${self.port}`). `${portler.checkout_id}` is an id of this checkout, different in each worktree or clone ([one value per checkout](/guide/services#one-value-per-checkout)); `portler` is no service's name. `$${a.b}` gives the text `${a.b}` instead of resolving it; a `$$` anywhere else stays as written.
+Env values (top-level and per-service) can reference other services, either as the whole value (`backend.url`) or interpolated (`${postgres.port}`). Valid properties: `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports). `self` names the service whose env, setup, healthcheck or exports it is (`${self.port}`). `${portler.checkout_id}` is an id of this checkout, different in each worktree or clone ([one value per checkout](/guide/services#one-value-per-checkout)); `portler` is no service's name. `$${a.b}` gives the text `${a.b}` instead of resolving it. In an env value (and a build arg or export), `${}` and a `${a.b` with no `}` before the next `$` are errors; write `$${}` or `$${a.b` for that text. Commands (`setup`, `healthcheck`, `tasks`) pass them on as written, `$${}` too, since a shell or script may mean them. Any other `$$` stays as written.
 
 `address` is `host:port` as the reader sees it: `localhost:<assigned port>` from a process on your machine (including setup steps, healthcheck commands and `portler run`), `<service>:<port>` from a container on the project network or from a pod in [Kubernetes mode](/guide/kubernetes), and `host.docker.internal:<assigned port>` from a container reaching a local process. `url`, `port` and `host` are the host-side values while Portler runs the project and in a plain `k8s render`; `compose render` and `k8s render --prod` or `--release` allocate no host ports, so there they, `url_host` and `local_url` are the in-network ones (`http://<service>:<port>`), like `address`. See [Services & environment](/guide/services#one-address-for-every-mode). With [`up --share`](/guide/sharing#references-between-services), `url` and `url_host` give the shared address and `local_url` the one this machine uses; without it `local_url` equals `url`. See [Services & environment](/guide/services#service-references).
 

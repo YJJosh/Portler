@@ -9,6 +9,11 @@ import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConf
 export type EnvViewer = 'host' | 'container' | 'cluster';
 
 export interface ResolveOptions {
+  /**
+   * An env value (or build arg): `${}` and an unclosed `${a.b` are errors there, and `$${}` and `$${a.b` their text.
+   * In a command they are passed on as written: a shell or a script may mean them (`/[${}]/`).
+   */
+  envValue?: boolean;
   /** Where the reader runs. Default: host. Without `config` every reader is treated as one on the host. */
   viewer?: EnvViewer;
   /** The service `self.*` stands for. */
@@ -199,6 +204,7 @@ function configEnvValue(config: PortlerConfig, serviceName: string, key: string,
   const entry = envEntryValue(merged[key]);
   if (entry === undefined) return undefined;
   const value = resolveEnvValue(entry.value, assignments, {
+    envValue: true,
     config,
     viewer: serviceViewer(config, service),
     self: serviceName,
@@ -254,7 +260,7 @@ function resolveReference(reference: string, assignments: Assignments, options: 
       throw new Error(`cannot resolve "${reference}": an export cannot read an env value that uses an export ("${name}")`);
     }
     try {
-      return resolveEnvValue(exports[property], assignments, { ...options, self: serviceName, exportOf: name });
+      return resolveEnvValue(exports[property], assignments, { ...options, envValue: true, self: serviceName, exportOf: name });
     } catch (error) {
       const message = `in export "${name}": ${(error as Error).message}`;
       throw error instanceof MissingExportValueError ? new MissingExportValueError(message) : new Error(message);
@@ -300,11 +306,37 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
     }
   }
 
-  return value.replaceAll(/(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (full, escape: string, reference: string) => {
-    // `$${a.b}` is the text `${a.b}`.
+  if (options.envValue) assertNoBrokenReference(value);
+  return value.replaceAll(options.envValue ? ENV_VALUE_REFERENCE : REFERENCE, (full, escape: string, body: string) => {
+    // `$${a.b}` is the text `${a.b}`, and so on for the broken forms assertNoBrokenReference allows escaped.
     if (escape) return full.slice(1);
+    const reference = body.slice(0, -1);
     return orSayHowToKeepText(() => resolveReference(reference, assignments, options), ` If you mean the text "\${${reference}}" itself, write "$\${${reference}}".`);
   });
+}
+
+/** `${a.b}`, or `$${a.b}` for its text. */
+const REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})/g;
+/** `${}`, and `${a.b` with no `}` before the next `$`: they look like references but name none. */
+const BROKEN_REFERENCE = String.raw`\}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]*(?![A-Za-z0-9_.}])(?![^}$]*\})`;
+/** REFERENCE plus the broken forms, so that `$${}` and `$${a.b` give their text. */
+const ENV_VALUE_REFERENCE = new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})`, 'g');
+
+/** Says what is wrong with a broken reference in an env value, instead of passing it on as text. */
+function assertNoBrokenReference(value: string): void {
+  for (const match of value.matchAll(new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE})`, 'g'))) {
+    if (match[1]) continue;
+    const body = match[2]!;
+    const text = `\${${body}`;
+    const keep = `If you mean the text "${text}" itself, write "$${text}".`;
+    throw new Error(
+      body === '}'
+        ? `"\${}" names no reference; write a service and property, like \${web.port}. ${keep}`
+        : body.endsWith('.')
+          ? `"${text}" names no property; write one and a closing "}", like \${${body}port}. ${keep}`
+          : `"${text}" has no closing "}"; write \${${body}}. ${keep}`,
+    );
+  }
 }
 
 // Only where the error starts: an export's own text is resolved by a nested call, which gives its own hint.
@@ -359,7 +391,7 @@ export function resolveEnvMap(
     const entry = envEntryValue(value);
     if (entry === undefined) continue;
     try {
-      output[key] = resolveEnvValue(entry.value, assignments, secrets ? { ...options, onSecret: () => secrets.add(key) } : options);
+      output[key] = resolveEnvValue(entry.value, assignments, { ...options, envValue: true, ...(secrets ? { onSecret: () => secrets.add(key) } : {}) });
     } catch (error) {
       if (!(error instanceof MissingExportValueError) || !options.onMissingExportValue) throw error;
       options.onMissingExportValue(key, error.message);
