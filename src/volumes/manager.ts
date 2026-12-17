@@ -597,7 +597,7 @@ export async function missingManagedVolumes(config: PortlerConfig, serviceNames:
 }
 
 /** A mistyped `--volume-set` creates an empty variant, which looks like data loss: warns when the variant is missing
- * but the base or other sets exist. Never throws on Docker errors; they surface when the services start. */
+ * but the default or other sets exist. Never throws on Docker errors; they surface when the services start. */
 export async function warnMissingVolumeSetVariants(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (!config.volumeSet) return;
   // A linked checkout copies a missing set from its source first (seedCheckoutVolumes), which says when there is none.
