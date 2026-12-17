@@ -79,12 +79,27 @@ export async function isPortFree(port: number, host = '127.0.0.1', transport: Po
   return (await portBlocker(port, host, transport)) === undefined;
 }
 
-/** Undefined when this machine can open a port on `host`, else why not (an unknown name, an address it lacks). */
-export async function hostProblem(host: string): Promise<string | undefined> {
-  const code = await tcpPortBlocker(0, host, 'strict');
-  if (code === undefined) return undefined;
-  if (code === 'ENOTFOUND') return 'no such address or name';
-  if (code === 'EAI_AGAIN') return 'its name could not be looked up';
-  if (code === 'EADDRNOTAVAIL') return 'no network interface of this machine has it';
-  return code;
+/** What `hostProblem` returns when DNS did not answer: the name may be right. */
+export const LOOKUP_FAILED = 'DNS did not answer';
+
+/** Undefined when this machine can open a port on `host` (on each protocol of `transport`), else why not: an unknown
+ * name or an address it lacks. Other bind errors (EACCES, EPERM) are left to the port probes, which name them per port. */
+export async function hostProblem(host: string, transport: PortTransport = 'tcp'): Promise<string | undefined> {
+  if (host.trim() === '' || host.trim() !== host) return 'it is empty or has spaces around it';
+  // As the port probes do: `localhost` is probed on 127.0.0.1, without a DNS lookup.
+  const [address] = checkHosts(host)[0]!;
+  for (const protocol of transportProtocols(transport)) {
+    let code: string | undefined;
+    try {
+      code = protocol === 'tcp' ? await tcpPortBlocker(0, address, 'strict') : await udpPortBlocker(0, address, 'strict');
+    } catch {
+      return 'it is not a valid address';
+    }
+    if (code === 'ENOTFOUND' || code === 'EAI_FAIL' || code === 'EAI_NONAME') return 'no such address or name';
+    if (code === 'EAI_AGAIN') return LOOKUP_FAILED;
+    if (code === 'EADDRNOTAVAIL') return 'no network interface of this machine has it';
+    if (code === 'EAFNOSUPPORT') return 'this machine has no IPv6';
+    if (code === 'EINVAL') return /^fe80:/i.test(address) && !address.includes('%') ? 'a link-local IPv6 address needs a zone, such as fe80::1%eth0' : 'it is not a valid address';
+  }
+  return undefined;
 }

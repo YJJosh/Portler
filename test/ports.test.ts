@@ -10,6 +10,7 @@ import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
 import { isPortFree } from '../src/ports/probe.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
+import { withRegistryLock } from '../src/ports/lock.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
 import { writePids } from '../src/process/pids.ts';
 import type { PortlerConfig, RegistryFile, ServiceConfig, StateFile } from '../src/types/index.ts';
@@ -196,24 +197,28 @@ describe('allocateAssignments', () => {
     }
   });
 
-  it('fails at once for a host this machine does not have, before it scans the range under the registry lock', async () => {
-    for (const [host, why] of [
-      // Without a DNS server the lookup fails with EAI_AGAIN instead of ENOTFOUND.
-      ['example.invalid', '(no such address or name|its name could not be looked up)'],
-      ['999.1.1.1', '(no such address or name|its name could not be looked up)'],
-      ['192.0.2.1', 'no network interface of this machine has it'],
-    ]) {
-      const config = { ...makeConfig('/project-a', [makeService('api', { host }), makeService('web', { host })]), host };
-      const started = Date.now();
-      await assert.rejects(
-        allocateAssignments(config, null, ['api', 'web'], NO_RUNNING),
-        new RegExp(`^Error: host "${host.replaceAll('.', '\\.')}" \\(host in portler\\.yml\\) is not an address on this machine: ${why}\\. Use an address this machine has`),
-        host,
-      );
-      assert.ok(Date.now() - started < 5_000, `${host} took ${Date.now() - started} ms`);
-    }
-    const ownHost = { ...makeConfig('/project-a', [makeService('api', { host: '192.0.2.1' })]) };
-    await assert.rejects(allocateAssignments(ownHost, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.1" \(services\.api\.host in portler\.yml\)/);
+  it('fails at once for a host this machine does not have, before it takes the registry lock', async () => {
+    // Held here: a check that waited for the lock would time out instead of naming the host.
+    await withRegistryLock(async () => {
+      for (const [host, message] of [
+        // Without an answer from DNS the lookup fails with EAI_AGAIN instead of ENOTFOUND.
+        ['example.invalid', '(host "example\\.invalid" \\(host in portler\\.yml\\) is not an address on this machine: no such address or name|could not look up host "example\\.invalid")'],
+        ['999.1.1.1', '(host "999\\.1\\.1\\.1" \\(host in portler\\.yml\\) is not an address on this machine: no such address or name|could not look up host "999\\.1\\.1\\.1")'],
+        ['192.0.2.1', 'host "192\\.0\\.2\\.1" \\(host in portler\\.yml\\) is not an address on this machine: no network interface of this machine has it\\. Use an address this machine has'],
+        ['', 'host "" \\(host in portler\\.yml\\) is not an address on this machine: it is empty'],
+      ]) {
+        const config = { ...makeConfig('/project-a', [makeService('api', { host }), makeService('web', { host })]), host };
+        const started = Date.now();
+        await assert.rejects(allocateAssignments(config, null, ['api', 'web'], NO_RUNNING), new RegExp(`^Error: ${message}`), host);
+        // No name lookup for a literal address, so no DNS wait either.
+        if (host === '192.0.2.1') assert.ok(Date.now() - started < 2_000, `${host} took ${Date.now() - started} ms`);
+      }
+      const ownHost = makeConfig('/project-a', [makeService('api', { host: '192.0.2.1' })]);
+      await assert.rejects(allocateAssignments(ownHost, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.1" \(services\.api\.host in portler\.yml\)/);
+      const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
+      const shared = { ...makeConfig('/project-a', [makeService('api', { localUrlHost: 'localhost' })]), share };
+      await assert.rejects(allocateAssignments(shared, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.7" \(--share tailscale\) is not an address on this machine/);
+    });
     assert.deepEqual((await readRegistry()).ports, {}, 'nothing reserved');
   });
 

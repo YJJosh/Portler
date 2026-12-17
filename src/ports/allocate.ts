@@ -6,7 +6,7 @@ import { fnv1a } from '../util/hash.ts';
 import { isPort } from '../util/guards.ts';
 import { CorruptStateFileError } from '../util/json-file.ts';
 import { withRegistryLock } from './lock.ts';
-import { hostProblem, portBlocker } from './probe.ts';
+import { hostProblem, LOOKUP_FAILED, portBlocker } from './probe.ts';
 import { serviceTransport } from './transport.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from './registry.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, RegistryFile, ServiceAssignment, ServiceConfig, StateFile } from '../types/index.ts';
@@ -44,22 +44,22 @@ export function servicesToAllocate(config: PortlerConfig): ServiceConfig[] {
 }
 
 // A shared port also needs the shared addresses free: the service's forwarder listens there. Undefined when free,
-// else the error code of the bind that failed.
-async function blockerFor(config: PortlerConfig, service: ServiceConfig, port: number): Promise<string | undefined> {
+// else the error code of the bind that failed, and the host it failed on.
+async function blockerFor(config: PortlerConfig, service: ServiceConfig, port: number): Promise<{ code: string; host: string } | undefined> {
   // Browsers, curl and Node try `localhost` on ::1 first: a listener there would take the traffic of a service that
   // binds only IPv4, so its `localhost` URL needs ::1 free too.
   const transport = serviceTransport(service);
   const own = await portBlocker(port, service.host, transport);
-  if (own !== undefined) return own;
+  if (own !== undefined) return { code: own, host: service.host };
   const localhostUrl = (service.localUrlHost ?? service.urlHost) === 'localhost' && (service.host === '127.0.0.1' || service.host === '0.0.0.0');
   if (localhostUrl) {
     const local = await portBlocker(port, 'localhost', transport);
-    if (local !== undefined) return local;
+    if (local !== undefined) return { code: local, host: 'localhost' };
   }
   if (!config.share || service.localUrlHost === undefined) return undefined;
   for (const address of config.share.addresses) {
     const shared = await portBlocker(port, address, 'tcp');
-    if (shared !== undefined) return shared;
+    if (shared !== undefined) return { code: shared, host: address };
   }
   return undefined;
 }
@@ -112,19 +112,20 @@ async function choosePort(
   const offset = fnv1a(`${config.projectDir}:${service.name}`) % size;
 
   let reserved = 0;
-  // Per error code: how many ports failed with it, and the first of them.
-  const failures = new Map<string, { count: number; port: number }>();
+  // Per error code and host: how many ports failed with it, and the first of them.
+  const failures = new Map<string, { code: string; host: string; count: number; port: number }>();
   for (let attempt = 0; attempt < size; attempt += 1) {
     const port = start + ((offset + attempt) % size);
     if (reservedPorts.has(port)) {
       reserved += 1;
       continue;
     }
-    const code = await blockerFor(config, service, port);
-    if (code === undefined) return port;
-    const seen = failures.get(code);
+    const blocker = await blockerFor(config, service, port);
+    if (blocker === undefined) return port;
+    const key = `${blocker.code} ${blocker.host}`;
+    const seen = failures.get(key);
     if (seen) seen.count += 1;
-    else failures.set(code, { count: 1, port });
+    else failures.set(key, { ...blocker, count: 1, port });
   }
 
   throw new Error(noFreePortMessage(config, service, size, reserved, failures));
@@ -133,7 +134,7 @@ async function choosePort(
 function failureReason(code: string, count: number, port: number, host: string): string {
   const example = count === 1 ? `port ${port}` : `for example ${port}`;
   if (code === 'EADDRINUSE') return `${count} in use by another program (${example})`;
-  if (code === 'EACCES') return `${count} this user may not open on ${host} (${example}, EACCES)`;
+  if (code === 'EACCES') return `${count} not allowed for this user on ${host} (${example}, EACCES)`;
   return `${count} could not be opened on ${host} (${example}, ${code})`;
 }
 
@@ -143,7 +144,7 @@ function noFreePortMessage(
   service: ServiceConfig,
   size: number,
   reserved: number,
-  failures: ReadonlyMap<string, { count: number; port: number }>,
+  failures: ReadonlyMap<string, { code: string; host: string; count: number; port: number }>,
 ): string {
   const { start, end } = config.portRange;
   const range = `port_range ${start}-${end}`;
@@ -161,7 +162,7 @@ function noFreePortMessage(
   }
   const why = [
     ...(reserved > 0 ? [`${reserved} reserved by Portler (other services of this project, or other projects)`] : []),
-    ...[...failures].map(([code, { count, port }]) => failureReason(code, count, port, service.host)),
+    ...[...failures.values()].map(({ code, host, count, port }) => failureReason(code, count, port, host)),
   ];
   return `no free ports available in range ${start}-${end} for ${service.name}: ${why.join(', ')}. Free some, or make ${range} larger`;
 }
@@ -175,7 +176,7 @@ export async function allocateAssignments(
   runningServiceNames: ReadonlySet<string>,
   options: { signal?: AbortSignal; recorded?: Readonly<Record<string, Pick<PidServiceInfo, 'port'>>> } = {},
 ): Promise<Assignments> {
-  await assertUsableHosts(config, reserveServices, runningServiceNames);
+  await assertUsableHosts(config, reserveServices, runningServiceNames, state, options);
   return withRegistryLock(async () => {
     const registry = await readRegistry();
     await pruneRegistry(registry);
@@ -297,20 +298,38 @@ function hostKey(config: PortlerConfig, service: ServiceConfig): string {
 }
 
 // Checked once, before the registry lock: with a host this machine lacks every probe fails, and a scan of the whole
-// range would hold the lock other projects wait for.
-async function assertUsableHosts(config: PortlerConfig, reserveServices: readonly string[], running: ReadonlySet<string>): Promise<void> {
-  const keysByHost = new Map<string, Set<string>>();
+// range would hold the lock other projects wait for. A running service that keeps a known port is not probed.
+async function assertUsableHosts(
+  config: PortlerConfig,
+  reserveServices: readonly string[],
+  running: ReadonlySet<string>,
+  state: StateFile | null,
+  options: { signal?: AbortSignal; recorded?: Readonly<Record<string, Pick<PidServiceInfo, 'port'>>> },
+): Promise<void> {
+  const checks = new Map<string, { transport: 'tcp' | 'udp' | 'tcp+udp'; keys: Set<string> }>();
+  const add = (host: string, transport: 'tcp' | 'udp' | 'tcp+udp', key: string): void => {
+    const check = checks.get(host);
+    if (!check) checks.set(host, { transport, keys: new Set([key]) });
+    else {
+      check.keys.add(key);
+      if (check.transport !== transport) check.transport = 'tcp+udp';
+    }
+  };
   for (const service of servicesToAllocate(config)) {
-    if (running.has(service.name) && !reserveServices.includes(service.name)) continue;
-    keysByHost.set(service.host, (keysByHost.get(service.host) ?? new Set()).add(hostKey(config, service)));
+    const knownPort = state?.services?.[service.name]?.port ?? options.recorded?.[service.name]?.port;
+    if (running.has(service.name) && !reserveServices.includes(service.name) && knownPort !== undefined) continue;
+    add(service.host, serviceTransport(service), hostKey(config, service));
+    if (config.share && service.localUrlHost !== undefined) {
+      for (const address of config.share.addresses) add(address, 'tcp', `--share ${config.share.target}`);
+    }
   }
-  for (const [host, keys] of keysByHost) {
-    const problem = await hostProblem(host);
+  for (const [host, { transport, keys }] of checks) {
+    options.signal?.throwIfAborted();
+    const problem = await hostProblem(host, transport);
     if (problem === undefined) continue;
-    throw new Error(
-      `host "${host}" (${[...keys].join(', ')} in ${path.basename(config.filePath)}) is not an address on this machine: ${problem}. ` +
-        'Use an address this machine has, such as 127.0.0.1 or 0.0.0.0',
-    );
+    const where = `host "${host}" (${[...keys].join(', ')}${[...keys].some((key) => key.startsWith('--')) ? '' : ` in ${path.basename(config.filePath)}`})`;
+    if (problem === LOOKUP_FAILED) throw new Error(`could not look up ${where}: ${problem}. Try again, or use an address such as 127.0.0.1`);
+    throw new Error(`${where} is not an address on this machine: ${problem}. Use an address this machine has, such as 127.0.0.1 or 0.0.0.0`);
   }
 }
 
