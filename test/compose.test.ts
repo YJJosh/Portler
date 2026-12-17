@@ -670,6 +670,10 @@ describe('portler compose render --release round trip & determinism', () => {
       assert.equal(pinned.code, 0, pinned.stderr);
       assert.match(pinned.stderr, /top-level setup has 1 step .*cannot run; omitted/, `${command}: nor does a pinned image of it`);
     }
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), `${base}  web:\n    image: nginx:1.29\n    volumes: [./dist:/usr/share/nginx/html]\n`, 'utf8');
+    const mounted = await captureMain(['compose', 'render', '--prod', ...pins]);
+    assert.equal(mounted.code, 0, mounted.stderr);
+    assert.match(mounted.stderr, /top-level setup has 1 step .*cannot run; omitted/, 'a plain image that mounts a project folder may need what the steps make');
   });
 
   it('labels only the services that run the release image with its name, version and commit, and leaves volumes and other services as they were', async () => {

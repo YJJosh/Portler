@@ -49,7 +49,7 @@ export interface DockerConfig {
   commandFromService?: true;
   /** Portler derived this container from the service's `runtime`: its setup steps belong to the image, also when `--image` pins one. */
   fromRuntime?: true;
-  /** A pinned image (`--image`, `--release`) stands in for one built from the service's own Dockerfile. */
+  /** A pinned image (`--image`, `--release`) stands in for the service's own build: its own Dockerfile, or a command it ran on the machine. */
   pinnedBuild?: true;
 }
 

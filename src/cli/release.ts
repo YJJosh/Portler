@@ -118,6 +118,7 @@ export function applyPinnedImages(
       : {
           image,
           imageExplicit: true,
+          pinnedBuild: true,
           containerName: defaultDockerContainer(config.projectDir, name),
           volumes: [],
           env: {},
