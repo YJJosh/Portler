@@ -3,6 +3,7 @@ import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { K8S_FORWARD_COMMAND } from '../k8s/index.ts';
 import { containerWorkdir } from '../runtime/dockerfile.ts';
 import { didYouMean } from '../util/suggest.ts';
+import { UsageError } from './args.ts';
 import type { PidServiceInfo, PortlerConfig } from '../types/index.ts';
 
 /** Strips a leading `docker`/`k8s` mode token. The loader rejects services with those names. */
@@ -120,6 +121,19 @@ export function ensureNoOverlap(
   }
 }
 
+/** A service name on the command line that portler.yml does not have: a usage error, as an unknown flag. */
+export function unknownService(name: string, known: readonly string[]): UsageError {
+  return new UsageError(`unknown service "${name}"${didYouMean(name, known)}. Available services: ${known.join(', ') || '(none)'}.`);
+}
+
+/** `--image <service>=<ref>` on the command line: an unknown service is a usage error there too. */
+export function assertImageTargets(config: PortlerConfig, images: Readonly<Record<string, string>> | undefined): void {
+  const known = Object.keys(config.services);
+  for (const name of Object.keys(images ?? {})) {
+    if (!Object.hasOwn(config.services, name)) throw new UsageError(`--image: ${unknownService(name, known).message}`);
+  }
+}
+
 /** All services when none are requested; throws on an unknown name. */
 export function selectServiceNames(config: PortlerConfig, requested: string[]): string[] {
   if (requested.length === 0) return Object.keys(config.services);
@@ -128,7 +142,7 @@ export function selectServiceNames(config: PortlerConfig, requested: string[]): 
 
   for (const serviceName of requested) {
     if (!config.services[serviceName]) {
-      throw new Error(`unknown service "${serviceName}"${didYouMean(serviceName, known)}. Available services: ${known.join(', ') || '(none)'}.`);
+      throw unknownService(serviceName, known);
     }
   }
 

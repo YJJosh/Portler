@@ -15,7 +15,7 @@ import { withLifecycleLock } from '../../state/lock.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PortlerConfig, ServiceAssignment, ServiceConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
-import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, validateDockerMode } from '../services.ts';
+import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, unknownService, validateDockerMode } from '../services.ts';
 import { k8sForwardConfig, validateK8sForwards, validateK8sMode } from './up-k8s.ts';
 import { projectLock, resolveRuntime } from '../../runtime/index.ts';
 import { printable } from '../../util/terminal.ts';
@@ -145,7 +145,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
   const loadedConfig = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
 
   const serviceName = requested[0];
-  if (serviceName && !loadedConfig.services[serviceName]) throw new Error(`unknown service "${serviceName}"`);
+  if (serviceName && !loadedConfig.services[serviceName]) throw unknownService(serviceName, Object.keys(loadedConfig.services));
 
   const shown = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // A recorded service, live or stale, is shown in the run mode and --prod it was started
@@ -191,7 +191,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     const pins = await runningImagePins(loadedConfig, modeConfig, mode, recordedServices, lastLaunch);
     const config = applyProduction(applyImageOverrides(modeConfig, pins), prod);
     const service: ServiceConfig | null = serviceName ? config.services[serviceName] ?? null : null;
-    if (serviceName && !service) throw new Error(`unknown service "${serviceName}"`);
+    if (serviceName && !service) throw unknownService(serviceName, Object.keys(config.services));
     // A typed mode token must describe a possible launch: refuse what `up docker` or `up k8s`
     // would, for the service and its dependencies, or every service when none is named.
     if (modeExplicit && mode !== 'local') {
