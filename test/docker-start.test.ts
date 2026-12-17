@@ -110,3 +110,28 @@ describe('a Docker service counts as started once its container runs', () => {
     await assert.rejects(startPhase(config, 'docker', ['db'], { detach: true }), /service "db" exited during startup \(exit code 4\)/);
   });
 });
+
+describe('a service in a container with no image', () => {
+  it('is refused before any volume, pull or container', async () => {
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin, { recursive: true });
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> '${dir}/docker-calls'\nexit 1\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+    for (const [mode, service] of [
+      ['local', 'volumes: ["@data:/data"]'],
+      ['local', 'volumes: "@data:/data"'],
+      ['local', 'type: docker'],
+      ['docker', 'docker: { volumes: ["@data:/data"] }'],
+      ['docker', 'docker: true'],
+    ] as const) {
+      await fs.writeFile(path.join(dir, 'portler.yml'), `services:\n  web:\n    command: node server.js\n    port: 3000\n    ${service}\n`);
+      await assert.rejects(
+        startPhase(await loadConfig(dir), mode, ['web'], { detach: true }),
+        /^Error: service "web" runs in a container \(it has volumes:, type: docker or a docker: block\) but names no image\. Add image: or build: to services\.web, or a runtime: so Portler builds the image\.$/,
+        `${mode}: ${service}`,
+      );
+    }
+    const calls = await fs.readFile(path.join(dir, 'docker-calls'), 'utf8').catch(() => '');
+    assert.doesNotMatch(calls, /volume|run|pull|build/, 'no volume, pull, build or container');
+  });
+});

@@ -1,6 +1,6 @@
 # Docker services
 
-Services can run in Docker instead of as local processes. A service becomes a Docker service when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`.
+Services can run in Docker instead of as local processes. A service becomes a Docker service when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`. With only `volumes` or `type: docker`, it also needs an image: add `image` or `build`, or a [`runtime:`](/guide/runtimes) so Portler builds one.
 
 ## Image services
 

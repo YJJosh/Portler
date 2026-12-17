@@ -78,7 +78,7 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | `docker` | `true` \| string \| object | — | Docker-mode override, used only by `portler up docker`. See [docker](#docker-mode-override) |
 | `k8s` | `true` \| object | — | Kubernetes-mode config, used only by `portler up k8s`. See [k8s](#k8s) |
 
-A service becomes a **Docker service** (runs in Docker even under plain `portler up`) when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`.
+A service becomes a **Docker service** (runs in Docker even under plain `portler up`) when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`. It then needs an image to run: `image`, `build` (or `dockerfile`), or a [`runtime:`](/guide/runtimes) Portler builds one from. With `volumes` or `type: docker` alone, `up` refuses it before it starts anything.
 
 ::: warning Reserved service names
 `docker` and `k8s` are always reserved (they select run modes on the command line). `self`, `env` and `portler` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports); `${portler.checkout_id}` names this checkout). `proxy` is reserved when a `proxy:` block exists.

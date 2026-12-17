@@ -63,7 +63,8 @@ export function endOfLifeWarnings(config: PortlerConfig, selectedNames: readonly
   return warnings;
 }
 
-/** A generated image holds the project folder, so the service's cwd has to be inside it, and it needs a command to run. */
+/** A container needs an image to run. A generated image holds the project folder, so the service's cwd has to be
+ * inside it, and it needs a command to run. */
 export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
@@ -72,6 +73,12 @@ export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: st
     // Volumes or a docker: block, but no image, no build and nothing to run: the image is never built.
     if (service.runtime?.length && service.docker && !service.docker.imageExplicit && !service.docker.build && !service.docker.command) {
       throw new Error(noCommandForImage(serviceName));
+    }
+    if (service.docker && !service.docker.imageExplicit && !service.docker.build) {
+      throw new Error(
+        `service "${serviceName}" runs in a container (it has volumes:, type: docker or a docker: block) but names no image. ` +
+          `Add image: or build: to services.${serviceName}, or a runtime: so Portler builds the image.`,
+      );
     }
     if (service.docker?.build?.generated && containerWorkdir(config, service) === undefined) {
       throw new Error(
