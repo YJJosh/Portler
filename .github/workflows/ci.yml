@@ -28,6 +28,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         node-version: [22, 24]
+        # Linux on arm64 too: runtime downloads and the tests pick builds by this machine's CPU.
+        include:
+          - os: ubuntu-24.04-arm
+            node-version: 24
 
     steps:
       - name: Checkout
