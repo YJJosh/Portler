@@ -3,6 +3,9 @@
  * (nodejs.org, go.dev; see tools.ts), the download is checked against them, and it is unpacked (archive.ts) into a
  * cache all projects share (store.ts). No other program is needed or run.
  */
+import { execFile } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
@@ -11,6 +14,7 @@ import { changedBins, installedMatch, installDir, installRelease, log, planVersi
 import { InstallerError } from './tool.ts';
 import { splitEntry } from './tools.ts';
 import type { EnvMap } from '../types/index.ts';
+import { printable } from '../util/terminal.ts';
 
 export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, resolveGeneratedRuntimes, writeGeneratedDockerfiles } from './dockerfile.ts';
 export { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from './audit.ts';
@@ -125,11 +129,38 @@ export async function withOwnerRuntime(
   project: { filePath: string },
   signal?: AbortSignal,
 ): Promise<EnvMap> {
+  let result: EnvMap;
   try {
-    return await withRuntime(env, entries, project, signal);
+    result = await withRuntime(env, entries, project, signal);
   } catch (error) {
     if (signal?.aborted) throw error;
     throw new Error(`${owner}: ${(error as Error).message}`);
   }
+  // A caller that only installs passes an env without PATH: the shell's then says whether there is a Java.
+  await noteMissingJava(entries, owner, env.PATH === undefined ? { ...process.env, ...result, PATH: [result.PATH, process.env.PATH].filter(Boolean).join(path.delimiter) } as EnvMap : result);
+  return result;
+}
+
+const notedJava = new Set<string>();
+
+/** Maven and Gradle without a `java` entry run on the shell's Java; without one, only their own JAVA_HOME error would say so. */
+async function noteMissingJava(entries: readonly string[] | undefined, owner: string, env: EnvMap): Promise<void> {
+  const tools = (entries ?? []).map((entry) => splitEntry(entry)[0]);
+  const needs = tools.find((tool) => tool === 'maven' || tool === 'gradle');
+  if (needs === undefined || tools.includes('java') || notedJava.has(owner)) return;
+  if ((env.JAVA_HOME ?? '') !== '' || (await hasJava(env.PATH ?? ''))) return;
+  notedJava.add(owner);
+  process.stderr.write(`[portler] warning: ${printable(owner)}: ${needs} needs Java and finds none: add java@<version> to runtime:, or set JAVA_HOME\n`);
+}
+
+async function hasJava(searchPath: string): Promise<boolean> {
+  for (const dir of searchPath.split(path.delimiter).filter((part) => part !== '')) {
+    const file = path.join(dir, 'java');
+    if (!(await fs.access(file, fsConstants.X_OK).then(() => true, () => false))) continue;
+    // macOS's /usr/bin/java is a stub that only finds an installed JDK, as java_home does.
+    if (process.platform !== 'darwin' || file !== '/usr/bin/java') return true;
+    return new Promise((resolve) => execFile('/usr/libexec/java_home', (error) => resolve(!error)));
+  }
+  return false;
 }
 

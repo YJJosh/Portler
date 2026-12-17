@@ -681,6 +681,22 @@ describe('portler exec', () => {
     assert.ok(inFolder.stderr.includes(hint), `it runs in the service's folder: ${inFolder.stderr}`);
   });
 
+  it('notes that maven has no Java when there is no java entry, no JAVA_HOME and no java on PATH', async () => {
+    const dir = await project(['runtime: maven@3.9.9']);
+    const maven = path.join(dir, '.global', 'runtimes', 'maven', `3.9.9-${HOST}`);
+    await fs.mkdir(maven, { recursive: true });
+    await fs.writeFile(path.join(maven, '.portler-runtime.json'), JSON.stringify({ tool: 'maven', version: '3.9.9', target: HOST, lts: false, artifacts: [] }));
+    const withJava = path.join(dir, 'jdk', 'bin');
+    await fs.mkdir(withJava, { recursive: true });
+    await fs.writeFile(path.join(withJava, 'java'), '#!/bin/sh\n', { mode: 0o755 });
+    const note = /\[portler\] warning: top-level runtime: maven needs Java and finds none: add java@<version> to runtime:, or set JAVA_HOME\n/;
+    const none = await portler(dir, ['exec', '--', '/bin/sh', '-c', 'echo ran'], { env: { HOME: '/nonexistent', PATH: path.join(dir, 'empty') } });
+    assert.equal(none.stdout, 'ran\n', none.stderr);
+    assert.match(none.stderr, note);
+    assert.doesNotMatch((await portler(dir, ['exec', '--', '/bin/sh', '-c', 'true'], { env: { HOME: '/nonexistent', PATH: withJava } })).stderr, note);
+    assert.doesNotMatch((await portler(dir, ['exec', '--', '/bin/sh', '-c', 'true'], { env: { HOME: '/nonexistent', PATH: path.join(dir, 'empty'), JAVA_HOME: path.join(dir, 'jdk') } })).stderr, note);
+  });
+
   it('fails instead of running with the shell\'s tools when an entry cannot be installed or is not the locked one', async () => {
     const missing = await project(['runtime: node@26', 'services:', '  x:', '    command: "true"']);
     const result = await inProject(missing, ['exec', '--', 'echo', 'ran']);
