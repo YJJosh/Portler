@@ -563,6 +563,15 @@ describe('a moved or copied project folder', () => {
       await writePids(projectDir, { ...listing(process.pid), services: { api: { ...listing(process.pid).services.api, dockerContainer: 'portler-x-api' } } });
       assert.equal(await readPids(projectDir), null);
 
+      // The old path made again with its .portler linked to this folder's: that pids.json is this folder's own, not the
+      // original's, so the moved run is still refused.
+      await writePids(original, listing(process.pid));
+      await fs.rm(path.join(original, '.portler'), { recursive: true });
+      await fs.symlink(path.join(projectDir, '.portler'), path.join(original, '.portler'));
+      await writePids(projectDir, listing(process.pid));
+      await assert.rejects(readPids(projectDir), /so this folder was moved and that path made again/);
+      await fs.rm(path.join(original, '.portler'));
+
       // A link left at the old path leads back to this folder: moved, not copied, even with a pids.json there.
       const link = `${original}-link`;
       await fs.symlink(projectDir, link);

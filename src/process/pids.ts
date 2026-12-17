@@ -1,6 +1,6 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { managedVolumeName, resolveServiceCwd } from '../config/index.ts';
@@ -87,7 +87,8 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
   // The original's pids.json still lists these entries: a copy made while it ran. Only a copy in runs/ lists them (the
   // current one, or one an up there kept from an earlier run): this folder was moved and that path made again. Neither:
   // the original stopped them since (down removes both), and they are no one's.
-  const originalTracks = originalExists && listsAny(readPidsFileSync(pidsPath(pids.project)), pids);
+  // Only the original's own state counts: a `.portler` or pids.json there that links back here is this folder's file.
+  const originalTracks = originalExists && ownStateOf(pids.project, projectDir) && listsAny(readPidsFileSync(pidsPath(pids.project)), pids);
   const movedRun = originalExists && !originalTracks && runCopiesOf(pids.project).some((copy) => listsAny(copy, pids));
   if (originalExists && !sameFolder && (!movedRun || !running)) {
     if (originalTracks && running && !notedCopies.has(projectDir)) {
@@ -122,6 +123,17 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
               `run. Move the folder back to ${pids.project} and run "portler down" there`,
     '',
   );
+}
+
+/** Whether `original`'s pids.json is its own: neither it nor its `.portler` is a link, and it is not `projectDir`'s file. */
+function ownStateOf(original: string, projectDir: string): boolean {
+  try {
+    const file = pidsPath(original);
+    if (lstatSync(path.dirname(file)).isSymbolicLink() || lstatSync(file).isSymbolicLink()) return false;
+    return !sameRealPath(file, pidsPath(projectDir));
+  } catch {
+    return false;
+  }
 }
 
 function readPidsFileSync(file: string): PidsFile | null {
