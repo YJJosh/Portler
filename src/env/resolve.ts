@@ -263,7 +263,7 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
   const config = options.config;
   if (config && !serviceOf(config, serviceName) && !(serviceName === PROXY_SERVICE_NAME && config.proxy)) {
-    throw new UnknownReferenceError(`cannot resolve "${reference}": service "${serviceName}" does not exist${didYouMean(serviceName, Object.keys(config.services))}.`);
+    throw new UnknownReferenceError(`cannot resolve "${reference}": service "${serviceName}" does not exist${didYouMean(serviceName, [...Object.keys(config.services), PORTLER_REFERENCE])}.`);
   }
   const exportNames = exports ? Object.keys(exports) : [];
   throw new UnknownReferenceError(
