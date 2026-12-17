@@ -29,8 +29,13 @@ function isSetupState(value: unknown): value is SetupState {
 
 /** Includes the volume set when the project has managed volumes: a migration that ran against one set's
  * database has not run against another's. */
-export function setupModeKey(config: PortlerConfig, mode: string, prod?: boolean): string {
-  const set = config.volumeSet && config.volumes.length > 0 ? `@${config.volumeSet}` : '';
+export function setupModeKey(
+  config: PortlerConfig,
+  mode: string,
+  prod?: boolean,
+  volumeSet = config.volumes.length > 0 ? config.volumeSet : undefined,
+): string {
+  const set = volumeSet ? `@${volumeSet}` : '';
   return `${mode}:${prod ? 'prod' : 'dev'}${set}`;
 }
 
@@ -147,7 +152,8 @@ export async function pruneSetupReceipts(config: PortlerConfig, mode: string): P
 export async function forgetVolumeSetupReceipts(config: PortlerConfig): Promise<boolean> {
   // Without name:, dev and prod share volumes, so both lose their receipts; with it, only the current one.
   const productions = config.name ? [config.production === true] : [false, true];
-  const modes = productions.flatMap((prod) => (['local', 'docker'] as const).map((mode) => setupModeKey(config, mode, prod)));
+  // The set's own keys also when no `@` volume is declared now: a set made under its name again starts empty.
+  const modes = productions.flatMap((prod) => (['local', 'docker'] as const).map((mode) => setupModeKey(config, mode, prod, config.volumeSet)));
   const filePath = projectStatePath(config.projectDir, 'setup.json');
   const previous = await readValidatedJsonFile<SetupState>(filePath, 'Portler setup state', isSetupState);
   if (!previous || previous.project !== config.projectDir) return false;

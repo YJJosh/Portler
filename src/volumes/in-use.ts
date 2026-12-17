@@ -12,7 +12,7 @@ import { globalStatePath } from '../ports/locations.ts';
 import { withDirLock } from '../util/lock.ts';
 import { sleep } from '../util/sleep.ts';
 import { runDocker } from './docker.ts';
-import { managedVolumesFor } from './manager.ts';
+import { assertVolumesOwned, managedVolumesFor } from './manager.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
 export interface VolumeUser {
@@ -139,7 +139,7 @@ export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined,
  * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock and runs
  * `start`; resolves once `start` has, while the lock stays held in the background until `untilRunning` settles (the
  * caller's wait for the container, as an image pull or build can take long), so the next service need not wait for it.
- * `signal` ends the wait for the lock, never `start`. Under --prod it only runs `start`.
+ * `signal` ends the wait for the lock, never `start`.
  */
 export function startWithVolumesLocked<T>(
   config: PortlerConfig,
@@ -149,11 +149,13 @@ export function startWithVolumesLocked<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
-  if (config.production || !docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
+  if (!docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
   return new Promise<T>((resolve, reject) => {
     let started = false;
     withVolumeLock(volumeScope(config).prefix, config.volumeSet, `starting ${serviceName} of ${config.projectDir}`, async () => {
       await assertVolumesFree(config, [serviceName]);
+      // A `volumes fork-set` into this set may have been cut short since the check before setup.
+      await assertVolumesOwned(config, [serviceName]);
       const value = await start();
       started = true;
       resolve(value);

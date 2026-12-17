@@ -9,7 +9,7 @@ import { ownershipVerdict, PROJECT_LABEL } from '../process/ownership.ts';
 import { runDocker } from './docker.ts';
 import { linkedCheckoutVolumes } from './checkouts.ts';
 import { withVolumeLock } from './in-use.ts';
-import { copyBatchPath, copyIntoNewVolume, copyRecordPath, dropCopyRecord, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, volumeLabels, volumeOwnership } from './manager.ts';
+import { copyBatchPath, copyIntoNewVolume, copyRecordPath, dropCopyRecord, ensureCopyImage, FORK_ATTEMPT_LABEL, managedVolumesFor, unfinishedForkSet, volumeLabels, volumeOwnership } from './manager.ts';
 import { whilePaused } from './pause.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -30,12 +30,14 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
     // An unreadable record still says a copy was cut short: an attempt that cannot be proven.
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : '';
   }
-  let record: { attempt?: unknown; batch?: unknown };
+  let record: { attempt?: unknown; batch?: unknown; forkSet?: unknown };
   try {
     record = JSON.parse(text) as typeof record;
   } catch {
     return '';
   }
+  // A `volumes fork-set` copy, not one from the source checkout: `up` refuses its volume (assertVolumesOwned).
+  if (record.forkSet !== undefined) return undefined;
   if (typeof record.batch === 'string') {
     const marker = await fs.stat(copyBatchPath(record.batch)).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : undefined));
     if (marker === null) {
@@ -44,6 +46,11 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
     }
   }
   return typeof record.attempt === 'string' ? record.attempt : '';
+}
+
+/** Whether `volume` holds only part of a linked checkout's copy from its source; the next `up` copies it again. */
+export async function seedCutShort(volume: string): Promise<boolean> {
+  return (await pendingAttempt(volume)) !== undefined;
 }
 
 /** Adds to `needed` every other copy of this checkout that was cut short (an `up` of fewer services), so all of them
@@ -64,7 +71,10 @@ async function addInterruptedBatchmates(config: PortlerConfig, needed: Copy[], s
     if ((await pendingAttempt(target)) === undefined) continue;
     let name: unknown;
     try {
-      name = (JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { name?: unknown }).name;
+      const record = JSON.parse(await fs.readFile(pendingPath(target), 'utf8')) as { name?: unknown; forkSet?: unknown };
+      // A `volumes fork-set` copy is not this checkout's copy from its source: `up` refuses it (assertVolumesOwned).
+      if (record.forkSet !== undefined) continue;
+      name = record.name;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
     }
@@ -80,7 +90,7 @@ async function pathExists(file: string): Promise<boolean> {
   return fs.stat(file).then(() => true, () => false);
 }
 
-async function writeRecord(file: string, value: unknown): Promise<void> {
+export async function writeRecord(file: string, value: unknown): Promise<void> {
   const temp = `${file}.${process.pid}.tmp`;
   await fs.writeFile(temp, JSON.stringify(value));
   await fs.rename(temp, file);
@@ -137,7 +147,7 @@ async function dropInterruptedCopy(config: PortlerConfig, copy: Copy, attempt: s
 
 // Node ends the process on these signals when nothing listens, which would skip the unpause (`up -d` listens to
 // none). While `fn` runs they abort its signal instead, which stops the copy container.
-async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly string[], fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function interruptible<T>(outer: AbortSignal | undefined, paused: readonly string[], fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   // Like `up`: a second signal gets the default handling, so a stuck cleanup can still be interrupted; the pause
   // and copy records let a later command finish it. The first one says so, since `up -d` prints nothing else.
@@ -226,6 +236,10 @@ export async function seedCheckoutVolumes(config: PortlerConfig, serviceNames: r
         process.stdout.write(`[portler] @${copy.name}: ${source} has no data to copy (${copy.from}), so it starts empty\n`);
         await dropCopyRecord(copy.to);
         continue;
+      }
+      const fromLabels = await volumeLabels(copy.from);
+      if (fromLabels !== null && (await unfinishedForkSet(copy.from, fromLabels)) !== undefined) {
+        throw new Error(`volume ${copy.from} of ${source} holds only part of a "portler volumes fork-set" copy, so Portler does not copy it; fix it in ${source} first`);
       }
       if ((await volumeOwnership(copy.from, source)) !== 'owned') {
         throw new Error(

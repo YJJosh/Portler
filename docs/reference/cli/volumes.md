@@ -6,7 +6,9 @@ Manage this project's Portler-managed Docker volumes. See the [Volumes guide](/g
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
 portler volumes [list] --all [--json]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
+portler volumes fork-set <new-set> [--prod] [--volume-set <from>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
+portler volumes remove-set <set> [--yes] [--prod]
 portler volumes prune [--yes]
 ```
 
@@ -54,6 +56,24 @@ portler volumes fork postgres-data migration
 
 Run the stack against the fork with `portler up --volume-set migration`. A fork made with `--prod` (or `--file`) lives in that scope, so run `up` with the same flags: `portler up --prod --volume-set migration`. Without them `up` would mount the development variant instead. The command Portler prints after the fork already includes them.
 
+## `volumes fork-set <new-set>`
+
+Copies every volume of the active [volume set](/guide/volumes#volume-sets) into the new set `<new-set>` in one go: the base set without `--volume-set`, or the set `--volume-set <from>` (or `PORTLER_VOLUME_SET`) names. Its first line says which set it copies from.
+
+```bash
+portler down                                   # stop what uses the set first
+portler volumes fork-set migration             # the base set -> migration
+portler volumes fork-set issue-12 --volume-set baseline
+portler up -d --volume-set migration
+```
+
+- It copies the volumes of that set this project owns (labelled `portler.project=<project>`), also ones portler.yml no longer declares. A declared volume the set does not have starts empty in the new set, as it says. A volume of the set another owner labelled is not copied; a declared one refuses the fork, as the new set would miss its data.
+- All or none: the copies run one after another, and when one fails or `Ctrl+C` stops it, the ones this run made are removed again (by their `portler.fork-attempt` label). If Portler is killed outright, the copy records in `~/.portler/copies/` make `up` and a later `fork-set` refuse the half-copied set; remove it with `remove-set`, which drops those records too, and fork again.
+- It refuses when a running container mounts a volume of the set (copying a running database can give a broken copy; there is no `--force`), when the new set already has volumes, when the set has no volumes of this project, and when a volume holds only part of a linked checkout's copy from its source (run `portler up` there once, which copies it again).
+- While it copies, it holds the volume locks of both sets, so no `up` of any checkout starts a container on them meanwhile.
+- `--prod` works on the production volumes of a project that sets `name:`, as for `fork`. The `up` command it prints repeats `--file` and `--prod`.
+- Setup steps run again on the new set: setup receipts an earlier set of that name left are dropped (`remove-set` drops them too).
+
 ## `volumes remove <volume> [--force]`
 
 Removes a project volume. This destroys its data for good, so Portler refuses when:
@@ -63,6 +83,20 @@ Removes a project volume. This destroys its data for good, so Portler refuses wh
 - this is a linked git worktree with `worktrees.volumes: share` (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (or, when there is no `portler.yml` there, how to check and delete it with `docker`).
 
 `--force` overrides **only** the in-use protection; ownership and the worktree check are never bypassed. An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.
+
+## `volumes remove-set <set> [--yes]`
+
+Deletes every volume of the volume set `<set>` that this project owns, with its data. The set is always named on the command line, never taken from `--volume-set` or `PORTLER_VOLUME_SET`, so it cannot remove the base set.
+
+```bash
+portler volumes remove-set migration          # lists what would go, removes nothing, exits 1
+portler volumes remove-set migration --yes    # deletes them
+```
+
+- Without `--yes` it lists the volumes, says nothing was removed and exits 1, so `remove-set x && …` does not go on as if they were gone.
+- It refuses the whole set while any container, running or stopped, uses a volume of it (`docker volume rm` refuses both): stop those services first (`portler down`). A `portler-copy-…` container is a copy a killed Portler left; wait until it has ended.
+- It deletes only volumes labelled `portler.project=<project>`; it lists the others and leaves them. Right before each `docker volume rm` it checks the label and that no container uses the volume again, under the set's volume lock.
+- In a linked git worktree with `worktrees.volumes: share` it refuses, as `remove` does, and prints the command to run in the main checkout.
 
 ## `volumes prune [--yes]`
 

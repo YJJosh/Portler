@@ -163,15 +163,20 @@ path in the PR description.
   full `down k8s --volumes`, which deletes the whole namespace and everything
   in it (`deleteK8sResources`).
 - `down` never deletes named volumes. Only `portler volumes remove` deletes
-  existing ones, and only those this project owns, and `portler volumes prune
+  existing ones, and only those this project owns, `portler volumes remove-set
+  <set> --yes`, only the volumes of that named set (never the base set) this
+  project owns, none while any of them is in use, each re-checked right before
+  under the set's volume lock (`removeVolumeSet` in `src/volumes/sets.ts`),
+  and `portler volumes prune
   --yes`, only volumes labelled as made for a linked checkout of this one whose
   folder is gone, named for that checkout, unused, re-checked right before
   (`pruneCheckoutVolumes` in `src/volumes/checkouts.ts`). The one other
   deletion is a copy (`volumes fork`, or a linked checkout's first `up`)
   rolling back the target it just created when the copy fails, again only
   while it is still ours (`copyIntoNewVolume` in `src/volumes/manager.ts`),
-  or a failed batch of a linked checkout's copies removing the targets it
-  finished (proven by their attempt labels), or removing on a later `up` a
+  or a failed batch of a linked checkout's copies or of `volumes fork-set`
+  removing the targets it finished (proven by their attempt labels;
+  `forkVolumeSet` in `src/volumes/sets.ts`), or removing on a later `up` a
   target an interrupted copy left, proven by the attempt id recorded in
   `~/.portler/copies/` (`src/volumes/seed.ts`).
 - A folder counts as a linked checkout of another one (its data copied, its

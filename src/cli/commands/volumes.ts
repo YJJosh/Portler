@@ -1,7 +1,10 @@
-import { loadConfig, volumeScope } from '../../config/index.ts';
+import { loadConfig, normalizeVolumeSet, volumeScope } from '../../config/index.ts';
 import { applyProduction } from '../../config/production.ts';
-import { forkVolume, linkedCheckoutVolumes, listProjectVolumes, pruneCheckoutVolumes, removeVolume } from '../../volumes/index.ts';
+import { forkVolume, forkVolumeSet, linkedCheckoutVolumes, listProjectVolumes, pruneCheckoutVolumes, removeVolume, removeVolumeSet } from '../../volumes/index.ts';
 import type { CheckoutVolume } from '../../volumes/index.ts';
+import { scopedVolumesCommand } from '../../volumes/manager.ts';
+import { forgetVolumeSetupReceipts } from '../../setup/index.ts';
+import { withLifecycleLock } from '../../state/lock.ts';
 import { shellQuote } from '../../process/docker.ts';
 import type { PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -79,12 +82,13 @@ export function forkUpCommand(volumeSet: string, args: Pick<ParsedArgs, 'file' |
 export async function commandVolumes(args: ParsedArgs): Promise<number> {
   const [subcommand = 'list', ...rest] = args.positionals;
   if (args.json && !['list', 'ls'].includes(subcommand)) throw new UsageError('--json only applies to "portler volumes list"');
-  if (args.yes && subcommand !== 'prune') throw new UsageError('--yes only applies to "portler volumes prune"');
+  if (args.yes && !['prune', 'remove-set'].includes(subcommand)) throw new UsageError('--yes only applies to "portler volumes prune" and "portler volumes remove-set"');
   if (args.force && !['remove', 'rm', 'fork'].includes(subcommand)) {
     throw new UsageError('--force only applies to "portler volumes remove" and "portler volumes fork"');
   }
 
   const config = applyProduction(await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet }), args.prod);
+  const command = (rest: string): string => scopedVolumesCommand(config, rest);
 
   switch (subcommand) {
     case 'list':
@@ -110,12 +114,40 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       return 0;
     }
 
+    case 'fork-set': {
+      const [newSet, extra] = rest;
+      if (!newSet || extra !== undefined) throw new UsageError('usage: portler volumes fork-set <new-set> [--volume-set <from>]');
+      const target = normalizeVolumeSet(newSet);
+      // Under the lifecycle lock, as `up` takes it before the volume locks: setup receipts an earlier set of this name
+      // left would say its steps ran on data they never saw.
+      await withLifecycleLock(
+        config.projectDir,
+        async () => {
+          await forkVolumeSet(config, newSet, command);
+          await forgetVolumeSetupReceipts({ ...config, volumeSet: target });
+        },
+        { purpose: `portler volumes fork-set ${target} is copying volumes` },
+      );
+      process.stdout.write(`[portler] forked ${config.volumeSet === undefined ? 'the base set' : `set "${config.volumeSet}"`} into set "${target}"\n`);
+      process.stdout.write(`[portler] run against it with "${forkUpCommand(target!, args)}" (or PORTLER_VOLUME_SET=${target} instead of --volume-set)\n`);
+      return 0;
+    }
+
+    case 'remove-set': {
+      const [set, extra] = rest;
+      if (!set || extra !== undefined) throw new UsageError('usage: portler volumes remove-set <set> [--yes]');
+      if (args.volumeSet !== undefined) throw new UsageError('"portler volumes remove-set" takes the set as its argument, not --volume-set');
+      // Without --yes it only lists: no lock, so it never waits for a fork-set copy.
+      if (!args.yes) return removeVolumeSet(config, set, false, command);
+      return withLifecycleLock(config.projectDir, () => removeVolumeSet(config, set, true, command), { purpose: `portler volumes remove-set ${set} is removing volumes` });
+    }
+
     case 'prune':
       if (rest.length > 0) throw new UsageError('usage: portler volumes prune [--yes]');
       if (args.volumeSet !== undefined) throw new UsageError('"portler volumes prune" covers every volume set; it does not take --volume-set');
       return pruneCheckoutVolumes(config, args.yes);
 
     default:
-      throw new UsageError(`unknown volumes subcommand "${subcommand}" (expected list, fork, remove, or prune)`);
+      throw new UsageError(`unknown volumes subcommand "${subcommand}" (expected list, fork, fork-set, remove, remove-set, or prune)`);
   }
 }
