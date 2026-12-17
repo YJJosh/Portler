@@ -110,6 +110,8 @@ For each upstream site, create a **generic remote repository** whose URL is that
 | mise's version lists (Python, Rust, Bun, Deno, .NET) | `https://mise-versions.jdx.dev/` | `"https://mise-versions.jdx.dev/": "https://<artifactory>/artifactory/mise-versions/"` |
 | Java's list | `https://mise-java.jdx.dev/` | `"https://mise-java.jdx.dev/": "https://<artifactory>/artifactory/mise-java/"` |
 | Rust | `https://static.rust-lang.org/` | `"https://static.rust-lang.org/": "https://<artifactory>/artifactory/rust-static/"` |
+| Maven | `https://repo.maven.apache.org/maven2/`, as a Maven remote repository | `"https://repo.maven.apache.org/maven2/": "https://<artifactory>/artifactory/maven-remote/"` |
+| Gradle | `https://services.gradle.org/` | `"https://services.gradle.org/": "https://<artifactory>/artifactory/gradle-services/"` |
 | Erlang and Elixir | `https://builds.hex.pm/` | `"https://builds.hex.pm/": "https://<artifactory>/artifactory/hex-builds/"` |
 | .NET | `https://builds.dotnet.microsoft.com/` | `"https://builds.dotnet.microsoft.com/": "https://<artifactory>/artifactory/dotnet/"` |
 | Zig | `https://ziglang.org/` | `"https://ziglang.org/": "https://<artifactory>/artifactory/zig/"` |
@@ -121,6 +123,8 @@ For each upstream site, create a **generic remote repository** whose URL is that
 - The Ruby list, and on macOS the Erlang one, are git tag lists (`https://github.com/jdx/ruby.git/info/refs`), which Artifactory refuses to serve from a generic remote repository. That is why the GitHub rule above only takes release files: the lists stay on github.com, through the proxy.
 - go.dev's redirect to dl.google.com is not followed by a generic remote repository, which is why Go's downloads get a remote of their own. GitHub's redirect of release files to `release-assets.githubusercontent.com` is followed.
 - A release list changes over time: give the remote repository a short metadata cache period, or it serves an old list.
+- Maven comes from Maven Central, so the Maven rule can point at the proxy of Maven Central your builds use already, in Artifactory or Nexus (`https://nexus.corp.example/repository/maven-central/`). Portler reads `maven-metadata.xml`, the archive, its `.sha512` and its `.asc` from it, so the proxy has to serve those as Maven Central does.
+- Gradle's zips redirect from services.gradle.org to `https://github.com/gradle/gradle-distributions/releases/download/`, and its `.asc` files to `https://downloads.gradle.org/`. A remote repository that follows redirects needs nothing more. One that passes them back works on this machine, since Portler applies the rules to every hop (the GitHub rule above, and one for `https://downloads.gradle.org/`), but not in an [image build](#in-docker-and-kubernetes-mode), whose curl follows redirects without the rules.
 
 ## Docker images
 

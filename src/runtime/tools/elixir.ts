@@ -39,6 +39,7 @@ export const elixir: RuntimeTool = {
   },
   marksSecurityReleases: false,
   bins: ['bin/elixir', 'bin/mix', 'bin/iex'],
+  needs: 'erlang',
   // Elixir expects UTF-8 file names; without a UTF-8 locale (a slim image has none set) Erlang assumes latin1.
   env: (dir) => ({ paths: [`${dir}/bin`], env: {}, defaults: { ELIXIR_ERL_OPTIONS: '+fnu' } }),
   endOfLife: (version) => ({ product: 'elixir', cycle: version.split('.').slice(0, 2).join('.') }),

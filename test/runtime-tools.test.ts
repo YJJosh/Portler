@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { gzipSync } from 'node:zlib';
+import { crc32, gzipSync } from 'node:zlib';
 import { verifyMinisign } from '../src/runtime/minisign.ts';
 import type { RuntimeTarget } from '../src/runtime/platform.ts';
 import { installRelease, planVersion } from '../src/runtime/store.ts';
@@ -26,7 +26,8 @@ import { checkSignedName } from '../src/runtime/tools/zig.ts';
 import { provenanceDigests } from '../src/runtime/tools/ruby.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import { rewriteUrl } from '../src/net/mirrors.ts';
-import { resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
+import { assertNeedsListed, resolveImageRuntimes } from '../src/runtime/dockerfile.ts';
+import { sha512Of } from '../src/runtime/tools/maven.ts';
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.ts';
 import { hostPlatform } from '../src/runtime/tools/swift.ts';
@@ -504,6 +505,203 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.deepEqual(await release('elixir', builds, '1.18.4-otp-27').artifacts(MAC_ARM64), [
       { url: 'https://builds.hex.pm/builds/elixir/v1.18.4-otp-27.zip', checksum: { algorithm: 'sha256', hex: sum('2') }, format: 'zip', root: '' },
     ]);
+  });
+});
+
+describe('runtime tools: Maven, Gradle', () => {
+  const MAVEN = 'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven';
+  const METADATA = `<?xml version="1.0" encoding="UTF-8"?>
+<metadata>
+  <groupId>org.apache.maven</groupId>
+  <artifactId>apache-maven</artifactId>
+  <versioning>
+    <release>4.0.0-rc-7</release>
+    <versions>
+      ${['2.2.1', '3.0-alpha-2', '3.8.8', '3.9.0', '3.9.1', '3.9.9', '3.10.0-rc-1', '3.10.3', '4.0.0-rc-7', '3.9.10-SNAPSHOT', '../3.9.9'].map((version) => `<version>${version}</version>`).join('\n      ')}
+    </versions>
+  </versioning>
+</metadata>
+`;
+  const DISTRIBUTIONS = 'https://services.gradle.org/distributions';
+  const gradleEntry = (version: string, fields: Record<string, unknown> = {}) => ({
+    version,
+    snapshot: false,
+    nightly: false,
+    releaseNightly: false,
+    broken: false,
+    downloadUrl: `${DISTRIBUTIONS}/gradle-${version}-bin.zip`,
+    checksum: sum('1'),
+    ...fields,
+  });
+  const GRADLE = JSON.stringify([
+    gradleEntry('9.10.0-20261217055944+0000', { snapshot: true, releaseNightly: true, downloadUrl: 'https://services.gradle.org/distributions-snapshots/x.zip' }),
+    gradleEntry('9.10.0-rc-1'),
+    gradleEntry('9.9.4', { checksum: sum('9') }),
+    gradleEntry('9.0.0'),
+    gradleEntry('8.14.9'),
+    gradleEntry('8.10.2'),
+    gradleEntry('8.10'),
+    gradleEntry('8.9', { broken: true }),
+    gradleEntry('8.8', { downloadUrl: 'https://elsewhere.example/gradle-8.8-bin.zip' }),
+    gradleEntry('8.7', { checksum: 'abc' }),
+    gradleEntry('1.0-milestone-8a'),
+  ]);
+
+  async function tarball(top: string, bin: string): Promise<Buffer> {
+    const dir = await fs.mkdtemp(path.join(globalDir, 'maven-'));
+    await fs.mkdir(path.join(dir, top, 'bin'), { recursive: true });
+    await fs.writeFile(path.join(dir, top, 'bin', bin), `#!/bin/sh\necho ${top}\n`, { mode: 0o755 });
+    execFileSync('tar', ['-czf', path.join(dir, 'out.tar.gz'), '-C', dir, top]);
+    return fs.readFile(path.join(dir, 'out.tar.gz'));
+  }
+
+  /** A zip of stored files with Unix modes, as Gradle's distributions are laid out. */
+  function storedZip(entries: Array<{ name: string; data: Buffer; mode: number }>): Buffer {
+    const locals: Buffer[] = [];
+    const centrals: Buffer[] = [];
+    let offset = 0;
+    for (const { name, data, mode } of entries) {
+      const nameBytes = Buffer.from(name);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt32LE(crc32(data), 14);
+      local.writeUInt32LE(data.length, 18);
+      local.writeUInt32LE(data.length, 22);
+      local.writeUInt16LE(nameBytes.length, 26);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE((3 << 8) | 20, 4);
+      central.writeUInt16LE(20, 6);
+      central.writeUInt32LE(crc32(data), 16);
+      central.writeUInt32LE(data.length, 20);
+      central.writeUInt32LE(data.length, 24);
+      central.writeUInt16LE(nameBytes.length, 28);
+      central.writeUInt32LE((mode << 16) >>> 0, 38);
+      central.writeUInt32LE(offset, 42);
+      locals.push(local, nameBytes, data);
+      centrals.push(central, nameBytes);
+      offset += 30 + nameBytes.length + data.length;
+    }
+    const directory = Buffer.concat(centrals);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(entries.length, 8);
+    end.writeUInt16LE(entries.length, 10);
+    end.writeUInt32LE(directory.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, directory, end]);
+  }
+
+  const gradleZip = (top: string) =>
+    storedZip([
+      { name: `${top}/`, data: Buffer.alloc(0), mode: 0o40755 },
+      { name: `${top}/bin/`, data: Buffer.alloc(0), mode: 0o40755 },
+      { name: `${top}/bin/gradle`, data: Buffer.from(`#!/bin/sh\necho ${top}\n`), mode: 0o100755 },
+    ]);
+  const sha512 = (data: Buffer) => createHash('sha512').update(data).digest('hex');
+
+  it('Maven: releases from 3.9.1 on in Central\'s metadata, prereleases only by exact version, the .sha512 of each', async () => {
+    assert.deepEqual(tool('maven').parseIndex(METADATA).map((entry) => entry.version), ['3.9.1', '3.9.9', '3.10.0-rc-1', '3.10.3', '4.0.0-rc-7']);
+    assert.throws(() => tool('maven').parseIndex('<html>Not Found</html>'), /not the metadata of apache-maven/);
+    serve(`${MAVEN}/maven-metadata.xml`, METADATA);
+    assert.equal((await planVersion('maven', '3', LINUX_X64)).version, '3.10.3');
+    assert.equal((await planVersion('maven', '3.9', MUSL_X64)).version, '3.9.9');
+    assert.equal((await planVersion('maven', '4.0.0-rc-7', MAC_ARM64)).version, '4.0.0-rc-7');
+    await assert.rejects(planVersion('maven', '4', LINUX_X64), /no maven release matches maven@4; maven versions are .*3\.9\.1 and later/);
+    await assert.rejects(planVersion('maven', '3.8', LINUX_X64), /no maven release matches maven@3\.8/);
+
+    assert.equal(sha512Of(`${sum('A', 128)}\n`), sum('a', 128));
+    assert.equal(sha512Of(`${sum('b', 128)}  apache-maven-3.9.9-bin.tar.gz\n`), sum('b', 128));
+    assert.equal(sha512Of('<html>Not Found</html>'), undefined);
+    assert.equal(sha512Of(sum('c', 40)), undefined, 'a SHA-1 is not a SHA-512');
+    const url = `${MAVEN}/3.9.9/apache-maven-3.9.9-bin.tar.gz`;
+    serve(`${url}.sha512`, sum('d', 128));
+    const artifacts = await release('maven', METADATA, '3.9.9').artifacts(LINUX_ARM64);
+    assert.deepEqual(artifacts.map(({ verify, ...rest }) => ({ ...rest, verify: typeof verify })), [
+      { url, checksum: { algorithm: 'sha512', hex: sum('d', 128) }, format: 'tar.gz', root: 'apache-maven-3.9.9', verify: 'function' },
+    ]);
+    serve(`${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz.sha512`, '<html>Not Found</html>');
+    await assert.rejects(release('maven', METADATA, '3.10.3').artifacts(LINUX_X64), /apache-maven-3\.10\.3-bin\.tar\.gz\.sha512 holds no SHA-512 checksum/);
+
+    assert.deepEqual(tool('maven').env('/r/maven'), { paths: ['/r/maven/bin'], env: { MAVEN_HOME: '/r/maven' }, defaults: {} });
+    assert.deepEqual(tool('maven').osv!('3.9.9'), [{ ecosystem: 'Maven', name: 'org.apache.maven:maven-core', version: '3.9.9' }]);
+    assert.deepEqual(tool('maven').endOfLife!('3.10.3'), { product: 'apache-maven', cycle: '3.10' });
+  });
+
+  it('Maven: installs a release signed by a pinned key, and refuses another signature or another release in the file', async () => {
+    const url = `${MAVEN}/3.9.1/apache-maven-3.9.1-bin.tar.gz`;
+    // Another release, published and signed, under this release's name: its folder gives it away.
+    const older = await tarball('apache-maven-3.9.0', 'mvn');
+    serve(url, older);
+    serve(`${url}.sha512`, sha512(older));
+    serve(`${url}.asc`, signDetached(older, { hash: 10 }));
+    await assert.rejects(installRelease(tool('maven'), release('maven', METADATA, '3.9.1'), LINUX_X64), /the archive has nothing under "apache-maven-3\.9\.1\/"/);
+
+    const good = await tarball('apache-maven-3.9.9', 'mvn');
+    const goodUrl = `${MAVEN}/3.9.9/apache-maven-3.9.9-bin.tar.gz`;
+    serve(goodUrl, good);
+    serve(`${goodUrl}.sha512`, `${sha512(good)}  apache-maven-3.9.9-bin.tar.gz\n`);
+    await keptText('maven', `${goodUrl}.sha512`, undefined, true);
+    serve(`${goodUrl}.asc`, signDetached(Buffer.from('another file'), { hash: 10 }));
+    const maven = release('maven', METADATA, '3.9.9');
+    await assert.rejects(installRelease(tool('maven'), maven, LINUX_X64), /the signature of apache-maven-3\.9\.9-bin\.tar\.gz does not match it; nothing was installed/);
+    serve(`${goodUrl}.asc`, await fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', 'node-v24.11.0-SHASUMS256.txt.sig')));
+    await assert.rejects(installRelease(tool('maven'), maven, LINUX_X64), /signed by C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C, a key this Portler does not know/);
+    serve(`${goodUrl}.asc`, signDetached(good, { hash: 10 }));
+    const dir = await installRelease(tool('maven'), maven, LINUX_X64);
+    assert.equal(execFileSync(path.join(dir, 'bin', 'mvn'), { encoding: 'utf8' }), 'apache-maven-3.9.9\n');
+  });
+
+  it('Gradle: releases with their SHA-256 from versions/all, no nightly, broken or moved one; 8.10 is a prefix, 8.10.0 is 8.10', async () => {
+    assert.deepEqual(tool('gradle').parseIndex(GRADLE).map((entry) => entry.version), ['9.10.0-rc-1', '9.9.4', '9.0.0', '8.14.9', '8.10.2', '8.10', '1.0-milestone-8a']);
+    serve('https://services.gradle.org/versions/all', GRADLE);
+    assert.equal((await planVersion('gradle', '9', MAC_X64)).version, '9.9.4');
+    assert.equal((await planVersion('gradle', '8', MUSL_X64)).version, '8.14.9');
+    assert.equal((await planVersion('gradle', '8.10', LINUX_X64)).version, '8.10.2');
+    assert.equal((await planVersion('gradle', '8.10.0', LINUX_X64)).version, '8.10');
+    await assert.rejects(planVersion('gradle', '8.9', LINUX_X64), /no gradle release matches gradle@8\.9/);
+    const [artifact] = await release('gradle', GRADLE, '9.9.4').artifacts(LINUX_X64);
+    assert.equal(artifact!.url, `${DISTRIBUTIONS}/gradle-9.9.4-bin.zip`);
+    assert.deepEqual(artifact!.checksum, { algorithm: 'sha256', hex: sum('9') });
+    assert.equal(artifact!.root, 'gradle-9.9.4');
+    assert.deepEqual(tool('gradle').env('/r/gradle'), { paths: ['/r/gradle/bin'], env: { GRADLE_HOME: '/r/gradle' }, defaults: {} });
+    assert.deepEqual(tool('gradle').osv!('8.10'), [{ ecosystem: 'Maven', name: 'org.gradle:gradle-core', version: '8.10' }]);
+    assert.deepEqual(tool('gradle').endOfLife!('8.14.9'), { product: 'gradle', cycle: '8' });
+    assert.deepEqual(tool('gradle').endOfLife!('9.10.0-rc-1'), { product: 'gradle', cycle: '9' });
+  });
+
+  it('Gradle: installs a zip signed by a pinned key, and refuses another signature', async () => {
+    const zip = gradleZip('gradle-8.14.9');
+    const list = JSON.stringify([gradleEntry('8.14.9', { checksum: createHash('sha256').update(zip).digest('hex') })]);
+    const url = `${DISTRIBUTIONS}/gradle-8.14.9-bin.zip`;
+    serve(url, zip);
+    serve(`${url}.asc`, signDetached(zip.subarray(1), { hash: 10 }));
+    const gradle = release('gradle', list, '8.14.9');
+    await assert.rejects(installRelease(tool('gradle'), gradle, LINUX_X64), /the signature of gradle-8\.14\.9-bin\.zip does not match it; nothing was installed/);
+    serve(`${url}.asc`, Buffer.from(`-----BEGIN PGP SIGNATURE-----\n\n${signDetached(zip, { hash: 10 }).toString('base64')}\n-----END PGP SIGNATURE-----\n`));
+    const dir = await installRelease(tool('gradle'), gradle, MAC_ARM64);
+    assert.equal(execFileSync(path.join(dir, 'bin', 'gradle'), { encoding: 'utf8' }), 'gradle-8.14.9\n');
+  });
+
+  it('a lock records one file for every machine, and a generated image needs a java entry next to them', async () => {
+    serve(`${MAVEN}/maven-metadata.xml`, METADATA);
+    serve(`${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz.sha512`, sum('e', 128));
+    await keptText('maven', `${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz.sha512`, undefined, true);
+    const locked = await lockEntry('maven@3');
+    assert.equal(locked.version, '3.10.3');
+    const downloads = Object.values(locked.downloads!);
+    assert.equal(downloads.length, 6, 'every machine');
+    assert.ok(downloads.every((files) => JSON.stringify(files) === JSON.stringify([{ url: `${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz`, algorithm: 'sha512', checksum: sum('e', 128) }])));
+
+    assert.throws(() => assertNeedsListed(['maven@3'], 'service "api"'), /^Error: service "api": maven@3 runs on java, and a generated image has no java of its own; list java@<version> next to it$/);
+    assert.throws(() => assertNeedsListed(['java@21', 'gradle@9', 'elixir@1.18'], 'the top-level runtime'), /elixir@1\.18 runs on erlang/);
+    assertNeedsListed(['java@21', 'maven@3', 'gradle@9', 'erlang@28', 'elixir@1.18'], 'x');
+    const image = await resolveImageRuntimes(['maven@3.10.3'], undefined);
+    const maven = image.get('maven@3.10.3')!;
+    assert.deepEqual(Object.keys(maven.downloads).sort(), ['amd64', 'arm64']);
+    assert.equal(maven.downloads.amd64![0]!.checksum!.algorithm, 'sha512');
+    assert.deepEqual(maven.env.env, { MAVEN_HOME: '/opt/portler/runtimes/maven/3.10.3' });
   });
 });
 

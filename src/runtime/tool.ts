@@ -100,6 +100,8 @@ export interface RuntimeTool {
   signedOnly?: boolean;
   /** Why a generated image cannot install the tool; not set when it can. */
   imageLimit?: string;
+  /** The tool it runs on (Maven's Java). This machine may have it outside Portler; a generated image needs its entry. */
+  needs?: string;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
   aptPackages?: readonly string[];
   env(installDir: string): ToolEnv;
