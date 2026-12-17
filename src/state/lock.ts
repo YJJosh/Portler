@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { withDirLock } from '../util/lock.ts';
+import { liveLockHolder, type LockOwner, withDirLock } from '../util/lock.ts';
 import { projectStatePath, preparePortlerDir } from './index.ts';
 
 // These bound how long a crashed holder blocks the next run; a live holder is never taken
@@ -72,6 +72,11 @@ export async function withLifecycleLock<T>(
       return fn();
     },
   );
+}
+
+/** The live process on this host that holds the project's lifecycle lock (an `up` still starting services), if any. */
+export function lifecycleLockHolder(projectDir: string): Promise<LockOwner | null> {
+  return liveLockHolder(lifecycleLockDir(projectDir));
 }
 
 /**

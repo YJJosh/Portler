@@ -15,6 +15,8 @@ With service names, filters the rows to those services. When the project has a t
 
 If `portler.yml` cannot be loaded but `.portler/` exists, `ps` warns and lists what `.portler/pids.json` records (without service names).
 
+While `up` or `restart` has not started any service yet (setup steps, an image build), `ps` says that this command is starting them (`--json` still prints an empty list).
+
 Prints one row per running service with:
 
 - **mode** — `local`, `docker`, or `k8s` for a port-forward started by `up k8s`, with `(prod)` when the service was started with `--prod`
@@ -30,6 +32,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 | Status | Meaning |
 |---|---|
 | `running` | The recorded process is alive and is the one Portler started (its start time matches). |
+| `starting` | Running, but the `up` or `restart` that started it still waits for it to be ready: its image pull, its container start or its healthcheck. Shown only while that command still runs and holds the project's lifecycle lock; a run that died before the service was ready leaves it as `running`. |
 | `running (container)` | A Docker service whose supervising `docker run` process is gone, but whose container runs on, labelled with this project and this service. |
 | `running (group)` | The leader has exited but its group still has live members (or cannot be confirmed gone). Ownership is unverified; `ps` warns, and `up` keeps the entry instead of starting another copy. This is not permission to signal the group. |
 | `dead (stale)` | The process and its group have exited (including zombie-only groups on Linux), or its pid now belongs to an unrelated process, with no live owned container remaining. |
@@ -39,7 +42,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 
 ## JSON
 
-`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table; `cluster` also for an `unknown` row whose cluster could not be asked), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr. When the cluster `up k8s` deployed to could not be asked, `ps` still prints the list and exits 3 (see [exit codes](/reference/cli/#exit-codes)).
+`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`; a `starting` service has `status` `running`), `starting` (`true` while the table shows `starting`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table; `cluster` also for an `unknown` row whose cluster could not be asked), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr. When the cluster `up k8s` deployed to could not be asked, `ps` still prints the list and exits 3 (see [exit codes](/reference/cli/#exit-codes)).
 
 ## Example
 
@@ -96,7 +99,7 @@ broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 | `services` | One object per service, below |
 | `problems` | What could not be checked, as in the warnings |
 
-Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
+Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `starting`, `via`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 
 - `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
 - `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;

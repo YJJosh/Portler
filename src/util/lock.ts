@@ -10,6 +10,8 @@ import { sleep } from './sleep.ts';
 
 const OWNER_FILE = 'owner';
 const POLL_MS = 100;
+// A short wait (another command's quick state update) says nothing.
+const ANNOUNCE_AFTER_MS = 2_000;
 // Slack past a dead owner's stale time, for the lock's mtime and Date.now()
 // coming from different clocks.
 const DEAD_OWNER_MARGIN_MS = 1_000;
@@ -116,6 +118,12 @@ export function isTakeoverAllowed(owner: LockOwner | null, ageMs: number, staleM
   if (owner.host !== thisHost) return false;
 
   return !ownerAlive(owner);
+}
+
+/** The owner of `lockDir` when it is a process alive on this host (not reused since it took the lock), else null. */
+export async function liveLockHolder(lockDir: string): Promise<LockOwner | null> {
+  const owner = await readOwner(lockDir);
+  return owner !== null && owner.host === os.hostname() && ownerAlive(owner) ? owner : null;
 }
 
 function ownerProvablyDead(owner: LockOwner | null, thisHost: string): boolean {
@@ -389,6 +397,19 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
             announced = lastOwner;
             process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`} (Ctrl-C stops waiting)\n`);
           }
+        }
+
+        // Without a heartbeat the wait has a deadline: say at once what it waits for, and how to stop that instead.
+        if (
+          options.heartbeatMs === undefined && lastOwner !== null && lastOwner.pid !== process.pid && lastOwner.host === host &&
+          now - startedAt >= ANNOUNCE_AFTER_MS && (announced === null || !sameOwner(announced, lastOwner)) && ownerAlive(lastOwner)
+        ) {
+          announced = lastOwner;
+          process.stderr.write(
+            `[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`}, ` +
+              `for up to ${Math.ceil(options.waitMs / 1000)} s (Ctrl-C stops waiting; to stop pid ${lastOwner.pid} instead, ` +
+              `press Ctrl-C where it runs or run "kill ${lastOwner.pid}")\n`,
+          );
         }
 
         // A dead owner's lock becomes takeable once staleMs old, so wait for

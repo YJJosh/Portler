@@ -143,6 +143,14 @@ async function recordPidEntry(config: PortlerConfig, serviceName: string, info: 
   });
 }
 
+// Only on the entry this run recorded: another run may have replaced it meanwhile.
+async function recordReady(config: PortlerConfig, serviceName: string, info: PidServiceInfo): Promise<void> {
+  await updatePids(config.projectDir, (pids) => {
+    const entry = pids.services[serviceName];
+    if (entry && sameEntry(entry, info)) delete entry.starting;
+  });
+}
+
 /** Says what a teardown could not stop, since silence reads as "everything is down". Returns whether
  * it was incomplete, so the caller can exit non-zero as `down` does. */
 export function reportIncompleteTeardown(result: StopResult): boolean {
@@ -815,6 +823,7 @@ export async function startPhase(
             ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
             ...(options.setup === false ? { setup: false } : {}),
           });
+          if (needsReady || service.docker) info.starting = true;
           startedEntries.set(serviceName, info);
           // Before the entry: the watcher acts only on entries pids.json still holds.
           await options.watcher?.record(serviceName, info);
@@ -875,9 +884,10 @@ export async function startPhase(
             })()
           : service.docker ? untilContainerRuns() : undefined;
         if (wait) {
+          const ready = wait.then(() => recordReady(config, serviceName, startedEntries.get(serviceName)!));
           // A later sibling's setup can fail first: this failure must not be an unhandled rejection.
-          wait.catch(() => {});
-          readinessWaits.push(wait);
+          ready.catch(() => {});
+          readinessWaits.push(ready);
         }
       }
 
@@ -904,7 +914,7 @@ export async function startPhase(
       children.set(PROXY_SERVICE_NAME, child);
       if (options.detach) child.unref();
 
-      const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
+      const info = { ...(await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!)), starting: true };
       startedEntries.set(PROXY_SERVICE_NAME, info);
       await options.watcher?.record(PROXY_SERVICE_NAME, info);
       await recordPidEntry(config, PROXY_SERVICE_NAME, info);
@@ -926,6 +936,7 @@ export async function startPhase(
         await waitForSharedPort(config.share, assignments[PROXY_SERVICE_NAME]!, () => proxyExited, options.signal);
         if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
+      await recordReady(config, PROXY_SERVICE_NAME, info);
       await assertMembersAlive();
       options.signal?.throwIfAborted();
     }

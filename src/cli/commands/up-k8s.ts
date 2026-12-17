@@ -521,7 +521,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
         signal.throwIfAborted();
       }
       return stack;
-    }, { signal });
+    }, { signal, purpose: 'portler up k8s is starting services' });
 
     if (args.detach) {
       process.stdout.write('[portler] services running in Kubernetes; port-forwards started in background\n');

@@ -60,6 +60,8 @@ export interface PidServiceInfo {
    * newer run needs. Absent before 0.2.2.
    */
   dependsOn?: string[];
+  /** Set while the run that wrote the entry still waits for the service to be ready (an image pull, a healthcheck). */
+  starting?: boolean;
   startedAt: string;
 }
 

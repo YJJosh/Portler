@@ -638,5 +638,5 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
         }
       }
     }
-  });
+  }, { purpose: 'portler restart is restarting services' });
 }

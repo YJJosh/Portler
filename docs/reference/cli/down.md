@@ -18,6 +18,7 @@ portler down --all [--yes]
 - With a [proxy](/guide/proxy) configured, `portler down` stops it too; `portler down proxy` stops **just** the proxy.
 - Captured log files in `.portler/logs/` are kept after `down` for post-mortem inspection.
 - If `portler.yml` cannot be loaded (a syntax error, or the file is gone) but `.portler/` exists, a plain `portler down` warns and stops everything `.portler/pids.json` records. Service names, `down k8s` and `--volumes` still need the config; a Kubernetes deployment stays in the cluster until `portler down k8s` runs with a working `portler.yml`.
+- While another `up`, `down` or `restart` runs in the project, `down` waits for it (up to 120 s), and after 2 s says which one (`waiting for pid 1234, portler up is starting services, …`). Ctrl+C stops the wait; to stop a startup instead, press Ctrl+C where `up` runs or `kill` its pid: `up` then rolls back what it started.
 - Exits non-zero when it did **not** finish the job — a service it refused to signal is still running, or a Docker resource could not be removed. It never reports success for work it did not do.
 
 ## Every project: `down --all`

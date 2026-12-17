@@ -45,6 +45,7 @@ export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
     isOptionalString(value.startToken) &&
     isOptionalString(value.startTime) &&
     isOptionalStringArray(value.dependsOn) &&
+    isOptionalBoolean(value.starting) &&
     isString(value.startedAt)
   );
 }
