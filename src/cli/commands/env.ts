@@ -7,7 +7,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { buildEffectiveEnv, buildGeneratedEnv, buildPrintableEnv, envRequirementProblems, maskSecrets } from '../../env/index.ts';
 import { deployedK8sServices, k8sManifestDir, k8sServiceNames, launchCluster, NAMESPACE_MANIFEST_FILE } from '../../k8s/index.ts';
 import { formatDotEnv } from '../../parse/dotenv.ts';
-import { allocateAssignments } from '../../ports/index.ts';
+import { allocateAssignments, inPortRange, servicesToAllocate } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
 import { liveServiceNames, readPids, serviceLiveness } from '../../process/index.ts';
 import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
@@ -62,7 +62,12 @@ export async function ensureAssignments(
       (service.port === undefined && service.name !== PROXY_SERVICE_NAME) ||
       (state?.services[service.name]?.urlHost === service.urlHost && state.services[service.name]?.localUrlHost === service.localUrlHost),
   );
-  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts) {
+  // As allocateAssignments: a stopped service leaves a port outside a since narrowed port_range.
+  const hasPortsInRange = servicesToAllocate(config).every((service) => {
+    const port = state?.services[service.name]?.port;
+    return port === undefined || running.has(service.name) || inPortRange(config, port) || (service.preferDeclaredPort && port === service.port);
+  });
+  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts && hasPortsInRange) {
     // state.json can also hold removed services or ones prod.services leaves out: `env --prod` must
     // not show them, nor `setup --prod` resolve a `${db.url}` that `up --prod` rejects.
     const configured = new Set(configuredWithPorts);

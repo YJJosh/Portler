@@ -8,6 +8,6 @@ Use `ports` to know which port and URL a service gets, before `up` or in a scrip
 portler ports [--json]
 ```
 
-Prints the `SERVICE / PORT / URL` table from the current assignments, including the [proxy](/guide/proxy) when configured. A `udp` or `tcp+udp` port shows its [transport](/guide/ports#udp-ports), as in `19132/udp`. See [Ports](/guide/ports) for how assignment works.
+Prints the `SERVICE / PORT / URL` table from the current assignments, including the [proxy](/guide/proxy) when configured. Only services that `portler.yml` still has are listed. A `udp` or `tcp+udp` port shows its [transport](/guide/ports#udp-ports), as in `19132/udp`. See [Ports](/guide/ports) for how assignment works.
 
 `--json` prints `{"services": [{"name", "port", "transport", "url"}], "projectUrl": ...}`: `transport` is `tcp`, `udp` or `tcp+udp`, and `projectUrl` is the [proxy](/guide/proxy)'s URL, or `null` without one. Before the first `up` or `env`, `services` is empty.

@@ -226,7 +226,8 @@ describe('allocateAssignments with UDP', () => {
   it('up k8s keeps a tcp+udp service on its port when only the UDP side is busy here', async () => {
     const { port: busy, close } = await occupyUdpPort();
     try {
-      const config = makeConfig('/project-k8s', [makeService({ port: 7777, transport: 'tcp+udp' })]);
+      // The OS picks the busy port, so the range takes in every port it may pick.
+      const config = { ...makeConfig('/project-k8s', [makeService({ port: 7777, transport: 'tcp+udp' })]), portRange: { start: 1024, end: 65_535 } };
       assert.doesNotThrow(() => validateK8sForwards(config, ['game']));
       const forwarded = k8sForwardConfig(config);
       assert.equal(config.services.game!.transport, 'tcp+udp');

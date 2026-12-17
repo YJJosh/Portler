@@ -143,13 +143,19 @@ describe('loadConfig', () => {
       ['services:\n', /must contain a top-level "services:" mapping/],
       ['services:\n  docker:\n    port: 3000\n', /service name "docker" is reserved/],
       ['services:\n  api:\n    port: 3000\n    depends_on:\n      - ghost\n', /depends on unknown service "ghost"/],
-      ['services:\n  api:\n    port: soon\n', /services\.api\.port must be an integer/],
+      ['services:\n  api:\n    port: soon\n', /services\.api\.port must be a whole number such as 5080, got the text "soon"$/],
+      ['services:\n  api:\n    command: x\n    port: "5080"\n', /services\.api\.port must be a whole number such as 5080, got the text "5080" \(write it without quotes\)$/],
+      ['services:\n  api:\n    command: x\n    port: "50.5"\n', /services\.api\.port must be a whole number such as 5080, got the text "50\.5"$/],
+      ['services:\n  api:\n    command: x\n    port: 50.5\n', /services\.api\.port must be a whole number such as 5080, got 50\.5$/],
+      ['services:\n  api:\n    command: x\n    port: [5080]\n', /services\.api\.port must be a whole number such as 5080, got a list$/],
       ['services:\n  api:\n    command: x\n    port: 0\n', /services\.api\.port must be a port between 1 and 65535, got 0/],
       ['services:\n  api:\n    command: x\n    port: -1\n', /must be a port between 1 and 65535/],
       ['services:\n  api:\n    command: x\n    port: 70000\n', /must be a port between 1 and 65535/],
+      ['services:\n  api:\n    command: x\n    port: 1e20\n', /services\.api\.port must be a port between 1 and 65535, got 100000000000000000000$/],
       ['services:\n  api:\n    command: x\n    port: 3000\n    port_env: [app.port]\n', /port_env "app\.port" is not an env variable name/],
       ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 0\n', /replicas must be at least 1/],
-      ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 9007199254740992\n', /integer within JavaScript's safe range/],
+      ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 9007199254740992\n', /replicas must be between -9007199254740991 and 9007199254740991, got 9007199254740992/],
+      ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: -9007199254740992\n', /replicas must be between -9007199254740991 and 9007199254740991, got -9007199254740992/],
     ];
     for (const [yaml, error] of cases) {
       await assert.rejects(loadConfig(await makeProject({ 'portler.yml': yaml })), error, yaml);
