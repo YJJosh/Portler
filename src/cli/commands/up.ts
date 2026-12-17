@@ -197,6 +197,8 @@ export interface StartOptions {
   /** restart: the services its plan covers. If what is not running differs, startPhase throws
    * StartSetChangedError before starting anything. */
   expectStart?: readonly string[];
+  /** restart: the services it stopped before this start, named when startup fails before any service started. */
+  stoppedBefore?: readonly string[];
   /** up: the `restart` a refusal over running services suggests; undefined when that restart would not
    * do what was asked. */
   restartHint?: (serviceNames: string[], pidsBefore: PidsFile | null, runningNames: ReadonlySet<string>) => Promise<string | undefined>;
@@ -892,7 +894,9 @@ export async function startPhase(
     process.stderr.write(
       startedEntries.size > 0 || children.size > 0
         ? '[portler] startup failed — stopping already-started services and releasing allocated ports\n'
-        : '[portler] startup failed before any service started — releasing allocated ports\n',
+        : options.stoppedBefore?.length
+          ? `[portler] startup failed before ${options.stoppedBefore.join(", ")} started again — releasing allocated ports\n`
+          : '[portler] startup failed before any service started — releasing allocated ports\n',
     );
     // The rollback reports its own problems and must not replace the startup error. It keeps nothing
     // for another run: this run's services were not running before, and a kept child is unsupervised.

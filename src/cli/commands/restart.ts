@@ -607,14 +607,15 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           images: launch.images,
           ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
           expectStart: starting,
+          stoppedBefore: result.stopped,
         });
         return 0;
       } catch (error) {
         if (!(error instanceof StartSetChangedError)) {
-          // startPhase says "before any service started" of its own run, not that restart stopped some first.
+          // The services restart stopped stay down: the rollback stops only what this start began.
           // A DOMException (an abort) has a read-only message.
           if (result.stopped.length > 0 && error instanceof Error && !(error instanceof DOMException)) {
-            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`;
+            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this, so ${stoppedText} ${stoppedVerb} down now.`;
           }
           throw error;
         }
