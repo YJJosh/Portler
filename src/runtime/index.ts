@@ -85,7 +85,7 @@ async function noteChangedInstall(plan: Plan): Promise<void> {
   noted.add(plan.dir);
   log(
     `warning: ${plan.tool.name} ${plan.version} in ${plan.dir} is not what Portler installed: ${changed.join(', ')} changed, maybe by a self-update. ` +
-      `Every project with this version runs the changed one; remove that folder to install ${plan.version} again, and change runtime: for another version`,
+      `Every project with this version runs the changed one; remove that folder to install ${plan.version} again, or change runtime: to use another version`,
   );
 }
 

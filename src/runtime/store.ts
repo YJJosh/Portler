@@ -35,16 +35,16 @@ export interface Marker {
   lts: boolean;
   /** Where each file came from, and its checksum. */
   artifacts: Array<{ url: string; algorithm: string; checksum: string }>;
-  /** Size and change time of each of the tool's programs (RuntimeTool.bins) once installed, so a self-update
-   * (`bun upgrade`) that replaces one in this shared folder is noticed. */
-  bins?: Record<string, { size: number; mtimeMs: number }>;
+  /** The size of each of the tool's programs (RuntimeTool.bins) once installed, so a self-update (`bun upgrade`) that
+   * replaces one in this shared folder is noticed. Not its time, which a copy of the folder changes. */
+  bins?: Record<string, { size: number }>;
 }
 
 async function binStamps(tool: RuntimeTool, home: string): Promise<NonNullable<Marker['bins']>> {
   const stamps: NonNullable<Marker['bins']> = {};
   for (const bin of tool.bins) {
     const stat = await fs.stat(path.join(home, ...bin.split('/')));
-    stamps[bin] = { size: stat.size, mtimeMs: stat.mtimeMs };
+    stamps[bin] = { size: stat.size };
   }
   return stamps;
 }
@@ -58,7 +58,7 @@ export async function changedBins(tool: RuntimeTool, dir: string): Promise<strin
   const changed: string[] = [];
   for (const [bin, stamp] of Object.entries(recorded)) {
     const stat = await fs.stat(path.join(home, ...bin.split('/'))).catch(() => undefined);
-    if (stat?.size !== stamp.size || stat.mtimeMs !== stamp.mtimeMs) changed.push(bin);
+    if (stat?.size !== stamp.size) changed.push(bin);
   }
   return changed;
 }

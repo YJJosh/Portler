@@ -166,7 +166,7 @@ Installs live in `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared by 
 
 `npm install -g` writes into the shared Node.js folder, so a global package is there for every project using that version. Prefer project dependencies and `npx`.
 
-A tool's self-update (`bun upgrade`, `deno upgrade`) replaces the shared install of that version, for every project that uses it, also with a [lock](#locking-versions). Change `runtime:` instead. When the tool's main program (such as `bun`, `bin/node`) differs in size or time from the one Portler installed, commands that use it warn; delete that version's folder to get the release back. An install made by an older Portler, a forge release and a `mise:` tool are not checked this way.
+A tool's self-update (`bun upgrade`, `deno upgrade`) replaces the shared install of that version, for every project that uses it, also with a [lock](#locking-versions). Change `runtime:` instead. When the tool's main program (such as `bun`, `bin/node`) differs in size from the one Portler installed, commands that use it warn; delete that version's folder to get the release back. An install made by an older Portler, a forge release and a `mise:` tool are not checked this way.
 
 Without a network:
 
