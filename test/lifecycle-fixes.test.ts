@@ -262,7 +262,7 @@ describe('restart runs setup before it stops', () => {
     await config(`port_range: {start: 24812, end: 24812}\n${api}`);
     const restarted = portler('restart');
     assert.equal(restarted.status, 0, restarted.stderr);
-    assert.match(restarted.stdout, /setup runs after the stop: the port of api is not known before the stop\n/);
+    assert.match(restarted.stdout, /setup runs after the stop: the port of api changes from 24811 to 24812\n/);
     assert.equal(count(restarted.stdout, /setup service:api/), 1, restarted.stdout);
     assert.ok(restarted.stdout.indexOf('stopped: ') < restarted.stdout.indexOf('setup service:api'));
     assert.match(restarted.stdout, /stopped: .*old/);
@@ -301,15 +301,46 @@ describe('restart runs setup before it stops', () => {
     assert.equal(count(restarted.stdout, /setup service:(api|web)/), 2, restarted.stdout);
   });
 
-  it('runs setup after the stop when a port it reads is not known yet, so it sees the real one', async () => {
+  it('gives setup before the stop the port a service that is not running yet then gets', async () => {
     await config('services:\n  api:\n    command: exec sleep 300\n    healthcheck: none\n');
     assert.equal(portler('up', '-d').status, 0);
     await config('services:\n  api:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "echo admin=${admin.port} > cfg"}]\n  admin:\n    command: exec sleep 300\n    port: 4555\n    healthcheck: none\n');
     const restarted = portler('restart', 'api');
     assert.equal(restarted.status, 0, restarted.stderr);
-    assert.match(restarted.stdout, /setup runs after the stop: the port of admin is not known before the stop\n/);
+    assert.ok(restarted.stdout.indexOf('setup service:api') < restarted.stdout.indexOf('stopped: api'), restarted.stdout);
+    assert.doesNotMatch(restarted.stdout, /run again/);
     const state = JSON.parse(await fs.readFile(path.join(projectDir, '.portler', 'state.json'), 'utf8')) as { services: Record<string, { port: number }> };
     assert.equal((await fs.readFile(path.join(projectDir, 'cfg'), 'utf8')).trim(), `admin=${state.services.admin!.port}`);
+  });
+
+  it('gives setup before the stop the port allocation gives, not a declared one another service holds', async () => {
+    const db = 'port_range: {start: 24944, end: 24946}\nservices:\n  db:\n    command: exec sleep 300\n    port: 24944\n    prefer_declared_port: true\n    healthcheck: none\n';
+    const api = '  api:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "echo ${admin.port} > cfg", if_missing: cfg}]\n';
+    await config(`${db}  api:\n    command: exec sleep 300\n    healthcheck: none\n`);
+    assert.equal(portler('up', '-d').status, 0);
+    await config(`${db}${api}  admin:\n    command: exec sleep 300\n    port: 24944\n    prefer_declared_port: true\n    healthcheck: none\n`);
+    const restarted = portler('restart', 'api');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.ok(restarted.stdout.indexOf('setup service:api') < restarted.stdout.indexOf('stopped: api'), restarted.stdout);
+    const state = JSON.parse(await fs.readFile(path.join(projectDir, '.portler', 'state.json'), 'utf8')) as { services: Record<string, { port: number }> };
+    assert.notEqual(state.services.admin!.port, 24944);
+    assert.equal((await fs.readFile(path.join(projectDir, 'cfg'), 'utf8')).trim(), String(state.services.admin!.port));
+  });
+
+  it('stops nothing and keeps no receipt when no port is free for the start', async () => {
+    const yml = (end: number) => `port_range: {start: 24947, end: ${end}}\nservices:\n  db:\n    command: exec sleep 300\n    port: 24947\n    prefer_declared_port: true\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "echo \${admin.port} >> cfg"}]\n`;
+    await config(`port_range: {start: 24947, end: 24947}\nservices:\n  db:\n    command: exec sleep 300\n    port: 24947\n    prefer_declared_port: true\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    healthcheck: none\n`);
+    assert.equal(portler('up', '-d').status, 0);
+    const admin = '  admin:\n    command: exec sleep 300\n    port: 24947\n    healthcheck: none\n';
+    await config(`${yml(24947)}${admin}`);
+    const failed = portler('restart', 'api');
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /make the range larger\. Restart stopped nothing\. api is still running\./);
+    assert.match(portler('ps').stdout, /api\s+local\s+\S+\s+running/);
+    await config(`${yml(24948)}${admin}`);
+    const restarted = portler('restart', 'api');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.equal((await fs.readFile(path.join(projectDir, 'cfg'), 'utf8')).trim(), '24948');
   });
 
   it('gives setup before the stop the port a dependency that keeps running has', async () => {
@@ -346,6 +377,7 @@ describe('restart runs setup before it stops', () => {
     // Once beside the old db, once after db started again.
     assert.deepEqual((await fs.readFile(path.join(projectDir, 'api-step'), 'utf8')).trim().split('\n'), ['ran', 'ran', 'ran'], restarted.stdout);
     assert.ok(restarted.stdout.lastIndexOf('db: started') < restarted.stdout.lastIndexOf('setup service:api'), restarted.stdout);
+    assert.match(restarted.stdout, /the plan changed after the stop: setup steps and image builds run again/);
   });
 
   it('builds a plain image with no setup steps before the stop, also when its dependency restarts', async () => {
@@ -370,6 +402,37 @@ describe('restart runs setup before it stops', () => {
       await assert.rejects(setupBeforeStop(loaded, 'local', ['api', 'web'], new Set(['api', 'web']), running, [], {}), /exit 1/);
     } finally {
       process.env.PATH = oldPath;
+      process.env.PORTLER_GLOBAL_DIR = oldGlobal;
+    }
+  });
+
+  it('names the file and the flags of the restart in its down/up hint', async () => {
+    await fs.writeFile(path.join(projectDir, 'other.yml'), 'services:\n  w:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "test ! -e broken"}]\n');
+    await fs.rm(path.join(projectDir, 'portler.yml'), { force: true });
+    assert.equal(portler('up', '-d', '--file', 'other.yml').status, 0);
+    await fs.writeFile(path.join(projectDir, 'broken'), '');
+    const failed = portler('restart', 'w', '--file', 'other.yml', '--setup');
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /run "portler down --file other\.yml w", then "portler up -d --file other\.yml --setup w"\.\n$/);
+    assert.equal(portler('down', '--file', 'other.yml').status, 0);
+  });
+
+  it('decides on what a service started by an older Portler ran in, as restart does', async () => {
+    await config('services:\n  api:\n    command: exec sleep 300\n    docker: {image: alpine:3}\n    healthcheck: none\n    setup: [{run: "exit 3", always: true}]\n  db:\n    image: postgres\n    volumes: ["@data:/var/lib/data"]\n    healthcheck: none\n');
+    const { loadConfig } = await import('../src/config/loader.ts');
+    const { setupBeforeStop } = await import('../src/cli/commands/up.ts');
+    const oldGlobal = process.env.PORTLER_GLOBAL_DIR;
+    process.env.PORTLER_GLOBAL_DIR = env.PORTLER_GLOBAL_DIR;
+    try {
+      const loaded = await loadConfig(projectDir);
+      // No runMode: a container of a service with a local command ran in Docker mode.
+      const api = { pid: 1, command: 'docker run', cwd: projectDir, startedAt: '', dockerContainer: 'c-api' };
+      await assert.rejects(setupBeforeStop(loaded, 'docker', ['api'], new Set(['api']), new Map([['api', api]]), [], {}), /exit code 3/);
+      // No volumeSet: which set its volume comes from is not known.
+      const db = { pid: 2, command: 'docker run', cwd: projectDir, startedAt: '', runMode: 'docker' as const, dockerContainer: 'c-db' };
+      const early = await setupBeforeStop({ ...loaded, setup: [{ run: 'exit 4', always: true }] } as typeof loaded, 'docker', ['db'], new Set(['db']), new Map([['db', db]]), [], {});
+      assert.deepEqual(early, { skipped: 'setup runs after the stop: the volume set db runs on is not recorded' });
+    } finally {
       process.env.PORTLER_GLOBAL_DIR = oldGlobal;
     }
   });
