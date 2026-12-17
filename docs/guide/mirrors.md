@@ -13,12 +13,13 @@ Portler downloads a few things itself: the tools of [`runtime:`](/guide/runtimes
 
 ## Where the settings go
 
-Two places, and the first one that sets something wins:
+- **The environment:** the variables below. Handy in CI.
+- **The user config:** `~/.portler/config.yml`, or the file `PORTLER_CONFIG` names. It is yours alone and never part of a project.
+- **The [admin policy](/guide/admin-policy)** of the machine, if it has one.
 
-1. **The environment:** the variables below. Handy in CI.
-2. **The user config:** `~/.portler/config.yml`, or the file `PORTLER_CONFIG` names. It is yours alone and never part of a project.
+[Precedence](/guide/admin-policy#precedence) says which one wins: without a policy, the environment comes before the user config.
 
-None of it goes in `portler.yml`, on purpose. A mirror, a proxy or a CA is a fact about the network a machine is in, not about the app, and the same `portler.yml` must work on a laptop at home, in a company network and in CI without an edit. A `mirrors:` key in `portler.yml` is an error that says where it goes instead. To set up every machine of a team, hand out the user config file, or set `PORTLER_CONFIG` or the variables in the machines' setup.
+None of it goes in `portler.yml`, on purpose. A mirror, a proxy or a CA is a fact about the network a machine is in, not about the app, and the same `portler.yml` must work on a laptop at home, in a company network and in CI without an edit. A `mirrors:` key in `portler.yml` is an error that says where it goes instead. To set up every machine of a team, hand out the user config file, set `PORTLER_CONFIG` or the variables in the machines' setup, or install an [admin policy](/guide/admin-policy).
 
 ### The user config
 
@@ -44,11 +45,11 @@ proxy:
 
 | Key | Meaning |
 | --- | --- |
-| `mirrors.urls` | [Mirror rules](#mirrors), tried after the environment's |
-| `mirrors.images` | [Image rules](#docker-images), tried after the environment's |
+| `mirrors.urls` | [Mirror rules](#mirrors) |
+| `mirrors.images` | [Image rules](#docker-images) |
 | `logins.<host>` | The login for one host: `username` with `password` or `password_env` (HTTP basic auth), or `token` or `token_env` (a bearer token). A login whose variable is not set is left out. Prefer the `_env` forms, so the file holds no secret |
 | `ca_certs` | PEM files of CAs to trust, besides Node.js's own and the system's. A relative path is relative to the config file |
-| `proxy.https`, `proxy.http`, `proxy.no_proxy` | Each one used when the environment names no proxy for its protocol (`HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` for both), or no `NO_PROXY` |
+| `proxy.https`, `proxy.http`, `proxy.no_proxy` | Each one used when the environment names no proxy for its protocol (`HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` for both), or no `NO_PROXY`; see [the proxy](#proxy) |
 
 ## Proxy
 
@@ -61,7 +62,7 @@ Portler reads the same variables as curl, lowercase first:
 | `ALL_PROXY` | Used when the one above is not set |
 | `NO_PROXY` | Hosts reached directly, separated by commas: `*`, a host or domain (`corp.example` and `.corp.example` cover the domain and its subdomains, `*.corp.example` only the subdomains), an IP, or an IPv4 range such as `10.0.0.0/8`, each with an optional `:port` |
 
-The environment wins per protocol, and the user config's `proxy:` fills in what it leaves out:
+Without an [admin policy](/guide/admin-policy), the environment wins per protocol, and the user config's `proxy:` fills in what it leaves out:
 
 | The environment sets | `https` downloads go through | `http` goes through |
 | --- | --- | --- |
@@ -72,11 +73,13 @@ The environment wins per protocol, and the user config's `proxy:` fills in what 
 
 `ALL_PROXY` names a proxy for both protocols, so with it set the config's `https` and `http` count for neither. The config's `no_proxy` counts when the environment sets no `NO_PROXY`. To skip the config's proxy in one shell, set `NO_PROXY='*'`. The same values go to mise and to the builds of [generated images](#in-docker-and-kubernetes-mode).
 
+An [admin policy](/guide/admin-policy#precedence) can set a proxy too. When it locks the proxy, its `https`, `http` and `no_proxy` are the whole proxy setting: the environment's variables and the user config count for nothing, also for mise and image builds. When it does not lock it, it fills in, the same way, what the environment and the user config leave out. Errors and `portler policy` say where the proxy was set: a variable, a key in the user config, or a key in the policy file.
+
 `localhost` and `127.x.x.x` are always reached directly. SOCKS proxies are not supported. The proxy's login never shows in Portler's messages.
 
 ### When a download fails
 
-The message names the URL Portler really asked, after the mirror rules, the upstream URL a rule replaced, and the proxy with where it was set (the variable, such as `HTTPS_PROXY`, or `proxy.https` in the user config file), or that there was none. An error about the proxy itself (not a URL, a `socks5://` one) names where it was set the same way:
+The message names the URL Portler really asked, after the mirror rules, the upstream URL a rule replaced, and the proxy with where it was set (the variable, such as `HTTPS_PROXY`, `proxy.https` in the user config file, or `network.proxy.https` in the admin policy file), or that there was none. An error about the proxy itself (not a URL, a `socks5://` one) names where it was set the same way:
 
 ```text
 https://mirror.corp.example/node/v24.2.0/node-v24.2.0-linux-x64.tar.xz (mirror for https://nodejs.org/dist/v24.2.0/node-v24.2.0-linux-x64.tar.xz, through the proxy http://proxy.corp.example:3128 from HTTPS_PROXY) answered 404 Not Found
@@ -92,7 +95,7 @@ Every download checks the server's certificate. Portler trusts:
 - the CAs Node.js ships with;
 - the system's CA store, where Node.js can read it (Node.js 22.15 and later, and the [standalone binary](/guide/install));
 - the PEM files in `NODE_EXTRA_CA_CERTS` (a file that is not there is left out, as Node.js does);
-- the PEM files in `PORTLER_CA_CERTS` (several separated by `:`) and in `ca_certs` of the user config.
+- the PEM files in `PORTLER_CA_CERTS` (several separated by `:`), and in `ca_certs` of the user config and the [admin policy](/guide/admin-policy).
 
 A company proxy that opens HTTPS traffic needs its CA in one of these. Portler never turns the check off.
 
@@ -110,7 +113,7 @@ export PORTLER_URL_REPLACEMENTS='{
 - A plain key is replaced wherever it appears in the URL. Write the scheme and the trailing `/` to match one site.
 - A key starting with `regex:` is a regular expression, read by JavaScript with Rust's `(?P<name>…)` also accepted. The value can use its groups as `$1`, `${1}`, `$name` or `${name}`; as in mise, a bare name takes every letter, digit and `_` after the `$`, so write `${1}_x` for group 1 followed by `_x`.
 - A plain rule leaves a URL that already holds its value alone, so a redirect inside the mirror is not rewritten twice.
-- The rules are tried in order: the environment's, then the user config's. The first one that turns the URL into a different valid URL wins; the rules do not chain.
+- The rules are tried in the order of [precedence](/guide/admin-policy#precedence) (without a policy: the environment's, then the user config's). The first one that turns the URL into a different valid URL wins; the rules do not chain.
 - They apply to every hop of a redirect, too.
 - A rule that leads to plain `http` works only for `localhost`. Every other mirror needs `https`.
 
@@ -159,7 +162,7 @@ mirrors:
 ```
 
 - Rules match the name Docker pulls: `postgres:18` is `docker.io/library/postgres:18`, so the rule above makes it `artifactory.corp.example/docker-remote/library/postgres:18`. A name whose first part has a `.` or a `:`, or is `localhost`, names its registry; any other is on Docker Hub.
-- A key can name a path in a registry too (`ghcr.io/acme/`). The environment's rules are tried first, then the user config's; the first that matches wins.
+- A key can name a path in a registry too (`ghcr.io/acme/`). The rules are tried in the order of [precedence](/guide/admin-policy#precedence); the first that matches wins.
 - A key and a value each start with a registry host that has a `.` or a port, or is `localhost`: Docker would read `registry/` as a path on Docker Hub. Docker Hub's key is `docker.io/`, however an image spells it.
 - For an `image:` service, a [preset](/guide/databases), or the `alpine:3` image Portler [copies volumes](/guide/volumes) with, that Docker does not have yet, Portler pulls it from the mirror and tags it with its own name. It then runs under the name as written, so `docker ps`, `portler ps` and an image only this machine has (`docker build -t`, `docker load`, `--image`) work as before.
 - A name pinned by digest (`postgres@sha256:…`) cannot be tagged, so `up` runs it under the mirror's name; the digest makes it the same image.

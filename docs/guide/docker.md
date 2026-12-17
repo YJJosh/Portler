@@ -1,6 +1,6 @@
 # Docker services
 
-Services can run in Docker instead of as local processes. A service becomes a Docker service when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`.
+Services can run in Docker instead of as local processes. A service becomes a Docker service when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`. With only `volumes` or `type: docker`, it also needs an image: add `image` or `build`, or a [`runtime:`](/guide/runtimes) so Portler builds one.
 
 ## Image services
 
@@ -134,7 +134,7 @@ services:
 
 `docker:` accepts:
 
-- `true` — reuse the service's top-level Docker config (or a default image name),
+- `true` — reuse the service's top-level Docker config, or the image built from `runtime:` (with neither, `up docker` refuses it),
 - a string — an image name,
 - an object — full Docker config (`image`, `build`, `container_name`, `volumes`, `env`/`environment`, `command`).
 
