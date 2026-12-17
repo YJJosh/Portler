@@ -1195,6 +1195,43 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(dockerfile.includes(`update-ca-certificates # sha256 ${caHash}`), 'a new CA changes the step, so Docker does not reuse the old one from its cache');
   });
 
+  it('hands the build the proxy a locked admin policy sets, not the environment\'s or the user config\'s, and names the policy in its warning', { timeout: 30_000 }, async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node server.js']);
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    const log = path.join(dir, 'docker-calls.log');
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> '${log}'`,
+        `if [ "$1" = build ]; then env | grep -iE '^(https?|no|all)_proxy=' | sort | sed 's/^/ENV /' >> '${log}'; exit 0; fi`,
+        `case "$1" in network) echo '${dir}' ;; run) touch '${dir}/running'; exec sleep 30 ;; ` +
+          `inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; ` +
+          `printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;; ` +
+          `stop|rm) rm -f '${dir}/running' ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const policyFile = path.join(dir, 'policy.yml');
+    await fs.writeFile(policyFile, 'version: 1\nnetwork:\n  proxy: { https: "http://127.0.0.1:3128", no_proxy: [corp.example] }\n  locked: [proxy]\n', { mode: 0o644 });
+    const config = path.join(dir, 'config.yml');
+    await fs.writeFile(config, 'proxy:\n  http: http://user-proxy.example:1\n');
+    const env = { PORTLER_POLICY_FILE: policyFile, PORTLER_CONFIG: config, HTTPS_PROXY: 'http://env-proxy.example:2', ALL_PROXY: 'http://env-all.example:3', NO_PROXY: '*' };
+    cleanup.unshift(async () => void (await portler(dir, ['down'], { pathDirs: [bin], env })));
+
+    const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin], env });
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const calls = await fs.readFile(log, 'utf8');
+    const build = calls.split('\n').find((call) => call.startsWith('build '))!;
+    // What the policy does not set goes in empty, so Docker does not fill it from its own config.
+    assert.match(build, / --build-arg HTTP_PROXY= --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg ALL_PROXY= --build-arg http_proxy= --build-arg https_proxy --build-arg no_proxy --build-arg all_proxy= --build-arg FTP_PROXY= --build-arg ftp_proxy= /);
+    const seen = calls.split('\n').filter((line) => line.startsWith('ENV ')).sort();
+    assert.deepEqual(seen, ['ENV HTTPS_PROXY=http://127.0.0.1:3128', 'ENV NO_PROXY=corp.example', 'ENV https_proxy=http://127.0.0.1:3128', 'ENV no_proxy=corp.example']);
+    assert.ok(up.stderr.includes(`warning: network.proxy.https in the admin policy ${policyFile} points at this machine`), up.stderr);
+  });
+
   // The image's own tools: Debian has them all; a Mac without GNU coreutils lacks sha512sum.
   const imageTools = ['tar', 'xz', 'unzip', 'sha256sum', 'sha512sum'].every((tool) => {
     try {
