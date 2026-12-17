@@ -207,8 +207,9 @@ async function movedFrom(gitDir: string): Promise<string | undefined> {
   const named = path.resolve(gitDir, text.trim());
   if (path.basename(named) !== '.git') return undefined;
   const folder = path.dirname(named);
-  // On a disk that is not mounted, this folder may be a copy of it: a repair would take git's entry from it.
-  return (await missing(folder)) && !(await onUnmountedDisk(folder)) ? folder : undefined;
+  // On a disk that is not mounted, this folder may be a copy of it: a repair would take git's entry from it. An empty
+  // folder above it is more likely the one the worktree was moved out of.
+  return (await missing(folder)) && !(await onUnmountedDisk(folder, { emptyFolder: false })) ? folder : undefined;
 }
 
 /** A path as one shell word, for a command in a message. */

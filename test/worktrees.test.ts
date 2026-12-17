@@ -78,11 +78,12 @@ describe('worktree detection', () => {
   it('refuses to make volumes in a worktree moved before "git worktree repair", and not in a copy or after the repair', async () => {
     const main = path.join(dir, 'main');
     await fs.mkdir(path.join(main, '.git'), { recursive: true });
-    const old = path.join(dir, 'wt3');
+    const old = path.join(dir, 'worktrees', 'wt3');
     await linkedWorktree(old, path.join(main, '.git'), 'wt3');
     const yaml = 'services:\n  db: {image: example/db, volumes: ["@data:/data"]}\n  web: {command: x}\n';
     await write(path.join(old, 'app', 'portler.yml'), yaml);
     const moved = path.join(dir, 'wt3 mv');
+    // Its folder is left empty: not a sign of a disk that is not mounted.
     await fs.rename(old, moved);
     const app = path.join(moved, 'app');
 
