@@ -665,6 +665,11 @@ describe('portler compose render --release round trip & determinism', () => {
     const result = await captureMain(['compose', 'render', '--prod', ...pins]);
     assert.equal(result.code, 0, result.stderr);
     assert.match(result.stderr, /top-level setup has 1 step .*cannot run; omitted/, 'a service with its own Dockerfile does not run it');
+    for (const command of ['compose', 'k8s']) {
+      const pinned = await captureMain([command, 'render', '--prod', ...pins, ...extra(command), '--image', `web=${image}`]);
+      assert.equal(pinned.code, 0, pinned.stderr);
+      assert.match(pinned.stderr, /top-level setup has 1 step .*cannot run; omitted/, `${command}: nor does a pinned image of it`);
+    }
   });
 
   it('labels only the services that run the release image with its name, version and commit, and leaves volumes and other services as they were', async () => {
