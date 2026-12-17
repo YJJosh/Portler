@@ -239,7 +239,7 @@ describe('runtime tools: Swift', () => {
     assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n', { PORTLER_SWIFT_PLATFORM: '../ubuntu' }), undefined);
     assert.equal(await hostPlatform({}, [path.join(dir, 'missing')]), undefined);
     // Docker Hub tags Swift by major.minor (swift:6.1) or full version, never as swift:6.
-    await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet, .* \(such as swift:latest\)/);
+    await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet, .* \(such as a swift:6\.<minor> tag\)/);
     await assert.rejects(resolveImageRuntimes(['swift@6.1'], undefined), /\(such as swift:6\.1\)/);
     await assert.rejects(resolveImageRuntimes(['swift@6.1.3'], undefined), /\(such as swift:6\.1\.3\)/);
   });

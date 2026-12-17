@@ -89,7 +89,8 @@ function thisPlatform(): string | undefined {
 
 /** The official image for a selector: Docker Hub tags Swift by major.minor or full version, never by major alone. */
 function swiftImage(selector: string): string {
-  return /^\d+\.\d+(\.\d+)?$/.test(selector) ? `swift:${selector}` : 'swift:latest';
+  if (/^\d+\.\d+(\.\d+)?$/.test(selector)) return `swift:${selector}`;
+  return /^\d+$/.test(selector) ? `a swift:${selector}.<minor> tag` : 'swift:latest';
 }
 
 export const swift: RuntimeTool = {
