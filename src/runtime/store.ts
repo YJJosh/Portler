@@ -247,8 +247,9 @@ export async function planVersion(toolName: string, selector: string, target: Ru
 
 async function matchingElsewhere(tool: RuntimeTool, target: RuntimeTarget, match: (releases: readonly Release[]) => Release[], signal?: AbortSignal): Promise<Release[]> {
   const read = new Set([tool.indexUrl(target)]);
-  // The same machine with the other C library first, the likeliest to have the build.
-  const others = [...ALL_TARGETS].sort((a, b) => Number(b.os === target.os && b.arch === target.arch) - Number(a.os === target.os && a.arch === target.arch));
+  // Only this OS, the other C library first: the likeliest to have the build, and few lists to read for a version
+  // that does not exist at all.
+  const others = ALL_TARGETS.filter((other) => other.os === target.os).sort((a, b) => Number(b.arch === target.arch) - Number(a.arch === target.arch));
   for (const other of others) {
     if (read.has(tool.indexUrl(other))) continue;
     read.add(tool.indexUrl(other));

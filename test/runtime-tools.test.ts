@@ -243,7 +243,7 @@ describe('runtime tools: Swift', () => {
 
   it('says Portler installs Swift on Linux only, with Xcode\'s on macOS, before it reads any list', async () => {
     const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['swift@6', { version: '6.0.3' }]]) };
-    for (const [target, reason] of [[MAC_ARM64, /Portler installs swift on Linux only, and on macOS Swift comes with Xcode\. On this machine, give swift only to services that run in Docker with their own image/], [MUSL_X64, /swift\.org has no build for musl Linux/]] as const) {
+    for (const [target, reason] of [[MAC_ARM64, /Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image/], [MUSL_X64, /swift\.org has no build for musl Linux/]] as const) {
       await assert.rejects(planVersion('swift', '6', target), new RegExp(`^Error: swift@6: ${reason.source}`));
       await assert.rejects(lockedPlan('swift@6', lock, target), new RegExp(`^Error: swift@6: ${reason.source}`));
     }

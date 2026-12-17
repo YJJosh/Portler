@@ -162,7 +162,7 @@ export const swift: RuntimeTool = {
   },
   unsupported(target) {
     if (target.os === 'darwin') {
-      return 'Portler installs swift on Linux only, and on macOS Swift comes with Xcode. On this machine, give swift only to services that run in Docker with their own image (such as swift:6), not to the top-level runtime: or a service that runs here';
+      return 'Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image (such as swift:6)';
     }
     if (target.libc === 'musl') return 'swift.org has no build for musl Linux (such as Alpine); use a glibc distribution, or an image such as swift:6';
     return undefined;
