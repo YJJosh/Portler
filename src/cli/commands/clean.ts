@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLaunchContext } from '../../k8s/index.ts';
@@ -22,11 +23,12 @@ async function readPidsForClean(projectDir: string, force: boolean): Promise<Pid
   const existed = await pathExists(pidsFile);
   const pids = await readPidsOrNull(projectDir);
 
-  if (existed && pids === null) {
-    const moved = await recordedPidsFile(projectDir);
+  const moved = existed && pids === null ? await recordedPidsFile(projectDir) : null;
+  // A copy's pids.json was not an error: readPids already noted that its services belong to the folder it came from.
+  if (existed && pids === null && !(moved && existsSync(moved.project))) {
     process.stderr.write(
       moved
-        ? `[portler] warning: pids.json was written for ${moved.project} (this folder is a copy, or was moved); cleaning up ` +
+        ? `[portler] warning: pids.json was written for ${moved.project} (this folder was moved); cleaning up ` +
             `state anyway. It listed ${describeRecorded(moved)}: if they still run, manage them from ${moved.project}, or ` +
             'move this folder back there first.\n'
         : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +

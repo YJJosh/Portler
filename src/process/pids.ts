@@ -63,25 +63,44 @@ export function pidsPath(projectDir: string): string {
   return projectStatePath(projectDir, 'pids.json');
 }
 
+/** Written for another folder that still exists: a copy of it (`cp -r`, a backup restore), made while it ran or not. */
+function isCopiedFrom(value: unknown, projectDir: string): value is PidsFile {
+  return isPidsFile(value) && value.project !== projectDir && existsSync(value.project);
+}
+
 function belongsToProject(value: unknown, projectDir: string): value is PidsFile {
-  if (isPidsFile(value) && value.project !== projectDir) {
+  // A copy's entries are the original's, which tracks them itself (its pids.json and the run copy in the global
+  // folder): readPids drops them, so the copy starts fresh and never signals them.
+  if (isPidsFile(value) && value.project !== projectDir && !existsSync(value.project)) {
     const listed = `the services it lists (${describeRecorded(value)})`;
     throw new CorruptStateFileError(
       pidsPath(projectDir),
       'Portler PID file',
-      existsSync(value.project)
-        ? `it was written for ${value.project}, so this folder is a copy: ${listed} belong to that folder, manage them ` +
-            'there. "portler clean --force" here resets only this copy\'s state'
-        // Children can outlive the leader in its group, and a container its wrapper: either may still run.
-        : Object.values(value.services).some((info) => isPidAlive(info.pid) || processGroupAlive(info.pid) || info.dockerContainer !== undefined)
-          ? `it was written for ${value.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
-              `run. Move the folder back to ${value.project} and run "portler down" there`
-          : `it was written for ${value.project}, which no longer exists, so this folder was moved; none of ${listed} ` +
-              'runs any more, so "portler clean --force" resets this state',
+      // Children can outlive the leader in its group, and a container its wrapper: either may still run.
+      Object.values(value.services).some((info) => isPidAlive(info.pid) || processGroupAlive(info.pid) || info.dockerContainer !== undefined)
+        ? `it was written for ${value.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
+            `run. Move the folder back to ${value.project} and run "portler down" there`
+        : `it was written for ${value.project}, which no longer exists, so this folder was moved; none of ${listed} ` +
+            'runs any more, so "portler clean --force" resets this state',
       '',
     );
   }
   return isPidsFile(value);
+}
+
+const notedCopies = new Set<string>();
+
+/** Null for a copy's pids.json, with a note once per command: its services belong to the folder it was copied from. */
+function ownEntries(pids: PidsFile | null, projectDir: string): PidsFile | null {
+  if (pids === null || !isCopiedFrom(pids, projectDir)) return pids;
+  if (Object.keys(pids.services).length > 0 && !notedCopies.has(projectDir)) {
+    notedCopies.add(projectDir);
+    process.stderr.write(
+      `[portler] note: ${pidsPath(projectDir)} was copied from ${pids.project}; the services it lists ` +
+        `(${describeRecorded(pids)}) belong to that folder, so this folder ignores them. Manage them there.\n`,
+    );
+  }
+  return null;
 }
 
 /** `name (pid N)` for each recorded service. */
@@ -98,20 +117,22 @@ export async function recordedPidsFile(projectDir: string): Promise<PidsFile | n
 export async function readPids(projectDir: string): Promise<PidsFile | null> {
   // A copied checkout carries `.portler/pids.json` with matching start tokens, so a different
   // `project` is rejected: `down` in the copy would kill the original's process groups.
-  return readValidatedJsonFile(
+  const pids = await readValidatedJsonFile(
     pidsPath(projectDir),
     'Portler PID file',
     (value): value is PidsFile => belongsToProject(value, projectDir),
   );
+  return ownEntries(pids, projectDir);
 }
 
 /** Read the PID file, treating a corrupt/mismatched one as absent (recovery paths only). */
 export async function readPidsOrNull(projectDir: string): Promise<PidsFile | null> {
-  return readValidatedJsonFileOrNull(
+  const pids = await readValidatedJsonFileOrNull(
     pidsPath(projectDir),
     'Portler PID file',
     (value): value is PidsFile => belongsToProject(value, projectDir),
   );
+  return ownEntries(pids, projectDir);
 }
 
 export async function writePids(projectDir: string, pids: PidsFile): Promise<void> {

@@ -71,7 +71,7 @@ describe('lifecycle fixes', () => {
     assert.doesNotMatch(refused.stdout, /stopped/);
   });
 
-  it('a copy of a project starts with its own ports, and names the folder whose services still run', async () => {
+  it('a copy made while the project runs starts with its own ports, and never touches the services of the original', async () => {
     await config('services:\n  api: {command: "exec sleep 30", port: 4000, healthcheck: none}\n');
     assert.equal(portler('up', '-d').status, 0);
     const copy = `${projectDir}-copy`;
@@ -79,17 +79,36 @@ describe('lifecycle fixes', () => {
     try {
       const inCopy = (...args: string[]) =>
         spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd: copy, env, encoding: 'utf8' });
-      const running = inCopy('ports');
-      assert.equal(running.status, 1);
-      assert.match(running.stderr, new RegExp(`written for ${projectDir}, so this folder is a copy`));
+      const original = JSON.parse(await fs.readFile(path.join(projectDir, '.portler', 'pids.json'), 'utf8')).services.api.pid as number;
 
+      // While the original runs: the copy ignores what it lists, once noted, and its down signals nothing.
+      const ports = inCopy('ports');
+      assert.equal(ports.status, 0, ports.stderr);
+      assert.match(ports.stdout, /no state yet/);
+      assert.equal(ports.stderr.match(/was copied from/g)?.length, 1, ports.stderr);
+      assert.match(ports.stderr, new RegExp(`copied from ${projectDir}; the services it lists \\(api \\(pid ${original}\\)\\) belong to that folder`));
+      const down = inCopy('down');
+      assert.equal(down.status, 0, down.stderr);
+      assert.doesNotThrow(() => process.kill(original, 0), 'the original\'s service must not be signalled from the copy');
+
+      // After the original stopped: up, ps and down in the copy work without clean --force.
       assert.equal(portler('down').status, 0);
-      await fs.rm(path.join(copy, '.portler', 'pids.json'));
-      assert.match(inCopy('ports').stdout, /no state yet/);
       const up = inCopy('up', '-d');
       assert.equal(up.status, 0, up.stderr);
-      assert.match(inCopy('ps').stdout, /api\s+local\s+\d+\s+running/);
+      const ps = inCopy('ps');
+      assert.match(ps.stdout, /api\s+local\s+\d+\s+running/);
+      assert.doesNotMatch(ps.stderr, /copied from/, 'up wrote the copy\'s own pids.json');
       assert.equal(inCopy('down').status, 0);
+
+      // Plain clean resets a copy too.
+      assert.equal(portler('up', '-d').status, 0);
+      await fs.rm(copy, { recursive: true, force: true });
+      await fs.cp(projectDir, copy, { recursive: true });
+      const clean = inCopy('clean');
+      assert.equal(clean.status, 0, clean.stderr);
+      assert.equal(await fs.stat(path.join(copy, '.portler', 'pids.json')).catch(() => null), null);
+      assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/, 'clean in the copy left the original running');
+      assert.equal(portler('down').status, 0);
     } finally {
       await fs.rm(copy, { recursive: true, force: true });
     }
