@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
-import { lockCommand, lockEntry, lockMismatch, lockPath, missingMachine, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
-import { hostTarget } from '../../runtime/platform.ts';
+import { installDisagrees, lockCommand, lockEntry, lockMismatch, lockPath, missingMachine, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
+import { hostTarget, targetName } from '../../runtime/platform.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printable } from '../../util/terminal.ts';
 
@@ -10,14 +10,26 @@ function warnMissingHere(entry: string, locked: LockedRuntime): void {
   if (missing) process.stderr.write(printable(`[portler] warning: ${entry}: ${missing}, so it cannot run here with this lock\n`));
 }
 
+/** Entries whose download for this machine is not the one installed here (a lock edited by hand or in a merge). */
+async function disagreements(entries: readonly string[], runtimes: ReadonlyMap<string, LockedRuntime>): Promise<Array<{ entry: string; dir: string }>> {
+  const found: Array<{ entry: string; dir: string }> = [];
+  for (const entry of entries) {
+    const locked = runtimes.get(entry);
+    const dir = locked && !lockMismatch(entry, locked) ? await installDisagrees(entry, locked, hostTarget()) : undefined;
+    if (dir !== undefined) found.push({ entry, dir });
+  }
+  return found;
+}
+
 function machines(locked: LockedRuntime): string {
   return locked.downloads ? Object.keys(locked.downloads).join(', ') : 'version only';
 }
 
 /**
  * Writes `portler.lock`: each `runtime:` entry's version and its downloads for every machine. Entries already in it
- * stay unless `--upgrade`. `--check` writes nothing and returns 1 when the lock does not cover portler.yml, or has
- * no download of an entry for this machine.
+ * stay unless `--upgrade`, except one whose download for this machine is not the one installed here: the release
+ * lists decide which side is wrong. `--check` writes nothing and returns 1 when the lock does not cover portler.yml,
+ * has no download of an entry for this machine, or names another one than the one installed here.
  */
 export async function commandLock(args: ParsedArgs): Promise<number> {
   const config = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
@@ -40,6 +52,7 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
         return [];
       }),
       ...[...lock.runtimes.keys()].filter((entry) => !entries.includes(entry)).map((entry) => `${entry}: in ${name}, not in ${configName}`),
+      ...(await disagreements(entries, lock.runtimes)).map(({ entry, dir }) => `${entry}: ${name} names another download for ${targetName(hostTarget())} than the one installed in ${dir}`),
     ];
     // Writing the lock again does not give a release a build it lacks: those need another version.
     const missing = entries.flatMap((entry) => {
@@ -59,9 +72,28 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
 
   // A file that is not a lock Portler can read is never overwritten.
   const old = await readLock(file, config.filePath);
+  const wrong = new Map(args.upgrade ? [] : (await disagreements(entries, old?.runtimes ?? new Map())).map(({ entry, dir }) => [entry, dir]));
   const runtimes = new Map<string, LockedRuntime>();
   for (const entry of entries) {
     const kept = old?.runtimes.get(entry);
+    const installDir = wrong.get(entry);
+    if (kept && installDir !== undefined) {
+      // The lock and this machine's install disagree: the release lists decide, for the same version.
+      const leftOut: string[] = [];
+      const fresh = await lockEntry(entry, undefined, (machine, reason) => leftOut.push(`    left out ${machine}: ${reason}\n`), kept.version);
+      const here = targetName(hostTarget());
+      if (JSON.stringify(fresh.downloads?.[here]) === JSON.stringify(kept.downloads?.[here])) {
+        runtimes.set(entry, kept);
+        process.stdout.write(
+          printable(`  ${entry}  ${kept.version}  kept\n    the release has the download ${name} names; the copy installed in ${installDir} is another one. Remove that folder to install the locked one (other projects may use it)\n`),
+        );
+      } else {
+        runtimes.set(entry, fresh);
+        process.stdout.write(printable(`  ${entry}  ${fresh.version}  ${machines(fresh)}\n    written again: ${name} named another download than the release has\n${leftOut.join('')}`));
+        warnMissingHere(entry, fresh);
+      }
+      continue;
+    }
     if (kept && !args.upgrade && !lockMismatch(entry, kept)) {
       runtimes.set(entry, kept);
       process.stdout.write(printable(`  ${entry}  ${kept.version}  kept\n`));
