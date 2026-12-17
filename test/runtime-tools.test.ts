@@ -601,6 +601,7 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
   it('Elixir: a release with builds per OTP only is its oldest one, and a build says which Erlang it cannot run on', async () => {
     const line = (ref: string, char: string) => `${ref} ${'a'.repeat(40)} d ${sum(char)}`;
     const builds = [
+      line('v1.18.4', 'c'), line('v1.18.4-otp-25', 'd'), line('v1.18.4-otp-28', 'e'),
       line('v1.18.6', '1'), line('v1.18.6-otp-25', '2'), line('v1.18.6-otp-26', '3'), line('v1.18.6-otp-27', '4'),
       line('v1.19.0-otp-27', '5'), line('v1.19.0-otp-26', '6'), line('v1.19.0-otp-28', '7'),
       line('v1.20.5', '8'), line('v1.20.5-otp-27', '9'), line('v1.20.5-otp-28', 'a'), line('v1.20.5-otp-29', 'b'),
@@ -612,6 +613,7 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.equal(releases.filter((entry) => entry.version === '1.18.6').length, 1, 'a plain build is kept as it is');
     assert.deepEqual(elixirOtpBuilds(releases, '1.19.0'), [26, 27, 28]);
     assert.equal(elixirOtpMismatch(releases, '1.18.6', 27, 'erlang@27'), undefined);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 28, 'erlang@28'), undefined, 'its line has a build for OTP 28 (1.18.4), so it runs there too');
     assert.equal(elixirOtpMismatch(releases, '1.19.0', 28, 'erlang@28'), undefined);
     assert.equal(elixirOtpMismatch(releases, '1.20.5-otp-28', 29, 'erlang@29'), undefined, 'a build for OTP 28 runs on a newer OTP that release supports');
     assert.equal(
@@ -620,10 +622,11 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     );
     assert.equal(
       elixirOtpMismatch(releases, '1.18.6', 29, 'erlang@29 (29.0)'),
-      'elixir 1.18.6 runs on Erlang/OTP 25 to 27, and erlang@29 (29.0) is OTP 29: list an erlang in that range, or another elixir',
+      'elixir 1.18.6 runs on Erlang/OTP 25 to 28, and erlang@29 (29.0) is OTP 29: list an erlang in that range, or another elixir',
     );
     assert.match(elixirOtpMismatch([], '1.20.5-otp-28', 27, 'erlang@27')!, /built for Erlang\/OTP 28, and erlang@27 is OTP 27: list erlang@28$/, 'without the list, the build still names its own OTP');
     assert.equal(elixirOtpMismatch([], '1.18.6', 29, 'erlang@29'), undefined, 'without the list, a plain build is not judged');
+    assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25')!, /^elixir 1\.19\.0 runs on Erlang\/OTP 26 to 28, and erlang@25 is OTP 25/);
   });
 
   it('Elixir without an erlang entry, on a machine without erl, is refused before anything is downloaded', async () => {

@@ -32,8 +32,12 @@ export function elixirOtpBuilds(releases: readonly Release[], version: string): 
   }).sort((a, b) => a - b);
 }
 
-/** Why Elixir `version` cannot run on Erlang/OTP `otp` (a major version), from the builds Hex.pm lists for it;
- * undefined when it can, or when the list does not tell. */
+/**
+ * Why Elixir `version` cannot run on Erlang/OTP `otp` (a major version), from the builds Hex.pm lists; undefined when
+ * it can, or when the list does not tell. The oldest OTP is the release's own oldest build (its plain build is made
+ * with that one). The newest is the newest build of any release in its line: Hex.pm made no `-otp-28` build of 1.18.5
+ * and later, which run on OTP 28 as 1.18.4 does.
+ */
 export function elixirOtpMismatch(releases: readonly Release[], version: string, otp: number, erlangEntry: string): string | undefined {
   const builds = elixirOtpBuilds(releases, version);
   const builtFor = /-otp-(\d+)$/.exec(version)?.[1];
@@ -42,8 +46,13 @@ export function elixirOtpMismatch(releases: readonly Release[], version: string,
     return `elixir ${version} is built for Erlang/OTP ${builtFor}, and ${erlangEntry} is OTP ${otp}: list erlang@${builtFor}${builds.includes(otp) ? `, or elixir@${base}-otp-${otp}` : ''}`;
   }
   if (builds.length === 0) return undefined;
+  const line = /^\d+\.\d+\./.exec(base)?.[0];
+  const inLine = releases.flatMap((release) => {
+    const match = /^(\d+\.\d+\.\d+)-otp-(\d+)$/.exec(release.version);
+    return match && line !== undefined && match[1]!.startsWith(line) ? [Number(match[2])] : [];
+  });
   const oldest = builds[0]!;
-  const newest = builds.at(-1)!;
+  const newest = Math.max(...builds, ...inLine);
   if (otp >= oldest && otp <= newest) return undefined;
   return `elixir ${base} runs on Erlang/OTP ${oldest === newest ? oldest : `${oldest} to ${newest}`}, and ${erlangEntry} is OTP ${otp}: list an erlang in that range, or another elixir`;
 }
