@@ -485,6 +485,14 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
       },
     });
 
+  it('Ruby: advisories by commit look up the tag form of each version, underscores before 4.0 and dots from it', () => {
+    const tags = (version: string) => tool('ruby').osv?.(version).map((entry) => entry.tag);
+    assert.deepEqual(tags('3.4.9'), ['v3_4_9']);
+    assert.deepEqual(tags('3.5.0-preview1'), ['v3_5_0_preview1']);
+    assert.deepEqual(tags('4.0.10'), ['v4.0.10']);
+    assert.deepEqual(tags('4.0.0-preview2'), ['v4.0.0-preview2']);
+  });
+
   it('Ruby: the newest build of each version from the tags, its file from the provenance, none for musl or Intel Macs', async () => {
     const list = refs(['3.4.4', '3.4.4-2', '3.4.4-1', '3.4.5', '4.0.0-preview2', 'maint']);
     assert.deepEqual(tool('ruby').parseIndex(list).map((entry) => entry.version), ['3.4.4', '3.4.5', '4.0.0-preview2']);

@@ -75,6 +75,9 @@ export const ruby: RuntimeTool = {
   marksSecurityReleases: false,
   bins: ['bin/ruby'],
   env: (dir) => ({ paths: [`${dir}/bin`], env: {}, defaults: {} }),
-  osv: (version) => [{ ecosystem: 'GIT', name: 'https://github.com/ruby/ruby', version, tag: `v${version.replace(/[.-]/g, '_')}` }],
+  // Ruby's tags are v3_4_9 up to 3.x and v4.0.10 from 4.0.
+  osv: (version) => [
+    { ecosystem: 'GIT', name: 'https://github.com/ruby/ruby', version, tag: `v${Number.parseInt(version, 10) >= 4 ? version : version.replace(/[.-]/g, '_')}` },
+  ],
   endOfLife: (version) => ({ product: 'ruby', cycle: version.split('.').slice(0, 2).join('.') }),
 };
