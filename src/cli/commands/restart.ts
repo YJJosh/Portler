@@ -16,7 +16,7 @@ import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
-import { checkLaunch, launchConfig, prepareRuntimes, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
+import { checkLaunch, type EarlySetup, launchConfig, prepareRuntimes, setupBeforeStop, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
   prod: boolean;
@@ -550,6 +550,42 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
     }
     await preflight(launch, starting, runningNow);
 
+    // Setup and image builds run while the old copies still run: a step that fails then stops nothing.
+    const { stopping } = startingFor(rawConfig, runningNow);
+    const stoppingNow = stopping.filter((name) => runningNow.has(name));
+    const stoppingSet = new Set(stopping);
+    const kept = [...runningNow].filter((name) => !stoppingSet.has(name)).flatMap((name) => before?.services[name] ?? []);
+    const cancel = new AbortController();
+    const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP') => () => cancel.abort(signal);
+    const handlers = { SIGINT: onSignal('SIGINT'), SIGTERM: onSignal('SIGTERM'), SIGHUP: onSignal('SIGHUP') } as const;
+    for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
+    let earlySetup: EarlySetup | undefined;
+    try {
+      const early = await setupBeforeStop(withVolumeSet(rawConfig, launch), launch.mode, starting, runningNow, kept, {
+        prod: launch.prod,
+        ...(launch.setup !== undefined ? { setup: launch.setup } : {}),
+        images: launch.images,
+        ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
+        signal: cancel.signal,
+      });
+      if ('done' in early) earlySetup = early.done;
+      else if (early.skipped !== undefined) process.stdout.write(`[portler] setup runs after the stop: ${early.skipped}\n`);
+    } catch (error) {
+      const still = stoppingNow.length > 0 ? `${list(stoppingNow)} ${stoppingNow.length === 1 ? 'is' : 'are'} still running` : 'nothing was running';
+      if (cancel.signal.aborted) {
+        const signal = String(cancel.signal.reason);
+        process.stderr.write(`[portler] restart stopped by ${signal} before it stopped anything: ${still}\n`);
+        return signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      const hint = message.startsWith('setup ')
+        ? ' The step ran while the old copy still runs; if it fails only because of that (a file in use, ETXTBSY, a database it holds), run "portler down", then "portler up".'
+        : '';
+      throw new Error(`${message.replace(/\.?$/, '.')} Restart stopped nothing: ${still}.${hint}`);
+    } finally {
+      for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
+    }
+
     // With no names, stop everything in pids.json, as `down` does, so services removed
     // from the config do not linger.
     const result = await stopServices(rawConfig.projectDir, requested.length > 0 ? requestedRootNames : undefined);
@@ -619,6 +655,7 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
           expectStart: starting,
           stoppedBefore: result.stopped,
+          ...(earlySetup !== undefined ? { earlySetup } : {}),
         });
         return 0;
       } catch (error) {

@@ -82,9 +82,10 @@ describe('lifecycle fixes', () => {
   });
 
   it('restart says the services it stopped are down when starting them fails after the stop', async () => {
-    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "true", always: true}]\n');
+    // With a port that changes, setup runs after the stop.
+    await config('port_range: {start: 24821, end: 24821}\nservices:\n  api:\n    command: exec sleep 30\n    port: 24821\n    healthcheck: none\n    setup: [{run: "true", always: true}]\n');
     assert.equal(portler('up', '-d').status, 0);
-    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "exit 7", always: true}]\n');
+    await config('port_range: {start: 24822, end: 24822}\nservices:\n  api:\n    command: exec sleep 30\n    port: 24822\n    healthcheck: none\n    setup: [{run: "exit 7", always: true}]\n');
     const restart = portler('restart', 'api');
     assert.equal(restart.status, 1);
     assert.match(restart.stdout, /stopped: api/);
@@ -194,5 +195,119 @@ describe('lifecycle fixes', () => {
     printer.write(euro.subarray(1));
     printer.flush();
     assert.equal(printed, '[text] €\n');
+  });
+});
+
+describe('restart runs setup before it stops', () => {
+  const pidOf = (name: string): string | undefined => portler('ps', name, '--json').stdout.match(/"pid":\s*(\d+)/)?.[1];
+  const count = (text: string, pattern: RegExp): number => text.match(new RegExp(pattern, 'g'))?.length ?? 0;
+
+  it('keeps a service running when one of its setup steps fails, and runs a passing one only once', async () => {
+    await config('name: setupfail\nservices:\n  w:\n    command: exec sleep 300\n    healthcheck: none\n    setup:\n      - run: test ! -e broken\n        always: true\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const before = pidOf('w');
+    await fs.writeFile(path.join(projectDir, 'broken'), '');
+    const failed = portler('restart', 'w');
+    assert.equal(failed.status, 1);
+    assert.doesNotMatch(failed.stdout, /stopped/);
+    assert.match(failed.stderr, /error: setup service:w: command "test ! -e broken" failed \(exit code 1\)\. Restart stopped nothing: w is still running\. .*run "portler down", then "portler up"/);
+    assert.doesNotMatch(failed.stderr, /before any service started|releasing/);
+    assert.equal(pidOf('w'), before, 'the same w still runs');
+
+    await fs.rm(path.join(projectDir, 'broken'));
+    const restarted = portler('restart', 'w');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.equal(count(restarted.stdout, /setup service:w: test ! -e broken/), 1, restarted.stdout);
+    assert.ok(restarted.stdout.indexOf('setup service:w') < restarted.stdout.indexOf('stopped: w'), 'setup runs before the stop');
+    assert.notEqual(pidOf('w'), before);
+  });
+
+  it('runs top-level setup before the stop too, with the ports the services have', async () => {
+    const yml = (step: string) => `setup: [{run: '${step}', always: true}]\nservices:\n  api:\n    command: exec sleep 300\n    port: 4000\n    healthcheck: none\n`;
+    await config(yml('echo "port=${api.port}" >> seen'));
+    assert.equal(portler('up', '-d').status, 0);
+    const port = JSON.parse(portler('ps', '--json').stdout).services[0].port as number;
+    const restarted = portler('restart');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.equal(count(restarted.stdout, /setup project:/), 1, restarted.stdout);
+    assert.ok(restarted.stdout.indexOf('setup project:') < restarted.stdout.indexOf('stopped: api'));
+    assert.deepEqual((await fs.readFile(path.join(projectDir, 'seen'), 'utf8')).trim().split('\n'), [`port=${port}`, `port=${port}`]);
+
+    await config(yml('exit 4'));
+    const failed = portler('restart', 'api');
+    assert.equal(failed.status, 1);
+    assert.match(failed.stderr, /setup project: command "exit 4" failed \(exit code 4\)\. Restart stopped nothing: api is still running\./);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
+  it('runs the setup of a service whose dependency is down after the stop, once that dependency started', async () => {
+    const yml = 'services:\n  db:\n    command: exec sleep 300\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    depends_on: [db]\n    healthcheck: none\n    setup: [{run: "echo api-setup", always: true}]\n';
+    await config(yml);
+    assert.equal(portler('up', '-d').status, 0);
+    // db keeps running: api's setup runs before api stops.
+    const withDb = portler('restart', 'api');
+    assert.equal(withDb.status, 0, withDb.stderr);
+    assert.ok(withDb.stdout.indexOf('setup service:api') < withDb.stdout.indexOf('stopped: api'), withDb.stdout);
+    assert.equal(portler('down', 'db').status, 0);
+    const withoutDb = portler('restart', 'api');
+    assert.equal(withoutDb.status, 0, withoutDb.stderr);
+    assert.equal(count(withoutDb.stdout, /setup service:api/), 1, withoutDb.stdout);
+    assert.ok(withoutDb.stdout.indexOf('db: started') < withoutDb.stdout.indexOf('setup service:api'), withoutDb.stdout);
+  });
+
+  it('runs setup after the stop when the port of a service changes, and stops a service gone from the config', async () => {
+    const api = 'services:\n  api:\n    command: exec sleep 300\n    port: 24811\n    healthcheck: none\n    setup: [{run: "echo api-setup", always: true}]\n';
+    await config(`port_range: {start: 24811, end: 24811}\n${api}  old:\n    command: exec sleep 300\n    healthcheck: none\n`);
+    assert.equal(portler('up', '-d').status, 0);
+    await config(`port_range: {start: 24812, end: 24812}\n${api}`);
+    const restarted = portler('restart');
+    assert.equal(restarted.status, 0, restarted.stderr);
+    assert.match(restarted.stdout, /setup runs after the stop: the port of api \(24811\) is outside port_range now\n/);
+    assert.equal(count(restarted.stdout, /setup service:api/), 1, restarted.stdout);
+    assert.ok(restarted.stdout.indexOf('stopped: ') < restarted.stdout.indexOf('setup service:api'));
+    assert.match(restarted.stdout, /stopped: .*old/);
+    assert.equal(JSON.parse(portler('ps', '--json').stdout).services.map((row: { name: string; port: number }) => `${row.name}:${row.port}`).join(), 'api:24812');
+  });
+
+  it('stops nothing when Ctrl-C ends a setup step before the stop', async () => {
+    await config('services:\n  w:\n    command: exec sleep 300\n    healthcheck: none\n    setup: [{run: "[ ! -e slow ] || { touch began; sleep 30; }", always: true}]\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const before = pidOf('w');
+    await fs.writeFile(path.join(projectDir, 'slow'), '');
+    const { spawn } = await import('node:child_process');
+    const restart = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, 'restart', 'w'], { cwd: projectDir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    restart.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    restart.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
+    const exited = new Promise<number | null>((resolve) => restart.once('exit', (code) => resolve(code)));
+    for (let waited = 0; !(await fs.access(path.join(projectDir, 'began')).then(() => true, () => false)); waited += 50) {
+      assert.ok(waited < 20_000, output);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    restart.kill('SIGINT');
+    assert.equal(await exited, 130, output);
+    assert.match(output, /restart stopped by SIGINT before it stopped anything: w is still running/);
+    assert.doesNotMatch(output, /stopped: w/);
+    assert.equal(pidOf('w'), before);
+  });
+
+  it('builds an image before the stop, so a failed build stops nothing', async () => {
+    const bin = path.join(projectDir, 'bin');
+    await fs.mkdir(bin);
+    const calls = path.join(projectDir, 'docker-calls');
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\n[ "$1" = build ] && { echo "COMPILE ERROR" >&2; exit 1; }\nexit 0\n`, { mode: 0o755 });
+    env.PATH = `${bin}${path.delimiter}${env.PATH}`;
+    await config('services:\n  web:\n    image: portler-test-web\n    build: {context: .}\n    command: sleep 30\n    healthcheck: none\n');
+    const { loadConfig } = await import('../src/config/loader.ts');
+    const { setupBeforeStop } = await import('../src/cli/commands/up.ts');
+    const oldPath = process.env.PATH;
+    process.env.PATH = env.PATH;
+    try {
+      const loaded = await loadConfig(projectDir);
+      await assert.rejects(setupBeforeStop(loaded, 'local', ['web'], new Set(['web']), [], {}), /docker build|exit code 1|failed/);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+    assert.match(await fs.readFile(calls, 'utf8'), /^build -t portler-test-web /m);
   });
 });
