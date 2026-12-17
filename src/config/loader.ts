@@ -7,6 +7,7 @@ import { parseDotEnv } from '../parse/dotenv.ts';
 import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
 import { pathExists } from '../util/fs.ts';
+import { CONFIG_FILE_NAMES, findConfigUpward } from './find.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { PORTLER_REFERENCE, REFERENCE_PROPERTIES } from '../env/resolve.ts';
 import { findDependencyCycle, normalizeDependsOn } from './dependencies.ts';
@@ -264,7 +265,7 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
   };
 }
 
-export const CONFIG_FILE_NAMES = ['portler.yml', 'portler.yaml'] as const;
+export { CONFIG_FILE_NAMES } from './find.ts';
 
 export async function findConfigFile(projectDir: string, explicitFile?: string): Promise<string> {
   if (explicitFile) {
@@ -278,7 +279,10 @@ export async function findConfigFile(projectDir: string, explicitFile?: string):
     if (await pathExists(filePath)) return filePath;
   }
 
-  throw new Error('could not find portler.yml in the current directory');
+  // Other commands than `exec` take the working folder as the project folder, also with --file.
+  const above = (await findConfigUpward(projectDir)).file;
+  if (above === undefined) throw new Error('could not find portler.yml in the current directory');
+  throw new Error(`could not find portler.yml in the current directory; ${above} is in a folder above it: run this command in ${path.dirname(above)}`);
 }
 
 export interface LoadConfigOptions {

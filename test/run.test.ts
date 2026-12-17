@@ -109,6 +109,23 @@ describe('portler run', () => {
     assert.equal(list.stdout, '[portler] no tasks. Define them under "tasks:" in portler.yml, or run "portler exec -- <command>".\n');
   });
 
+  it('in a subfolder of the checkout, names the portler.yml above and the folder to run it in', async () => {
+    await fs.mkdir(path.join(projectDir, '.git'));
+    const sub = path.join(projectDir, 'api');
+    for (const args of [['run', 'where'], ['run'], ['env'], ['lock', '--check']]) {
+      const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], { cwd: sub, env, encoding: 'utf8' });
+      assert.equal(result.status, 1, args.join(' '));
+      assert.equal(
+        result.stderr,
+        `[portler] error: could not find portler.yml in the current directory; ${projectDir}/portler.yml is in a folder above it: run this command in ${projectDir}\n`,
+        args.join(' '),
+      );
+    }
+    await fs.rm(path.join(projectDir, '.git'), { recursive: true });
+    const outside = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'run', 'where'], { cwd: sub, env, encoding: 'utf8' });
+    assert.equal(outside.stderr, '[portler] error: could not find portler.yml in the current directory\n', 'outside git, as exec');
+  });
+
   it('lists the tasks when no name is given', () => {
     const result = run();
     assert.equal(result.status, 0, result.stderr);
