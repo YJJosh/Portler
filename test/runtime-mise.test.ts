@@ -16,7 +16,7 @@ import { lockEntry } from '../src/runtime/lock.ts';
 import { hostTarget, targetName } from '../src/runtime/platform.ts';
 import { installDir, planVersion } from '../src/runtime/store.ts';
 import { findTool } from '../src/runtime/tools.ts';
-import { MISE_VERSION } from '../src/runtime/tools/mise.ts';
+import { MISE_VERSION, proxyFailure } from '../src/runtime/tools/mise.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import { isPidAlive } from '../src/process/pids.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
@@ -277,6 +277,32 @@ describe('mise: entries', () => {
     await fs.writeFile(path.join(globalDir, 'config.yml'), 'proxy:\n  https: http://127.0.0.1:9\n');
     resetNetworkSettings();
     await assert.rejects(planVersion('mise:tunnel', '2', hostTarget()), short(`proxy\\.https in ${path.join(globalDir, 'config.yml').replace(/[.]/g, '\\.')}`));
+  });
+
+  it('blames the proxy only when mise ended on it, and says what the proxy answered', () => {
+    const proxy = new URL('http://127.0.0.1:9');
+    const through = () => proxy;
+    assert.equal(proxyFailure(['mise WARN  tunnel error: unsuccessful', 'mise ERROR checksum failed for https://dl.example/x'], through), undefined, 'a retry before is not the cause');
+    assert.equal(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: Connection refused (os error 111)'], () => undefined), undefined, 'not through a proxy');
+    assert.match(proxyFailure(['mise ERROR https://dl.example/x: client error (Connect): tunnel error: proxy authorization required'], through)!, /through the proxy http:\/\/127\.0\.0\.1:9\): the proxy wants a login \(407\)/);
+    assert.match(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: unsuccessful'], through)!, /: the proxy did not open a connection for it$/);
+  });
+
+  it('still lets mise try a proxy Portler cannot use itself', async () => {
+    await placeFakeMise();
+    process.env.ALL_PROXY = 'socks5://127.0.0.1:1080';
+    assert.equal((await planVersion('mise:socks', '1.7', hostTarget())).version, '1.7.1');
+  });
+
+  it('shows a mistake in the user config as one, also when mise itself is not there yet', async () => {
+    await fs.rm(miseDir, { recursive: true, force: true });
+    await fs.writeFile(path.join(globalDir, 'config.yml'), 'proxi: {}\n');
+    resetNetworkSettings();
+    const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['mise:noconfig@1.7', { version: '1.7.1' }]]) };
+    await assert.rejects(resolveRuntime(['mise:noconfig@1.7'], lock), (error: Error) => {
+      assert.match(error.message, /^the user config .*config\.yml: unknown key "proxi" \(did you mean "proxy"\?\)/);
+      return true;
+    });
   });
 
   it('never installs into a folder that holds another tool', async () => {

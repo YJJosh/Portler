@@ -1235,6 +1235,15 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(up.stderr.includes(`warning: network.proxy.https in the admin policy ${policyFile} points at this machine`), up.stderr);
   });
 
+  it('reads a failed download from progress lines, and keeps a proxy login out of the message', async () => {
+    const { downloadFailure } = await import('../src/k8s/build.ts');
+    assert.equal(
+      downloadFailure('progress\r#7 0.1 curl: (7) Failed to connect to proxy http://alice:secret@proxy.example:3128\r#7 0.2 portler: could not download jq 1.7.1\r#7 ERROR', 'app', undefined),
+      'the image build for app could not download jq 1.7.1: curl: (7) Failed to connect to proxy http://alice:***@proxy.example:3128',
+    );
+    assert.equal(downloadFailure('#7 ERROR: exit code: 1\n', 'app', undefined), undefined, 'not a download');
+  });
+
   it('ends a failed runtime download in the image build with the tool, curl\'s error and the proxy hint', { timeout: 30_000 }, async () => {
     const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node server.js']);
     const bin = path.join(dir, 'bin');

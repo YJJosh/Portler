@@ -9,6 +9,7 @@ import { currentPolicy } from '../net/settings.ts';
 import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
+import { maskUrlCredentials } from '../util/url-credentials.ts';
 import { containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
@@ -124,12 +125,14 @@ export async function buildSecrets(network: ImageNetwork | undefined): Promise<B
  * cause ends the output instead of hiding among docker's copies of the RUN script. The proxy hint comes again. */
 export function downloadFailure(output: string, serviceName: string, proxyHint: string | undefined): string | undefined {
   // BuildKit prefixes each line with its step and time ("#7 0.300 ").
-  const lines = output.split(/\r?\n/).map((line) => line.replace(/^#\d+ (?:\d+(?:\.\d+)? )?/, '').trim());
+  // Progress lines end in a bare \r.
+  const lines = output.split(/\r\n|\r|\n/).map((line) => line.replace(/^#\d+ (?:\d+(?:\.\d+)? )?/, '').trim());
   const at = lines.findLastIndex((line) => line.startsWith(`${DOWNLOAD_FAILED} `));
   if (at < 0) return undefined;
   const what = lines[at]!.slice(DOWNLOAD_FAILED.length + 1);
   const cause = lines.slice(0, at).findLast((line) => /^curl: \(\d+\)/.test(line));
-  return `the image build for ${serviceName} could not download ${what}${cause ? `: ${cause}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
+  // curl names the proxy it could not use, login and all.
+  return `the image build for ${serviceName} could not download ${what}${cause ? `: ${maskUrlCredentials(cause)}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
 }
 
 export async function buildServiceImages(
