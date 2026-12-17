@@ -719,6 +719,8 @@ export async function startPhase(
               () => childExited || options.signal?.aborted === true || pastDeadline(),
               stale?.status === 'running' ? stale.id : undefined,
             );
+            // A throw below leaves it unawaited; its own awaiters still see the rejection.
+            containerRunning.catch(() => {});
           }
 
           const info = await pidInfoFor(config, service, child, assignments[serviceName], {
