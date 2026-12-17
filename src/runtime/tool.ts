@@ -136,7 +136,7 @@ export class InstallerError extends Error {}
 export function noMuslBuilds(tool: string): (target: RuntimeTarget) => string | undefined {
   return (target) =>
     target.libc === 'musl'
-      ? `${tool} has no builds for musl Linux (such as Alpine); use a glibc base image such as Debian, or the system's ${tool} without a ${tool} entry`
+      ? `${tool} has no builds for musl Linux (such as Alpine); use a glibc base image such as Debian, or the system's ${tool} without an entry for it`
       : undefined;
 }
 

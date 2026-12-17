@@ -348,7 +348,7 @@ describe('runtime tools: Python, Java, Rust', () => {
   it('a tool with no musl build at all says so on Alpine, instead of naming one release', async () => {
     const MUSL_X64: RuntimeTarget = { os: 'linux', arch: 'x64', libc: 'musl' };
     for (const name of ['ruby', 'deno', 'erlang']) {
-      await assert.rejects(planVersion(name, '3', MUSL_X64), new RegExp(`^Error: ${name}@3: ${name} has no builds for musl Linux \\(such as Alpine\\); use a glibc base image such as Debian, or the system's ${name} without a ${name} entry$`));
+      await assert.rejects(planVersion(name, '3', MUSL_X64), new RegExp(`^Error: ${name}@3: ${name} has no builds for musl Linux \\(such as Alpine\\); use a glibc base image such as Debian, or the system's ${name} without an entry for it$`));
       assert.equal(tool(name).unsupported!(LINUX_X64), undefined);
     }
     assert.match(tool('swift').unsupported!(MUSL_X64)!, /^swift\.org has no build for musl Linux \(such as Alpine\)/);
