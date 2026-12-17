@@ -164,6 +164,14 @@ describe('waitForServiceReady', () => {
     await waitForServiceReady(makeConfig(), makeService({}), {}, {}, undefined, notExited);
   });
 
+  it('still checks once when the wait starts after its timeout is used up, as after a slow image pull', async () => {
+    await waitForServiceReady(makeConfig(), commandService('true', 1_000), commandEnv, {}, undefined, notExited, 0, undefined, undefined, {}, Date.now() - 10_000);
+    await assert.rejects(
+      waitForServiceReady(makeConfig(), commandService('false', 1_000), commandEnv, {}, undefined, notExited, 0, undefined, undefined, {}, Date.now() - 10_000),
+      /service "api" was not ready after/,
+    );
+  });
+
   it('times out when nothing listens on the assigned port', async () => {
     await assert.rejects(
       waitForServiceReady(makeConfig(), tcpService(200), {}, {}, makeAssignment(await findFreePort()), notExited),
