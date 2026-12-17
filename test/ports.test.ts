@@ -189,10 +189,24 @@ describe('allocateAssignments', () => {
       const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
       await assert.rejects(
         allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
-        new RegExp(`no free ports available in range ${busyPort}-${busyPort}`),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use on this machine\\. Stop what holds them, or make port_range ${busyPort}-${busyPort} larger`),
       );
     } finally {
       await close();
+    }
+  });
+
+  it('says a port_range is too small for the services, or below 1024 on Linux, instead of "no free ports"', async () => {
+    const { port: freePort, close } = await occupyPort();
+    await close();
+    const tooSmall = { ...makeConfig('/project-a', [makeService('a'), makeService('b')]), portRange: { start: freePort, end: freePort } };
+    await assert.rejects(
+      allocateAssignments(tooSmall, null, ['a', 'b'], NO_RUNNING),
+      new RegExp(`^Error: port_range ${freePort}-${freePort} has 1 port, but 2 services need one \\(a, b\\); make the range larger$`),
+    );
+    if (process.platform === 'linux' && process.getuid?.() !== 0) {
+      const low = { ...makeConfig('/project-a', [makeService('a')]), portRange: { start: 80, end: 81 } };
+      await assert.rejects(allocateAssignments(low, null, ['a'], NO_RUNNING), /port_range 80-81 lies below 1024, where on Linux only root may open a port/);
     }
   });
 

@@ -98,13 +98,37 @@ async function choosePort(
   // A stable per-service offset, so projects spread out instead of contending for the start of the range.
   const offset = fnv1a(`${config.projectDir}:${service.name}`) % size;
 
+  let reserved = 0;
   for (let attempt = 0; attempt < size; attempt += 1) {
     const port = start + ((offset + attempt) % size);
-    if (reservedPorts.has(port)) continue;
+    if (reservedPorts.has(port)) {
+      reserved += 1;
+      continue;
+    }
     if (await isFreeFor(config, service, port)) return port;
   }
 
-  throw new Error(`no free ports available in range ${start}-${end}`);
+  throw new Error(noFreePortMessage(config, service, size, reserved));
+}
+
+/** Why no port in the range was free, so the user does not look for a program that holds one when there is none. */
+function noFreePortMessage(config: PortlerConfig, service: ServiceConfig, size: number, reserved: number): string {
+  const { start, end } = config.portRange;
+  const range = `port_range ${start}-${end}`;
+  const needing = servicesToAllocate(config).map((each) => each.name);
+  if (needing.length > size) {
+    return `${range} has ${size} ${size === 1 ? 'port' : 'ports'}, but ${needing.length} services need one (${needing.join(', ')}); make the range larger`;
+  }
+  const busy = size - reserved;
+  // Below 1024 (ip_unprivileged_port_start) Linux lets only root open a port, so every probe there fails.
+  if (process.platform === 'linux' && end < 1024 && process.getuid?.() !== 0 && reserved === 0) {
+    return `${range} lies below 1024, where on Linux only root may open a port, so no port in it could be used for ${service.name}; use a range from 1024 up`;
+  }
+  const why = [
+    ...(reserved > 0 ? [`${reserved} reserved by Portler (other services of this project, or other projects)`] : []),
+    ...(busy > 0 ? [`${busy} in use on this machine`] : []),
+  ];
+  return `no free ports available in range ${start}-${end} for ${service.name}: ${why.join(', ')}. Stop what holds them, or make ${range} larger`;
 }
 
 /** Assigns every declared port; only `reserveServices` get registry entries and are re-probed, so never list
