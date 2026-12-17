@@ -165,18 +165,21 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const all = project.services.map((service) => service.name);
   const running = runningServices(project).map((service) => service.name);
   const wanted = choice.services.length > 0 ? choice.services : all;
+  // A dead pod forward counts too: Kubernetes stacks are left to the CLI.
+  if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const dead = project.services.filter((service) => service.status === 'dead');
   if (running.length === 0 && dead.length > 0) {
     // Portler still records how they ran (--prod, images, set, run mode); `restart` starts them again that way.
     if (choice.volumeSet !== undefined || choice.share !== undefined) {
       return { blocked: `${project.name}'s services died; u without a new set or share starts them again as they ran, or run portler down first` };
     }
-    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...fileArgs(project)], env)] };
+    // A picked service that never ran gets --prod named, as beside running ones.
+    const prod = dead.every((service) => service.prod) ? ['--prod'] : [];
+    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...prod, ...fileArgs(project)], env)] };
   }
   if (running.length === 0) {
     return { up: true, steps: [step(project.dir, ['up', '-d', ...named(project, choice.services), ...settingArgs(choice, true), ...fileArgs(project)], env)] };
   }
-  if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const prod = prodArgs(project);
   if (!prod) return mixedProd(project);
 
@@ -193,7 +196,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   if (setChanged || shareChanged) {
     // `up docker` runs every service in a container, plain `up` only the ones with an image; the JSON does not say
     // which started the stack, so the app does not guess. (One local service means plain `up`.)
-    if (runningServices(project).every((service) => service.mode === 'docker')) {
+    // The proxy of a `proxy:` block is a local process in either mode.
+    if (runningServices(project).every((service) => service.mode === 'docker' || (project.projectUrl !== null && service.name === PROXY))) {
       return { blocked: `${project.name} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
     }
     if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };
@@ -229,6 +233,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
 export function planRetry(project: Project, relaunch: Relaunch, choice: UpChoice, env: NodeJS.ProcessEnv = process.env): Outcome {
   const refused = blockedByProject(project);
   if (refused) return refused;
+  const maybeRunning = project.services.filter((service) => service.status === 'unknown').map((service) => service.name);
+  if (maybeRunning.length > 0) return { blocked: `Portler cannot tell whether ${maybeRunning.join(', ')} still run${maybeRunning.length === 1 ? 's' : ''}; see portler ps` };
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const proxyOnly = onlyProxy(project, choice.services);
   if (proxyOnly) return proxyOnly;

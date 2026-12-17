@@ -33,6 +33,12 @@ import type { App, PickerOption, Screen } from './app.ts';
 import { fitColumns, tableLine, windowStart, type Column } from './table.ts';
 import { stateColor } from './theme.ts';
 
+/** Every service the failed relaunch would start runs again. */
+function retryDone(project: Project, relaunch: Relaunch): boolean {
+  const wanted = relaunch.services.length > 0 ? relaunch.services : project.services.map((service) => service.name);
+  return wanted.every((name) => project.services.some((service) => service.name === name && service.status === 'running'));
+}
+
 /** Keys that act on the selected row. */
 const ACTION_KEYS = ['enter', 'right', 'u', 'd', 'r', 'x', 'delete'];
 
@@ -44,18 +50,21 @@ class ListState {
   typing = false;
   /** The selected row's key (a folder, a volume name): a reload re-sorts the list, and the selection follows the row. */
   private selectedKey: string | undefined;
+  /** The selected row left the list since the person last pressed a key; the next action is refused once. */
+  lost = false;
 
   /** Finds the selected row again by its key, then remembers the key of what is selected; false when it is gone. */
   follow(keys: readonly string[]): boolean {
     const found = this.selectedKey === undefined ? -1 : keys.indexOf(this.selectedKey);
     if (found !== -1) this.selected = found;
     this.selected = Math.max(0, Math.min(this.selected, keys.length - 1));
-    const kept = this.selectedKey === undefined || found !== -1;
+    if (this.selectedKey !== undefined && found === -1) this.lost = true;
     this.selectedKey = keys[this.selected];
-    return kept;
+    return !this.lost;
   }
 
   select(index: number, keys: readonly string[]): void {
+    this.lost = false;
     this.selected = index;
     this.selectedKey = keys[index];
   }
@@ -198,6 +207,7 @@ export class ProjectListScreen implements Screen {
   handleKey(app: App, key: string): void {
     // A reload may have sorted the list since the last frame: act on the row that is selected, not on its old place.
     const kept = this.list.follow(this.projects(app).map((project) => project.dir));
+    this.list.lost = false;
     if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
       app.say('The selected project left the list; check the selection and press again');
       return;
@@ -290,6 +300,8 @@ export class ProjectScreen implements Screen {
 
   private planU(app: App): Outcome {
     const project = this.project(app);
+    // Back by another way (r, or portler itself): plan from what runs.
+    if (this.retry && retryDone(project, this.retry)) this.retry = undefined;
     return this.retry ? planRetry(project, this.retry, this.choice(app)) : planUp(project, this.choice(app), app.snapshot?.volumes?.volumes);
   }
 
@@ -514,6 +526,7 @@ export class VolumesScreen implements Screen {
   handleKey(app: App, key: string): void {
     const volumes = this.volumes(app);
     const kept = this.list.follow(volumes.map((volume) => volume.fullName));
+    this.list.lost = false;
     if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
       app.say('The selected volume left the list; check the selection and press again');
       return;

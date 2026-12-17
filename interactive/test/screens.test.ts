@@ -280,11 +280,30 @@ describe('after review', () => {
     assert.doesNotMatch(text(app), /u runs: portler down/);
   });
 
+  it('forgets the failed relaunch once its services run again by another way', async () => {
+    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@1' }), running('api', { prod: true })] });
+    const { app, host } = start(new ProjectScreen(prod.dir));
+    const volumes = [volume('portler-p-x-data', 'data', { owner: prod.dir, ownerKind: 'folder', ownerFolder: 'present', users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
+    app.setSnapshot({ ps: { projects: [prod], problems: [] }, volumes: { ...VOLUMES, volumes }, warnings: [] });
+    host.run = async (plan) => {
+      host.runs.push(plan);
+      return 1;
+    };
+    type(app, DOWN, DOWN, ENTER, DOWN, ENTER, 'n', 'e', 'w', '1', ENTER, 'u', 'y');
+    await new Promise((resolve) => setImmediate(resolve));
+    const back = { ...prod, services: prod.services.map((item) => ({ ...item, volumeSet: 'new1' })) };
+    const onNew = [volume('portler-p-x-data--new1', 'data', { owner: prod.dir, ownerKind: 'folder', ownerFolder: 'present', users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
+    app.setSnapshot({ ps: { projects: [back], problems: [] }, volumes: { ...VOLUMES, volumes: onNew }, warnings: [] });
+    assert.doesNotMatch(text(app), /u runs: portler down/);
+  });
+
   it('refuses an action when the selected project left the list, and acts after it is shown', () => {
     const { app, host } = start();
     type(app, 'G');
     assert.match(text(app), /> old-app/);
     app.setSnapshot({ ps: { projects: PS.projects.slice(1), problems: [] }, volumes: VOLUMES, warnings: [] });
+    // A frame drawn in between does not hide that the row left.
+    text(app);
     type(app, 'd');
     assert.match(text(app), /left the list/);
     // The second press acts on the row now shown: blog, whose folder is gone.

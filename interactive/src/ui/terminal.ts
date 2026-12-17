@@ -176,8 +176,12 @@ export function startApp(options: StartOptions): Promise<number> {
       first = { signal, at: Date.now() };
       if (!child || child.exitCode !== null || child.signalCode !== null) exit();
       child!.once('exit', exit);
-      // A command that ignores the signal does not keep the app alive without a terminal.
-      setTimeout(exit, GRACE_MS).unref();
+      // A command still running then gets the signal from the app (it may have been sent to the app alone), and the
+      // app exits: nothing outlives it without a terminal.
+      setTimeout(() => {
+        if (child!.exitCode === null && child!.signalCode === null) child!.kill(signal);
+        exit();
+      }, GRACE_MS).unref();
       // A closed terminal sends SIGHUP to the command itself (it runs in the terminal's foreground group); a second
       // one would cut its clean-up short. SIGTERM is sent to the app alone, so it is passed on.
       if (signal === 'SIGTERM') child!.kill(signal);

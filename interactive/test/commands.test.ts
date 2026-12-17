@@ -232,7 +232,7 @@ describe('what the project records', () => {
 
   it('starts a stack whose services all died with restart, which replays how they ran', () => {
     const crashed = project('crash', { services: [service('db', { status: 'dead', prod: true, image: 'pg@1', mode: 'docker', volumeSet: 'blue' }), service('api', { status: 'dead', prod: true })] });
-    assert.deepEqual(args(planUp(crashed, keep, [], {})), [['restart']]);
+    assert.deepEqual(args(planUp(crashed, keep, [], {})), [['restart', '--prod']]);
     assert.deepEqual(args(planRestart(crashed, [], {})), [['restart']]);
     assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; u without a new set or share/);
   });
@@ -240,6 +240,10 @@ describe('what the project records', () => {
   it('does not relaunch a stack that runs only in containers, as up and up docker look the same', () => {
     const boxed = project('boxed', { status: 'running', services: [running('db', { mode: 'docker', container: 'b-db' }), running('cache', { mode: 'docker', container: 'b-c' })] });
     assert.match((planUp(boxed, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers, maybe from "portler up docker"/);
+    const proxied = project('boxed2', { status: 'running', projectUrl: 'http://localhost:51990', services: [running('db', { mode: 'docker', container: 'b2-db' }), running('proxy')] });
+    assert.match((planUp(proxied, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers/);
+    const k8s = project('k2', { services: [service('web', { status: 'dead', mode: 'k8s' })] });
+    assert.match((planUp(k8s, keep, [], {}) as { blocked: string }).blocked, /Kubernetes/);
   });
 
   it('names --prod when it starts a stopped service beside production ones', () => {
