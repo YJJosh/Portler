@@ -918,14 +918,16 @@ describe('runtime tools: images', () => {
     });
     const both = (arch: string) => JSON.stringify([jdk('21.0.8+9', arch), jdk('21.0.9+10', arch)]);
     for (const os of ['linux', 'macosx']) for (const arch of ['x86_64', 'aarch64']) serve(`https://mise-java.jdx.dev/jvm/ga/${os}/${arch}.json`, both(arch));
-    // The Linux arm64 list kept an hour ago, before 21.0.9 came out.
-    const url = 'https://mise-java.jdx.dev/jvm/ga/linux/aarch64.json';
+    // The image's list for the CPU this machine does not have, kept an hour ago, before 21.0.9 came out. This
+    // machine's own list picks the version, so on Linux arm64 the stale list is the x64 one.
+    const [cpu, image] = process.platform === 'linux' && process.arch === 'arm64' ? ['x86_64', 'amd64'] as const : ['aarch64', 'arm64'] as const;
+    const url = `https://mise-java.jdx.dev/jvm/ga/linux/${cpu}.json`;
     await fs.mkdir(path.join(globalDir, 'runtimes', 'java'), { recursive: true });
-    await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', 'aarch64')]));
+    await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', cpu)]));
     const java = (await resolveImageRuntimes(['java@21'], undefined)).get('java@21')!;
     assert.equal(java.version, 'temurin-21.0.9+10');
     assert.deepEqual(Object.keys(java.downloads).sort(), ['amd64', 'arm64']);
-    assert.equal(java.downloads.arm64![0]!.url, 'https://example.test/jdk-21.0.9+10-aarch64.tar.gz');
+    assert.equal(java.downloads[image]![0]!.url, `https://example.test/jdk-21.0.9+10-${cpu}.tar.gz`);
   });
 });
 
