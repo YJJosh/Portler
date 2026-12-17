@@ -86,13 +86,24 @@ describe('what the project records', () => {
     }
   });
 
-  it('beats PORTLER_SHARE and PORTLER_VOLUME_SET when "off" and "base" are picked', () => {
+  it('runs every command without the PORTLER_SHARE and PORTLER_VOLUME_SET of the shell that opened the app', () => {
     const env = { PORTLER_SHARE: 'tailscale', PORTLER_VOLUME_SET: 'demo' };
+    const cleared = { PORTLER_VOLUME_SET: '', PORTLER_SHARE: '' };
     const step = plan(planUp(OLD, { services: [], volumeSet: null, share: null }, [], env)).steps[0]!;
-    assert.deepEqual(step.args, ['up', '-d', '--share', 'none']);
-    assert.deepEqual(step.env, { PORTLER_VOLUME_SET: '' });
-    assert.equal(describeStep(step, HOME), 'cd ~/dev/old-app && PORTLER_VOLUME_SET= portler up -d --share none');
+    assert.deepEqual(step, { cwd: OLD.dir, args: ['up', '-d'], env: cleared });
+    assert.equal(describeStep(step, HOME), 'cd ~/dev/old-app && PORTLER_VOLUME_SET= PORTLER_SHARE= portler up -d');
+    for (const outcome of [planDown(TODO, [], env), planRestart(TODO, [], env), planLogs(TODO, undefined, env)]) assert.deepEqual(plan(outcome).steps[0]!.env, cleared);
     assert.deepEqual(plan(planUp(OLD, { services: [], volumeSet: null, share: null }, [], {})).steps[0], { cwd: OLD.dir, args: ['up', '-d'] });
+  });
+
+  it('starts again what ran and what is picked, and keeps --image pins', () => {
+    const stack = project('pin', {
+      status: 'running',
+      services: [running('db', { mode: 'docker', container: 'pin-db', image: 'ghcr.io/x/db@sha256:1' }), running('web'), service('worker'), service('cron')],
+    });
+    assert.deepEqual(args(planUp(stack, { services: ['worker'], volumeSet: undefined, share: 'tailscale' }, [], {}))[1], [
+      'up', '-d', 'db', 'web', 'worker', '--image', 'db=ghcr.io/x/db@sha256:1', '--share', 'tailscale',
+    ]);
   });
 
   it('names the picked set when it starts the stopped services of a running stack', () => {
@@ -187,7 +198,8 @@ describe('removing a volume', () => {
   });
 
   it('previews volumes prune in the source checkout for a gone linked checkout, and asks before --yes', () => {
-    const outcome = plan(planRemoveVolume(byName('portler-todo-wt-jkl-db-data'), HOME));
+    const outcome = plan(planRemoveVolume(byName('portler-todo-wt-jkl-db-data'), HOME, () => true));
+    assert.match((planRemoveVolume(byName('portler-todo-wt-jkl-db-data'), HOME, () => false) as { blocked: string }).blocked, /is gone too/);
     assert.deepEqual(outcome.steps, [
       { cwd: TODO.dir, args: ['volumes', 'prune'] },
       { cwd: TODO.dir, args: ['volumes', 'prune', '--yes'] },

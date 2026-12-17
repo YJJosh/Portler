@@ -13,6 +13,8 @@ export interface Service {
   url: string | null;
   shared: string | null;
   container: string | null;
+  /** The `--image` pin it runs from. */
+  image: string | null;
   volumeSet: string | null;
   share: string | null;
   startedAt: string | null;
@@ -123,7 +125,7 @@ function distinct(values: Array<string | null>): string[] {
 export interface CurrentSettings {
   /** `null` for the base set; undefined when no running service mounts an `@` volume. */
   volumeSet: string | null | undefined;
-  /** `null` when the running stack is not shared; undefined when nothing runs. */
+  /** `null` when the running stack is not shared; undefined when nothing runs or the services differ. */
   share: string | null | undefined;
   /** Running containers mount volumes of more than one set. */
   mixedSets: boolean;
@@ -142,7 +144,8 @@ export function currentSettings(project: Project, volumes: readonly Volume[] = [
   return {
     // Two sets at once (services started apart) name no set an `up` could repeat.
     volumeSet: sets.length === 1 ? sets[0] : undefined,
-    share: shares.length > 0 ? shares.join(', ') : null,
+    // More than one share (services started apart) names none an `up` could repeat.
+    share: shares.length === 0 ? null : shares.length === 1 ? shares[0] : undefined,
     mixedSets: sets.length > 1,
   };
 }

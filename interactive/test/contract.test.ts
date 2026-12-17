@@ -50,7 +50,7 @@ before(async () => {
   // Range 27700-27799: clear of the ranges Portler's own tests take (AGENTS.md).
   await fs.writeFile(
     path.join(projectDir, 'portler.yml'),
-    `port_range: { start: 27700, end: 27799 }\nservices:\n  web:\n    command: node -e "${SERVER}"\n    port: 3000\n    port_env: PORT\n  worker:\n    command: node -e "setInterval(() => {}, 1000)"\n`,
+    `port_range: { start: 27700, end: 27799 }\nproxy:\n  port: auto\n  routes:\n    /: web\nservices:\n  web:\n    command: node -e "${SERVER}"\n    port: 3000\n    port_env: PORT\n  worker:\n    command: node -e "setInterval(() => {}, 1000)"\n`,
   );
   env.PATH = `${path.join(root, 'bin')}${path.delimiter}${env.PATH}`;
   env.PORTLER_GLOBAL_DIR = path.join(root, 'global');
@@ -80,7 +80,7 @@ describe("this repository's Portler", () => {
     const project = snapshot.ps.projects.find((candidate) => candidate.dir === projectDir);
     assert.ok(project, JSON.stringify(snapshot.ps));
     assert.equal(project.status, 'running');
-    assert.deepEqual(project.services.map((service) => [service.name, service.status]).sort(), [['web', 'running'], ['worker', 'stopped']]);
+    assert.deepEqual(project.services.map((service) => [service.name, service.status]).sort(), [['proxy', 'running'], ['web', 'running'], ['worker', 'stopped']]);
     const web = project.services.find((service) => service.name === 'web')!;
     assert.ok(web.port! >= 27700 && web.port! <= 27799);
     assert.equal(web.url, `http://localhost:${web.port}`);
@@ -88,7 +88,10 @@ describe("this repository's Portler", () => {
     const volumes = snapshot.volumes!.volumes;
     assert.deepEqual(volumeSetsFor(projectDir, volumes), [null, 'demo']);
     assert.equal(currentSettings(project, volumes).share, null);
-    assert.equal(projectRow(project, volumes, os.homedir()).services, '1/2');
-    assert.deepEqual((planUp(project, { services: [], volumeSet: undefined, share: undefined }, volumes) as Plan).steps, [{ cwd: projectDir, args: ['restart', 'worker'] }]);
+    assert.equal(projectRow(project, volumes, os.homedir()).services, '2/3');
+    const steps = (planUp(project, { services: [], volumeSet: undefined, share: undefined }, volumes, {}) as Plan).steps;
+    assert.deepEqual(steps, [{ cwd: projectDir, args: ['restart', 'worker'] }]);
+    const restart = portler(steps[0]!.args);
+    assert.equal(restart.status, 0, restart.stderr);
   });
 });

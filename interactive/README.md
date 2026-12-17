@@ -3,7 +3,7 @@
 A terminal app for [Portler](https://github.com/YJJosh/Portler): open a project, pick its volume set and share, start, stop and restart it, follow its logs, and see every Portler volume on this machine with what uses it.
 
 ```bash
-npm install -g portler-interactive
+cd interactive && npm ci && npm run build   # not on npm yet; link dist/bin/portler-interactive.js onto your PATH
 portler -i        # the project list
 portler up -i     # pick services, volume set and share for this folder, then up
 ```

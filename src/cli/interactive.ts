@@ -62,7 +62,7 @@ export async function runInteractive(appArgs: readonly string[]): Promise<number
   }
   const app = findInteractive();
   if (!app) {
-    throw new Error(`-i needs the ${INTERACTIVE_COMMAND} package, which is not on PATH. Install it with "npm install -g ${INTERACTIVE_COMMAND}" (https://yjjosh.github.io/Portler/guide/interactive)`);
+    throw new Error(`-i needs the ${INTERACTIVE_COMMAND} command, which is not on PATH; how to install it: https://yjjosh.github.io/Portler/guide/interactive`);
   }
   const self = selfInvocation();
   const portler = [self.file, ...self.args];

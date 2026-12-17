@@ -102,7 +102,7 @@ describe('-i', () => {
   it('says how to install the app when it is not on PATH', async () => {
     await assert.rejects(
       withTerminal(path.join(root, 'empty'), () => runInteractive([])),
-      /needs the portler-interactive package.*npm install -g portler-interactive/,
+      /needs the portler-interactive command.*guide\/interactive/,
     );
   });
 });

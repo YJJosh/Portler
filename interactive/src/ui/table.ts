@@ -16,8 +16,8 @@ export function fitColumns(columns: readonly Column[], rows: readonly string[][]
   const widths = columns.map((column, index) => Math.max(visibleWidth(column.header), ...rows.map((row) => visibleWidth(row[index] ?? ''))));
   const total = (): number => prefix + widths.reduce((sum, w) => sum + (w > 0 ? w + GAP : 0), 0) - GAP;
   for (let index = columns.length - 1; index >= 0 && total() > width; index -= 1) {
-    if (!columns[index]!.flexible) continue;
     const min = columns[index]!.min ?? 8;
+    if (!columns[index]!.flexible || widths[index]! <= min) continue;
     widths[index] = Math.max(min, widths[index]! - (total() - width));
   }
   for (let index = columns.length - 1; index >= 0 && total() > width; index -= 1) {

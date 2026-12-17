@@ -35,6 +35,21 @@ class ListState {
   start = 0;
   filter = '';
   typing = false;
+  /** The selected row's key (a folder, a volume name): a reload re-sorts the list, and the selection follows the row. */
+  private selectedKey: string | undefined;
+
+  /** Finds the selected row again by its key, then remembers the key of what is selected. */
+  follow(keys: readonly string[]): void {
+    const found = this.selectedKey === undefined ? -1 : keys.indexOf(this.selectedKey);
+    if (found !== -1) this.selected = found;
+    this.selected = Math.max(0, Math.min(this.selected, keys.length - 1));
+    this.selectedKey = keys[this.selected];
+  }
+
+  select(index: number, keys: readonly string[]): void {
+    this.selected = index;
+    this.selectedKey = keys[index];
+  }
 
   clamp(count: number): void {
     this.selected = Math.max(0, Math.min(this.selected, count - 1));
@@ -45,9 +60,11 @@ class ListState {
     if (this.typing) {
       if (key === 'enter' || key === 'escape' || key === 'down' || key === 'up') this.typing = false;
       else if (key === 'backspace') this.filter = this.filter.slice(0, -1);
+      else if (key === 'space') this.filter += ' ';
       else if (key.length === 1) this.filter += key;
       else return false;
       this.selected = 0;
+      this.selectedKey = undefined;
       return key !== 'down' && key !== 'up';
     }
     if (key === '/') {
@@ -57,16 +74,15 @@ class ListState {
     if (key === 'escape' && this.filter) {
       this.filter = '';
       this.selected = 0;
+      this.selectedKey = undefined;
       return true;
     }
     const step = { down: 1, j: 1, up: -1, k: -1, pageDown: 10, pageUp: -10 }[key];
-    if (step !== undefined) {
-      this.selected = Math.max(0, Math.min(count - 1, this.selected + step));
-      return true;
-    }
-    if (key === 'home' || key === 'g') this.selected = 0;
+    if (step !== undefined) this.selected = Math.max(0, Math.min(count - 1, this.selected + step));
+    else if (key === 'home' || key === 'g') this.selected = 0;
     else if (key === 'end' || key === 'G') this.selected = Math.max(0, count - 1);
     else return false;
+    this.selectedKey = undefined;
     return true;
   }
 
@@ -99,6 +115,7 @@ function renderTable(
   height: number,
   top: string[],
   style: (row: number, column: number, text: string) => string,
+  keys: readonly string[],
 ): { lines: string[]; rowLine: number } {
   const { theme } = app;
   const widths = fitColumns(columns, rows, width);
@@ -106,7 +123,7 @@ function renderTable(
   const rowLine = lines.length;
   const filterLine = list.filterLine(app);
   const room = Math.max(1, height - lines.length - (filterLine ? 1 : 0));
-  list.clamp(rows.length);
+  list.follow(keys);
   list.start = windowStart(list.selected, rows.length, room, list.start);
   rows.slice(list.start, list.start + room).forEach((row, offset) => {
     const index = list.start + offset;
@@ -149,8 +166,16 @@ export class ProjectListScreen implements Screen {
       return [row.name, row.state, row.services, row.volumeSet, row.shared, row.folder];
     });
     const top = [...header(app, 'Portler', 'projects on this machine'), ...warnings(app), ''];
-    const table = renderTable(app, this.list, PROJECT_COLUMNS, rows, width, height, top, (index, column, cell) =>
-      column === 1 ? stateColor(app.theme, rows[index]![1]!)(cell) : cell,
+    const table = renderTable(
+      app,
+      this.list,
+      PROJECT_COLUMNS,
+      rows,
+      width,
+      height,
+      top,
+      (index, column, cell) => (column === 1 ? stateColor(app.theme, rows[index]![1]!)(cell) : cell),
+      projects.map((project) => project.dir),
     );
     this.rowLine = table.rowLine;
     return table.lines;
@@ -177,8 +202,9 @@ export class ProjectListScreen implements Screen {
   click(app: App, line: number): void {
     const index = this.list.start + line - this.rowLine;
     if (line < this.rowLine || index >= this.projects(app).length) return;
-    if (index === this.list.selected) app.push(new ProjectScreen(this.projects(app)[index]!.dir));
-    else this.list.selected = index;
+    const projects = this.projects(app);
+    if (index === this.list.selected) app.push(new ProjectScreen(projects[index]!.dir));
+    else this.list.select(index, projects.map((project) => project.dir));
   }
 
   wheel(app: App, delta: number): void {
@@ -246,9 +272,10 @@ export class ProjectScreen implements Screen {
     const volumes = app.snapshot?.volumes?.volumes ?? [];
     const now = currentSettings(project, volumes);
     const known = app.snapshot?.ps.projects.some((candidate) => candidate.dir === this.dir) ?? false;
-    const state = project.folder === 'gone' ? 'folder gone' : project.status;
+    const state = !app.snapshot ? '' : project.folder === 'gone' ? 'folder gone' : project.status;
+    const loading = app.loading ? theme.dim('  loading' + (theme.ellipsis === '…' ? '…' : '...')) : '';
     const lines = [
-      `${theme.bold(project.name)}  ${stateColor(theme, project.folder === 'gone' ? 'gone' : project.status)(state)}  ${theme.dim(shortPath(project.dir, app.host.home))}`,
+      `${theme.bold(project.name)}  ${stateColor(theme, project.folder === 'gone' ? 'gone' : project.status)(state)}  ${theme.dim(shortPath(project.dir, app.host.home))}${loading}`,
       ...warnings(app),
       ...(project.config.error ? [theme.red('portler.yml: ' + project.config.error)] : []),
       ...(project.projectUrl ? [theme.dim('proxy ') + project.projectUrl] : []),
@@ -277,7 +304,7 @@ export class ProjectScreen implements Screen {
         lines.push((selected ? theme.cyan('> ') : '  ') + text);
       });
     } else {
-      lines.push(theme.dim(known ? '  no services' : '  all services in portler.yml (Portler lists them after the first up)'));
+      lines.push(theme.dim(!app.snapshot ? '' : known ? '  no services' : '  all services in portler.yml (Portler lists them after the first up)'));
     }
     lines.push('');
     const change = (next: string | null | undefined, current: string | null | undefined, label: (value: string | null | undefined) => string): string =>
@@ -320,6 +347,7 @@ export class ProjectScreen implements Screen {
   handleKey(app: App, key: string): void {
     const project = this.project(app);
     const rows = this.rows(project);
+    this.cursor = Math.max(0, Math.min(this.cursor, rows.length - 1));
     const picked = this.choice(app).services;
     if (key === 'down' || key === 'j') this.cursor = Math.min(rows.length - 1, this.cursor + 1);
     else if (key === 'up' || key === 'k') this.cursor = Math.max(0, this.cursor - 1);
@@ -432,7 +460,7 @@ export class VolumesScreen implements Screen {
       if (column === 3) return stateColor(theme, rows[index]![3] === 'none' ? 'stopped' : rows[index]![3]!)(cell);
       if (column === 5 && volumes[index]!.ownerFolder === 'gone') return theme.red(cell);
       return cell;
-    });
+    }, volumes.map((volume) => volume.fullName));
     this.rowLine = table.rowLine;
     const selected = volumes[this.list.selected];
     const detail = selected ? this.detail(app, selected) : [];
@@ -463,7 +491,8 @@ export class VolumesScreen implements Screen {
 
   click(app: App, line: number): void {
     const index = this.list.start + line - this.rowLine;
-    if (line >= this.rowLine && index < this.volumes(app).length) this.list.selected = index;
+    const volumes = this.volumes(app);
+    if (line >= this.rowLine && index < volumes.length) this.list.select(index, volumes.map((volume) => volume.fullName));
   }
 
   wheel(app: App, delta: number): void {

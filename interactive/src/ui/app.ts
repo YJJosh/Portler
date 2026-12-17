@@ -62,7 +62,7 @@ type Dialog = ConfirmDialog | PickerDialog | InputDialog;
 
 /** A key as text: a printable character, or pi-tui's name for it. */
 export function keyName(data: string): string {
-  for (const key of ['enter', 'escape', 'up', 'down', 'left', 'right', 'space', 'backspace', 'tab', 'pageUp', 'pageDown', 'home', 'end', 'ctrl+c'] as const) {
+  for (const key of ['enter', 'escape', 'up', 'down', 'left', 'right', 'space', 'backspace', 'delete', 'tab', 'pageUp', 'pageDown', 'home', 'end', 'ctrl+c'] as const) {
     if (matchesKey(data, key)) return key;
   }
   return decodePrintableKey(data) ?? (data.length === 1 && data >= ' ' ? data : '');

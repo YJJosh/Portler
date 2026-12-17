@@ -15,6 +15,7 @@ export function service(name: string, fields: Partial<Service> = {}): Service {
     url: null,
     shared: null,
     container: null,
+    image: null,
     volumeSet: null,
     share: null,
     startedAt: null,

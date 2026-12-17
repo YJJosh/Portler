@@ -33,16 +33,23 @@ class Root implements Component {
   invalidate(): void {}
 }
 
+/** One key press; "q" when the terminal closes. */
 function waitForKey(): Promise<string> {
   return new Promise((resolve) => {
     const stdin = process.stdin;
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.once('data', (data: Buffer) => {
-      stdin.setRawMode(false);
+    const done = (key: string): void => {
+      stdin.off('data', onData);
+      stdin.off('end', onEnd);
+      if (stdin.isTTY) stdin.setRawMode(false);
       stdin.pause();
-      resolve(data.toString('utf8'));
-    });
+      resolve(key);
+    };
+    const onData = (data: Buffer): void => done(data.toString('utf8'));
+    const onEnd = (): void => done('q');
+    stdin.setRawMode(true);
+    stdin.once('data', onData);
+    stdin.once('end', onEnd);
+    stdin.resume();
   });
 }
 
@@ -97,6 +104,10 @@ export function startApp(options: StartOptions): Promise<number> {
           process.stdout.write(`\n${bold(plan.confirmAfterFirst)} [y/N] `);
           const answer = await waitForKey();
           process.stdout.write('\n');
+          if (answer === '\x03') {
+            finish(130);
+            return 130;
+          }
           if (answer !== 'y' && answer !== 'Y') break;
         }
       }
@@ -108,8 +119,8 @@ export function startApp(options: StartOptions): Promise<number> {
       process.stdout.write(`\n${dim(code === 0 ? 'done.' : `exit code ${code}.`)} ${dim('Press any key to go back, q to quit.')}`);
       const key = await waitForKey();
       process.stdout.write('\n');
-      if (key === 'q') {
-        finish(code);
+      if (key === 'q' || key === '\x03') {
+        finish(key === 'q' ? code : 130);
         return code;
       }
       tui.start();

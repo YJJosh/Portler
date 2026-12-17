@@ -254,6 +254,15 @@ describe('after review', () => {
     assert.match(screen.join('\n'), /\(1\/22\)/);
   });
 
+  it('keeps the selection on the same project when a reload sorts the list again', () => {
+    const { app } = start();
+    type(app, 'G');
+    assert.match(text(app), /> old-app/);
+    const started = { ...PS.projects[0]!, status: 'running' as const, services: [running('app')] };
+    app.setSnapshot({ ps: { projects: [started, ...PS.projects.slice(1)], problems: [] }, volumes: VOLUMES, warnings: [] });
+    assert.match(text(app), /> old-app\s+running/);
+  });
+
   it('takes an existing set named "new" as that set', () => {
     const named = project('n', { services: [service('db')] });
     const { app } = start(new ProjectScreen(named.dir));

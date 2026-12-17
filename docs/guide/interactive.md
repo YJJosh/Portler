@@ -6,17 +6,14 @@ The app is a separate package, `portler-interactive`, so Portler itself keeps no
 
 ## Install
 
-```bash
-npm install -g portler-interactive
-```
+It needs Node.js 22.19 or newer, Linux or macOS (also WSL), and a Portler with `ps --all`. It has no Portler of its own: it runs the `portler` that started it (`portler -i`), or `portler` on `PATH`.
 
-It needs Node.js 22.19 or newer, Linux or macOS (also WSL), and a Portler with `ps --all`. It finds no Portler of its own: it runs the `portler` that started it (`portler -i`), or `portler` on `PATH`.
-
-From a Portler checkout instead:
+The package is not on npm yet. Build it from a Portler checkout and put its command on your `PATH`:
 
 ```bash
-cd interactive
-npm ci && npm run build && npm link   # installs the portler-interactive command
+git clone https://github.com/YJJosh/Portler && cd Portler/interactive
+npm ci && npm run build
+ln -s "$PWD/dist/bin/portler-interactive.js" ~/.local/bin/portler-interactive   # a folder on your PATH
 ```
 
 ### A shorter name
@@ -38,7 +35,7 @@ MacPorts also installs a `port` command; pick another name if you use it.
 | `portler -i`, `port` | The project list |
 | `portler up -i`, `port up` | The project in this folder: pick services, volume set and share, then `up` |
 
-`-i` takes no other arguments. Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input. Without the package, `portler -i` says how to install it and exits 1.
+`-i` takes no other arguments (`portler up -i --help` prints the help of `up`). Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input. Without the package, `portler -i` says where to get it and exits 1.
 
 ## Screens
 
@@ -50,7 +47,7 @@ MacPorts also installs a `port` command; pick another name if you use it.
 
 ## What each key runs
 
-Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key.
+Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key (`q` or Ctrl-C quits). They run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows. A project started with `--file`, `--prod` or `--image` pins keeps them when the app starts it again; for a stack in Kubernetes the app runs `down k8s` and leaves starting it to `portler up k8s`.
 
 | Key | Runs | Asks first |
 | --- | --- | --- |
@@ -63,7 +60,7 @@ Commands run in the project's folder, on the normal screen, as if typed; the app
 | `x` on a volume | `portler volumes remove <volume>` in its owner folder | yes |
 | `x` on a volume of a gone linked checkout | `portler volumes prune` in the checkout it came from, then `--yes` | yes, after the list |
 
-The app never passes `--force`. It offers to remove only a volume that no container uses, running or stopped, and Portler checks again before it deletes anything. It offers nothing for a production volume (remove it with `--prod` in its folder), a volume without Portler's labels, or one whose folder is gone and was no linked checkout.
+The app never passes `--force`, and runs nothing while it reads the lists. It offers to remove only a volume that no container uses, running or stopped, and Portler checks again before it deletes anything. It offers nothing for a production volume (remove it with `--prod` in its folder), a volume without Portler's labels, or one whose folder is gone and was no linked checkout.
 
 ## Keys
 
@@ -71,10 +68,10 @@ The app never passes `--force`. It offers to remove only a volume that no contai
 | --- | --- |
 | `↑` `↓`, `j` `k` | Move |
 | `enter` | Open a project, change the volume set or share |
-| `esc` | Back (quit on the first screen) |
+| `esc`, `q` | Back (quit on the first screen) |
 | `/` | Filter |
 | `R` | Read the lists again |
-| `q`, Ctrl-C | Quit |
+| Ctrl-C | Quit |
 
 The mouse wheel moves, and a click selects (a second click opens). Colors follow [`NO_COLOR`](https://no-color.org); the selection stays visible without them. The app uses the terminal's alternate screen, as `less` and `htop` do, and works in tmux and over SSH.
 
