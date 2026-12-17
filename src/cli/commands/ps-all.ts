@@ -149,6 +149,7 @@ function recordedService(
     pid: info.pid,
     status: liveness.status,
     via: liveness.status === 'running' ? liveness.via : null,
+    starting,
     port: info.port ?? null,
     transport: info.port === undefined ? null : mode === 'k8s' ? 'tcp' : transportFromConfig(config, name),
     url: info.url ?? null,
@@ -160,15 +161,14 @@ function recordedService(
     share: info.share?.target ?? null,
     startedAt: info.startedAt,
     earlierRun,
-    starting,
     label: starting ? 'starting' : statusLabel(liveness),
   };
 }
 
 function clusterService(name: string, status: 'running' | 'unknown'): ServiceView {
   return {
-    name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', port: null, transport: null, url: null,
-    shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false, starting: false,
+    name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', starting: false, port: null, transport: null, url: null,
+    shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false,
     label: status === 'running' ? 'running (cluster)' : 'unknown (cluster unreachable)',
   };
 }
@@ -176,11 +176,11 @@ function clusterService(name: string, status: 'running' | 'unknown'): ServiceVie
 function stoppedService(config: PortlerConfig, name: string, state: StateFile | null): ServiceView {
   const assignment = state?.services[name];
   return {
-    name, mode: null, prod: false, pid: null, status: 'stopped', via: null,
+    name, mode: null, prod: false, pid: null, status: 'stopped', via: null, starting: false,
     port: assignment?.port ?? null,
     transport: assignment ? assignment.transport ?? 'tcp' : name === PROXY_SERVICE_NAME ? 'tcp' : transportFromConfig(config, name),
     url: assignment?.url ?? null,
-    shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false, starting: false,
+    shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false,
     label: 'stopped',
   };
 }

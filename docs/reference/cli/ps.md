@@ -42,7 +42,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 
 ## JSON
 
-`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`; a `starting` service has `status` `running`), `starting` (`true` while the table shows `starting`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table; `cluster` also for an `unknown` row whose cluster could not be asked), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr. When the cluster `up k8s` deployed to could not be asked, `ps` still prints the list and exits 3 (see [exit codes](/reference/cli/#exit-codes)).
+`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`; a `starting` service has `status` `running`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table; `cluster` also for an `unknown` row whose cluster could not be asked), `starting` (`true` while the table shows `starting`), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr. When the cluster `up k8s` deployed to could not be asked, `ps` still prints the list and exits 3 (see [exit codes](/reference/cli/#exit-codes)).
 
 ## Example
 
@@ -99,7 +99,7 @@ broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 | `services` | One object per service, below |
 | `problems` | What could not be checked, as in the warnings |
 
-Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `starting`, `via`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
+Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 
 - `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
 - `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;
