@@ -24,17 +24,8 @@ import { checkUrl, displayUrl } from '../src/runtime/http.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
+import { inline } from './inline-install.ts';
 
-// The Dockerfile with each install step's script in the step itself, where the checks below read it; the build gets
-// it as a secret (see "keeps the install script out of the step").
-const inline = (build: { dockerfile: string; scripts: readonly { id: string; content: string }[] }): string =>
-  build.dockerfile
-    .split('\n')
-    .map((line) => {
-      const script = build.scripts.find((each) => line.includes(`id=${each.id},`));
-      return script ? line.replace(`--mount=type=secret,id=${script.id},required=true `, '').replace(/\[[^\]]*\]$/, JSON.stringify(['sh', '-c', script.content.trimEnd()])) : line;
-    })
-    .join('\n');
 // The Dockerfile writeGeneratedDockerfiles wrote, then the copies of its install scripts.
 const written = async (dir: string, service: string): Promise<string> => {
   const copies = path.join(dir, '.portler', 'build', `${service}.install`);
@@ -966,8 +957,12 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.match(renderDockerignore(config, config.services.api!, undefined), /\n\.portler\n/, 'and none in the build context, which COPY puts into the image');
     const { buildSecrets } = await import('../src/k8s/build.ts');
     const secrets = await buildSecrets({ caFiles: [], loginHosts: [], apt: [], aptLoginHosts: [], scripts: build.scripts });
-    assert.deepEqual(secrets.args, ['--secret', `id=${build.scripts[0]!.id},env=PORTLER_BUILD_INSTALL_0`, '--secret', `id=${build.scripts[1]!.id},env=PORTLER_BUILD_INSTALL_1`]);
-    assert.equal(secrets.env.PORTLER_BUILD_INSTALL_1, build.scripts[1]!.content, 'by name: the script is not on the command line');
+    // Files: a remote Podman before 5.8 reads an `env=` secret from its own environment.
+    const sources = secrets.args.filter((arg) => arg !== '--secret').map((arg) => /^id=([^,]+),src=(.+)$/.exec(arg)!);
+    assert.deepEqual(sources.map((match) => match[1]), build.scripts.map((script) => script.id));
+    for (const [index, match] of sources.entries()) assert.equal(await fs.readFile(match[2]!, 'utf8'), build.scripts[index]!.content);
+    await secrets.cleanup();
+    await assert.rejects(fs.access(sources[0]![2]!), 'gone after the build');
   });
 
   it('names host.docker.internal for a proxy on this machine with Docker Desktop', async () => {
@@ -1146,7 +1141,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
     assert.equal(calls[0], 'version --format {{.Server.Version}}', 'up first asks whether Docker answers');
-    assert.match(calls[1]!, new RegExp(`^build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} --secret id=portler-install-[0-9a-f]{12},env=PORTLER_BUILD_INSTALL_0 ${dir}$`), 'then the build comes before any other docker call, with the install script as a secret');
+    assert.match(calls[1]!, new RegExp(`^build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} --secret id=portler-install-[0-9a-f]{12},src=\\S+ ${dir}$`), 'then the build comes before any other docker call, with the install script as a secret');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
     assert.equal(await fs.readFile(path.join(dir, 'buildkit.txt'), 'utf8'), '1\n', 'only BuildKit reads the Dockerfile\'s own ignore file');
     assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc exec node server.js`)), calls.join('\n'));
@@ -1235,7 +1230,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(up.status, 0, up.stdout + up.stderr);
     const build = (await fs.readFile(log, 'utf8')).split('\n').find((call) => call.startsWith('build '))!;
     // Both cases: apt reads only the lowercase name, curl never the uppercase HTTP_PROXY.
-    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy --secret id=portler-ca,src=\S+ --secret id=portler-install-[0-9a-f]{12},env=PORTLER_BUILD_INSTALL_0 --secret id=portler-login-0,env=PORTLER_BUILD_LOGIN_0 /);
+    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy --secret id=portler-ca,src=\S+ --secret id=portler-login-0,env=PORTLER_BUILD_LOGIN_0 --secret id=portler-install-[0-9a-f]{12},src=\S+ /);
     assert.doesNotMatch(build, /proxypass|s3cret/, 'no secret in the process list');
     // printenv adds a line break of its own.
     assert.equal((await fs.readFile(path.join(dir, 'secret-portler-login-0'), 'utf8')).trimEnd(), `header = "Authorization: Basic ${Buffer.from('ci:s3cret').toString('base64')}"`, 'only the login of the mirror the image downloads from');
@@ -1313,7 +1308,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '  file=$(printf "%s\\n" "$@" | grep -A1 -x -- -f | tail -n 1)',
         '  echo "#7 [4/6] RUN [sh -c set -eu ...]" >&2',
         '  echo "#7 0.300 curl: (7) Failed to connect to 127.0.0.1 port 3128 after 0 ms: Could not connect to server" >&2',
-        `  echo "#7 0.301 $(printf '%s' "$PORTLER_BUILD_INSTALL_0" | grep -o "portler: could not download [^']*" | head -n 1)" >&2`,
+        '  script=$(printf "%s\\n" "$@" | sed -n "s/^id=portler-install-[0-9a-f]*,src=//p" | head -n 1)',
+        `  echo "#7 0.301 $(grep -o "portler: could not download [^']*" "$script" | head -n 1)" >&2`,
         '  echo "#7 ERROR: process did not complete successfully: exit code: 1" >&2',
         '  echo "ERROR: failed to solve: exit code: 1" >&2',
         '  exit 1',

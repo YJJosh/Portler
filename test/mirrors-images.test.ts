@@ -10,17 +10,7 @@ import { fullImageName, mirroredImage, pullThroughMirror } from '../src/net/imag
 import { normalizeImageRules, resetNetworkSettings } from '../src/net/settings.ts';
 import { aptMirrors, imageNetwork, renderDockerBuild, type ImageRuntime } from '../src/runtime/dockerfile.ts';
 import { buildSecrets } from '../src/k8s/build.ts';
-
-// The Dockerfile with each install step's script in the step itself, where the checks below read it; the build gets
-// it as a secret (see "keeps the install script out of the step").
-const inline = (build: { dockerfile: string; scripts: readonly { id: string; content: string }[] }): string =>
-  build.dockerfile
-    .split('\n')
-    .map((line) => {
-      const script = build.scripts.find((each) => line.includes(`id=${each.id},`));
-      return script ? line.replace(`--mount=type=secret,id=${script.id},required=true `, '').replace(/\[[^\]]*\]$/, JSON.stringify(['sh', '-c', script.content.trimEnd()])) : line;
-    })
-    .join('\n');
+import { inline } from './inline-install.ts';
 
 const dirs: string[] = [];
 // This machine's own mirror settings stay out of the tests, and come back after them.

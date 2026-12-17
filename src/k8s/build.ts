@@ -95,12 +95,6 @@ export async function buildSecrets(network: (ImageNetwork & Partial<GeneratedBui
   if (!network || (network.caFiles.length === 0 && network.loginHosts.length === 0 && network.apt.length === 0 && scripts.length === 0)) return NO_SECRETS;
   const args: string[] = [];
   const env: Record<string, string> = {};
-  // The install steps' scripts, which keeps them out of the steps Docker prints.
-  for (const [index, script] of scripts.entries()) {
-    const variable = `PORTLER_BUILD_INSTALL_${index}`;
-    env[variable] = script.content;
-    args.push('--secret', `id=${script.id},env=${variable}`);
-  }
   // One curl config per host, holding only that host's login.
   for (const [index, host] of network.loginHosts.entries()) {
     const login = loginFor(host);
@@ -121,8 +115,15 @@ export async function buildSecrets(network: (ImageNetwork & Partial<GeneratedBui
     args.push('--secret', `id=${APT_LOGIN_SECRET},env=PORTLER_BUILD_APT_LOGIN`);
   }
   const aptHttps = network.apt.some(({ to }) => to.startsWith('https:'));
-  if (network.caFiles.length === 0 && !aptHttps) return { args, env, cleanup: async () => {} };
+  if (network.caFiles.length === 0 && !aptHttps && scripts.length === 0) return { args, env, cleanup: async () => {} };
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-build-'));
+  // The install steps' scripts, which keeps them out of the steps Docker prints. Files, not variables: a remote
+  // Podman before 5.8 reads an `env=` secret from its own environment.
+  for (const [index, script] of scripts.entries()) {
+    const file = path.join(dir, `install-${index}.sh`);
+    await fs.writeFile(file, script.content);
+    args.push('--secret', `id=${script.id},src=${file}`);
+  }
   if (network.caFiles.length > 0) {
     const file = path.join(dir, 'ca.pem');
     await fs.writeFile(file, caBundle(network.caFiles));

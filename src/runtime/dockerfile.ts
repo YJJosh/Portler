@@ -282,8 +282,9 @@ function installStep(projectDir: string, service: ServiceConfig, runtime: ImageR
   const content = `${script.join('\n')}\n`;
   // Named by what it holds, so a changed script changes the step and its build cache, with any engine.
   const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
-  // Letters a --mount option and a file name can hold: no `,` or `=`.
-  const name = `${toolFolder(runtime.tool)}-${runtime.version}`.replace(/[^\w.+-]/g, '+');
+  // Letters a file name can hold.
+  // Cut, as a tool's name can be long (a nested GitLab project): the hash tells copies apart.
+  const name = `${toolFolder(runtime.tool)}-${runtime.version}`.replace(/[^\w.+-]/g, '+').slice(-80);
   const file = `${installScriptsDir(projectDir, service.name)}/${name}-${hash}.sh`;
   const id = installSecret(hash);
   const mounts = [id, ...secrets].map((secret) => `--mount=type=secret,id=${secret},required=true`);
