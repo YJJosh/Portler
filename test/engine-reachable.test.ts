@@ -86,6 +86,32 @@ describe('up when Docker cannot be reached', () => {
     assert.deepEqual((await readPids(projectDir))?.services, pids.services, 'the entry is kept as it was');
   });
 
+  it('restarts a local service next to a container it cannot inspect', async () => {
+    const env = await unreachableDocker(refused);
+    const projectDir = path.join(dir, 'app');
+    await fs.mkdir(projectDir);
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
+      'services:',
+      '  db: { image: alpine:3, command: sleep 30, healthcheck: none }',
+      '  api: { command: sleep 30, depends_on: [db], healthcheck: none }',
+      '',
+    ].join('\n'));
+    const startedAt = new Date().toISOString();
+    const db = { pid: 4_194_303, command: 'db', cwd: projectDir, startedAt, dockerContainer: 'portler-app-db', runMode: 'local' as const };
+    await writePids(projectDir, { version: 1, project: projectDir, startedAt, services: { db } });
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'restart', 'api'], { cwd: projectDir, env, encoding: 'utf8', timeout: 30_000 });
+    const output = result.stdout + result.stderr;
+    const api = (await readPids(projectDir))?.services.api;
+    try {
+      assert.equal(result.status, 0, output);
+      assert.doesNotMatch(output, /not reachable/);
+      assert.ok(api, 'api was started');
+      assert.deepEqual((await readPids(projectDir))?.services.db, db, 'the container entry is kept');
+    } finally {
+      if (api) try { process.kill(-api.pid, 'SIGKILL'); } catch {}
+    }
+  });
+
   it('names the docker group when the socket refuses this user', async () => {
     const env = await unreachableDocker('permission denied while trying to connect to the docker API at unix:///var/run/docker.sock');
     const projectDir = path.join(dir, 'app');
