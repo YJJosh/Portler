@@ -56,6 +56,11 @@ it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000
     const ps = run('ps');
     assert.match(ps.stdout, /running \(group\)/);
     assert.match(ps.stderr, /ownership cannot be verified/);
+    const restart = run('restart', 'worker');
+    assert.equal(restart.status, 1, restart.stderr);
+    assert.match(restart.stderr, /restart could not stop: worker .*Stop them yourself: list each group with "ps -eo pid,pgid,command \| awk '\$2 == <pid>'" \(its first process is gone\)/);
+    assert.doesNotMatch(restart.stderr, /ps -o pid,ppid,lstart,command -p/, 'that pid is gone');
+    assert.equal(await fs.readFile(pidsPath, 'utf8'), retained);
     const clean = run('clean');
     assert.equal(clean.status, 1, clean.stderr);
     assert.equal(await fs.readFile(pidsPath, 'utf8'), retained);
