@@ -286,7 +286,7 @@ healthcheck:                  # object form
   type: http                  # none | tcp | http | command; inferred when omitted
   url: http://localhost:${backend.port}/healthz    # for type: http
   command: ./scripts/check.sh # for type: command; alias: test
-  timeout_ms: 60000           # default 60000
+  timeout_ms: 60000           # default 60000; for a Docker service, from when its container runs
   interval_ms: 500            # default 500
   accept: [200, 401]          # http only: statuses that mean ready (default: any 2xx or 3xx)
 ```

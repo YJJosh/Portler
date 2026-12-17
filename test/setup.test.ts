@@ -814,7 +814,7 @@ server.listen(Number(process.env.PORT), '127.0.0.1');
     await withKeptContainer(loaded, async () => {
       await assert.rejects(
         startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] }),
-        /service api exited while the stack was still starting/,
+        /service "api" exited (\(exit code \d+\) )?while the stack was still starting/,
       );
     }, { beforeAnswer: 'sleep 1' });
   });
@@ -857,7 +857,7 @@ http.createServer((req, res) => res.end('ok')).listen(Number(process.env.PORT), 
       await withKeptContainer(loaded, async () => {
         await assert.rejects(
           startPhase(loaded, 'local', ['api'], { detach: true, skipRunning: true, expectStart: ['api'] }),
-          /service cache exited while the stack was still starting/,
+          /service "cache" exited (\(\w+ code \d+\) )?while the stack was still starting/,
         );
       }, { beforeAnswer: killCache, others: { cache: cacheEntry } });
     } finally {

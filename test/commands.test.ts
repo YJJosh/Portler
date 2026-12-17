@@ -142,7 +142,7 @@ describe('up startup liveness', () => {
     );
     await assert.rejects(
       commandUp(parseArgs(['-d'], 'up')),
-      /service db exited while the stack was still starting\. Check .*db\.log \(or "portler logs db"\) for the cause, then run the same command again/,
+      /service "db" exited \(exit code 1\) while the stack was still starting\. Check .*db\.log \(or "portler logs db"\) for the cause, then run the same command again/,
     );
     const pids = await readPids(projectDir);
     assert.ok(pids === null || !Object.hasOwn(pids.services, 'api'), 'the rollback stopped api');
@@ -175,7 +175,7 @@ describe('up startup liveness', () => {
       );
       await seedPids({ db: { pid: sleeper.pid!, port: 3001 } });
       setTimeout(() => sleeper.kill(), 700);
-      await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service db exited while the stack was still starting/);
+      await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service "db" exited while the stack was still starting/);
       const pids = await readPids(projectDir);
       assert.ok(!pids?.services.api, 'the rollback stopped api');
     } finally {

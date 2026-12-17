@@ -69,7 +69,14 @@ it for a service without Docker config; its setup steps then run in that build. 
 downloads reach a mirror: "portler help lock".
 
 A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
-was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").`,
+was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").
+
+Before anything starts, "up" refuses an existing "@" volume not labelled as this
+project's (portler.project), naming the label and the owner it expects; --volume-set
+<name> gives this checkout new, empty data instead. A Docker service counts as started
+only once its container runs: one that exits first fails with its exit code and the last
+lines of its log. Its healthcheck timeout counts from when the container runs, so an
+image pull does not use it up; after 10 s without the container, "up" says it waits.`,
   },
   down: {
     group: 'Run',
@@ -111,6 +118,8 @@ stops the latter). It exits 1 when anything listed was left running or not check
       ['--volume-set <name>', 'Use the <volume>--<name> variant of managed "@" volumes'],
     ],
     examples: ['portler restart', 'portler restart web', 'portler restart --volume-set baseline'],
+    notes: `Like "up", it refuses an "@" volume not labelled as this project's before it stops
+anything, and a Docker service counts as started only once its container runs.`,
   },
   start: {
     group: 'Run',

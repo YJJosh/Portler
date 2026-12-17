@@ -9,6 +9,7 @@ import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
 import {
   isPidAlive,
   liveServiceNames,
+  ownedContainerLiveness,
   pidInfoFor,
   readPids,
   serviceLogPath,
@@ -21,10 +22,10 @@ import {
 } from '../../process/index.ts';
 import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
-import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
+import { DOCKER_TCP_HOLD_MS, exitStatus, logLocationHint, serviceExitedError, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import { assertVolumesFree, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
+import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, waitForContainerRunning, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
 import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
@@ -52,6 +53,9 @@ import {
   validateGeneratedBuilds,
   validateImageOverrideTargets,
 } from '../services.ts';
+
+// After this long without its container, a start says it still waits (an image pull, most often).
+const CONTAINER_WAIT_NOTICE_MS = 10_000;
 
 function warnMissingPortEnv(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
@@ -452,6 +456,7 @@ export async function startPhase(
   checkLaunch(config, mode, selectedNames);
   // Before ports and setup: a worktree's setup must not run while another checkout's database holds the shared volume.
   await assertVolumesFree(config, selectedNames);
+  await assertVolumesOwned(config, selectedNames);
 
   // A proxy that is already running keeps its port, and takes its targets' new ports from state.json;
   // only start (and later stop) it when it is not up yet.
@@ -659,16 +664,21 @@ export async function startPhase(
       const died = [...spawnedDied, ...retainedDied];
       if (died.length === 0) return;
       // A retained service's log file is the best pointer, whether or not its run was detached.
-      const hints = died.map((name) =>
-        logLocationHint(name, options.detach || retainedDied.includes(name) ? serviceLogPath(config.projectDir, name) : undefined),
-      );
+      const logOf = (name: string): string | undefined =>
+        options.detach || retainedDied.includes(name) ? serviceLogPath(config.projectDir, name) : undefined;
+      const status = (name: string): string => {
+        const child = spawnedDied.includes(name) ? children.get(name) : undefined;
+        const text = child ? exitStatus(child) : undefined;
+        return text ? ` (${text})` : '';
+      };
+      if (died.length === 1) throw serviceExitedError(died[0]!, `exited${status(died[0]!)} while the stack was still starting`, logOf(died[0]!));
       throw new Error(
-        `service${died.length > 1 ? 's' : ''} ${died.join(', ')} exited while the stack was still starting. ` +
-          `${hints.length === 1 ? hints[0] : hints.join('; ')}, then run the same command again.`,
+        `services ${died.map((name) => `${name}${status(name)}`).join(', ')} exited while the stack was still starting. ` +
+          `${died.map((name) => logLocationHint(name, logOf(name))).join('; ')}, then run the same command again.`,
       );
     };
     for (const level of dependencyLevels(config, selectedNames)) {
-      const readinessWaits: Array<() => Promise<void>> = [];
+      const readinessWaits: Array<Promise<void>> = [];
 
       for (const serviceName of level) {
         options.signal?.throwIfAborted();
@@ -682,13 +692,41 @@ export async function startPhase(
         options.signal?.throwIfAborted();
         let childExited = false;
         const logFilePath = options.detach ? serviceLogPath(config.projectDir, serviceName) : undefined;
+        let containerRunning: Promise<boolean> | undefined;
+        let staleId: string | undefined;
+        // The healthcheck timeout counts from here: the spawn, or once its container runs, so a pull does not use it up.
+        let readyFrom = Date.now();
+        const needsReady = readinessNames.has(serviceName);
         await startWithVolumesLocked(config, serviceName, async () => {
+          // A container of an earlier run can still run under the name until the `docker run` script removes it.
+          const stale = service.docker
+            ? await ownedContainerLiveness(service.docker.containerName, config.projectDir, serviceName).catch(() => undefined)
+            : undefined;
+          staleId = stale?.status === 'running' ? stale.id : undefined;
+          readyFrom = Date.now();
           const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
           child.once('exit', () => {
             childExited = true;
           });
+          // A spawn that fails emits only 'error', never 'exit'.
+          child.once('error', () => {
+            childExited = true;
+          });
           children.set(serviceName, child);
           if (options.detach) child.unref();
+          if (service.docker) {
+            // No deadline: an image pull takes as long as it takes, and the volume lock stays held until the
+            // container runs or the `docker run` script has ended. Ctrl-C ends both.
+            containerRunning = waitForContainerRunning(
+              service.docker.containerName,
+              config.projectDir,
+              serviceName,
+              () => childExited || options.signal?.aborted === true,
+              staleId,
+            );
+            // A throw below leaves it unawaited; its own awaiters still see the rejection.
+            containerRunning.catch(() => {});
+          }
 
           const info = await pidInfoFor(config, service, child, assignments[serviceName], {
             runMode: mode,
@@ -699,35 +737,60 @@ export async function startPhase(
           // Before the entry: the watcher acts only on entries pids.json still holds.
           await options.watcher?.record(serviceName, info);
           await recordPidEntry(config, serviceName, info);
-        }, () => childExited, options.signal);
-        if (readinessNames.has(serviceName)) {
-          readinessWaits.push(() =>
-            waitForServiceReady(
-              config,
-              service,
-              hostEnv,
-              assignments,
-              assignments[serviceName],
-              () => childExited,
-              service.docker ? DOCKER_TCP_HOLD_MS : 0,
-              logFilePath,
-              options.signal,
-              hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
-            ).then(async () => {
+        }, () => containerRunning ?? Promise.resolve(), options.signal);
+        // A Docker service has started once its container runs: the `docker run` script can refuse a volume or the
+        // container can exit at once, and a readiness check such as `true` must not pass before that.
+        const untilContainerRuns = async (): Promise<void> => {
+          if (containerRunning === undefined) return;
+          const notice = setTimeout(() => {
+            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (an image pull can take a while)\n`);
+          }, CONTAINER_WAIT_NOTICE_MS);
+          let running: boolean;
+          try {
+            running = await containerRunning;
+          } finally {
+            clearTimeout(notice);
+          }
+          options.signal?.throwIfAborted();
+          if (!running || childExited) {
+            const status = exitStatus(children.get(serviceName)!);
+            throw serviceExitedError(serviceName, `exited during startup${status ? ` (${status})` : ''}`, logFilePath);
+          }
+          readyFrom = Date.now();
+          if (assignments[serviceName] === undefined) process.stdout.write(`[portler] ${serviceName}: started (container ${service.docker!.containerName})\n`);
+        };
+        // Started at once, so a later sibling's setup does not count against this service's timeout.
+        const wait = needsReady
+          ? (async () => {
+              await untilContainerRuns();
+              await waitForServiceReady(
+                config,
+                service,
+                hostEnv,
+                assignments,
+                assignments[serviceName],
+                () => childExited,
+                service.docker ? DOCKER_TCP_HOLD_MS : 0,
+                logFilePath,
+                options.signal,
+                hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
+                readyFrom,
+              );
               const assignment = assignments[serviceName];
               if (config.share && assignment && shareForwardSpec(config, service, assignment) && readinessProvesListening(service, assignment)) {
                 await waitForSharedPort(config.share, assignment, () => childExited, options.signal);
               }
-            }),
-          );
+            })()
+          : service.docker ? untilContainerRuns() : undefined;
+        if (wait) {
+          // A later sibling's setup can fail first: this failure must not be an unhandled rejection.
+          wait.catch(() => {});
+          readinessWaits.push(wait);
         }
       }
 
-      const waits = readinessWaits.map((wait) => wait());
-      // Siblings failing after the first must not be unhandled rejections; Promise.all still
-      // fails on the first without waiting for slower siblings.
-      for (const wait of waits) wait.catch(() => {});
-      await Promise.all(waits);
+      // Promise.all fails on the first without waiting for slower siblings.
+      await Promise.all(readinessWaits);
       await assertMembersAlive();
       options.signal?.throwIfAborted();
     }

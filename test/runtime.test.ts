@@ -933,7 +933,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       '    command: node server.js',
       '    setup: echo on-host > service-setup.txt',
     ]);
-    // A `docker` that owns the project network, has no containers, and runs one as a sleep.
+    // A `docker` that owns the project network and runs a container as a sleep, which `inspect` then reports running.
     const bin = path.join(dir, 'bin');
     await fs.mkdir(bin);
     const log = path.join(dir, 'docker-calls.log');
@@ -945,7 +945,9 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         'case "$1" in',
         `  build) echo "$DOCKER_BUILDKIT" > '${dir}/buildkit.txt'; exit 0 ;;`,
         `  network) echo '${dir}' ;;`,
-        '  run) exec sleep 30 ;;',
+        `  run) touch '${dir}/running'; exec sleep 30 ;;`,
+        `  inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;;`,
+        `  stop|rm) rm -f '${dir}/running' ;;`,
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
         'esac',
         '',
@@ -956,12 +958,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 
     const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin] });
     assert.equal(up.status, 0, up.stdout + up.stderr);
-    // The detached service shell reaches `docker run` after `up -d` has returned.
-    let calls: string[] = [];
-    for (let attempt = 0; attempt < 100 && !calls.some((call) => call.startsWith('run ')); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
-    }
+    // `up -d` returns once the container runs.
+    const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
     assert.equal(calls[0], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'the build is the first docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
@@ -998,7 +996,10 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '  done',
         '  exit 0',
         'fi',
-        `case "$1" in network) echo '${dir}' ;; run) exec sleep 30 ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
+        `case "$1" in network) echo '${dir}' ;; run) touch '${dir}/running'; exec sleep 30 ;; ` +
+          `inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; ` +
+          `printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;; ` +
+          `stop|rm) rm -f '${dir}/running' ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
         '',
       ].join('\n'),
       { mode: 0o755 },
