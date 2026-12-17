@@ -227,7 +227,7 @@ function volumeOwnerNotice(fullName: string): string {
 
 /** The owner notices the `docker run` script of `service` can print before its container starts, as printed. */
 export function volumeOwnerNotices(config: PortlerConfig, docker: DockerConfig): string[] {
-  return ownerCheckedVolumes(config, docker).map(({ fullName }) => volumeOwnerNotice(fullName));
+  return [...new Set(ownerCheckedVolumes(config, docker).map(({ fullName }) => volumeOwnerNotice(fullName)))];
 }
 
 function buildArgCarrier(key: string): string {

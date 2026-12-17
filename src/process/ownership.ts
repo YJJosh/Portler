@@ -15,7 +15,7 @@ const ENGINE_UNREACHABLE = /cannot connect to the docker daemon|failed to connec
  * CLI, a missing one) is left to the command that needs the engine. */
 export async function assertEngineReachable(signal?: AbortSignal, run: CommandRunner = runCommand): Promise<void> {
   const result = await run(containerEngineCommand(), ['version', '--format', '{{.Server.Version}}'], undefined, signal);
-  const reason = result.stderr.trim().split('\n').find((line) => ENGINE_UNREACHABLE.test(line));
+  const reason = result.stderr.split('\n').map((line) => line.trim()).find((line) => ENGINE_UNREACHABLE.test(line));
   if (result.code === 0 || reason === undefined) return;
   const podman = containerEngine() === 'podman';
   const start = podman ? 'Start Podman (on macOS "podman machine start"), or check CONTAINER_HOST and "podman system connection"' : 'Start Docker, or check DOCKER_HOST and "docker context"';
