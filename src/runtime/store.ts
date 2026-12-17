@@ -309,10 +309,13 @@ async function matchingElsewhere(tool: RuntimeTool, target: RuntimeTarget, match
 
 // `the newest 3.13 with one is 3.13.18 (python@3.13)`, for a numbered version whose line has a build for this machine.
 function newestInLineHere(tool: RuntimeTool, scheme: VersionScheme, version: string, releases: readonly Release[], target: RuntimeTarget): string | undefined {
-  const line = /^\d+\.\d+(?=\.)/.exec(version)?.[0];
-  if (line === undefined) return undefined;
-  const here = newest(scheme, releases.filter((release) => release.has(target) && scheme.isStable(release.version) && scheme.matches(release.version, line)).map((release) => release.version));
-  return here === undefined ? undefined : `the newest ${line} with one is ${here} (${tool.name}@${line})`;
+  // `26.0` first, then `26`: Erlang's older 26.0 releases have no build Portler takes, its later 26.2 ones do.
+  const lines = [/^\d+\.\d+(?=\.)/.exec(version)?.[0], /^\d+(?=\.\d+\.)/.exec(version)?.[0]].filter((line): line is string => line !== undefined);
+  for (const line of lines) {
+    const here = newest(scheme, releases.filter((release) => release.has(target) && scheme.isStable(release.version) && scheme.matches(release.version, line)).map((release) => release.version));
+    if (here !== undefined) return `the newest ${line} with one is ${here} (${tool.name}@${line})`;
+  }
+  return undefined;
 }
 
 // ----------------------------------------------------------------------------------------------------------- install

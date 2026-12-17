@@ -32,7 +32,7 @@ import { madeByRetiredKeyTooLate, verifyGradleSignature } from '../src/runtime/t
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.ts';
 import { hostPlatform } from '../src/runtime/tools/swift.ts';
-import { lockedPlan, lockEntry, lockMismatch } from '../src/runtime/lock.ts';
+import { lockedPlan, lockEntry, lockMismatch, missingMachine } from '../src/runtime/lock.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 
 trustTestKey(TEST_KEY);
@@ -548,7 +548,11 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
   it('Erlang: the Hex.pm builds with their sums on Linux, set up by their Install script; the erlef builds on macOS', async () => {
     const builds = [`OTP-27.0 ${'a'.repeat(40)} 2024-05-20T09:54:18Z`, `OTP-28.1 ${'b'.repeat(40)} 2025-09-17T00:00:00Z ${sum('9')}`, `maint-28 ${'c'.repeat(40)} 2025-09-18T00:00:00Z ${sum('0')}`].join('\n');
     assert.equal(tool('erlang').indexUrl(LINUX_ARM64), 'https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/builds.txt');
-    assert.deepEqual(tool('erlang').parseIndex(builds).map((entry) => entry.version), ['28.1'], 'a build without a checksum and a branch are left out');
+    assert.deepEqual(tool('erlang').parseIndex(builds).map((entry) => entry.version), ['27.0', '28.1'], 'a branch is left out');
+    const unchecked = release('erlang', builds, '27.0');
+    assert.equal(unchecked.has(LINUX_X64), false, 'a build without a checksum is not installed');
+    assert.match(unchecked.missing!(LINUX_X64)!, /Hex\.pm lists its Linux build without a checksum/);
+    assert.equal(release('erlang', builds, '28.1').missing?.(LINUX_X64), undefined);
     assert.deepEqual(await release('erlang', builds, '28.1').artifacts(LINUX_ARM64), [
       { url: 'https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/OTP-28.1.tar.gz', checksum: { algorithm: 'sha256', hex: sum('9') }, format: 'tar.gz', root: 'OTP-28.1' },
     ]);
@@ -563,6 +567,28 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.deepEqual(await mac[0]!.artifacts(MAC_X64), [
       { url: 'https://github.com/erlef/otp_builds/releases/download/OTP-28.1/otp-x86_64-apple-darwin.tar.gz', checksum: { algorithm: 'sha256', hex: sum('6') }, format: 'tar.gz', root: '' },
     ]);
+  });
+
+  it('Erlang: a release Hex.pm lists without a checksum says so, names the nearest one, and lock leaves Linux out by name', async () => {
+    const line = (version: string, checksum?: string) => `OTP-${version} ${'a'.repeat(40)} 2024-01-01T00:00:00Z${checksum ? ` ${checksum}` : ''}`;
+    const builds = [line('26.0.2'), line('26.2.5.6'), line('26.2.5.7', sum('7')), line('26.2.5.21', sum('8')), line('27.0', sum('9'))].join('\n');
+    serve('https://builds.hex.pm/builds/otp/ubuntu-22.04/builds.txt', builds);
+    serve('https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/builds.txt', builds);
+    await assert.rejects(planVersion('erlang', '26.0.2', LINUX_X64), /^Error: erlang 26\.0\.2 \(erlang@26\.0\.2\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 26 with one is 26\.2\.5\.21 \(erlang@26\)$/);
+    await assert.rejects(planVersion('erlang', '26.2.5.6', LINUX_X64), /without a checksum, so Portler does not install it; the newest 26\.2 with one is 26\.2\.5\.21 \(erlang@26\.2\)$/);
+    await assert.rejects(planVersion('erlang', '23.3', LINUX_X64), /^Error: no erlang release matches erlang@23\.3; erlang versions are a version such as 28, 28\.1 or 28\.1\.1/);
+
+    serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-26.0.2']));
+    serve('https://github.com/erlef/otp_builds/releases/download/OTP-26.0.2/otp-x86_64-apple-darwin.tar.gz.sigstore', bundle({ 'otp.tar.gz': sum('1') }));
+    serve('https://github.com/erlef/otp_builds/releases/download/OTP-26.0.2/otp-aarch64-apple-darwin.tar.gz.sigstore', bundle({ 'otp.tar.gz': sum('2') }));
+    const leftOut: string[] = [];
+    const locked = await lockEntry('erlang@26.0.2', undefined, (machine, reason) => leftOut.push(`${machine}: ${reason}`));
+    assert.equal(locked.version, '26.0.2');
+    assert.deepEqual(Object.keys(locked.downloads!).sort(), ['darwin-arm64', 'darwin-x64']);
+    assert.deepEqual(leftOut.sort(), ['linux-arm64', 'linux-x64'].map((machine) => `${machine}: Hex.pm lists its Linux build without a checksum, so Portler does not install it`));
+    assert.equal(missingMachine('erlang@26.0.2', locked, LINUX_X64), 'erlang 26.0.2 has no download for this machine (linux-x64)');
+    assert.equal(missingMachine('erlang@26.0.2', locked, MAC_ARM64), undefined);
+    assert.equal(missingMachine('swift@6', { version: '6.0.3' }, LINUX_X64), undefined, 'a tool that checks its own signature has no downloads in the lock');
   });
 
   it('Elixir: tagged builds only, for any OTP or one', async () => {
