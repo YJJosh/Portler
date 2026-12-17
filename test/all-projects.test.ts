@@ -339,19 +339,22 @@ describe('runnerWithDeadline', () => {
   });
 
   it('gives up on a command whose helper in another session holds its output open', { timeout: 15_000 }, async () => {
-    const run = runnerWithDeadline(200);
-    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes for 4 s.
-    const script = "require('child_process').spawn('sleep', ['4'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); setTimeout(() => {}, 10000)";
+    // Long enough for Node to start and spawn the helper on a busy machine.
+    const run = runnerWithDeadline(1_500);
+    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes for 8 s.
+    const script = "require('child_process').spawn('sleep', ['8'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); setTimeout(() => {}, 20000)";
     const started = Date.now();
     const result = await run(process.execPath, ['-e', script]);
     assert.equal(result.code, -1);
-    assert.ok(Date.now() - started < 3_900, `took ${Date.now() - started} ms`);
+    // The deadline, then END_GRACE_MS (3 s), not the helper's 8 s.
+    assert.ok(Date.now() - started < 7_500, `took ${Date.now() - started} ms`);
     assert.equal(abandonedLookups(), true);
   });
 
   it('with shared, gives all its commands one deadline', async () => {
-    const run = runnerWithDeadline(600, { shared: true });
-    const wait = ['-e', 'setTimeout(() => {}, 400)'];
+    // The first command has 1.5 s to start; the second gets at most 1.5 s of the 4 s left, and needs 2.5 s.
+    const run = runnerWithDeadline(4_000, { shared: true });
+    const wait = ['-e', 'setTimeout(() => {}, 2500)'];
     assert.equal((await run(process.execPath, wait)).code, 0);
     assert.match((await run(process.execPath, wait)).stderr, /did not answer within/);
   });
