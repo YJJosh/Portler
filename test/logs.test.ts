@@ -388,7 +388,8 @@ if [ "$1" = "inspect" ]; then
 fi
 if [ "$1" = "logs" ]; then
   eval "last=\\\${$#}"
-  case "$*" in *--since*) printf 'OUT-%s+since=%s\\n' "$last" "$4" ;; *) printf 'OUT-%s\\n' "$last" ;; esac
+  [ -f "$d/fail-silently" ] && { rm "$d/fail-silently"; exit 1; }
+  case "$*" in *--since*) printf 'OUT-%s+since=%s\\n' "$last" "$4" ;; *--tail*) printf 'OUT-%s+tail=%s\\n' "$last" "$4" ;; *) printf 'OUT-%s\\n' "$last" ;; esac
   exit "$(cat "$d/logs-exit" 2>/dev/null || echo 0)"
 fi
 exit 1
@@ -508,6 +509,21 @@ it('shows the log file of a run that replaced the container while logs -f looked
   await set('container-running', 'false');
   await follow.nextPoll();
   assert.equal(follow.output(), '[db] OUT-id1\n[db] NEXT-RUN\n');
+});
+
+it('asks for the same lines again when docker logs failed before it printed any', async (t) => {
+  const { set } = await fakeFollowDocker(projectDir);
+  await set('fail-silently', '');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  t.after(() => {
+    process.env.PATH = oldPath;
+  });
+  const follow = followPolls(t, ['db', '-f', '--tail', '5']);
+  await follow.started;
+  assert.equal(follow.output(), '');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1+tail=5\n');
 });
 
 it('ends a Docker follow with 1 when docker logs fails twice on a container that still runs, and waits when it stopped', async (t) => {

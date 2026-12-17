@@ -58,12 +58,13 @@ async function ownedContainerId(containerName: string, projectDir: string, servi
   return owned.status === 'owned' ? owned.id : undefined;
 }
 
-// Resolves to 1 when the command fails.
-function runCommandLogs(serviceName: string, command: string, args: string[]): Promise<0 | 1> {
+// Resolves to 1 when the command fails. `seen.output` turns true once it printed to stdout.
+function runCommandLogs(serviceName: string, command: string, args: string[], seen?: { output: boolean }): Promise<0 | 1> {
   return new Promise((resolve) => {
     const child = spawn(command, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (seen) child.stdout?.once('data', () => (seen.output = true));
 
     if (child.stdout) prefixStream(serviceName, child.stdout, process.stdout);
     if (child.stderr) prefixStream(serviceName, child.stderr, process.stderr);
@@ -251,7 +252,8 @@ async function followDockerService(
   let retried = false;
   for (;;) {
     const streamStart = Date.now();
-    const code = await runCommandLogs(serviceName, containerEngineCommand(), ['logs', '--follow', ...sinceArgs, containerId]);
+    const seen = { output: false };
+    const code = await runCommandLogs(serviceName, containerEngineCommand(), ['logs', '--follow', ...sinceArgs, containerId], seen);
     // This machine's clock: only for a stream of a container that kept running (a daemon that dropped it and came back).
     const endedAt = new Date().toISOString();
     if (code === 0 || Date.now() - streamStart >= STREAM_RETRY_MS) retried = false;
@@ -266,7 +268,8 @@ async function followDockerService(
         retried = true;
         await sleep(CONTAINER_POLL_MS);
         const nowStarted = await containerStartedAt(containerId);
-        sinceArgs = ['--since', sinceFor(started, nowStarted, endedAt)];
+        // Nothing printed yet: ask again as before (--tail, all of it), or the history asked for is lost.
+        if (seen.output || (nowStarted !== undefined && nowStarted !== started)) sinceArgs = ['--since', sinceFor(started, nowStarted, endedAt)];
         started = nowStarted ?? started;
         continue;
       }
