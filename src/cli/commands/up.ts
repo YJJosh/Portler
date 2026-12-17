@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, proxyServiceConfig, type RunMode } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
@@ -5,7 +6,8 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
-import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
+import { assertContainerEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
+import { assertEngineReachable } from '../../process/ownership.ts';
 import {
   isPidAlive,
   liveServiceNames,
@@ -53,6 +55,23 @@ import {
   validateGeneratedBuilds,
   validateImageOverrideTargets,
 } from '../services.ts';
+
+// The `docker run` script prints its notices before the container starts, so the start of the log holds them.
+const LOG_START_BYTES = 64 * 1024;
+
+// Best effort: a log that cannot be read only means no notice is relayed, never a failed start.
+async function readLogStart(logFilePath: string): Promise<string> {
+  const file = await fs.open(logFilePath, 'r').catch(() => undefined);
+  if (!file) return '';
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(LOG_START_BYTES), 0, LOG_START_BYTES, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
 
 // After this long without its container, a start says it still waits (an image pull, most often).
 const CONTAINER_WAIT_NOTICE_MS = 10_000;
@@ -432,6 +451,9 @@ export async function startPhase(
   const orderedNames = expandAndOrderServices(raw, requestedRootNames);
   const images = options.images ?? {};
   const pidsBefore = await readPids(rawConfig.projectDir);
+  // Before the checks below, which read a failed inspect as "running" or blame a volume. restart asks before its stop,
+  // for only what it starts: a container it leaves running may be one Docker cannot be asked about.
+  if (!options.skipRunning && orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable(options.signal);
   // Running as `ps` reports it: starting a Docker service whose container outlived its `docker run`
   // shell would remove that container. One that cannot be inspected counts as running too.
   const runningNames = new Set(
@@ -769,6 +791,12 @@ export async function startPhase(
             running = await containerRunning;
           } finally {
             clearTimeout(notice);
+            // The `docker run` script writes to the log with -d; a change of owners in the user's volume belongs on the terminal.
+            const notices = logFilePath ? volumeOwnerNotices(config, service.docker!) : [];
+            if (notices.length > 0) {
+              const printed = new Set((await readLogStart(logFilePath!)).split('\n'));
+              for (const notice of notices) if (printed.has(notice)) process.stdout.write(`${notice}\n`);
+            }
           }
           options.signal?.throwIfAborted();
           if (!running || childExited) {

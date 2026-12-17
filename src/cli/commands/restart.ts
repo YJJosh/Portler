@@ -8,6 +8,7 @@ import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { assertContainerEnv } from '../../process/docker.ts';
 import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -446,6 +447,8 @@ async function prepareRestart(
   const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>, resolveRuntimes = true): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
+    // up's hint path has probed the engine already; a second probe there could not be cancelled.
+    if (resolveRuntimes && plan.mode !== 'k8s' && names.some((name) => runConfig.services[name]?.docker)) await assertEngineReachable();
     await assertVolumesFree(runConfig, names);
     await assertVolumesOwned(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
