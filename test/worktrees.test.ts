@@ -87,8 +87,9 @@ describe('worktree detection', () => {
     const app = path.join(moved, 'app');
 
     const reason =
-      `${moved} is a git worktree moved from ${old}: git's entry still names that folder. Run "git -C '${moved}' worktree repair" first, so ` +
-      `its volumes count as the worktree's. If ${old} is on a disk that is not connected, connect it instead: this folder is then a copy.`;
+      `${moved} looks like a git worktree moved from ${old}: git's entry still names that folder. If it is, run "git -C '${moved}' worktree repair" ` +
+      `first, so its volumes count as the worktree's. If ${old} still exists on a disk that is not connected, connect it instead. ` +
+      'If this folder is no worktree, remove its .git file.';
     const config = await loadConfig(app);
     assert.equal(config.unlinkedWorktree, `${reason} Its data from before the move stays in the volumes made for ${path.join(old, 'app')}.`);
     await assert.rejects(assertVolumesOwned(config, ['db', 'web']), { message: config.unlinkedWorktree });
@@ -103,6 +104,10 @@ describe('worktree detection', () => {
     await fs.cp(moved, old, { recursive: true });
     assert.equal((await loadConfig(app)).unlinkedWorktree, undefined);
     await fs.rm(old, { recursive: true });
+
+    // Named on a disk that is not mounted: this folder may be a copy of it.
+    await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), '/Volumes/portler-test-no-such-disk/wt3/.git\n');
+    assert.equal((await loadConfig(app)).unlinkedWorktree, undefined);
 
     // What `git worktree repair` writes.
     await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), `${path.join(moved, '.git')}\n`);
