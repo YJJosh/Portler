@@ -8,6 +8,7 @@ import { stopGoneProjects } from '../gone-projects.ts';
 import { removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { CorruptStateFileError } from '../../util/json-file.ts';
+import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { forgetGoneProjectRecords } from '../known-projects.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
@@ -26,12 +27,13 @@ async function readPidsForClean(projectDir: string, force: boolean): Promise<Pid
   }
   const moved = await recordedPidsFile(projectDir);
   process.stderr.write(
-    moved
-      ? `[portler] warning: pids.json was written for ${moved.project} (this folder was moved); cleaning up ` +
-          `state anyway. It listed ${describeRecorded(moved)}: if they still run, stop them yourself, or move this ` +
-          `folder back to ${moved.project} first and run "portler down" there.\n`
-      : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
-          'Any services it tracked are still running — check with "ps" and stop them yourself.\n',
+    printable(
+      moved
+        ? `[portler] warning: pids.json was written for ${moved.project} (this folder was moved); cleaning up ` +
+            `state anyway. It listed ${describeRecorded(moved)}: if they still run, stop them yourself.`
+        : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
+            'Any services it tracked are still running — check with "ps" and stop them yourself.',
+    ) + '\n',
   );
   return null;
 }

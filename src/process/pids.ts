@@ -101,7 +101,9 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
     return null;
   }
   // A pid may have been reused since: never a kill to copy blindly.
-  const stopYourself = 'Check with "ps -o pid,args -p <pid>" that they still run, stop them yourself, then "portler clean --force" here resets this state';
+  const stopYourself =
+    'Check that they still run (each service is a process group led by its pid: "ps -eo pid,pgid,args"; a container ' +
+    'shows in "docker ps"), stop them yourself, then "portler clean --force" here resets this state';
   throw new CorruptStateFileError(
     pidsPath(projectDir),
     'Portler PID file',

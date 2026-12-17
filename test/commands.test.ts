@@ -540,7 +540,7 @@ describe('a moved or copied project folder', () => {
       await writePids(original, listing(process.pid));
       await fs.rm(path.join(original, '.portler', 'pids.json'));
       await writePids(projectDir, listing(process.pid));
-      await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run, and that folder no longer tracks them\. Check with "ps -o pid,args -p <pid>"/);
+      await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run, and that folder no longer tracks them\. Check that they still run/);
       // Nothing it lists runs any more.
       await writePids(projectDir, listing(424242));
       assert.equal(await readPids(projectDir), null);
