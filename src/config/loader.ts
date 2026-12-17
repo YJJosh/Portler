@@ -21,7 +21,7 @@ import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATO
 import { normalizeProduction, normalizeSetup } from './production.ts';
 import { normalizeProxyConfig } from './proxy.ts';
 import { mergeRuntime, normalizeRuntime, withRuntimeImage } from './runtime.ts';
-import { collectDeclaredVolumes, normalizeVolumeSet, releaseVolumeRoot, resolveLinkedCheckout } from './volumes.ts';
+import { collectDeclaredVolumes, normalizeVolumeSet, releaseVolumeRoot, resolveLinkedCheckout, type UnlinkedWorktree } from './volumes.ts';
 import {
   isObject,
   normalizeEnvFiles,
@@ -246,10 +246,10 @@ function warnOnce(message: string): void {
 }
 
 async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolumes = 'fork'): Promise<Pick<PortlerConfig,
-  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource' | 'movedWorktreeFrom'>> {
-  let moved: string | undefined;
-  const untrusted = (message: string, from?: string): void => {
-    moved = from;
+  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource' | 'unlinkedWorktree'>> {
+  let unlinked: UnlinkedWorktree | undefined;
+  const untrusted = (message: string, worktree?: UnlinkedWorktree): void => {
+    unlinked = worktree;
     warnOnce(message);
   };
   const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, untrusted), releaseVolumeRoot(projectDir)]);
@@ -266,7 +266,9 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
     // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
     ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
     ...(sourceSecrets !== undefined && release !== sourceSecrets ? { secretsSource: sourceSecrets } : {}),
-    ...(moved === undefined ? {} : { movedWorktreeFrom: moved }),
+    ...(unlinked === undefined
+      ? {}
+      : { unlinkedWorktree: unlinked.from === undefined || worktreeVolumes === 'share' ? unlinked.reason : `${unlinked.reason} Its data from before the move stays in the volumes made for ${unlinked.from}.` }),
   };
 }
 

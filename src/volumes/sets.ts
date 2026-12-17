@@ -18,6 +18,7 @@ import {
   FORK_ATTEMPT_LABEL,
   parseProjectVolumeName,
   refuseSharedRemoval,
+  refuseUnlinkedWorktree,
   unfinishedForkSet,
   volumeLabels,
 } from './manager.ts';
@@ -128,6 +129,7 @@ export async function forkVolumeSet(config: PortlerConfig, rawTarget: string, co
   if (target === undefined) throw new Error('fork-set needs the name of the new set, e.g. "portler volumes fork-set migration"');
   const source = config.volumeSet;
   if (target === source) throw new Error(`${setLabel(source)} is the set to copy from; name a new set to copy it into`);
+  refuseUnlinkedWorktree(config);
   await ensureDockerRunning();
   const { owner, prefix } = volumeScope(config);
   process.stdout.write(`[portler] forking ${setLabel(source)} into set "${target}"\n`);

@@ -210,6 +210,7 @@ async function volumeExists(fullName: string): Promise<boolean> {
 /** Copies a volume into a new `--<set>` variant. Refuses a source a running container mounts unless `force`;
  * rolls back the target if the copy fails. */
 export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNewSet: string, force = false): Promise<ForkResult> {
+  refuseUnlinkedWorktree(config);
   await ensureDockerRunning();
 
   const newSet = normalizeVolumeSet(rawNewSet);
@@ -434,21 +435,20 @@ export function scopedVolumesCommand(config: PortlerConfig, rest: string): strin
   return ['portler', 'volumes', rest, ...file, ...(config.production ? ['--prod'] : [])].join(' ');
 }
 
+/** Throws for a git worktree whose link git cannot follow, while its volumes would be named for its own folder: one
+ * made now would never carry the source's label, so after the repair no checkout lists it and `volumes prune` never
+ * deletes it. Under --prod on a server copy the volumes are named for the main checkout's path, which is fine. */
+export function refuseUnlinkedWorktree(config: PortlerConfig): void {
+  if (config.unlinkedWorktree !== undefined && volumeScope(config).owner === config.projectDir) throw new Error(config.unlinkedWorktree);
+}
+
 /** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services
  * exists in the active set but is not labelled as this project's: the `docker run` script would refuse it and the
  * service would die at once, or when one holds part of a `volumes fork-set` copy, and for a moved git worktree before
  * `git worktree repair`. Volumes that do not exist yet pass. */
 export async function assertVolumesOwned(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   const dockerNames = serviceNames.filter((name) => config.services[name]?.docker !== undefined);
-  // A volume made now would never carry the source's label: after the repair its checkout lists it nowhere and
-  // `volumes prune` never deletes it.
-  if (config.movedWorktreeFrom !== undefined && !config.production && managedVolumesFor(config, dockerNames).length > 0) {
-    throw new Error(
-      `${config.projectDir} is a git worktree moved from ${config.movedWorktreeFrom}: git's entry still names that folder. ` +
-        `Run "git -C ${shellQuote(config.projectDir)} worktree repair" first, so its volumes count as the worktree's. ` +
-        `Its data from before the move stays in the volumes made for ${config.movedWorktreeFrom}.`,
-    );
-  }
+  if (managedVolumesFor(config, dockerNames).length > 0) refuseUnlinkedWorktree(config);
   const { prefix, owner } = volumeScope(config);
   const foreign: Array<{ name: string; fullName: string; label: string | undefined }> = [];
   for (const name of managedVolumesFor(config, dockerNames)) {
