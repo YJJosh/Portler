@@ -352,7 +352,7 @@ export async function waitForServiceReady(
   const healthcheck = service.healthcheck ?? defaultHealthcheck(service, assignment);
   if (healthcheck.type === 'none') return;
 
-  // A url that resolved to no http(s) URL with a host (`${API_URL}` set to `localhost:3000`) never passes: say so now.
+  // A url that resolved to no http(s) URL with a host (`${api.host}:${api.port}`) never passes: say so now.
   if (healthcheck.type === 'http' && healthcheck.url) {
     let secret = false;
     const url = resolveEnvValue(healthcheck.url, assignments, { ...resolve, onSecret: () => { secret = true; } });
@@ -360,7 +360,7 @@ export async function waitForServiceReady(
       // One that reads a secret is shown as written, not resolved.
       throw new Error(
         `service "${service.name}": healthcheck.url "${healthcheck.url}" resolved to ${secret ? 'a value' : `"${url}"`}, which is not a full http:// or https:// URL, ` +
-          'so no check can reach it. Give one such as "http://localhost:${self.port}/health".',
+          `so no check can reach it. Give one such as "http://localhost:${service.port === undefined ? '8080' : '$' + '{self.port}'}/health".`,
       );
     }
   }

@@ -234,6 +234,9 @@ describe('loadConfig', () => {
       ['"not a url"', /url "not a url" has no http:\/\//],
       ['ftp://x/', /url "ftp:\/\/x\/" uses ftp:\/\/; an http healthcheck needs http:\/\/ or https:\/\//],
       ['http:///x', /url "http:\/\/\/x" has no host; give a full URL such as "http:\/\/localhost:\$\{self\.port\}\/x"/],
+      ['"http://:3000/x"', /url "http:\/\/:3000\/x" has no host; give a full URL such as "http:\/\/localhost:\$\{self\.port\}\/x"/],
+      ['"http://?q=1"', /url "http:\/\/\?q=1" has no host/],
+      ['api.internal/health', /url "api\.internal\/health" has no http:\/\/.*"http:\/\/api\.internal\/health"/],
     ];
     for (const [url, expected] of cases) {
       const dir = await makeProject({
@@ -241,12 +244,14 @@ describe('loadConfig', () => {
       });
       await assert.rejects(loadConfig(dir), expected, url);
     }
-    for (const url of ['HTTP://localhost:${self.port}/x', 'https://example.test', '"${API_URL}/health"', 'http://${self.host}:${self.port}']) {
+    for (const url of ['HTTP://localhost:${self.port}/x', 'https://example.test', '"${self.url}/health"', 'http://${self.host}:${self.port}', 'self.url', 'web.local_url']) {
       const dir = await makeProject({
         'portler.yml': ['services:', '  web:', '    command: x', '    port: 8000', '    healthcheck:', '      type: http', `      url: ${url}`, ''].join('\n'),
       });
       await loadConfig(dir);
     }
+    const portless = await makeProject({ 'portler.yml': 'services:\n  web:\n    command: x\n    healthcheck: {url: healthz}\n' });
+    await assert.rejects(loadConfig(portless), /give a full URL such as "http:\/\/localhost:8080\/healthz"$/, 'no self.port to suggest without a port');
   });
 
   it('rejects managed volume names that normalize ambiguously', async () => {
