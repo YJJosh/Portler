@@ -388,7 +388,7 @@ export async function commandLogs(args: ParsedArgs): Promise<number> {
   const kubectlArgs = (source: { args: string[] }): string[] => (tail === undefined ? source.args : [...source.args, `--tail=${tail}`]);
 
   if (args.follow) {
-    // File followers end only when a file cannot be read; Ctrl+C ends the stream.
+    // File and Docker followers end only when a file cannot be read or docker logs fails on a running container; Ctrl+C ends the stream.
     const codes = await Promise.all(
       sources.map((source): Promise<number> => {
         if (source.kind === 'docker') return followDockerService(config.projectDir, source.serviceName, source.containerName, source.runFile, tail);
