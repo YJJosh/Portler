@@ -14,6 +14,7 @@ import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile 
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
 import { printable } from '../../util/terminal.ts';
+import { fitEnd, fitMiddle } from '../../util/text-width.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { folderState, home, knownProjects, projectLabel, type FolderState, type KnownProject } from '../known-projects.ts';
 import { printJson, printTable, portLabel } from '../table.ts';
@@ -309,8 +310,17 @@ function folderNote(project: ProjectView): string {
 }
 
 /** The folder's name, and the `name:` from portler.yml when that differs. */
+// Longer names and folders are cut, so one of them does not widen every row; --json has them whole.
+const NAME_COLUMNS = 40;
+const FOLDER_COLUMNS = 80;
+
 function nameText(project: ProjectView): string {
-  return project.name === project.folderName || project.name === path.basename(project.dir) ? project.folderName : `${project.folderName} (name: ${project.name})`;
+  const folderName = fitEnd(project.folderName, NAME_COLUMNS);
+  return project.name === project.folderName || project.name === path.basename(project.dir) ? folderName : `${folderName} (name: ${fitEnd(project.name, NAME_COLUMNS)})`;
+}
+
+function folderText(project: ProjectView): string {
+  return fitMiddle(printable(home(project.dir)), FOLDER_COLUMNS);
 }
 
 function printProjects(projects: ProjectView[]): void {
@@ -329,7 +339,7 @@ function printProjects(projects: ProjectView[]): void {
       ...(project.projectUrl ? [`url: ${project.projectUrl}`] : []),
       ...(folderNote(project) ? [folderNote(project)] : []),
     ];
-    process.stdout.write(`${printable(nameText(project))}  ${project.status}  ${printable(home(project.dir))}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
+    process.stdout.write(`${printable(nameText(project))}  ${project.status}  ${folderText(project)}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
     const rows = project.services
       .filter((service) => service.status !== 'stopped')
       .map((service) => {
@@ -353,7 +363,7 @@ function printProjects(projects: ProjectView[]): void {
       stopped.map((project) => [
         printable(nameText(project)),
         project.lastUpAt ? localMinute(project.lastUpAt) : '-',
-        `${printable(home(project.dir))}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
+        `${folderText(project)}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
     );
   }

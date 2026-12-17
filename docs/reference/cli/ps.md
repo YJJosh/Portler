@@ -87,6 +87,8 @@ blog     2026-12-17 07:15  ~/code/blog
 broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 ```
 
+Columns line up by how wide text shows in a terminal, so names in Chinese, Japanese or Korean line up too. A name longer than 40 columns ends in `…`, and a folder longer than 80 has `…` in its middle, so one long one does not widen every row; `--json` has them whole.
+
 `--json` prints `{"projects": [...], "problems": [...]}`. `problems` lists global files that could not be read. Each project has:
 
 | Field | Meaning |
