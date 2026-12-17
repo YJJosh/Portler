@@ -46,7 +46,7 @@ A minimal release manifest:
 
 - `schemaVersion` (`1`), `name`, `portler` and `images` are required; `version` and `source` (`commit`, `repository`, `ref`, `kind`) are optional.
 - `portler.sha256` is the lowercase SHA-256 of `portler.yml` (`sha256sum portler.yml`). Without it the file is read unchecked, with a warning. `portler.config` embeds the file's text instead of reading it from `portler.path`, and then needs `portler.sha256`. `portler.minVersion` is the oldest Portler that may render it.
-- Each `images.<service>` has a `digest` (`sha256:` and 64 hex digits) and a `ref` that ends with `@<digest>`. An optional `repository` must be what `ref` has before the `@`.
+- Each `images.<service>` has a `digest` (`sha256:` and 64 lowercase hex digits) and a `ref` that ends with `@<digest>`. An optional `repository` must be what `ref` has before the `@`.
 
 ## Options
 
