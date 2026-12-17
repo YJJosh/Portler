@@ -189,10 +189,14 @@ function volumeMountPaths(service: ServiceConfig): string[] {
 }
 
 // After the runtime installs, so a changed volume does not download them again. mkdir and chown, not install -d,
-// which would also reset the mode of a folder the base image has (/tmp is 1777).
+// which would also reset the mode of a folder the base image has (/tmp is 1777). The folders mkdir creates above a
+// mount point go to the image user too: one below ~/.cache would leave ~/.cache to root, and no tool could write its
+// own cache folder next to it.
 function volumeFolders(service: ServiceConfig): string[] {
-  const paths = volumeMountPaths(service).map(quote).join(' ');
-  return paths ? [`RUN mkdir -p ${paths} && chown ${IMAGE_UID}:${IMAGE_UID} ${paths}`] : [];
+  const paths = volumeMountPaths(service);
+  if (paths.length === 0) return [];
+  const own = `own() { dir=$1; set --; up=$(dirname "$dir"); while [ ! -e "$up" ]; do set -- "$up" "$@"; up=$(dirname "$up"); done; mkdir -p "$dir" && chown ${IMAGE_UID}:${IMAGE_UID} "$dir" "$@"; }`;
+  return [run(`${own}; ${paths.map((target) => `own ${quote(target)}`).join(' && ')}`)];
 }
 
 // Exec form with JSON: the script reaches the shell as written, whatever quotes or line breaks it has.
@@ -357,6 +361,8 @@ export function renderDockerfile(
     activateStep(switchTools ? rootTools : tools),
     ...volumeFolders(service),
     `ENV HOME=${HOME_DIR}`,
+    // Debian has this locale built in; without it, tools read file names and text as ASCII or Latin-1.
+    'ENV LANG=C.UTF-8',
     `WORKDIR ${APP_DIR}`,
     `COPY --chown=${IMAGE_USER} . .`,
     `USER ${IMAGE_USER}`,
