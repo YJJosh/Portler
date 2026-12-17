@@ -243,7 +243,7 @@ Task names use letters, digits, `_`, `:`, `.` and `-`, and cannot be a service n
 A project that runs nothing for long, only commands and tools, needs no `services:`:
 
 ```yaml
-runtime: [java@21, mise:maven@3]
+runtime: [java@21, maven@3]
 tasks:
   build: mvn -B package
   test: mvn -B test

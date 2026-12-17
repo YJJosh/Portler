@@ -123,7 +123,8 @@ when an export reads it.`,
     group: 'Run',
     summary: 'Run setup steps without starting anything',
     usage: ['setup [docker] [service...] [--prod] [--volume-set <name>]'],
-    about: 'Runs the setup steps (installs, builds, code generation) of the project and the named services again.',
+    about: `Runs the setup steps (installs, builds, code generation) of the project and the named services again.
+In a portler.yml without services, only the top-level setup runs.`,
     flags: [
       ['--prod', 'Use the production overrides'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of managed "@" volumes'],
@@ -140,7 +141,10 @@ env as seen from here (e.g. \${db.address} is localhost:<port>). Exits with the 
     examples: ['portler run migrate', 'portler run api -- npm test', "portler run api -- sh -c 'echo $DATABASE_URL'"],
     notes: `"run <service>" uses the mode, --prod and --image pin the service was last started with
 ("run docker <service>" keeps a recorded --prod too). A task without a service gets the
-development env unless --prod is given. Portler options go before "--".`,
+development env unless --prod is given. Portler options go before "--".
+
+A portler.yml without "services:" works when it has "tasks:", "runtime:" or "setup:";
+its tasks then run without a service.`,
   },
   exec: {
     group: 'Run',
@@ -154,7 +158,7 @@ above it, up to the git checkout root. Exits with the command's status.`,
     notes: `For a command that needs a service's env (DATABASE_URL), use
 "portler run <service> -- <command>". A missing version is downloaded first; with
 portler.lock exactly the locked one runs, and Portler never falls back to the shell's
-tools. Portler options go before "--".`,
+tools. Portler options go before "--". A portler.yml with only "runtime:" (no services) works.`,
   },
   ps: {
     group: 'Inspect',
@@ -215,7 +219,9 @@ uses the kubectl context "up k8s" deployed to.
 
 An env entry with "generate: true" gets a random value Portler generates once and keeps
 in ~/.portler/secrets/ (shared with git worktrees). Under --prod nothing is generated:
-the deployment must supply the key, also when an export reads it.`,
+the deployment must supply the key, also when an export reads it.
+
+In a portler.yml without services, "env" prints the PORTLER_* variables and the top-level env.`,
   },
   check: {
     group: 'Inspect',
@@ -227,7 +233,7 @@ the deployment must supply the key, also when an export reads it.`,
     examples: ['portler check', 'portler check --json'],
     notes: `Exits 1 when it finds something, and 3 when only a lookup failed. A source with nothing
 for a tool (OSV.dev for java, rust, dotnet, elixir, zig, swift) says "not covered" and
-does not fail it.`,
+does not fail it. A portler.yml with only "runtime:" (no services) works.`,
   },
   volumes: {
     group: 'Data',
@@ -329,7 +335,7 @@ containers whose liveness cannot be checked; only --force stops them first.`,
     about: `Writes portler.lock: each "runtime:" entry's version and, for every machine, the upstream
 URL and checksum of its downloads. With that file, every command installs exactly that and
 refuses anything else; only "lock" writes it. mise: and swift entries are locked to their
-version only.`,
+version only. A portler.yml with only "runtime:" (no services) works.`,
     flags: [
       ['--upgrade', 'Resolve every entry again, not only new ones'],
       ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml'],
