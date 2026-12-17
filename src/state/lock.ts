@@ -51,6 +51,8 @@ export async function withLifecycleLock<T>(
     existing?: boolean;
     /** How long to wait for a live holder; a dead one's lock is still taken over once stale. */
     waitMs?: number;
+    /** What the holder does, named to a command that waits for it or times out (a long copy, say). */
+    purpose?: string;
   } = {},
 ): Promise<T> {
   if (!options.existing) await preparePortlerDir(projectDir);
@@ -62,6 +64,7 @@ export async function withLifecycleLock<T>(
       description: 'project lifecycle (up/down/restart)',
       signal: options.signal,
       existingParent: options.existing,
+      ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
     },
     // Again inside: a `clean` this command waited for removed `.gitignore`, which keeps runtime.env out of git.
     async () => {

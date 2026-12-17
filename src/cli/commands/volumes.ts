@@ -120,10 +120,14 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       const target = normalizeVolumeSet(newSet);
       // Under the lifecycle lock, as `up` takes it before the volume locks: setup receipts an earlier set of this name
       // left would say its steps ran on data they never saw.
-      await withLifecycleLock(config.projectDir, async () => {
-        await forkVolumeSet(config, newSet, command);
-        await forgetVolumeSetupReceipts({ ...config, volumeSet: target });
-      });
+      await withLifecycleLock(
+        config.projectDir,
+        async () => {
+          await forkVolumeSet(config, newSet, command);
+          await forgetVolumeSetupReceipts({ ...config, volumeSet: target });
+        },
+        { purpose: `portler volumes fork-set ${target} is copying volumes` },
+      );
       process.stdout.write(`[portler] forked ${config.volumeSet === undefined ? 'the base set' : `set "${config.volumeSet}"`} into set "${target}"\n`);
       process.stdout.write(`[portler] run against it with "${forkUpCommand(target!, args)}" (or PORTLER_VOLUME_SET=${target} instead of --volume-set)\n`);
       return 0;
@@ -133,9 +137,9 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
       const [set, extra] = rest;
       if (!set || extra !== undefined) throw new UsageError('usage: portler volumes remove-set <set> [--yes]');
       if (args.volumeSet !== undefined) throw new UsageError('"portler volumes remove-set" takes the set as its argument, not --volume-set');
-      return withLifecycleLock(config.projectDir, async () => {
-        return removeVolumeSet(config, set, args.yes, command);
-      });
+      // Without --yes it only lists: no lock, so it never waits for a fork-set copy.
+      if (!args.yes) return removeVolumeSet(config, set, false, command);
+      return withLifecycleLock(config.projectDir, () => removeVolumeSet(config, set, true, command), { purpose: `portler volumes remove-set ${set} is removing volumes` });
     }
 
     case 'prune':
