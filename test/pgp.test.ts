@@ -1,11 +1,11 @@
-/** OpenPGP signatures (src/runtime/pgp.ts): real Node.js signatures against the pinned keys, and ones made wrong. */
+/** OpenPGP signatures (src/runtime/pgp.ts): real Node.js, Maven and Gradle signatures against the pinned keys, and ones made wrong. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parsePublicKey, pinnedKeys, verifyDetached } from '../src/runtime/pgp.ts';
-import { NODE_RELEASE_KEYS, SWIFT_RELEASE_KEYS } from '../src/runtime/pgp-keys.ts';
+import { GRADLE_RELEASE_KEYS, MAVEN_RELEASE_KEYS, NODE_RELEASE_KEYS, SWIFT_RELEASE_KEYS } from '../src/runtime/pgp-keys.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 
 const fixture = (name: string) => fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', name));
@@ -27,8 +27,30 @@ describe('OpenPGP signatures', () => {
     }
   });
 
+  it('accepts files of Maven and Gradle releases signed with their pinned keys: RSA, Ed25519, Gradle\'s subkey and its retired key', async () => {
+    const maven = pinnedKeys(MAVEN_RELEASE_KEYS);
+    const gradle = pinnedKeys(GRADLE_RELEASE_KEYS);
+    const cases = [
+      ['apache-maven-3.10.3.pom', maven, '88BE34F94BDB2B5357044E2E3A387D43964143E3'],
+      ['apache-maven-3.9.16.pom', maven, '84789D24DF77A32433CE1F079EB80E92EB2135B1'],
+      ['gradle-tooling-api-9.9.4.pom', gradle, 'F3FF33E96F18AA62DD580F9651FBF517CE6D6B80'],
+      ['gradle-tooling-api-8.14.5.pom', gradle, '1BD97A6A154E7810EE0BC832E2F38302C8075E3D'],
+    ] as const;
+    for (const [name, keys, fingerprint] of cases) {
+      const file = await fixture(name);
+      const signature = await fixture(`${name}.asc`);
+      assert.equal((await verifyDetached(file, signature, keys, name)).fingerprint, fingerprint);
+      await assert.rejects(verifyDetached(Buffer.concat([file, Buffer.from('\n')]), signature, keys, name), /does not match it; nothing was installed/);
+    }
+    // Each tool's keys count only for that tool.
+    await assert.rejects(verifyDetached(await fixture('apache-maven-3.10.3.pom'), await fixture('apache-maven-3.10.3.pom.asc'), gradle, 'x'), /a key this Portler does not know/);
+    await assert.rejects(verifyDetached(await fixture('gradle-tooling-api-9.9.4.pom'), await fixture('gradle-tooling-api-9.9.4.pom.asc'), maven, 'x'), /a key this Portler does not know/);
+  });
+
   it('reads every pinned key, and a file by stream', async () => {
     assert.ok(pinnedKeys(NODE_RELEASE_KEYS).length > 20);
+    assert.ok(pinnedKeys(MAVEN_RELEASE_KEYS).length > 20);
+    assert.equal(pinnedKeys(GRADLE_RELEASE_KEYS).length, 2);
     assert.ok(pinnedKeys(SWIFT_RELEASE_KEYS['6']!).some((key) => key.fingerprint === '52BB7E3DE28A71BE22EC05FFEF80A866B47A981F'));
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-pgp-'));
     try {

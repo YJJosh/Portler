@@ -110,6 +110,8 @@ For each upstream site, create a **generic remote repository** whose URL is that
 | mise's version lists (Python, Rust, Bun, Deno, .NET) | `https://mise-versions.jdx.dev/` | `"https://mise-versions.jdx.dev/": "https://<artifactory>/artifactory/mise-versions/"` |
 | Java's list | `https://mise-java.jdx.dev/` | `"https://mise-java.jdx.dev/": "https://<artifactory>/artifactory/mise-java/"` |
 | Rust | `https://static.rust-lang.org/` | `"https://static.rust-lang.org/": "https://<artifactory>/artifactory/rust-static/"` |
+| Maven | `https://repo.maven.apache.org/maven2/`, as a Maven remote repository | `"https://repo.maven.apache.org/maven2/": "https://<artifactory>/artifactory/maven-remote/"` |
+| Gradle | `https://services.gradle.org/` | `"https://services.gradle.org/": "https://<artifactory>/artifactory/gradle-services/"` |
 | Erlang and Elixir | `https://builds.hex.pm/` | `"https://builds.hex.pm/": "https://<artifactory>/artifactory/hex-builds/"` |
 | .NET | `https://builds.dotnet.microsoft.com/` | `"https://builds.dotnet.microsoft.com/": "https://<artifactory>/artifactory/dotnet/"` |
 | Zig | `https://ziglang.org/` | `"https://ziglang.org/": "https://<artifactory>/artifactory/zig/"` |
@@ -121,6 +123,8 @@ For each upstream site, create a **generic remote repository** whose URL is that
 - The Ruby list, and on macOS the Erlang one, are git tag lists (`https://github.com/jdx/ruby.git/info/refs`), which Artifactory refuses to serve from a generic remote repository. That is why the GitHub rule above only takes release files: the lists stay on github.com, through the proxy.
 - go.dev's redirect to dl.google.com is not followed by a generic remote repository, which is why Go's downloads get a remote of their own. GitHub's redirect of release files to `release-assets.githubusercontent.com` is followed.
 - A release list changes over time: give the remote repository a short metadata cache period, or it serves an old list.
+- Maven comes from Maven Central, so the Maven rule can point at the proxy of Maven Central your builds use already, in Artifactory or Nexus (`https://nexus.corp.example/repository/maven-central/`). Portler reads `maven-metadata.xml`, the archive, its `.sha512` and its `.asc` from it, so the proxy has to serve those as Maven Central does.
+- Gradle's zips redirect from services.gradle.org to `https://github.com/gradle/gradle-distributions/releases/download/`, and its `.asc` files to `https://downloads.gradle.org/`. A remote repository that follows redirects needs nothing more. One that passes them back works on this machine, since Portler applies the rules to every hop (the GitHub rule above, and one for `https://downloads.gradle.org/`), but not in an [image build](#in-docker-and-kubernetes-mode), whose curl follows redirects without the rules.
 
 ## Docker images
 
@@ -167,7 +171,7 @@ The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-d
 
 - **Mirrors:** the Dockerfile downloads from the URLs the rules give, and gives up on a mirror that does not connect within 30 seconds or sends nothing for 60. A mirror on `localhost` cannot be reached from inside a build: Portler warns. curl follows a redirect without the rules, so a rule for a host a download only reaches by redirect works on this machine but not in the image. Write rules for the URLs Portler names: a GitHub release file redirects to `release-assets.githubusercontent.com`, but with a rule for `github.com` the mirror fetches it, and the build never sees that redirect.
 - **Proxy:** `docker build` gets `--build-arg HTTPS_PROXY` (and the others that are set, in both upper and lower case, as apt reads only `http_proxy`) by name, so the value comes from your environment or user config and never shows in a process list; Docker keeps these out of the image's history. A proxy on `localhost` cannot be reached from inside a build: Portler warns, and you need an address the build container can reach. Proxies in Docker's own `~/.docker/config.json` apply as well.
-- **Company CA:** the CA files from `PORTLER_CA_CERTS`, `NODE_EXTRA_CA_CERTS` and `ca_certs` go into the image's CA store (a CA only in this machine's system store does not: name its file), and the image sets `NODE_EXTRA_CA_CERTS` to that store, so the downloads, the setup steps and the app all trust it.
+- **Company CA:** the CA files from `PORTLER_CA_CERTS`, `NODE_EXTRA_CA_CERTS` and `ca_certs` go into the image's CA store (a CA only in this machine's system store does not: name its file), and the image sets `NODE_EXTRA_CA_CERTS` to that store, so the downloads, the setup steps and the app all trust it. Java is the exception: a JDK trusts only its own `cacerts` file, so `mvn`, `gradle` and a Java app in the image do not trust the CA. Give such a service its own Dockerfile that imports the CA with `keytool`.
 - **Logins:** each download step gets the login of its own host as a BuildKit secret, which Docker reads from a variable Portler sets for `docker build` only. It is never in the Dockerfile, in a layer, in a file, or in a process list.
 
 - **Base image:** Docker pulls `debian:13-slim` itself, with its own proxy and CA settings. An [image rule](#docker-images) for `docker.io/` changes its name, so it comes from your registry mirror.

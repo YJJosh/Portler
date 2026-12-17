@@ -1,6 +1,6 @@
 # Runtimes
 
-`runtime:` names the language versions a project needs: Node.js, Go, Python, Java, Rust, Ruby, Bun, Deno, .NET, Zig, Erlang or Elixir, and tools published as release files on GitHub, GitLab or Codeberg. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
+`runtime:` names the language versions a project needs: Node.js, Go, Python, Java with Maven or Gradle, Rust, Ruby, Bun, Deno, .NET, Zig, Erlang or Elixir, and tools published as release files on GitHub, GitLab or Codeberg. Portler downloads it, checks it and puts it first on `PATH` for the commands it runs. A fresh machine needs no `nvm use`, no version manager and no second config file.
 
 ```yaml
 runtime: node@24
@@ -31,6 +31,8 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 | `go` | `1.27`, `1.27.4` | [go.dev](https://go.dev/dl/) | Yes | Yes |
 | `python` | `3`, `3.13`, `3.13.5` | [python-build-standalone](https://github.com/astral-sh/python-build-standalone), as uv and mise use | Yes | Yes |
 | `java` | `21`, `21.0.9`, `corretto-21`, `zulu-17`, `8u442` | Each vendor's JDK, listed by [mise-java](https://mise-java.jdx.dev) | Some vendors | Yes |
+| `maven` | `3`, `3.9`, `3.9.9` (3.9.1 and later) | [Maven Central](https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/), where the Maven wrapper gets it | Yes | Yes |
+| `gradle` | `9`, `8.14`, `8.14.3` (every release, back to 0.7) | [services.gradle.org](https://services.gradle.org/distributions/), where the Gradle wrapper gets it | Yes | Yes |
 | `rust` | `1`, `1.83`, `1.83.0` | [static.rust-lang.org](https://static.rust-lang.org), as rustup installs it | Yes | Yes |
 | `ruby` | `3`, `3.4`, `3.4.5` | [jdx/ruby](https://github.com/jdx/ruby), as mise installs it | No | Apple silicon |
 | `bun` | `1`, `1.2`, `1.2.20` | [GitHub releases](https://github.com/oven-sh/bun/releases) | 1.1.35 and later | Yes |
@@ -43,6 +45,8 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 
 - The version is required, as with [presets](/guide/databases#versions). A prefix (`24`, `1.27`) means the newest release in that line, and `lts` the newest Node.js LTS release. A full version (three numbers) pins one release: `erlang@27.3.4` is OTP 27.3.4, not 27.3.4.21. A prerelease (`1.28rc1`) only works as an exact version.
 - **Java:** `java@21` is Eclipse Temurin. For another vendor, put its name first: `corretto`, `zulu`, `liberica`, `microsoft`, `oracle`, `sapmachine`, `semeru`, `graalvm-community` and the others mise-java lists. The number after the vendor is the vendor's own, as mise matches it: `zulu-17` is Zulu 17.x (Java 17), `corretto-8` takes the newest Corretto 8. Portler installs the plain JDK (no JavaFX or CRaC build), and only builds with a SHA-256, SHA-512 or SHA-1 checksum. `JAVA_HOME` points at it.
+- **Maven and Gradle** run on Java: list both, such as `[java@21, maven@3]` or `[java@21, gradle@9]`. Without a `java` entry they use the shell's Java (`JAVA_HOME`, or `java` on `PATH`), which suits a machine whose JDK is set up on purpose, with a company CA in its trust store, say. A [generated image](#in-docker-and-kubernetes-mode) has no Java of its own, so there the `java` entry is required. A JDK trusts only the CAs in its own `cacerts` file: Portler's `java` does not read `PORTLER_CA_CERTS` or `ca_certs`, so behind a proxy with a company CA, Maven and Gradle need that CA imported into the JDK (`keytool -importcert -cacerts`), or the shell's JDK that has it. `gradle@8.10` is the newest 8.10.x, as Go's `1.27` is; `gradle@8.10.0` is Gradle 8.10 itself. Gradle comes as its `-bin` distribution, without sources and docs, and every release Gradle lists is offered, back to 0.7. Each Gradle runs on some Java versions only (see Gradle's [compatibility matrix](https://docs.gradle.org/current/userguide/compatibility.html)): Gradle 9 needs Java 17 or later, so pick a `java` entry it supports. Maven 4 is a prerelease so far, which only an exact version takes (`maven@4.0.0-rc-7`). Maven before 3.9.1 is not offered: Maven Central has no SHA-512 for it, only SHA-1 and MD5, 3.6 and older are signed with keys Portler cannot check, and 3.8 and older get no more fixes. Use the project's wrapper for those.
+- **A wrapper** (`mvnw`, `gradlew`) that the project commits picks its own Maven or Gradle and downloads it itself; Portler leaves it alone. With a wrapper, list only `java@…` and run `./mvnw` or `./gradlew`, so you build with the version the IDE and CI use. Use a `maven` or `gradle` entry when the project has no wrapper, or when the wrapper's download is the problem: the entry comes through your [mirror rules](/guide/mirrors) and proxy and Portler's checks, `portler lock` pins it, and it works in a generated image, while a wrapper downloads from the URL in its committed properties file (`distributionUrl`; the Maven wrapper also reads `MVNW_REPOURL`). Both can sit side by side: `mvn` is Portler's, `./mvnw` the wrapper's.
 - **Elixir** runs on Erlang: list both, such as `[erlang@28, elixir@1.18]`. `1.18.4` is the build for the oldest Erlang/OTP that Elixir version supports, which runs on newer ones too.
 - **Rust** comes with cargo, the standard library for this machine, clippy and rustfmt, as rustup's default profile, without the docs. rustup itself is not installed, so `rustup target add` is not there, and a `rust-toolchain.toml` file is not read.
 - **Bun** on x64 is the baseline build, which runs on every x64 CPU.
@@ -120,6 +124,8 @@ The tools come first on `PATH`, so a child process (`npm` starting `node`) finds
 | --- | --- |
 | `go` | `GOROOT`, and `GOTOOLCHAIN=local` unless you set `GOTOOLCHAIN` yourself, so a `toolchain` line in `go.mod` cannot switch to another Go |
 | `java` | `JAVA_HOME` |
+| `maven` | `MAVEN_HOME`, for tools that look for the install (the Maven Invoker, IDEs), so none finds a Maven your shell set; `mvn` itself finds its own |
+| `gradle` | `GRADLE_HOME`, for the same reason; `gradle` itself finds its own, and `GRADLE_USER_HOME` (its cache and settings) stays yours |
 | `dotnet` | `DOTNET_ROOT` |
 | `elixir` | `ELIXIR_ERL_OPTIONS=+fnu` unless you set it, so Erlang reads file names as UTF-8 without a UTF-8 locale |
 
@@ -129,7 +135,7 @@ A missing version is downloaded before anything starts, with a `[portler] runtim
 
 1. Portler reads the tool's release list (see the table below). It keeps the list for a day.
 2. It picks the newest release that matches the entry and has a build for this machine.
-3. It downloads the archive (`.tar.gz`, `.tar.xz` or `.zip`) over HTTPS and compares it with the checksum the project publishes (SHA-256, or SHA-512 for .NET; some Java vendors publish only SHA-1). A mismatch installs nothing.
+3. It downloads the archive (`.tar.gz`, `.tar.xz` or `.zip`) over HTTPS and compares it with the checksum the project publishes (SHA-256, or SHA-512 for .NET and Maven; some Java vendors publish only SHA-1). A mismatch installs nothing.
 4. It unpacks the archive with its own reader, which refuses any path or link that would land outside the runtime's folder. Erlang's Linux builds then run their own `Install` script, which writes the paths of the install into it.
 
 A [`mise:` entry](#any-tool-mise-installs) is the exception: mise reads the list and installs the tool.
@@ -140,6 +146,8 @@ A [`mise:` entry](#any-tool-mise-installs) is the exception: mise reads the list
 | `go` | `go.dev/dl/?mode=json&include=all` | The release list |
 | `python` | `mise-versions.jdx.dev/tools/python-precompiled-<machine>.gz` | `SHA256SUMS` of the build |
 | `java` | `mise-java.jdx.dev/jvm/ga/<os>/<arch>.json` | The release list (from each vendor) |
+| `maven` | `repo.maven.apache.org/maven2/org/apache/maven/apache-maven/maven-metadata.xml` | The `.sha512` next to the file, and the file's OpenPGP signature (`.asc`) |
+| `gradle` | `services.gradle.org/versions/all` | The release list, and the file's OpenPGP signature (`.asc`) |
 | `rust` | `mise-versions.jdx.dev/rust` | `channel-rust-<version>.toml` on static.rust-lang.org |
 | `ruby` | The git tags of `github.com/jdx/ruby` | The build's `.intoto.jsonl` provenance |
 | `bun` | `mise-versions.jdx.dev/bun` | `SHASUMS256.txt` of the release |
@@ -166,13 +174,15 @@ Linux (glibc, and musl where the project publishes a build) and macOS are suppor
 
 ### What is checked, and what is not
 
-The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Three tools are signed, and Portler checks the signature against keys written into Portler itself, so a mirror or a compromised site cannot forge it:
+The archive's checksum comes from the same site as the archive, or from a list on another site, over HTTPS. That catches a broken or swapped download on the way, but not a compromised release site. Through a [mirror](/guide/mirrors), both come from the mirror, so it has to be one you trust. Five tools are signed, and Portler checks the signature against keys written into Portler itself, so a mirror or a compromised site cannot forge it:
 
 - **Node.js:** `SHASUMS256.txt` counts only with a valid `SHASUMS256.txt.sig` from one of the Node.js releasers' keys ([nodejs/release-keys](https://github.com/nodejs/release-keys); RSA and Ed25519 keys). Releases before 6.9 have no `.sig` and are refused. A Node.js mirror must serve the `.sig` too, so unofficial-builds.nodejs.org, which has none, cannot be one.
 - **Swift:** swift.org publishes no checksum, only an OpenPGP signature of each file, checked against [Swift's release keys](https://www.swift.org/keys/all-keys.asc): only the key of that major version counts. The folder in the archive must also name the build asked for, since a signature does not cover a file's name.
 - **Zig:** each file's minisign signature, against the Zig project's key.
+- **Maven:** each archive's `.asc`, against the keys in the Apache Maven project's [KEYS](https://downloads.apache.org/maven/KEYS) file (its RSA and Ed25519 keys that have not expired). The folder in the archive must also name the release asked for.
+- **Gradle:** each zip's `.asc`, against [Gradle's keys](https://gradle.org/keys/): its signing subkey, and the key before it, which Gradle retired on 2026-08-08 at 12:00 UTC (not because it leaked) and which signed every release before 9.7.1 and 8.14.6. A signature that key made after then is refused. The folder in the zip must also name the release asked for.
 
-The Node.js and Zig checks run on this machine; an image build relies on the checksum. A release signed with a key newer than your Portler is refused until Portler is updated. Portler does not check sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
+The Node.js, Zig, Maven and Gradle checks run on this machine; an image build relies on the checksum. Portler reads a Maven or Gradle signature before the download, so a release signed by a key it does not know is not downloaded. `portler lock` and writing a generated image read it too (once, then from its copy), so a mirror must serve the `.asc` files next to the archives. A release signed with a key newer than your Portler is refused until Portler is updated. Portler does not check sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
 
 Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies and mirrors](/guide/mirrors).
 
@@ -229,6 +239,7 @@ The project's own `.dockerignore` applies (with Podman, its `.containerignore` w
 - The image is built on `docker.io/library/debian:13-slim` with `git`, `curl` and CA certificates, plus what a tool needs to run: `gcc` and `libc6-dev` for Rust (it links with them), `libicu76` for .NET, `libatomic1` for Node.js, and `unzip` or `xz-utils` to unpack. Any other compiler or system library a step needs is not there; use your own `dockerfile` then. The base image and apt's packages can come from your mirrors: see [Proxies and mirrors](/guide/mirrors#in-docker-and-kubernetes-mode).
 - Every change to the project runs the setup steps again in the next build. A hand-written Dockerfile can cache an install step better.
 - A `mise:` or `swift` entry cannot be built into the image yet.
+- The image has nothing the entries do not bring: a `maven` or `gradle` entry needs a `java` entry next to it, and `elixir` an `erlang` one, or Portler stops before the build and says so.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
 
@@ -247,6 +258,7 @@ Not every tool is covered by each source. Where one is not, `check` says "not co
 | `python`, `ruby`, `erlang` | Yes | No | Yes |
 | `bun`, `deno` | Yes, as far as OSV.dev has them | No | Yes |
 | `java` | Not covered | No | Temurin, Corretto, Zulu, Microsoft, Red Hat, SapMachine, Liberica, Oracle, Semeru, Dragonwell, OpenJDK |
+| `maven`, `gradle` | Yes, filed under the Maven packages `org.apache.maven:maven-core` and `org.gradle:gradle-core`, not the libraries the distribution bundles | No | Yes, except Maven prereleases and Gradle 0.x |
 | `rust`, `dotnet`, `elixir` | Not covered | No | Yes |
 | `zig`, `swift` | Not covered | No | Not covered |
 | `github:`, `gitlab:`, `forgejo:` | By the release's tag, on github.com, gitlab.com and codeberg.org | No | Not covered |

@@ -454,6 +454,17 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
   return `${lines.join('\n')}\n`;
 }
 
+/** Throws when an entry runs on a tool (RuntimeTool.needs) the list lacks: the image has nothing else, unlike this machine. */
+export function assertNeedsListed(entries: readonly string[], owner: string): void {
+  const listed = new Set(entries.map((entry) => splitEntry(entry)[0]));
+  for (const entry of entries) {
+    const needed = runtimeTool(splitEntry(entry)[0]).needs;
+    if (needed && !listed.has(needed)) {
+      throw new Error(`${owner}: ${entry} runs on ${needed}, and a generated image has no ${needed} of its own; list ${needed}@<version> next to it`);
+    }
+  }
+}
+
 /** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
  * build needs from this machine's network setup. Caller holds the lifecycle lock. */
 export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
@@ -462,6 +473,8 @@ export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNa
   if (generated.length === 0) return networks;
   // The top-level entries are only used by top-level setup steps, which the image runs too.
   const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
+  assertNeedsListed(rootTools, 'the top-level runtime');
+  for (const service of generated) assertNeedsListed(service.runtime ?? [], `service "${service.name}"`);
   const entries = [...rootTools, ...generated.flatMap((service) => service.runtime ?? [])];
   const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
   // The ignore file written next to the Dockerfile replaces the project's own, which for Podman is .containerignore
