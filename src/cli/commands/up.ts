@@ -783,10 +783,12 @@ export async function startPhase(
         // container can exit at once, and a readiness check such as `true` must not pass before that.
         const untilContainerRuns = async (): Promise<void> => {
           if (containerRunning === undefined) return;
-          const slowStep = service.docker!.build && !service.docker!.build.generated ? 'an image build' : 'an image pull';
+          const build = service.docker!.build;
+          // A generated image is built before this; only a pull or a `build:` runs in the `docker run` script.
+          const slowStep = build?.generated ? undefined : `${build ? 'an image build' : 'an image pull'} can take a while`;
           const notice = setTimeout(() => {
-            const cancel = options.signal ? '; Ctrl-C stops and rolls back' : '';
-            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (${slowStep} can take a while${cancel})\n`);
+            const why = [slowStep, options.signal ? 'Ctrl-C stops and rolls back' : undefined].filter(Boolean).join('; ');
+            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run${why ? ` (${why})` : ''}\n`);
           }, CONTAINER_WAIT_NOTICE_MS);
           let running: boolean;
           try {
