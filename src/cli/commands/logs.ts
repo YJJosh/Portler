@@ -13,7 +13,7 @@ import type { PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { readerGone } from '../output.ts';
 import { selectServiceNames, selectServiceTargets } from '../services.ts';
-import { containerEngineCommand } from '../../process/engine.ts';
+import { containerEngine, containerEngineCommand } from '../../process/engine.ts';
 
 const FOLLOW_POLL_MS = 250;
 // Each look for a service's next run reads pids.json and runs `docker inspect`.
@@ -46,7 +46,9 @@ function sinceFor(before: string | undefined, now: string | undefined, endedAt: 
 
 // When the container's current run started, by the Docker daemon's clock (`.State.StartedAt`).
 async function containerStartedAt(containerId: string): Promise<string | undefined> {
-  const result = await runCommand(containerEngineCommand(), ['inspect', '--type', 'container', '--format', '{{.State.StartedAt}}', containerId]);
+  // Podman prints a Go time unless formatted; `logs --since` takes RFC 3339.
+  const format = containerEngine() === 'podman' ? '{{.State.StartedAt.Format "2006-01-02T15:04:05.999999999Z07:00"}}' : '{{.State.StartedAt}}';
+  const result = await runCommand(containerEngineCommand(), ['inspect', '--type', 'container', '--format', format, containerId]);
   const text = result.stdout.trim();
   return result.code === 0 && text !== '' ? text : undefined;
 }
