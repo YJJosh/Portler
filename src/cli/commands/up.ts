@@ -9,6 +9,7 @@ import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
 import {
   isPidAlive,
   liveServiceNames,
+  ownedContainerLiveness,
   pidInfoFor,
   readPids,
   serviceLogPath,
@@ -21,10 +22,10 @@ import {
 } from '../../process/index.ts';
 import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
-import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
+import { DOCKER_TCP_HOLD_MS, exitStatus, logLocationHint, serviceExitedError, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
+import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, waitForContainerRunning, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
 import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
@@ -660,12 +661,17 @@ export async function startPhase(
       const died = [...spawnedDied, ...retainedDied];
       if (died.length === 0) return;
       // A retained service's log file is the best pointer, whether or not its run was detached.
-      const hints = died.map((name) =>
-        logLocationHint(name, options.detach || retainedDied.includes(name) ? serviceLogPath(config.projectDir, name) : undefined),
-      );
+      const logOf = (name: string): string | undefined =>
+        options.detach || retainedDied.includes(name) ? serviceLogPath(config.projectDir, name) : undefined;
+      const status = (name: string): string => {
+        const child = spawnedDied.includes(name) ? children.get(name) : undefined;
+        const text = child ? exitStatus(child) : undefined;
+        return text ? ` (${text})` : '';
+      };
+      if (died.length === 1) throw serviceExitedError(died[0]!, `exited${status(died[0]!)} while the stack was still starting`, logOf(died[0]!));
       throw new Error(
-        `service${died.length > 1 ? 's' : ''} ${died.join(', ')} exited while the stack was still starting. ` +
-          `${hints.length === 1 ? hints[0] : hints.join('; ')}, then run the same command again.`,
+        `services ${died.map((name) => `${name}${status(name)}`).join(', ')} exited while the stack was still starting. ` +
+          `${died.map((name) => logLocationHint(name, logOf(name))).join('; ')}, then run the same command again.`,
       );
     };
     for (const level of dependencyLevels(config, selectedNames)) {
@@ -683,13 +689,29 @@ export async function startPhase(
         options.signal?.throwIfAborted();
         let childExited = false;
         const logFilePath = options.detach ? serviceLogPath(config.projectDir, serviceName) : undefined;
+        let containerRunning: Promise<boolean> | undefined;
+        let spawnedAt = Date.now();
         await startWithVolumesLocked(config, serviceName, async () => {
+          // A container of an earlier run can still run under the name until the `docker run` script removes it.
+          const stale = service.docker
+            ? await ownedContainerLiveness(service.docker.containerName, config.projectDir, serviceName).catch(() => undefined)
+            : undefined;
+          spawnedAt = Date.now();
           const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
           child.once('exit', () => {
             childExited = true;
           });
           children.set(serviceName, child);
           if (options.detach) child.unref();
+          if (service.docker) {
+            containerRunning = waitForContainerRunning(
+              service.docker.containerName,
+              config.projectDir,
+              serviceName,
+              () => childExited || options.signal?.aborted === true,
+              stale?.status === 'running' ? stale.id : undefined,
+            );
+          }
 
           const info = await pidInfoFor(config, service, child, assignments[serviceName], {
             runMode: mode,
@@ -700,10 +722,23 @@ export async function startPhase(
           // Before the entry: the watcher acts only on entries pids.json still holds.
           await options.watcher?.record(serviceName, info);
           await recordPidEntry(config, serviceName, info);
-        }, () => childExited, options.signal);
+        }, () => containerRunning ?? Promise.resolve(), options.signal);
+        // A Docker service has started once its container runs: the `docker run` script can refuse a volume or the
+        // container can exit at once, and a readiness check such as `true` must not pass before that.
+        const untilContainerRuns = async (): Promise<void> => {
+          if (containerRunning === undefined) return;
+          const running = await containerRunning;
+          options.signal?.throwIfAborted();
+          if (!running) {
+            const status = exitStatus(children.get(serviceName)!);
+            throw serviceExitedError(serviceName, `exited during startup${status ? ` (${status})` : ''}`, logFilePath);
+          }
+          if (assignments[serviceName] === undefined) process.stdout.write(`[portler] ${serviceName}: started (container ${service.docker!.containerName})\n`);
+        };
         if (readinessNames.has(serviceName)) {
-          readinessWaits.push(() =>
-            waitForServiceReady(
+          readinessWaits.push(async () => {
+            await untilContainerRuns();
+            await waitForServiceReady(
               config,
               service,
               hostEnv,
@@ -714,13 +749,15 @@ export async function startPhase(
               logFilePath,
               options.signal,
               hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
-            ).then(async () => {
-              const assignment = assignments[serviceName];
-              if (config.share && assignment && shareForwardSpec(config, service, assignment) && readinessProvesListening(service, assignment)) {
-                await waitForSharedPort(config.share, assignment, () => childExited, options.signal);
-              }
-            }),
-          );
+              spawnedAt,
+            );
+            const assignment = assignments[serviceName];
+            if (config.share && assignment && shareForwardSpec(config, service, assignment) && readinessProvesListening(service, assignment)) {
+              await waitForSharedPort(config.share, assignment, () => childExited, options.signal);
+            }
+          });
+        } else if (service.docker) {
+          readinessWaits.push(untilContainerRuns);
         }
       }
 

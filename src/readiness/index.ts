@@ -272,20 +272,61 @@ export function portlerErrorsInLog(logFile: string): string[] {
   }
 }
 
+const TAIL_LINES = 5;
+const TAIL_READ_BYTES = 8 * 1024;
+const TAIL_LINE_LENGTH = 300;
+
+/** The last `count` non-empty lines of a detached service's log, each cut to TAIL_LINE_LENGTH. Empty when unreadable. */
+export function lastLogLines(logFile: string, count = TAIL_LINES): string[] {
+  let fd: number;
+  try {
+    fd = openSync(logFile, 'r');
+  } catch {
+    return [];
+  }
+  try {
+    const end = fstatSync(fd).size;
+    const start = Math.max(0, end - TAIL_READ_BYTES);
+    const buffer = Buffer.alloc(end - start);
+    const read = readSync(fd, buffer, 0, buffer.length, start);
+    const lines = buffer.subarray(0, read).toString('utf8').split(/\r?\n/);
+    // A cut first line is only a piece of a line.
+    if (start > 0) lines.shift();
+    return lines
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim() !== '')
+      .slice(-count)
+      .map((line) => (line.length > TAIL_LINE_LENGTH ? `${line.slice(0, TAIL_LINE_LENGTH)}…` : line));
+  } catch {
+    return [];
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** How a child ended, for an error: "exit code 3" or "signal SIGKILL"; undefined while it runs or when unknown. */
+export function exitStatus(child: { exitCode: number | null; signalCode: NodeJS.Signals | null }): string | undefined {
+  if (child.exitCode !== null) return `exit code ${child.exitCode}`;
+  if (child.signalCode !== null) return `signal ${child.signalCode}`;
+  return undefined;
+}
+
+/** `what` follows the service name ("exited (exit code 3) before …"). Names the `[portler] error:` lines of a detached
+ * log, or else its last lines, and where the full output is. */
+export function serviceExitedError(serviceName: string, what: string, logFile: string | undefined, hint = ''): Error {
+  // "The same command": a bare `up <name>` would drop the stack's mode and flags.
+  const full = `The full output is in ${logFile} (or "portler logs ${serviceName}"); fix that, then run the same command again.`;
+  const reasons = logFile === undefined ? [] : portlerErrorsInLog(logFile);
+  if (reasons.length > 0) return new Error(`service "${serviceName}" ${what}: ${reasons.join(' ')} ${full}`);
+  const tail = logFile === undefined ? [] : lastLogLines(logFile);
+  if (tail.length > 0) return new Error(`service "${serviceName}" ${what}${hint}. The last lines of its log:\n${tail.map((line) => `  ${line}`).join('\n')}\n${full}`);
+  return new Error(`service "${serviceName}" ${what}. ${logLocationHint(serviceName, logFile)}${hint}, then run the same command again.`);
+}
+
 function exitedError(service: ServiceConfig, logFile: string | undefined): Error {
   // A generated image is built before the service starts, so its build cannot be what exited here.
   const buildHint = service.docker?.build && !service.docker.build.generated ? ' (this includes "docker build" failures)' : '';
-  const reasons = logFile === undefined ? [] : portlerErrorsInLog(logFile);
-  // "The same command": a bare `up <name>` would drop the stack's mode and flags.
-  if (reasons.length > 0) {
-    return new Error(
-      `service "${service.name}" exited before it became ready: ${reasons.join(' ')} ` +
-        `The full output is in ${logFile} (or "portler logs ${service.name}"); fix that, then run the same command again.`,
-    );
-  }
-  return new Error(
-    `service "${service.name}" exited before it became ready. ${logLocationHint(service.name, logFile)}${buildHint}, then run the same command again.`,
-  );
+  return serviceExitedError(service.name, 'exited before it became ready', logFile, buildHint);
 }
 
 /** Polls the healthcheck. Throws on its timeout, when the child exits first, or on abort. */
@@ -303,13 +344,14 @@ export async function waitForServiceReady(
   signal?: AbortSignal,
   /** How references in the healthcheck resolve; they are read on this machine, with the service as `self`. */
   resolveOptions: ResolveOptions = {},
+  /** When the timeout starts (ms since the epoch): the service's spawn, so an image pull before it counts too. */
+  startedAt = Date.now(),
 ): Promise<void> {
   signal?.throwIfAborted();
   const resolve: ResolveOptions = { config, viewer: 'host', self: service.name, ...resolveOptions };
   const healthcheck = service.healthcheck ?? defaultHealthcheck(service, assignment);
   if (healthcheck.type === 'none') return;
 
-  const startedAt = Date.now();
   process.stdout.write(`[portler] waiting for ${service.name} to be ready (${healthcheck.type})...\n`);
 
   while (Date.now() - startedAt <= healthcheck.timeoutMs) {

@@ -137,15 +137,15 @@ export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined,
 /**
  * Starts a Docker service with `@` volumes under a lock shared by every checkout of the volume scope and set, so two
  * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock and runs
- * `start`; resolves once `start` has, while the lock stays held in the background until the container runs or
- * `exited()` turns true (an image pull or build can take long), so the next service need not wait for it.
- * `signal` ends the wait for the lock and for the container, never `start`. Under --prod it only runs `start`.
+ * `start`; resolves once `start` has, while the lock stays held in the background until `untilRunning` settles (the
+ * caller's wait for the container, as an image pull or build can take long), so the next service need not wait for it.
+ * `signal` ends the wait for the lock, never `start`. Under --prod it only runs `start`.
  */
 export function startWithVolumesLocked<T>(
   config: PortlerConfig,
   serviceName: string,
   start: () => Promise<T>,
-  exited: () => boolean,
+  untilRunning: () => Promise<unknown>,
   signal?: AbortSignal,
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
@@ -157,7 +157,7 @@ export function startWithVolumesLocked<T>(
       const value = await start();
       started = true;
       resolve(value);
-      await waitForContainerRunning(docker.containerName, config.projectDir, serviceName, () => exited() || signal?.aborted === true);
+      await untilRunning();
     }, signal).catch((error: unknown) => {
       // After `start`, only the wait for the container is left; its errors change nothing.
       if (!started) reject(error);
@@ -165,11 +165,20 @@ export function startWithVolumesLocked<T>(
   });
 }
 
-// Only this service's container counts: another one running under the name must not end the wait.
-async function waitForContainerRunning(container: string, projectDir: string, serviceName: string, exited: () => boolean): Promise<void> {
+/** Resolves true once this service's own container runs, other than `staleId` (one that was there before the start,
+ * until the `docker run` script removes it), and false once `ended()` turns true first. An inspect error is retried. */
+export async function waitForContainerRunning(
+  container: string,
+  projectDir: string,
+  serviceName: string,
+  ended: () => boolean,
+  staleId?: string,
+): Promise<boolean> {
   const startedAt = Date.now();
-  for (let delay = CONTAINER_POLL_FIRST_MS; !exited(); delay = Date.now() - startedAt < CONTAINER_POLL_FAST_FOR_MS ? delay : Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
-    if ((await ownedContainerLiveness(container, projectDir, serviceName).catch(() => undefined))?.status === 'running') return;
+  for (let delay = CONTAINER_POLL_FIRST_MS; !ended(); delay = Date.now() - startedAt < CONTAINER_POLL_FAST_FOR_MS ? delay : Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
+    const liveness = await ownedContainerLiveness(container, projectDir, serviceName).catch(() => undefined);
+    if (liveness?.status === 'running' && liveness.id !== staleId) return true;
     await sleep(delay);
   }
+  return false;
 }

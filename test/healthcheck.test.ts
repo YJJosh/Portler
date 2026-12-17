@@ -200,7 +200,12 @@ describe('waitForServiceReady', () => {
         },
       );
 
-      writeFileSync(logFile, 'panic: listen tcp: address already in use\n');
+      writeFileSync(logFile, `${'x'.repeat(9000)}\n${['one', 'two', '', 'three', 'four', 'five', 'six'].join('\n')}\npanic: listen tcp: address already in use\n`);
+      await assert.rejects(
+        waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, logFile),
+        /exited before it became ready\. The last lines of its log:\n {2}three\n {2}four\n {2}five\n {2}six\n {2}panic: listen tcp: address already in use\nThe full output is in .*db\.log/,
+      );
+      writeFileSync(logFile, '');
       await assert.rejects(
         waitForServiceReady(makeConfig(), service, {}, {}, makeAssignment(port), () => true, 0, logFile),
         /exited before it became ready\. Check .*db\.log \(or "portler logs api"\) for the cause/,

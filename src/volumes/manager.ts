@@ -431,21 +431,23 @@ export async function assertVolumesOwned(config: PortlerConfig, serviceNames: re
   const lines = foreign.map((volume) =>
     `volume @${volume.name} (${volume.fullName}) is ${volume.label === undefined ? `not labelled ${PROJECT_LABEL}` : `labelled ${PROJECT_LABEL}=${volume.label}`}, ` +
       `but this checkout expects ${PROJECT_LABEL}=${owner}, so Portler does not mount it.`);
+  lines.push('To run this checkout on its own new, empty data, add --volume-set <name> to the same command.');
   const namesOf = (label: string | undefined): string =>
     foreign.filter((volume) => volume.label === label).map((volume) => shellQuote(volume.fullName)).join(' ');
+  const byHand = (names: string): string =>
+    `Deleting it destroys its data: only once its owner agrees, check it with "${engine} volume inspect ${names}" and remove it with "${engine} volume rm ${names}".`;
   for (const other of new Set(foreign.map((volume) => volume.label))) {
     if (other === undefined) {
-      lines.push(`A volume without the label was made by hand, by another tool or by an old Portler: check it with "${engine} volume inspect ${namesOf(other)}", and remove it with "${engine} volume rm ${namesOf(other)}" if its data is not needed.`);
+      lines.push(`${namesOf(other)} was made by hand, by another tool or by an old Portler. ${byHand(namesOf(other))}`);
     } else if (!path.isAbsolute(other)) {
       // A production volume's owner is the project's `name:`, not a folder.
       lines.push(`${namesOf(other)} holds the data of the production project "${other}".`);
     } else if (existsSync(other)) {
-      lines.push(`${namesOf(other)} holds the data of ${other}: start the services there (cd ${shellQuote(other)}), not here.`);
+      lines.push(`${namesOf(other)} holds the data of ${other}: run Portler there to use it.`);
     } else {
-      lines.push(`${other} no longer exists; if its data is not needed, remove it with "${engine} volume rm ${namesOf(other)}".`);
+      lines.push(`${namesOf(other)} holds the data of ${other}, which no longer exists. ${byHand(namesOf(other))}`);
     }
   }
-  lines.push('Or start this checkout on its own, new volume set: portler up --volume-set <name>');
   throw new Error(lines.join('\n'));
 }
 

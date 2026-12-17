@@ -8,7 +8,7 @@ import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
 import { normalizeVolumeSet, releaseVolumeRoot, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
-import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
+import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere, waitForContainerRunning } from '../src/volumes/in-use.ts';
 import { removeVolume } from '../src/volumes/manager.ts';
 import { sleep } from '../src/util/sleep.ts';
 
@@ -267,11 +267,11 @@ describe('a volume another checkout uses', () => {
 
     const refused = new RegExp(`volume @data \\(\\S+-data\\) is labelled portler.project=${other}, but this checkout expects portler.project=${config.projectDir}`);
     await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), refused);
-    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), new RegExp(`holds the data of ${other}: start the services there`));
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), new RegExp(`holds the data of ${other}: run Portler there to use it\\.`));
     await write(docker.volumeLabels, 'null');
-    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /is not labelled portler.project, .*\n.*docker volume rm/);
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /is not labelled portler.project, .*\nTo run this checkout on its own new, empty data, add --volume-set <name> to the same command\.\n.*made by hand.*only once its owner agrees.*docker volume rm/);
     await write(docker.volumeLabels, JSON.stringify({ 'portler.project': path.join(dir, 'gone') }));
-    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /gone no longer exists; if its data is not needed, remove it with "docker volume rm \S+-data"/);
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /gone, which no longer exists\. Deleting it destroys its data: only once its owner agrees.*"docker volume rm \S+-data"/);
     await assert.rejects(fs.access(path.join(dir, 'setup-ran')), 'setup did not run');
     await assert.rejects(fs.access(path.join(config.projectDir, '.portler', 'state.json')), 'no ports were taken');
 
@@ -291,7 +291,7 @@ describe('a volume another checkout uses', () => {
       await sleep(100);
       await write(docker.users, `${config.services.db!.docker!.containerName}\t${config.projectDir}\tdb\n`);
       await write(docker.running, config.projectDir);
-    }, () => false);
+    }, () => waitForContainerRunning(config.services.db!.docker!.containerName, config.projectDir, 'db', () => false));
 
     const results = await Promise.allSettled([start(first), start(second)]);
     assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
@@ -311,9 +311,11 @@ describe('the volume lock held through an image pull or build', () => {
     await write(path.join(projectDir, 'portler.yml'), "services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data']\n");
     const config = await loadConfig(projectDir);
     let done = false;
-    await startWithVolumesLocked(config, 'db', async () => {}, () => done);
+    const waiting = waitForContainerRunning(config.services.db!.docker!.containerName, config.projectDir, 'db', () => done);
+    await startWithVolumesLocked(config, 'db', async () => {}, () => waiting);
     await sleep(3_200);
     done = true;
+    assert.equal(await waiting, false, 'the wait ends without a running container once told to');
     const inspects = (await fs.readFile(calls, 'utf8')).split('\n').filter((line) => line === 'inspect').length;
     assert.ok(inspects >= 6 && inspects <= 10, `${inspects} docker inspect runs in 3 s: every 200 ms for 1 s, then less often`);
     await sleep(2_100);
