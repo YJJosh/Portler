@@ -1,12 +1,13 @@
 import fs from 'node:fs/promises';
-import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, proxyServiceConfig, type RunMode } from '../../config/index.ts';
+import { writeFileAtomic } from '../../util/json-file.ts';
+import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, managedVolumeName, proxyServiceConfig, type RunMode } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
-import { allocateAssignments, releasePorts } from '../../ports/index.ts';
-import { assertContainerEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
+import { allocateAssignments, predictAssignments, releasePorts, servicesToAllocate } from '../../ports/index.ts';
+import { assertContainerEnv, dockerHostEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { clearStarting, processGroupAlive } from '../../process/pids.ts';
 import {
@@ -26,7 +27,7 @@ import {
 import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { DOCKER_TCP_HOLD_MS, exitStatus, logLocationHint, serviceExitedError, waitForServiceReady } from '../../readiness/index.ts';
-import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
+import { projectStatePath, readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { UP_PURPOSE, withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, waitForContainerRunning, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
@@ -52,6 +53,7 @@ import {
   reportImageOverrides,
   selectServiceNames,
   servicesNeedingReadiness,
+  recordedRunMode,
   servicesWithPorts,
   validateDockerMode,
   validateGeneratedBuilds,
@@ -220,6 +222,8 @@ export interface StartOptions {
   expectStart?: readonly string[];
   /** restart: the services it stops before this start; a failure before anything starts names them. */
   stoppedBefore?: readonly string[];
+  /** restart: the builds and setup steps it ran before its stop, skipped here while the ports are the same. */
+  earlySetup?: EarlySetup;
   /** up: the `restart` a refusal over running services suggests; undefined when that restart would not
    * do what was asked. */
   restartHint?: (serviceNames: string[], pidsBefore: PidsFile | null, runningNames: ReadonlySet<string>) => Promise<string | undefined>;
@@ -473,6 +477,189 @@ export async function prepareRuntimes(
   await resolveGeneratedRuntimes(config, names.filter((name) => config.services[name]!.docker?.build?.generated));
 }
 
+/** restart: what it ran before its stop. The start after the stop skips it while ports, setup mode and dependencies
+ * are the ones it saw; else it puts the setup receipts back as they were and runs it all again. */
+export interface EarlySetup {
+  ports: Readonly<Record<string, number>>;
+  setupMode: string;
+  baseEnv: EnvMap;
+  project: boolean;
+  services: ReadonlySet<string>;
+  /** `runtime:` images, built before any setup step. */
+  builds: ReadonlySet<string>;
+  /** Plain `build:` images, built after their service's setup steps: the service shell does not build them again. */
+  plainBuilds: ReadonlySet<string>;
+  /** `.portler/setup.json` before the early steps ran (null: there was none). */
+  receipts: string | null;
+  /** Set once the start found it matches: its receipts then hold. */
+  confirmed?: boolean;
+}
+
+/** Puts the setup receipts back as they were before `early` ran, as its steps may have seen other ports or another
+ * copy of a dependency than the start gets: those steps run again. Says why when `reason` is given. */
+export async function forgetEarlySetup(projectDir: string, early: EarlySetup, reason?: string): Promise<void> {
+  if (early.confirmed) return;
+  const receipts = projectStatePath(projectDir, 'setup.json');
+  await (early.receipts === null ? fs.rm(receipts, { force: true }) : writeFileAtomic(receipts, early.receipts));
+  if (reason !== undefined) process.stdout.write(`[portler] ${reason}: setup steps and image builds run again\n`);
+}
+
+/** Runs, before `restart` stops anything, the image builds and setup steps its start would run, with the ports the
+ * services have now, so a failing one leaves the old copies running. Returns why not when that start could differ: a
+ * port not known for sure, another mode or volume set, a volume still to be made. A service with a dependency that this
+ * restart starts, or that is not running, keeps its setup (and its plain build after it) for after the stop, as before. */
+export async function setupBeforeStop(
+  rawConfig: PortlerConfig,
+  mode: RunMode,
+  names: readonly string[],
+  runningNow: ReadonlySet<string>,
+  /** The running services this restart stops, as pids.json records them. */
+  stopping: ReadonlyMap<string, PidServiceInfo>,
+  /** What runs on after the stop, as startPhase sees it then. */
+  keptEntries: readonly PidServiceInfo[],
+  options: {
+    prod?: boolean;
+    setup?: boolean;
+    images?: Readonly<Record<string, string>>;
+    replayShare?: ShareSettings;
+    signal?: AbortSignal;
+    /** pids.json's services, the last port fallback of a kept service, as startPhase gives allocateAssignments. */
+    recorded?: Readonly<Record<string, PidServiceInfo>>;
+  },
+): Promise<{ done: EarlySetup } | { skipped: string | undefined }> {
+  const { config: launched } = launchConfig(rawConfig, mode, { prod: options.prod, images: options.images });
+  const stepsFor = (service: ServiceConfig): boolean => options.setup !== false && !service.docker?.fromRuntime && (service.setup?.length ?? 0) > 0;
+  const anyWork = runsTopLevelSetup(launched, options.setup) || names.some((name) => launched.services[name]!.docker?.build || stepsFor(launched.services[name]!));
+  if (!anyWork) return { skipped: undefined };
+  const config = applyShare(launched, await chooseShare(keptEntries, undefined, options.replayShare));
+  const stateFile = await readState(config.projectDir);
+  const state = stateFile?.services ?? {};
+  const allocatable = servicesToAllocate(config);
+  const kept = (name: string): boolean => runningNow.has(name) && !names.includes(name);
+  // The ports the start will get, as allocateAssignments picks them once the stopping copies freed theirs.
+  const keptNames = new Set([...runningNow].filter(kept));
+  const reserveNames = servicesWithPorts(config, [...names]);
+  if (config.proxy && !keptNames.has(PROXY_SERVICE_NAME)) reserveNames.push(PROXY_SERVICE_NAME);
+  const held = new Map([...stopping].flatMap(([name, info]) => {
+    const port = state[name]?.port ?? info.port;
+    return port === undefined ? [] : [[name, port] as const];
+  }));
+  const assignments = await predictAssignments(config, stateFile, reserveNames, keptNames, held, {
+    signal: options.signal,
+    ...(options.recorded !== undefined ? { recorded: options.recorded } : {}),
+  });
+  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
+  const generatedEnv = buildGeneratedEnv(assignments, config);
+  const references = (service: ServiceConfig | null): SetupReferences => ({
+    assignments,
+    options: hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
+  });
+  // Every step's references, also of steps that wait for the stop: a typo must not take a service down.
+  if (runsTopLevelSetup(config, options.setup)) setupCommands(config, null, references(null));
+  for (const name of names) if (stepsFor(config.services[name]!)) setupCommands(config, config.services[name]!, references(config.services[name]!));
+
+  const anySteps = runsTopLevelSetup(config, options.setup) || names.some((name) => stepsFor(config.services[name]!));
+  const deferred = anySteps ? 'setup runs after the stop' : 'image builds run after the stop';
+  for (const service of allocatable) {
+    const before = state[service.name]?.port;
+    const port = assignments[service.name]?.port;
+    if (before !== undefined && port !== before) return { skipped: `${deferred}: the port of ${service.name} changes from ${before} to ${port}` };
+  }
+  const localConfig = configForRunMode(rawConfig, 'local');
+  for (const [name, info] of stopping) {
+    // An older Portler did not record the mode: told apart as restart's plan does.
+    const ranIn = recordedRunMode(localConfig, name, info);
+    if (ranIn !== undefined && ranIn !== mode) return { skipped: `${deferred}: ${name} changes to ${mode === 'docker' ? 'Docker' : 'local'} mode` };
+    if ((info.prod === true) !== (options.prod === true)) return { skipped: `${deferred}: ${name} changes ${options.prod ? 'to' : 'from'} --prod` };
+    const mountsSet = info.dockerContainer !== undefined && (config.services[name]?.docker?.volumes ?? []).some((volume) => managedVolumeName(volume) !== undefined);
+    // A missing field: an older Portler started it, and which set it mounts is not known here.
+    if (mountsSet && info.volumeSet === undefined) return { skipped: `${deferred}: the volume set ${name} runs on is not recorded` };
+    if (info.volumeSet !== undefined && (info.volumeSet || undefined) !== (config.volumeSet || undefined)) {
+      return { skipped: `${deferred}: ${name} changes to another volume set` };
+    }
+  }
+  if (((await missingManagedVolumes(config, names)) ?? []).length > 0) return { skipped: `${deferred}: a volume is made first` };
+  options.signal?.throwIfAborted();
+
+  const receiptsPath = projectStatePath(config.projectDir, 'setup.json');
+  const receipts = await fs.readFile(receiptsPath, 'utf8').catch(() => null);
+  // As startPhase: `runtime:` images first, which run their service's setup steps in the build.
+  const generated = names.filter((name) => config.services[name]!.docker?.build?.generated);
+  if (generated.length > 0) {
+    const networks = await writeGeneratedDockerfiles(config, generated, options.signal);
+    await buildServiceImages(config, generated, assignments, options.signal, baseEnv, networks);
+  }
+  const setupMode = setupModeKey(config, mode, options.prod);
+  await pruneSetupReceipts(config, setupMode);
+  let project = false;
+  if (runsTopLevelSetup(config, options.setup)) {
+    const projectEnv = await withOwnerRuntime(buildProjectEnv(config, baseEnv, assignments, generatedEnv), config.runtime, 'top-level setup', config, options.signal);
+    await runSetupStep(config, null, projectEnv, setupMode, options.setup, options.signal, references(null));
+    project = true;
+  }
+  const services = new Set<string>();
+  const plainBuilds = new Set<string>();
+  // Services whose setup waits for the stop: a build that may use what it writes waits too.
+  const deferredSetup = new Set<string>();
+  // An image tag that more than one service builds: each build replaces the one before, and the start builds each
+  // right before its service runs. Built early, every service would run the last one, so those builds wait.
+  const builders = new Map<string, number>();
+  for (const other of Object.values(config.services)) {
+    if (other.docker?.build) builders.set(other.docker.image, (builders.get(other.docker.image) ?? 0) + 1);
+  }
+  for (const name of names) {
+    const service = config.services[name]!;
+    const dependencies = expandAndOrderServices(config, [name]).filter((other) => other !== name);
+    // Its setup may need them (a migration needs its database): it waits for the start, as before, and so does a build
+    // that may use what that setup writes. A build alone needs no running dependency, only their setup's output.
+    const waits = dependencies.some((other) => !kept(other));
+    if (waits && stepsFor(service)) {
+      deferredSetup.add(name);
+      continue;
+    }
+    if (dependencies.some((other) => deferredSetup.has(other))) continue;
+    if (stepsFor(service)) {
+      const hostEnv = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env;
+      const env = usesHostRuntime(service, options.setup)
+        ? await withOwnerRuntime(hostEnv, service.runtime, `service "${name}"`, config, options.signal) : hostEnv;
+      await runSetupStep(config, service, env, setupMode, options.setup, options.signal, references(service));
+      services.add(name);
+    }
+    // After its setup steps, as the service shell builds it.
+    if (service.docker?.build && !service.docker.build.generated && builders.get(service.docker.image) === 1) {
+      // With the environment the service shell would have built it with: DOCKER_CONFIG or a proxy from a use_env file.
+      const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
+      const hostEnv = dockerHostEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
+      await buildServiceImages(config, [name], assignments, options.signal, baseEnv, undefined, new Map([[name, hostEnv]]));
+      plainBuilds.add(name);
+    }
+  }
+  const ports = Object.fromEntries(Object.entries(assignments).map(([name, assignment]) => [name, assignment.port]));
+  return { done: { ports, setupMode, baseEnv, project, services, builds: new Set(generated), plainBuilds, receipts } };
+}
+
+/** `early` while the start matches what it saw; else undefined, with its setup receipts put back and the reason said. */
+async function earlySetupFor(
+  early: EarlySetup | undefined,
+  config: PortlerConfig,
+  assignments: Assignments,
+  setupMode: string,
+  newVolumes: readonly string[] | undefined,
+): Promise<EarlySetup | undefined> {
+  if (early === undefined) return undefined;
+  const moved = Object.keys({ ...early.ports, ...assignments }).find((name) => early.ports[name] !== assignments[name]?.port);
+  const reason = moved !== undefined
+    ? `the port of ${moved} is ${assignments[moved]?.port ?? 'gone'}, not ${early.ports[moved] ?? 'none'} as before the stop`
+    : newVolumes?.length ? `volume ${newVolumes.join(', ')} is new` : early.setupMode !== setupMode ? 'the setup mode changed' : undefined;
+  if (reason === undefined) {
+    early.confirmed = true;
+    return early;
+  }
+  // Receipts the early steps wrote held for the other ports: those steps run again too.
+  await forgetEarlySetup(config.projectDir, early, reason);
+  return undefined;
+}
+
 /** Behind `up` and `restart`: allocates ports and spawns in dependency order. The caller holds the
  * lifecycle lock, so `restart` can keep one lock across its stop and start. */
 export async function startPhase(
@@ -547,7 +734,8 @@ export async function startPhase(
   options.watcher?.plan(selectedNames, reserveNames);
   const readinessNames = servicesNeedingReadiness(config, selectedNames, requestedRootNames);
   // Before any port is reserved: a missing use_env file must not leave one behind.
-  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
+  // restart's early setup read it: one snapshot, so a setup step that edits a use_env file changes neither half alone.
+  const baseEnv = options.earlySetup?.baseEnv ?? await loadBaseEnv(config, { allowMissing: options.prod });
   // Ctrl-C may end the wait for another project's hold on the port registry: nothing
   // is reserved or started yet. Later waits are not cancellable on purpose: the pid
   // entry written after each spawn is how the rollback finds what to stop.
@@ -702,8 +890,9 @@ export async function startPhase(
     const projectSetupEnv = runsTopLevelSetup(config, options.setup)
       ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config, options.signal) : projectEnv;
 
+    const early = await earlySetupFor(options.earlySetup, config, assignments, setupModeKey(config, mode, options.prod), newVolumes);
     // Before setup and before anything starts: a failed build then leaves nothing behind.
-    const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated);
+    const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated && !early?.builds.has(name));
     if (generatedBuilds.length > 0) {
       const networks = await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
       await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv, networks);
@@ -722,7 +911,7 @@ export async function startPhase(
         process.stdout.write(`[portler] new volume ${newVolumes.join(', ')}: setup steps run again\n`);
       }
     }
-    if (options.setup !== false) {
+    if (options.setup !== false && !early?.project) {
       await runSetupStep(config, null, projectSetupEnv, setupMode, options.setup, options.signal, setupReferences(null));
     }
 
@@ -790,7 +979,8 @@ export async function startPhase(
         const { env: serviceEnv, explicitKeys } = serviceEnvs.get(serviceName)!;
         const hostEnv = hostEnvs.get(serviceName)!;
         // An image built from `runtime` runs the service's setup steps in its build.
-        if (options.setup !== false && !service.docker?.fromRuntime) {
+        const ranEarly = (done: ReadonlySet<string> | undefined): boolean => done?.has(serviceName) === true;
+        if (options.setup !== false && !service.docker?.fromRuntime && !ranEarly(early?.services)) {
           await runSetupStep(config, service, setupEnvs.get(serviceName) ?? hostEnv, setupMode, options.setup, options.signal, setupReferences(service));
         }
         options.signal?.throwIfAborted();
@@ -808,7 +998,8 @@ export async function startPhase(
             : undefined;
           staleId = stale?.status === 'running' ? stale.id : undefined;
           readyFrom = Date.now();
-          const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
+          const spawned = ranEarly(early?.plainBuilds) ? { ...service, docker: { ...service.docker!, build: { ...service.docker!.build!, prebuilt: true as const } } } : service;
+          const child = spawnService(config, spawned, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
           const group = child.pid === undefined ? undefined : { pid: child.pid, lost: false };
           if (group) groups.set(serviceName, group);
           child.once('exit', () => {
@@ -852,7 +1043,7 @@ export async function startPhase(
           if (containerRunning === undefined) return;
           const build = service.docker!.build;
           // A generated image is built before this; only a pull or a `build:` runs in the `docker run` script.
-          const slowStep = build?.generated ? undefined : `${build ? 'an image build' : 'an image pull'} can take a while`;
+          const slowStep = build?.generated || ranEarly(early?.plainBuilds) ? undefined : `${build ? 'an image build' : 'an image pull'} can take a while`;
           const notice = setTimeout(() => {
             const why = [slowStep, options.signal ? 'Ctrl-C stops and rolls back' : undefined].filter(Boolean).join('; ');
             process.stdout.write(`[portler] ${serviceName}: waiting for its container to run${why ? ` (${why})` : ''}\n`);

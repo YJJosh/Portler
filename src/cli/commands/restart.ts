@@ -1,12 +1,12 @@
 import { configForRunMode, loadBaseEnv, loadConfig, managedVolumeMount, managedVolumeName, type RunMode, withReleaseVolumeRoot } from '../../config/index.ts';
-import { makeAssignment, servicesToAllocate } from '../../ports/index.ts';
+import { makeAssignment, releasePorts, servicesToAllocate } from '../../ports/index.ts';
 import { buildProjectEnv } from '../../setup/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostOwnEnv, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
 import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
-import { assertContainerEnv } from '../../process/docker.ts';
+import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
 import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
@@ -15,7 +15,7 @@ import { UsageError, type ParsedArgs } from '../args.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { assertImageTargets, expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
-import { checkLaunch, launchConfig, prepareRuntimes, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
+import { checkLaunch, type EarlySetup, forgetEarlySetup, launchConfig, prepareRuntimes, setupBeforeStop, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
   prod: boolean;
@@ -515,6 +515,74 @@ export async function restartAccepts(
   }
 }
 
+/** restart's setup and image builds before its stop (setupBeforeStop). Returns what ran, or the exit code of a
+ * Ctrl-C (nothing stopped). A failure throws, saying that nothing was stopped. */
+async function setupWhileRunning(
+  rawConfig: PortlerConfig,
+  launch: RestartLaunch,
+  starting: readonly string[],
+  runningNow: ReadonlySet<string>,
+  before: PidsFile | null,
+  stopping: readonly string[],
+  stoppingNow: readonly string[],
+  named: readonly string[],
+  file: string | undefined,
+): Promise<EarlySetup | number | undefined> {
+  const stoppingSet = new Set(stopping);
+  const kept = [...runningNow].filter((name) => !stoppingSet.has(name)).flatMap((name) => before?.services[name] ?? []);
+  const recorded = new Map(stoppingNow.flatMap((name) => (before?.services[name] ? [[name, before.services[name]!] as const] : [])));
+  const cancel = new AbortController();
+  const onSignal = (signal: 'SIGINT' | 'SIGTERM' | 'SIGHUP') => () => cancel.abort(signal);
+  const handlers = { SIGINT: onSignal('SIGINT'), SIGTERM: onSignal('SIGTERM'), SIGHUP: onSignal('SIGHUP') } as const;
+  for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler);
+  try {
+    const early = await setupBeforeStop(withVolumeSet(rawConfig, launch), launch.mode, starting, runningNow, recorded, kept, {
+      prod: launch.prod,
+      ...(launch.setup !== undefined ? { setup: launch.setup } : {}),
+      images: launch.images,
+      ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
+      signal: cancel.signal,
+      ...(before !== null ? { recorded: before.services } : {}),
+    });
+    // A signal a step did not see (a Docker query, a file write) still stops the restart here.
+    cancel.signal.throwIfAborted();
+    if ('done' in early) return early.done;
+    if (early.skipped !== undefined) process.stdout.write(`[portler] ${early.skipped}\n`);
+    return undefined;
+  } catch (error) {
+    // What runs now: a step can have made an old copy exit.
+    const live = new Set(await liveServiceNames(rawConfig.projectDir, await readPids(rawConfig.projectDir)).catch(() => [...runningNow]));
+    const still = stoppingNow.filter((name) => live.has(name));
+    const running = still.length > 0 ? ` ${list(still)} ${still.length === 1 ? 'is' : 'are'} still running.` : '';
+    if (cancel.signal.aborted) {
+      const signal = String(cancel.signal.reason);
+      process.stderr.write(`[portler] restart stopped by ${signal} before it stopped anything.${running}\n`);
+      return signal === 'SIGINT' ? 130 : signal === 'SIGTERM' ? 143 : 129;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    // Only for a step command that ran and failed, of an owner whose old copy ran next to it.
+    const failed = /^setup (project|service:([^:]+)): command ".*" failed \(exit code \d+\)$/s.exec(message);
+    const besideOldCopy = failed !== null && (failed[2] === undefined ? still.length > 0 : still.includes(failed[2]));
+    // With what this restart used, recorded pins too: up starts them the same way.
+    const names = named.map((name) => ` ${shellQuote(name)}`).join('');
+    const fileFlag = file !== undefined ? ` --file ${shellQuote(file)}` : '';
+    const flags = [
+      fileFlag,
+      launch.prod ? ' --prod' : '',
+      launch.setup === true ? ' --setup' : launch.setup === false ? ' --no-setup' : '',
+      ...Object.entries(launch.images).map(([service, image]) => ` --image ${shellQuote(`${service}=${image}`)}`),
+      launch.volumeSet ? ` --volume-set ${shellQuote(launch.volumeSet)}` : '',
+    ].join('');
+    const up = `portler up${launch.mode === 'docker' ? ' docker' : ''} -d${flags}${names}`;
+    const hint = besideOldCopy
+      ? ` If the step fails only because the old copy still runs (a file in use, ETXTBSY, a database it holds), run "portler down${fileFlag}${names}", then "${up}".`
+      : '';
+    throw new Error(`${message.replace(/\.?$/, '.')} Restart stopped nothing.${running}${hint}`);
+  } finally {
+    for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
+  }
+}
+
 /** Stops the requested services (all by default) and starts them again detached, without releasing
  * their ports in between. Stopped dependencies start too; running ones are left alone. */
 export async function commandRestart(args: ParsedArgs): Promise<number> {
@@ -549,6 +617,13 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
     }
     await preflight(launch, starting, runningNow);
 
+    // Setup and image builds run while the old copies still run: a step that fails then stops nothing. With nothing to
+    // stop there is nothing to keep running, and the start runs them as up does.
+    const { stopping } = startingFor(rawConfig, runningNow);
+    const stoppingNow = stopping.filter((name) => runningNow.has(name));
+    let earlySetup = stoppingNow.length === 0 ? undefined : await setupWhileRunning(rawConfig, launch, starting, runningNow, before, stopping, stoppingNow, requested.length > 0 ? requestedRootNames : [], args.file);
+    if (typeof earlySetup === 'number') return earlySetup;
+
     // With no names, stop everything in pids.json, as `down` does, so services removed
     // from the config do not linger.
     const result = await stopServices(rawConfig.projectDir, requested.length > 0 ? requestedRootNames : undefined);
@@ -577,6 +652,12 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
       );
     }
 
+    // A stopped service the config no longer has does not start again: free its port, as down does, so a new
+    // service can take it.
+    const allocatableNow = new Set(servicesToAllocate(rawConfig).map((service) => service.name));
+    const gone = result.stopped.filter((name) => !allocatableNow.has(name));
+    if (gone.length > 0) await releasePorts(rawConfig.projectDir, gone);
+
     // The lock keeps out Portler commands, not a dependency exiting on its own, which startPhase would
     // start unchecked with this launch instead of its recorded one. So re-plan from what runs now;
     // startPhase refuses what the plan does not cover (StartSetChangedError), and this plans again.
@@ -592,6 +673,11 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           exited.length > 0
             ? `${list(exited)} exited on ${verb(exited, 'its', 'their')} own while restart was stopping ${stoppedText}`
             : `the services to start changed while restart was stopping ${stoppedText}`;
+        // What ran before the stop saw the old copies and the old plan.
+        if (earlySetup !== undefined && typeof earlySetup !== 'number') {
+          await forgetEarlySetup(rawConfig.projectDir, earlySetup, 'the plan changed after the stop');
+          earlySetup = undefined;
+        }
         let next: ReturnType<typeof planFor>;
         try {
           next = planFor(rawConfig, planProd, liveNow);
@@ -618,10 +704,13 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
           expectStart: starting,
           stoppedBefore: result.stopped,
+          ...(earlySetup !== undefined ? { earlySetup } : {}),
         });
         return 0;
       } catch (error) {
         if (!(error instanceof StartSetChangedError)) {
+          // A start that failed before it checked the early work (no free port, a volume in use): its receipts may not hold.
+          if (earlySetup !== undefined) await forgetEarlySetup(rawConfig.projectDir, earlySetup).catch(() => {});
           // The error names what restart stopped; what this start began, the rollback stops.
           // A DOMException (an abort) has a read-only message.
           if (result.stopped.length > 0 && error instanceof Error && !(error instanceof DOMException)) {
@@ -630,6 +719,7 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           throw error;
         }
         if (attempt >= 3) {
+          if (earlySetup !== undefined) await forgetEarlySetup(rawConfig.projectDir, earlySetup).catch(() => {});
           throw new Error(
             `services kept exiting while restart was starting them (${error.message}); nothing was started, so ${stoppedText} ` +
               `${stoppedVerb} stopped. Run "portler restart" again.`,

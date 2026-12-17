@@ -79,9 +79,12 @@ async function choosePort(
   state: StateFile | null,
   reservedPorts: Set<number>,
   ownRegisteredPort?: number,
+  /** Ports the project's stopping services hold now, which are free once they stop (predictAssignments). */
+  heldByStopping?: ReadonlySet<number>,
 ): Promise<number> {
   const { start, end } = config.portRange;
   const inRange = (port: number) => inPortRange(config, port);
+  const free = async (port: number): Promise<boolean> => heldByStopping?.has(port) === true || isFreeFor(config, service, port);
   // reservedPorts includes ports handed out earlier in this loop. Nothing is bound
   // yet, so without it two services restarting together could get the same port.
   if (
@@ -89,7 +92,7 @@ async function choosePort(
     isPort(ownRegisteredPort) &&
     inRange(ownRegisteredPort) &&
     !reservedPorts.has(ownRegisteredPort) &&
-    (await isFreeFor(config, service, ownRegisteredPort))
+    (await free(ownRegisteredPort))
   ) {
     return ownRegisteredPort;
   }
@@ -104,7 +107,7 @@ async function choosePort(
   for (const candidate of candidates) {
     if (!isPort(candidate)) continue;
     if (reservedPorts.has(candidate)) continue;
-    if (await isFreeFor(config, service, candidate)) return candidate;
+    if (await free(candidate)) return candidate;
   }
 
   const size = end - start + 1;
@@ -120,7 +123,7 @@ async function choosePort(
       reserved += 1;
       continue;
     }
-    const blocker = await blockerFor(config, service, port);
+    const blocker = heldByStopping?.has(port) === true ? undefined : await blockerFor(config, service, port);
     if (blocker === undefined) return port;
     const key = `${blocker.code} ${blocker.host}`;
     const seen = failures.get(key);
@@ -177,7 +180,34 @@ export async function allocateAssignments(
   options: { signal?: AbortSignal; recorded?: Readonly<Record<string, Pick<PidServiceInfo, 'port'>>> } = {},
 ): Promise<Assignments> {
   await assertUsableHosts(config, reserveServices, runningServiceNames, state, options);
-  return withRegistryLock(async () => {
+  return withRegistryLock(() => assign(config, state, reserveServices, runningServiceNames, options, undefined), { signal: options.signal });
+}
+
+/** What allocateAssignments would give once the services `heldBySelf` names have stopped, whose ports their running
+ * copies hold now; also stopping services the config no longer has free theirs. Reserves nothing. Another program can
+ * still take a port in between. */
+export async function predictAssignments(
+  config: PortlerConfig,
+  state: StateFile | null,
+  reserveServices: string[],
+  runningServiceNames: ReadonlySet<string>,
+  heldBySelf: ReadonlyMap<string, number>,
+  options: { signal?: AbortSignal; recorded?: Readonly<Record<string, Pick<PidServiceInfo, 'port'>>> } = {},
+): Promise<Assignments> {
+  await assertUsableHosts(config, reserveServices, runningServiceNames, state, options);
+  return withRegistryLock(() => assign(config, state, reserveServices, runningServiceNames, options, heldBySelf), { signal: options.signal });
+}
+
+async function assign(
+  config: PortlerConfig,
+  state: StateFile | null,
+  reserveServices: string[],
+  runningServiceNames: ReadonlySet<string>,
+  options: { recorded?: Readonly<Record<string, Pick<PidServiceInfo, 'port'>>> },
+  /** Set for a prediction, which writes nothing. */
+  heldBySelf: ReadonlyMap<string, number> | undefined,
+): Promise<Assignments> {
+  {
     const registry = await readRegistry();
     await pruneRegistry(registry);
 
@@ -190,7 +220,8 @@ export async function allocateAssignments(
 
     // So choosePort can reclaim them; callers guarantee these services are not running.
     for (const [portText, entry] of Object.entries(registry.ports)) {
-      if (entry.project === config.projectDir && reserveSet.has(entry.service)) {
+      // A prediction also frees what the stopping services reserved: once stopped, pruneRegistry drops it.
+      if (entry.project === config.projectDir && (reserveSet.has(entry.service) || heldBySelf?.has(entry.service) === true)) {
         delete registry.ports[portText];
       }
     }
@@ -203,6 +234,7 @@ export async function allocateAssignments(
 
     const assignments: Assignments = {};
     const allocatable = servicesToAllocate(config);
+    const heldPorts = heldBySelf === undefined ? undefined : new Set(heldBySelf.values());
 
     // Unselected running services get an assignment too: others may reference
     // ${other.port}, and state.json must stay complete.
@@ -224,11 +256,12 @@ export async function allocateAssignments(
     // A stopped service's recorded port may have been taken meanwhile, so it is probed.
     for (const service of allocatable) {
       if (assignments[service.name]) continue;
-      const port = await choosePort(config, service, state, reservedPorts, ownPorts.get(service.name));
+      const port = await choosePort(config, service, state, reservedPorts, ownPorts.get(service.name), heldPorts);
       assignments[service.name] = makeAssignment(service, port);
       reservedPorts.add(port);
     }
 
+    if (heldBySelf !== undefined) return assignments;
     for (const serviceName of reserveSet) {
       const assignment = assignments[serviceName];
       if (!assignment) continue;
@@ -247,7 +280,7 @@ export async function allocateAssignments(
 
     await writeRegistry(registry);
     return assignments;
-  }, { signal: options.signal });
+  }
 }
 
 /** Prunes every project's stale entries; returns how many. With `force`, a corrupt registry is reset instead of throwing. */
