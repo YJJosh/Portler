@@ -247,6 +247,9 @@ describe('runtime tools: Swift', () => {
       await assert.rejects(planVersion('swift', '6', target), new RegExp(`^Error: swift@6: ${reason.source}`));
       await assert.rejects(lockedPlan('swift@6', lock, target), new RegExp(`^Error: swift@6: ${reason.source}`));
     }
+    // `lock` works on every machine: one Portler never installs swift on does not hide a version that does not exist.
+    serve('https://www.swift.org/api/v1/install/releases.json', LIST);
+    await assert.rejects(lockEntry('swift@99'), /no swift release matches swift@99/);
   });
 
   it('installs a build signed with a Swift release key, and refuses another signature or another build in the file', { skip: targetNameOf(hostTarget()) !== 'linux-x64' && 'needs Linux x64 with glibc' }, async () => {

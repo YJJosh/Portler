@@ -46,14 +46,15 @@ describe('connection errors', () => {
     assert.equal(describeNetworkError(Object.assign(new Error(''), { code: 'ECONNRESET' })), 'the connection failed (ECONNRESET)');
     assert.equal(describeNetworkError(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })), 'socket hang up (ECONNRESET)');
 
-    // localhost has one or two addresses here; either way the reason names the refusal.
+    // localhost has one or two addresses here (an IPv6 one may be unreachable); either way the reason names the refusal.
     const closed = await new Promise<number>((resolve) => {
       const server = net.createServer().listen(0, '127.0.0.1', () => {
         const { port } = server.address() as net.AddressInfo;
         server.close(() => resolve(port));
       });
     });
-    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal }), /could not reach http:\/\/localhost:\d+\/x: (every address failed: )?connect ECONNREFUSED \S+(; connect ECONNREFUSED \S+)*$/);
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal }), /could not reach http:\/\/localhost:\d+\/x: (every address failed: )?connect E[A-Z]+ \S+(; connect E[A-Z]+ \S+)*$/);
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal }), /ECONNREFUSED/);
   });
 });
 
