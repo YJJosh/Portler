@@ -285,7 +285,7 @@ containers whose liveness cannot be checked; only --force stops them first.`,
     about: 'Prints a Docker Compose file for the project on stdout.',
     flags: [
       ['--prod', 'Use the production overrides'],
-      ['--release <path>', 'Render from a deploy.json release manifest (verifies the embedded portler.yml sha256 and pins image digests)'],
+      ['--release <path>', 'Render from a deploy.json release manifest (verifies the embedded portler.yml sha256 and pins image digests, labelling those services with the release)'],
       ['--image <service>=<image>', 'Render that Docker service from this image (repeatable)'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of managed "@" volumes'],
     ],

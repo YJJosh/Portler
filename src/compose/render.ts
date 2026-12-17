@@ -6,7 +6,7 @@ import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvV
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
-import { releaseProjectName } from './release.ts';
+import { releaseProjectName, type ReleaseManifest } from './release.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -14,12 +14,23 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
 const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
 const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
+// deploy.json is untrusted: without ":" no URL credentials fit, without "$" Compose interpolates nothing, and no line breaks or controls.
+const RELEASE_LABEL_FIELDS = [
+  { label: 'portler.release.name', field: 'name', pattern: /^[0-9A-Za-z][0-9A-Za-z ._@\/+-]{0,127}$/, shape: 'up to 128 letters, digits, spaces and "._@/+-"' },
+  { label: 'portler.release.version', field: 'version', pattern: /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/, shape: 'up to 128 letters, digits and "._+-"' },
+  { label: 'portler.release.commit', field: 'source.commit', pattern: /^[0-9A-Fa-f]{7,64}$/, shape: '7 to 64 hex digits' },
+] as const;
 
 export interface RenderComposeOptions {
   /** Fallback project name from `deploy.json`, used for managed volumes when `portler.yml` sets no `name:`. */
   releaseName?: string;
   /** True when the config came from an embedded `deploy.json` rather than a local checkout. */
   embeddedRelease?: boolean;
+  /**
+   * The `deploy.json` being rendered: each service that still runs its pinned `images.<service>.ref` gets
+   * `portler.release.*` labels. A field that is missing, or not a plain identifier, gets no label (invalid ones warn).
+   */
+  release?: Pick<ReleaseManifest, 'name' | 'version' | 'source' | 'images'>;
 }
 
 export interface RenderedCompose {
@@ -490,6 +501,26 @@ function renderProxyLabels(config: PortlerConfig, service: ServiceConfig): Recor
   return labels;
 }
 
+function releaseLabelValues(release: NonNullable<RenderComposeOptions['release']>, warnings: string[]): Record<string, string> {
+  const values = { name: release.name, version: release.version, 'source.commit': release.source?.commit };
+  const labels: Record<string, string> = {};
+  for (const { label, field, pattern, shape } of RELEASE_LABEL_FIELDS) {
+    const value = values[field];
+    if (value === undefined) continue;
+    // The value is never echoed: it is untrusted and may hold a secret or terminal escapes.
+    if (!pattern.test(value)) {
+      warnings.push(`release manifest ${field} is not ${shape}; the ${label} label is omitted.`);
+      continue;
+    }
+    labels[label] = escapeComposeInterpolation(value);
+  }
+  return labels;
+}
+
+function runsReleaseImage(release: NonNullable<RenderComposeOptions['release']>, service: ServiceConfig): boolean {
+  return Object.hasOwn(release.images, service.name) && service.docker?.image === release.images[service.name]!.ref;
+}
+
 function renderExpose(service: ServiceConfig): string[] | undefined {
   if (service.port === undefined) return undefined;
   return transportProtocols(serviceTransport(service)).map((protocol) =>
@@ -531,6 +562,9 @@ export function renderCompose(
 
   const selectedSet = new Set(selectedNames);
   const services: UnknownMap = {};
+  const pinnedServices = options.release ? selectedNames.filter((name) => runsReleaseImage(options.release!, config.services[name]!)) : [];
+  // Compose hashes labels into each service's config, so only services whose image comes from this release get them.
+  const releaseLabels = pinnedServices.length > 0 ? releaseLabelValues(options.release!, warnings) : {};
 
   for (const name of selectedNames) {
     const service = config.services[name]!;
@@ -582,8 +616,11 @@ export function renderCompose(
     const healthcheck = healthchecks.get(name);
     if (healthcheck) composeService.healthcheck = healthcheck;
 
-    const labels = renderProxyLabels(config, service);
-    if (labels) composeService.labels = labels;
+    const labels = {
+      ...renderProxyLabels(config, service),
+      ...(pinnedServices.includes(name) ? releaseLabels : {}),
+    };
+    if (Object.keys(labels).length > 0) composeService.labels = labels;
 
     services[name] = composeService;
   }
