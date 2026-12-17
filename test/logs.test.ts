@@ -380,13 +380,14 @@ async function fakeFollowDocker(projectDir: string): Promise<{ set: (name: strin
 d="${projectDir}"
 if [ "$1" = "inspect" ]; then
   [ -f "$d/docker-down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+  case "$*" in *StartedAt*) cat "$d/container-started"; exit 0 ;; esac
   id=$(cat "$d/container-id" 2>/dev/null) || { echo "Error: No such container: $6" >&2; exit 1; }
   printf '{"id":"%s","labels":{"portler.project":"%s","portler.service":"%s"},"running":%s}\\n' "$id" "$d" "$(cat "$d/container-service")" "$(cat "$d/container-running")"
   exit 0
 fi
 if [ "$1" = "logs" ]; then
   eval "last=\\\${$#}"
-  case "$*" in *--since*) printf 'OUT-%s+since\\n' "$last" ;; *) printf 'OUT-%s\\n' "$last" ;; esac
+  case "$*" in *--since*) printf 'OUT-%s+since=%s\\n' "$last" "$4" ;; *) printf 'OUT-%s\\n' "$last" ;; esac
   exit "$(cat "$d/logs-exit" 2>/dev/null || echo 0)"
 fi
 exit 1
@@ -397,6 +398,7 @@ exit 1
   await set('container-service', 'db');
   await set('container-running', 'true');
   await set('container-id', 'id1');
+  await set('container-started', 'start-1');
   await fs.writeFile(
     path.join(projectDir, '.portler', 'pids.json'),
     JSON.stringify({
@@ -475,7 +477,10 @@ it('follows a Docker service into its next container once it runs, the same one 
   await follow.nextPoll();
   assert.equal(follow.output(), '[db] OUT-id1\n[db] OUT-id2\n');
   await follow.nextPoll();
-  assert.equal(follow.output(), '[db] OUT-id1\n[db] OUT-id2\n[db] OUT-id2+since\n', 'the same container running again: only what it printed since');
+  assert.match(follow.output(), /^\[db\] OUT-id1\n\[db\] OUT-id2\n\[db\] OUT-id2\+since=\d{4}-\d\d-\d\dT[^\n]+\n$/, 'a container that kept running: only what it printed since');
+  await set('container-started', 'start-2');
+  await follow.nextPoll();
+  assert.match(follow.output(), /\[db\] OUT-id2\+since=start-2\n$/, 'a container started again: its new run, by the daemon clock');
   await set('docker-down', '');
   await follow.nextPoll();
   assert.match(follow.errors(), /warning: could not ask Docker about the container of "db": Cannot connect to the Docker daemon; still waiting for it/);
@@ -485,10 +490,10 @@ it('follows a Docker service into its next container once it runs, the same one 
   await fs.writeFile(`${logPath}.new`, 'NEXT-RUN\n');
   await fs.rename(`${logPath}.new`, logPath);
   await follow.nextPoll();
-  assert.equal(follow.output(), '[db] OUT-id1\n[db] OUT-id2\n[db] OUT-id2+since\n[db] NEXT-RUN\n');
+  assert.match(follow.output(), /\[db\] OUT-id2\+since=start-2\n\[db\] NEXT-RUN\n$/);
 });
 
-it('ends a Docker follow with 1 when docker logs fails on a container that still runs, and waits when it stopped', async (t) => {
+it('ends a Docker follow with 1 when docker logs fails twice on a container that still runs, and waits when it stopped', async (t) => {
   const { set } = await fakeFollowDocker(projectDir);
   await set('logs-exit', '1');
   await set('container-running', 'false');
@@ -502,6 +507,8 @@ it('ends a Docker follow with 1 when docker logs fails on a container that still
   await follow.started;
   assert.equal(follow.output(), '[db] OUT-id1\n', 'a container being removed: keep waiting');
   await set('container-running', 'true');
+  await follow.nextPoll();
+  assert.match(follow.output(), /^\[db\] OUT-id1\n\[db\] OUT-id1\+since=\d{4}-[^\n]+\n$/, 'a stream that failed once is tried again from where it stopped');
   await follow.nextPoll().catch(() => {});
   assert.equal(await follow.ended, 1);
 });

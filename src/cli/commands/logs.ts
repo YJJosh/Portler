@@ -7,6 +7,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { type ClusterInfo, deployedK8sServices, launchCluster, launchedServices, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
 import { createLinePrinter, inspectResource, type LinePrinter, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath, SERVICE_LABEL } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
+import { runCommand } from '../../util/exec.ts';
 import { sleep } from '../../util/sleep.ts';
 import type { PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -17,6 +18,8 @@ import { containerEngineCommand } from '../../process/engine.ts';
 const FOLLOW_POLL_MS = 250;
 // Each look for a service's next run reads pids.json and runs `docker inspect`.
 const CONTAINER_POLL_MS = 1000;
+// A `docker logs` that ran at least this long before it failed may be tried again.
+const STREAM_RETRY_MS = 5000;
 
 type LogSource =
   /** `runFile`: the service's log file as it was before its container was found (a detached run writes it too). */
@@ -33,6 +36,13 @@ async function ownedContainer(containerName: string, projectDir: string, service
   return ownershipVerdict(inspected.labels, projectDir) === 'owned' && inspected.labels[SERVICE_LABEL] === serviceName
     ? { status: 'owned', id: inspected.id, running: inspected.running === true }
     : { status: 'none' };
+}
+
+// When the container's current run started, by the Docker daemon's clock (`.State.StartedAt`).
+async function containerStartedAt(containerId: string): Promise<string | undefined> {
+  const result = await runCommand(containerEngineCommand(), ['inspect', '--type', 'container', '--format', '{{.State.StartedAt}}', containerId]);
+  const text = result.stdout.trim();
+  return result.code === 0 && text !== '' ? text : undefined;
 }
 
 async function ownedContainerId(containerName: string, projectDir: string, serviceName: string): Promise<string | undefined> {
@@ -228,16 +238,27 @@ async function followDockerService(
 ): Promise<number> {
   const filePath = serviceLogPath(projectDir, serviceName);
   let sinceArgs = tail === undefined ? [] : ['--tail', String(tail)];
+  let started = await containerStartedAt(containerId);
   let warned = false;
+  let retried = false;
   for (;;) {
+    const streamStart = Date.now();
     const code = await runCommandLogs(serviceName, containerEngineCommand(), ['logs', '--follow', ...sinceArgs, containerId]);
-    // The same container may run again (`docker restart`, a daemon that came back): only what it printed since.
-    sinceArgs = ['--since', new Date().toISOString()];
+    // This machine's clock: only for a stream of a container that kept running (a daemon that dropped it and came back).
+    const endedAt = new Date().toISOString();
+    if (code === 0 || Date.now() - streamStart >= STREAM_RETRY_MS) retried = false;
     if (code === 1) {
       const now = await ownedContainer(containerId, projectDir, serviceName);
       if (now.status === 'owned' && now.id === containerId && now.running) {
-        process.exitCode = 1;
-        return 1;
+        // Once more from where it stopped; a second quick failure (a log driver `docker logs` cannot read) is final.
+        if (retried) {
+          process.exitCode = 1;
+          return 1;
+        }
+        retried = true;
+        sinceArgs = ['--since', endedAt];
+        await sleep(CONTAINER_POLL_MS);
+        continue;
       }
     }
     for (;;) {
@@ -253,10 +274,16 @@ async function followDockerService(
       }
       if (next.status !== 'owned' || !next.running) continue;
       warned = false;
+      runFile = (await currentFileGeneration(filePath)) ?? runFile;
+      const nextStarted = await containerStartedAt(next.id);
       if (next.id !== containerId) {
-        containerId = next.id;
         sinceArgs = [];
+      } else {
+        // Started again (`docker restart`): its new run, by the daemon's clock. Else it kept running.
+        sinceArgs = ['--since', nextStarted !== undefined && nextStarted !== started ? nextStarted : endedAt];
       }
+      containerId = next.id;
+      started = nextStarted;
       break;
     }
   }
@@ -326,9 +353,9 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const containerName = entry?.dockerContainer;
     const filePath = serviceLogPath(projectDir, serviceName);
 
-    // Before the container is looked up: a run that replaces it meanwhile writes a newer file.
-    const runFile = containerName ? await currentFileGeneration(filePath) : undefined;
     const containerId = containerName ? await ownedContainerId(containerName, projectDir, serviceName) : undefined;
+    // Right after the lookup: a later run (one that replaces the container) writes a newer file.
+    const runFile = containerId ? await currentFileGeneration(filePath) : undefined;
     const localGone = !(serviceName === PROXY_SERVICE_NAME && config.proxy) && (!entry || (hasLaunchRecord && (await serviceLiveness(projectDir, serviceName, entry)).status === 'dead'));
     const inCluster = entry?.runMode === 'k8s' || (localGone && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
     if (inCluster) {
