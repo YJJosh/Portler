@@ -59,6 +59,7 @@ export default defineConfig({
             { text: 'Sharing over the network', link: '/guide/sharing' },
             { text: 'Kubernetes mode', link: '/guide/kubernetes' },
             { text: 'Portler in CI', link: '/guide/ci' },
+            { text: 'Interactive mode', link: '/guide/interactive' },
           ],
         },
       ],

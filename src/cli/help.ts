@@ -23,12 +23,16 @@ const COMMANDS: Record<string, CommandHelp> = {
       'up [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]',
       'up docker [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]',
       'up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]',
+      'up -i',
     ],
     about: `Assigns free ports, runs setup steps and starts the services (and what they depend on).
 "up" runs each service on this machine, or in Docker when it has Docker config; "up docker"
 runs everything in containers; "up k8s" deploys to the current kubectl context.`,
     flags: [
       ['-d, --detach', 'Start in the background; "portler down" stops them'],
+      ['-i, --interactive', `Pick services, volume set and share in a terminal app, then start: "portler up -i",
+with no other arguments. Needs the portler-interactive package and a terminal; scripts
+and agents use the flags below`],
       ['--share <target>', `Also listen on another network, with URLs that work from other machines.
 <target>: tailscale (Tailscale IP), tailscale-dns (MagicDNS name), an IP address
 of this machine, or none (env fallback: PORTLER_SHARE). "restart" and a later
@@ -390,6 +394,7 @@ ${groups.join('\n\n')}
 
 Common options
   -f, --file <path>  Use another portler.yml (not for "init" and "update"; in "logs", -f is --follow)
+  -i, --interactive  "portler -i": a terminal app for your projects and volumes (portler-interactive package)
   -h, --help         Show help
   -v, --version      Print the version
 

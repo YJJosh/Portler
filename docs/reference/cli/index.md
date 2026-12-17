@@ -6,6 +6,7 @@ portler start [service] [--prod] [--drain-ms <ms>]
 portler up [service...] [--detach] [--share <target>] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
 portler up docker [service...] [--detach] [--share <target>] [--prod] [--setup|--no-setup] [--volume-set <name>] [--image <service>=<image>]
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
+portler up -i
 portler down [docker|k8s] [service...] [--volumes] [--force]
 portler compose render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>]
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy] [--requests <service>=…] [--limits <service>=…] [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
@@ -33,6 +34,7 @@ portler update [--check [--json] | --force]
 | Flag | Description |
 | --- | --- |
 | `-f, --file <path>` | Use a specific portler.yml file (not for `init`; for `logs`, `-f` means `--follow`; use `--file` there) |
+| `-i, --interactive` | `portler -i` opens the [interactive app](/guide/interactive) (the `portler-interactive` package) on the project list, `portler up -i` on this folder's project. Needs a terminal: without one it exits 2. Not for scripts or agents |
 | `-h, --help` | Show help (also `portler help`). `portler <command> --help` or `portler help <command>` shows one command's flags, examples and notes |
 | `-v, --version` | Print the version (also `portler version`) |
 

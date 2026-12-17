@@ -29,6 +29,7 @@ import { commandVolumesAll } from './commands/volumes-all.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
+import { interactiveArgs, runInteractive } from './interactive.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 import { printable } from '../util/terminal.ts';
 
@@ -163,6 +164,12 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     const spec: unknown = JSON.parse(rawArgs[1] ?? 'null');
     if (!isForwardSpec(spec)) throw new Error('__k8s-forward expects a forward spec JSON argument');
     return runForwardSupervisor(spec);
+  }
+
+  const interactive = interactiveArgs(rawArgs);
+  if (interactive) {
+    ensureSupportedPlatform();
+    return runInteractive(interactive);
   }
 
   const args = usage(() => parseArgs(rawArgs.slice(1), command));

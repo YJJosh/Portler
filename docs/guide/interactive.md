@@ -1,0 +1,83 @@
+# Interactive mode
+
+`portler -i` opens a terminal app for people: a list of your projects, where you open one, pick its volume set and how it is shared, and start or stop it. It also lists every Portler volume on this machine with what uses it.
+
+The app is a separate package, `portler-interactive`, so Portler itself keeps no dependencies and its commands stay the same for scripts and agents. The app only reads `portler ps --all --json` and `portler volumes --all --json` and runs normal `portler` commands, which it shows before they run. Whatever the app does, the plain CLI does too.
+
+## Install
+
+```bash
+npm install -g portler-interactive
+```
+
+It needs Node.js 22.19 or newer, Linux or macOS (also WSL), and a Portler with `ps --all`. It finds no Portler of its own: it runs the `portler` that started it (`portler -i`), or `portler` on `PATH`.
+
+From a Portler checkout instead:
+
+```bash
+cd interactive
+npm ci && npm run build && npm link   # installs the portler-interactive command
+```
+
+### A shorter name
+
+The package installs one command, `portler-interactive`. Give it any name you like, for example `port`:
+
+```bash
+ln -s "$(command -v portler-interactive)" ~/.local/bin/port   # a folder on your PATH
+# or, in ~/.zshrc or ~/.bashrc:
+alias port=portler-interactive
+```
+
+MacPorts also installs a `port` command; pick another name if you use it.
+
+## Start it
+
+| Command | Opens |
+| --- | --- |
+| `portler -i`, `port` | The project list |
+| `portler up -i`, `port up` | The project in this folder: pick services, volume set and share, then `up` |
+
+`-i` takes no other arguments. Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input. Without the package, `portler -i` says how to install it and exits 1.
+
+## Screens
+
+**Projects.** Every project Portler knows on this machine (as [`ps --all`](/reference/cli/ps#all-projects-ps-all) lists them), running ones first, with how many services run, the volume set and share they run with, and the folder. Type `/` to filter by name or folder. `enter` (or a click on the selected row) opens a project.
+
+**A project.** Its services with mode, state, port and URL, then its **volume set** and **share**. `enter` on either opens a picker: the volume sets that exist for this project (from [`volumes --all`](/reference/cli/volumes#volumes-all)) or a new name, and `off`, `tailscale`, `tailscale-dns` or an IP address of this machine. `space` picks services; with none picked, an action applies to all. The line at the bottom shows the command `u` runs.
+
+**All volumes** (`v`). Every Portler volume on this machine: its project, set, size, whether a running or stopped container uses it, and its owner folder, also when that folder is gone. The selected volume shows its full name and the containers that use it.
+
+## What each key runs
+
+Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key.
+
+| Key | Runs | Asks first |
+| --- | --- | --- |
+| `u` on a stopped project | `portler up -d [service...] [--volume-set <set>] [--share <target>]` | no |
+| `u` on a running project, same settings | `portler restart <service...>` for the picked services that do not run (`up` refuses running ones) | no |
+| `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings | yes |
+| `d` | `portler down [service...]` | yes |
+| `r` | `portler restart [service...]` | no |
+| `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |
+| `x` on a volume | `portler volumes remove <volume>` in its owner folder | yes |
+| `x` on a volume of a gone linked checkout | `portler volumes prune` in the checkout it came from, then `--yes` | yes, after the list |
+
+The app never passes `--force`. It offers to remove only a volume that no container uses, running or stopped, and Portler checks again before it deletes anything. It offers nothing for a production volume (remove it with `--prod` in its folder), a volume without Portler's labels, or one whose folder is gone and was no linked checkout.
+
+## Keys
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓`, `j` `k` | Move |
+| `enter` | Open a project, change the volume set or share |
+| `esc` | Back (quit on the first screen) |
+| `/` | Filter |
+| `R` | Read the lists again |
+| `q`, Ctrl-C | Quit |
+
+The mouse wheel moves, and a click selects (a second click opens). Colors follow [`NO_COLOR`](https://no-color.org); the selection stays visible without them. The app uses the terminal's alternate screen, as `less` and `htop` do, and works in tmux and over SSH.
+
+## For tools and agents
+
+Agents and scripts never use `-i`: they run the commands in the table above and read `--json`. `portler -i` sets `PORTLER_INTERACTIVE_PORTLER` to a JSON array (the file and arguments that run that Portler) for the app; set it to a command name, such as `devportler`, to run another Portler.

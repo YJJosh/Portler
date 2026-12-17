@@ -6,7 +6,10 @@ Start services: assign ports, resolve env, and launch in dependency order.
 portler up [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]
 portler up docker [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]
 portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]
+portler up -i
 ```
+
+`portler up -i` picks services, volume set and share in the [interactive app](/guide/interactive), then runs `portler up -d` with them. It takes no other arguments and needs a terminal and the `portler-interactive` package.
 
 ## Behavior
 
@@ -37,6 +40,7 @@ portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<im
 | `--setup` | Run every plain setup step of the selection, dependencies and root included, ignoring receipts. `if_missing` steps still skip while their path exists |
 | `--no-setup` | Run no setup command on this machine (receipts are still reconciled); cannot be combined with `--setup`. Steps built into an image from [`runtime:`](/guide/runtimes#setup-steps-run-in-the-build) still run in that build |
 | `-d, --detach` | Start in the background; local service output is captured to `.portler/logs/` |
+| `-i, --interactive` | Pick services, volume set and share in the [interactive app](/guide/interactive), then start; alone, with a terminal |
 | `--share <target>` | Make the stack reachable from other machines: `tailscale`, `tailscale-dns`, an IP address of this machine, or `none` ([sharing](/guide/sharing)); env fallback `PORTLER_SHARE`. Not with `--prod` |
 | `--volume-set <name>` | Run against the `--<name>` variants of all managed `@` volumes ([volume sets](/guide/volumes#volume-sets)); env fallback `PORTLER_VOLUME_SET` |
 | `--image <service>=<image>` | Run that Docker service from this image instead of building it; repeatable ([prebuilt images](/guide/docker#prebuilt-images)) |

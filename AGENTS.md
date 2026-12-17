@@ -34,6 +34,20 @@ user documentation lives in [`docs/`](docs/).
   `node --experimental-strip-types bin/portler.ts`). `npm run dev:link`
   installs the build as `devportler`, leaving an installed `portler` alone.
 
+## The interactive app (`interactive/`)
+
+- `portler -i` and `portler up -i` (`src/cli/interactive.ts`) start the
+  `portler-interactive` command from `PATH`; that package lives in `interactive/`
+  with its own `package.json`, lock and checks (`cd interactive && npm ci && npm
+  run verify`, a separate CI job). It is the only place a runtime dependency
+  (the `@earendil-works/pi-tui` terminal library) is allowed; Portler never
+  imports from it, and neither the npm package nor the binary contains it.
+- The app reads `portler ps --all --json` and `portler volumes --all --json` and
+  runs plain `portler` commands (`interactive/src/commands.ts`). A new action needs
+  a CLI command an agent could run first; the app never passes `--force`.
+  `interactive/test/contract.test.ts` runs this checkout's Portler, so a JSON
+  change the app cannot read fails there: change both in the same PR.
+
 ## Tests
 
 - CI runs on Ubuntu and macOS with Node 22 and 24. Windows is not supported.
@@ -77,6 +91,7 @@ user documentation lives in [`docs/`](docs/).
   with `selfCommand` (`src/process/self.ts`), never from `process.argv[1]` or a
   path built from `import.meta.url`. `bin/portler.ts` has no top-level await,
   because the binary bundles it as CommonJS.
+- `interactive/`: the `portler-interactive` package (see above).
 - `src/cli/`: argument parsing (`args.ts`), help text (`help.ts`), the
   `portler init` sample (`sample.ts`) and one file per command in `commands/`.
 - `src/config/`: loading and validating `portler.yml`.
