@@ -26,7 +26,7 @@ Lists this project's volumes with their volume set, declaring services, size, th
 
 `portler volumes --all` (or `-a`, also `volumes list --all`) lists every Portler volume on this machine, from any folder: every Docker volume whose name starts with `portler-`. It reads only, and takes no `--prod`, `--volume-set` or `--file`.
 
-For each volume it shows its project and owner (the `portler.project` label: the folder, also when it is gone, or a production `name:`), its volume set, its size, and what uses it: a running container (`running`), only stopped ones (`stopped`), or nothing (`none`). Every Docker call has a deadline of 15 seconds. When Docker does not answer, it says so and exits 3; when only some lookups fail, it lists what it found, warns, and exits 3.
+For each volume it shows its project (its folder's name, as `ps --all` calls it, or a production `name:`) and owner (the `portler.project` label: the folder, also when it is gone, or a production `name:`), its volume set, its size, and what uses it: a running container (`running`), only stopped ones (`stopped`), or nothing (`none`). Every Docker call has a deadline of 15 seconds. When Docker does not answer, it says so and exits 3; when only some lookups fail, it lists what it found, warns, and exits 3.
 
 ```text
 $ portler volumes -a

@@ -47,6 +47,14 @@ export async function folderState(dir: string): Promise<FolderState> {
   }
 }
 
+/**
+ * What lists of every project (`ps --all`, `down --all`, `volumes --all`) call a project: its folder's name. Two
+ * checkouts of one app share their `name:`, but not their folder, and each runs on its own.
+ */
+export function projectLabel(dir: string): string {
+  return path.basename(dir) || dir;
+}
+
 /** `dir` with the home folder as `~`, for tables. */
 export function home(dir: string): string {
   const homeDir = os.homedir();

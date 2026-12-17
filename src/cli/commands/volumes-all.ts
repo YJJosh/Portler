@@ -9,7 +9,7 @@ import type { CommandResult } from '../../util/exec.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson, printTable } from '../table.ts';
-import { folderState, home, type FolderState } from '../known-projects.ts';
+import { folderState, home, projectLabel as folderLabel, type FolderState } from '../known-projects.ts';
 import { DEADLINE_TEXT, runnerWithDeadline } from '../bounded-runner.ts';
 
 const ENGINE_DEADLINE_MS = 15_000;
@@ -117,7 +117,7 @@ function ownerLabel(volume: VolumeView): string {
 
 function projectLabel(volume: VolumeView): string {
   if (volume.owner === null) return '?';
-  return volume.ownerKind === 'name' ? volume.owner : path.basename(volume.owner);
+  return volume.ownerKind === 'name' ? volume.owner : folderLabel(volume.owner);
 }
 
 export async function commandVolumesAll(args: ParsedArgs): Promise<number> {

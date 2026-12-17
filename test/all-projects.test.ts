@@ -262,6 +262,30 @@ describe('ps --all', () => {
     assert.doesNotMatch((await portler(['ps', '-a'])).stdout, /volume set: \)/);
   });
 
+  it('calls a project by its folder\'s name, as down --all does, with a name: that differs next to it', async () => {
+    const config = (name: string) => `name: ${name}\nservices:\n  web:\n    command: node -e "${SERVER}"\n    port: 3000\n    port_env: PORT\n`;
+    // Two checkouts of one app: the same name:, two folders.
+    const bar = await project('bar', config('foo'));
+    await recordKnownProject(bar, path.join(bar, 'portler.yml'));
+    const web = await runningService(bar);
+    await updatePids(bar, (pids) => Object.assign(pids.services, { web }));
+    const copy = await project('bar-copy', config('foo'));
+    await recordKnownProject(copy, path.join(copy, 'portler.yml'));
+    const same = await project('same', config('same'));
+    await recordKnownProject(same, path.join(same, 'portler.yml'));
+
+    const { stdout } = await portler(['ps', '-a']);
+    assert.match(stdout, /^bar \(name: foo\) {2}running {2}/m);
+    assert.match(stdout, /^bar-copy \(name: foo\) +\d{4}-\d\d-\d\d /m);
+    assert.match(stdout, /^same +\d{4}-\d\d-\d\d /m, 'no note when name: is the folder\'s name');
+    const projects = (JSON.parse((await portler(['ps', '-a', '--json'])).stdout) as { projects: Array<ProjectJson & { folderName: string }> }).projects;
+    const names = (dir: string) => projects.filter((entry) => entry.dir === dir).map((entry) => [entry.name, entry.folderName]);
+    assert.deepEqual([names(bar), names(copy), names(same), names(shop)], [[['foo', 'bar']], [['foo', 'bar-copy']], [['same', 'same']], [['shop', 'shop']]]);
+
+    const down = await portler(['down', '--all']);
+    assert.match(down.stdout, /^ {2}bar +\S*bar +web /m, 'down --all lists it by the same name');
+  });
+
   it('takes no service names and no --file', async () => {
     assert.equal((await portler(['ps', '-a', 'web'])).code, 2);
     assert.equal((await portler(['ps', '--all', '--file', 'x.yml'])).code, 2);

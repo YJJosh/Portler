@@ -66,7 +66,7 @@ For each project it checks, as `ps` does, whether each recorded service still ru
 
 Ctrl-C stops the lookups it started and exits 130.
 
-Running projects come first, each with its running services, then the stopped ones in one table:
+Running projects come first, each with its running services, then the stopped ones in one table. A project is called by its folder's name, as in [`down --all`](/reference/cli/down#every-project-down-all) and [`volumes --all`](/reference/cli/volumes#volumes-all), so two checkouts of one app have two names; when the `name:` in its `portler.yml` differs, it follows in parentheses:
 
 ```text
 $ portler ps -a
@@ -75,6 +75,11 @@ shop  running  ~/code/shop  (volume set: demo)
   -------  ------  -------  -----  ----------------------
   web      local   running  51764  http://localhost:51764
   db       docker  running  51000  http://localhost:51000
+
+shop-copy (name: shop)  running  ~/code/shop-copy
+  SERVICE  MODE   STATUS   PORT   URL
+  -------  -----  -------  -----  ----------------------
+  web      local  running  51790  http://localhost:51790
 
 STOPPED  LAST UP           FOLDER
 -------  ----------------  ------------------------------------------
@@ -87,6 +92,7 @@ broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 | Field | Meaning |
 | --- | --- |
 | `name` | `name:` from `portler.yml`, else the folder's name |
+| `folderName` | The folder's name: what the table, `down --all` and `volumes --all` call the project |
 | `dir` | The project folder (where `up` ran) |
 | `folder` | `present`, `gone` (proven missing) or `unknown` (cannot be checked) |
 | `status` | `running` (a service runs), `unknown` (none runs, but one or the project's state could not be checked) or `stopped` |
