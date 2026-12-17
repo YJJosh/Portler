@@ -50,7 +50,8 @@ describe('lifecycle fixes', () => {
     const restart = portler('restart', 'api');
     assert.equal(restart.status, 1);
     assert.match(restart.stdout, /stopped: api/);
-    assert.match(restart.stderr, /error: .*Restart had stopped api, so it is not running now\.\n/);
+    assert.match(restart.stderr, /error: .*Restart had stopped api before this; "portler ps" shows what runs now\.\n/);
+    assert.doesNotMatch(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
   });
 
   it('restart accepts proxy.url with an automatic proxy port, and checks the env of top-level setup before it stops', async () => {

@@ -442,7 +442,8 @@ async function prepareRestart(
   // startPhase's checks, run before the stop on the config it will run: a failure after the stop would
   // leave the services down (run mode, commands, container names, --image targets, required env).
   const finalConfig = rawConfig;
-  const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>): Promise<void> => {
+  // `resolveRuntimes: false` for up's restart hint, which must not download anything.
+  const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>, resolveRuntimes = true): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
     await assertVolumesFree(runConfig, names);
@@ -479,7 +480,7 @@ async function prepareRestart(
     const projectEnv = projectSetup && runConfig.setup?.length ? buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv) : {};
     assertEnvRequirements(runConfig, names, baseEnv, { projectSetup, projectEnv, envs });
     // Last, as it may download: a runtime entry with no release, or one portler.lock does not name, fails here.
-    await prepareRuntimes(runConfig, names, plan.setup);
+    if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup);
   };
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
 }
@@ -503,7 +504,7 @@ export async function restartAccepts(
   try {
     const prepared = await prepareRestart(loadedConfig, request, before, runningNow);
     if (prepared.launch.replayed.length > 0 || prepared.launch.droppedPins.length > 0) return false;
-    await prepared.preflight(prepared.launch, prepared.starting, runningNow);
+    await prepared.preflight(prepared.launch, prepared.starting, runningNow, false);
     return true;
   } catch {
     return false;
@@ -607,9 +608,9 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
         return 0;
       } catch (error) {
         if (!(error instanceof StartSetChangedError)) {
-          // startPhase says "before any service started" of its own run; the services restart stopped are down too.
+          // startPhase says "before any service started" of its own run, not that restart stopped some first.
           if (result.stopped.length > 0 && error instanceof Error) {
-            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText}, so ${stoppedVerb === 'is' ? 'it is' : 'they are'} not running now.`;
+            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`;
           }
           throw error;
         }

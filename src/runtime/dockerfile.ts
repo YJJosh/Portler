@@ -465,8 +465,6 @@ export function assertNeedsListed(entries: readonly string[], owner: string): vo
   }
 }
 
-/** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
- * build needs from this machine's network setup. Caller holds the lifecycle lock. */
 /** Resolves the `runtime:` entries of the named services' generated builds, as writeGeneratedDockerfiles does, without
  * writing anything. Throws when an entry cannot go into an image. */
 export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal) {
@@ -481,6 +479,8 @@ export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNam
   return { generated, rootTools, runtimes };
 }
 
+/** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
+ * build needs from this machine's network setup. Caller holds the lifecycle lock. */
 export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
   const networks = new Map<string, ImageNetwork>();
   const { generated, rootTools, runtimes } = await resolveGeneratedRuntimes(config, serviceNames, signal);

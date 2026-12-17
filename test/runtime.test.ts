@@ -562,6 +562,19 @@ describe('runtime: commands on this machine', () => {
     }
   });
 
+  it('downloads nothing while up decides whether to offer a restart of a running service', { timeout: 30_000 }, async () => {
+    const yaml = (entry: string) => [`runtime: ${entry}`, 'services:', '  api:', '    command: exec sleep 30', ''].join('\n');
+    const dir = await project([yaml('node@24')]);
+    cleanup.unshift(async () => void (await portler(dir, ['down'])));
+    assert.equal((await portler(dir, ['up', '-d'])).status, 0);
+    await fs.writeFile(path.join(dir, 'portler.yml'), yaml('node@22'));
+    const before = downloads().length;
+    const again = await portler(dir, ['up', '-d']);
+    assert.notEqual(again.status, 0);
+    assert.match(again.stderr, /already running/);
+    assert.deepEqual(downloads().slice(before), [], 'node 22 is not downloaded for the hint');
+  });
+
   it('asks no server anything for a project without runtime', async () => {
     const dir = await project(['services:', '  api:', '    command: x', 'tasks:', '  t: echo plain']);
     const before = upstream.requests.length;
