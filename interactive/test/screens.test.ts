@@ -300,6 +300,26 @@ describe('after review', () => {
     assert.match(lines.at(-1)!, /y yes/);
   });
 
+  it('never draws more lines than the screen has, for a picker or a long confirm', () => {
+    for (const height of [5, 6]) {
+      const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
+      type(app, DOWN, DOWN, ENTER);
+      const lines = app.render(80, height);
+      assert.equal(lines.length, height, lines.join('\n'));
+      const shown = lines.findLastIndex((line) => /^> /.test(line));
+      assert.ok(shown >= 0, lines.join('\n'));
+      app.click(shown);
+      assert.equal(app.hasDialog, false);
+    }
+    const { app } = start(new VolumesScreen());
+    const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
+    app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
+    type(app, 'x');
+    const lines = app.render(40, 8);
+    assert.equal(lines.length, 8);
+    assert.match(lines.join('\n'), /Delete volume/);
+  });
+
   it('takes a pasted name in the input dialog', () => {
     const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
     type(app, DOWN, DOWN, ENTER);

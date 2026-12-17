@@ -196,6 +196,19 @@ describe('what the project records', () => {
     assert.ok(outcome.confirm);
   });
 
+  it('stops first when a base stack starts a stopped service recorded on a set', () => {
+    const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), service('db', { mode: 'docker', volumeSet: 'blue' })] });
+    const volumes = [volume('portler-blue2-x-web', 'web', { users: [{ container: 'b-web', state: 'running', project: stack.dir, service: 'web' }] })];
+    assert.deepEqual(args(planUp(stack, keep, volumes, {})), [['down'], ['up', '-d', 'web']]);
+  });
+
+  it('refuses a share for a stopped stack retried with --prod, and lets --prod go unshared', () => {
+    const stopped = project('p2', { services: [service('db')] });
+    assert.ok(isBlocked(planUp(stopped, { services: [], volumeSet: undefined, share: 'tailscale', pins: ['--prod'] }, [], {})));
+    const prod = project('p3', { status: 'running', services: [running('db', { prod: true, share: 'tailscale' })] });
+    assert.deepEqual(args(planUp(prod, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d', '--prod']]);
+  });
+
   it('names --prod when it starts a stopped service beside production ones', () => {
     const stack = project('pr', { status: 'running', services: [running('db', { prod: true }), service('worker')] });
     assert.deepEqual(args(planUp(stack, keep, [], {})), [['restart', 'worker', '--prod']]);

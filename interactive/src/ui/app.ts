@@ -158,7 +158,10 @@ export class App {
     }
     const run = (): void => {
       this.message = undefined;
-      void this.host.run(outcome).then((code) => onDone?.(code, outcome));
+      void this.host.run(outcome).then((code) => {
+        onDone?.(code, outcome);
+        this.host.requestRender();
+      });
     };
     if (outcome.confirm) this.confirm(outcome.confirm, outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), run);
     else run();
@@ -263,10 +266,12 @@ export class App {
     const { theme } = this;
     const bottom: string[] = [];
     this.optionsShown = 0;
-    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, Math.max(3, Math.floor(height / 2) - 3), Math.max(2, height - 2)));
+    // The frame never gets taller than the screen: options and confirm lines give way first.
+    const maxOptions = Math.max(1, Math.min(Math.max(3, Math.floor(height / 2) - 3), height - 4));
+    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, maxOptions, Math.max(2, height - 2)));
     else bottom.push(this.message ? theme.yellow(this.message) : '');
     bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
-    const bodyHeight = Math.max(1, height - bottom.length);
+    const bodyHeight = Math.max(0, height - bottom.length);
     const body = this.screen.render(this, width, bodyHeight).slice(0, bodyHeight);
     this.bodyLines = body.length;
     this.optionsTop = bodyHeight + 2;

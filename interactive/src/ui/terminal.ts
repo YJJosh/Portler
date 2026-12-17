@@ -155,11 +155,19 @@ export function startApp(options: StartOptions): Promise<number> {
   };
 
   // A closed terminal (SIGHUP) or a kill (SIGTERM) restores the screen and passes the signal on to a running command.
+  // A running command gets the signal and the time to stop what it started; a second signal exits at once.
+  let signalled = false;
   for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
     process.on(signal, () => {
-      runningChild?.kill(signal);
-      hide();
-      process.exit(code);
+      const child = runningChild;
+      const exit = (): void => {
+        hide();
+        process.exit(code);
+      };
+      if (signalled || !child || child.exitCode !== null || child.signalCode !== null) exit();
+      signalled = true;
+      child!.once('exit', exit);
+      child!.kill(signal);
     });
   }
 

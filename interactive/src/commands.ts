@@ -148,7 +148,10 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const wanted = choice.services.length > 0 ? choice.services : project.services.map((service) => service.name);
   const proxyOnly = onlyProxy(project, choice.services);
   if (proxyOnly) return proxyOnly;
-  if (running.length === 0) return { up: true, steps: [upStep(project, choice.services, choice, env)] };
+  if (running.length === 0) {
+    if (choice.pins?.includes('--prod') && choice.share) return { blocked: `${project.name} ran with --prod, which takes no --share` };
+    return { up: true, steps: [upStep(project, choice.services, choice, env)] };
+  }
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
 
   const now = currentSettings(project, volumes);
@@ -157,12 +160,13 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   // only matters for the services still to start.
   // `restart` replays a stopped service's recorded set and takes no flag for the base set, so base picked for a
   // service recorded on a set needs `down` too.
-  const recordedSet = choice.volumeSet === null && project.services.some((service) => wanted.includes(service.name) && service.status === 'stopped' && service.volumeSet);
+  const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
+  const recordedSet = target === null && project.services.some((service) => wanted.includes(service.name) && service.status === 'stopped' && service.volumeSet);
   const setChanged = recordedSet || (choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets));
   // `now.share` undefined: services run with different shares, so any picked share changes some of them.
   const shareChanged = choice.share !== undefined && choice.share !== now.share;
   if (setChanged || shareChanged) {
-    if (prod && shareChanged) return { blocked: `${project.name} runs with --prod, which takes no --share` };
+    if (prod && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };
     if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${project.name}'s services run on different volume sets; pick one first` };
     if (now.share === undefined && choice.share === undefined && running.length > 0) return { blocked: `${project.name}'s services run with different shares; pick one first` };
     const what = [setChanged ? `volume set ${choice.volumeSet ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
@@ -185,7 +189,7 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   }
   const toStart = named(project, wanted).filter((name) => !running.includes(name));
   if (toStart.length === 0) {
-    const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ' and mount no volume of a set, so the set changes nothing for them' : '';
+    const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ` and ${wanted.length === 1 ? 'mounts' : 'mount'} no volume of a set, so the set changes nothing` : '';
     return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already${noSet}; r restarts` };
   }
   // `restart` replays each service's recorded set; a service that never ran with one needs the set named.
