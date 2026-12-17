@@ -19,6 +19,19 @@ let root: string;
 let globalDir: string;
 let binDir: string;
 const children: ChildProcess[] = [];
+/** Portler commands the tests ran, and pids of fixture processes they started: killed at the end, whatever happened. */
+const clis: ChildProcess[] = [];
+const strays = new Set<number>();
+
+function killPid(pid: number): void {
+  // Never 0 or 1: kill(0) would signal this test's own process group.
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Gone already.
+  }
+}
 const previousGlobal = process.env.PORTLER_GLOBAL_DIR;
 
 // docker: `volume ls`, `volume inspect` and `ps --filter volume=` answer from MOCK_* variables; everything else fails.
@@ -54,6 +67,8 @@ before(async () => {
 
 after(async () => {
   for (const child of children) if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+  for (const cli of clis) if (cli.exitCode === null && cli.signalCode === null) killPid(cli.pid!);
+  for (const pid of strays) killPid(pid);
   if (previousGlobal === undefined) delete process.env.PORTLER_GLOBAL_DIR;
   else process.env.PORTLER_GLOBAL_DIR = previousGlobal;
   await fs.rm(root, { recursive: true, force: true });
@@ -65,6 +80,7 @@ function portler(args: string[], options: { cwd?: string; env?: Record<string, s
       cwd: options.cwd ?? root,
       env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, PORTLER_NO_UPDATE_CHECK: '1', ...options.env },
     });
+    clis.push(child);
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => (stdout += chunk));
@@ -342,38 +358,117 @@ describe('volumes --all', () => {
   });
 });
 
+// Polls until `check` holds. The bound is far past anything a busy machine needs, so it only ends a test that would
+// otherwise never finish; `signal` (the test's own) ends the wait when the test times out.
+async function until(check: () => boolean | Promise<boolean>, signal?: AbortSignal, limitMs = 90_000): Promise<void> {
+  const start = Date.now();
+  while (!(await check())) {
+    signal?.throwIfAborted();
+    if (Date.now() - start > limitMs) throw new Error(`the condition did not hold within ${limitMs / 1000} s`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+function exists(file: string): Promise<boolean> {
+  return fs.access(file).then(() => true, () => false);
+}
+
+/** The pid a fixture published in `file`; only a real one, never 0 or 1. */
+async function publishedPid(file: string): Promise<number> {
+  const pid = Number(await fs.readFile(file, 'utf8'));
+  assert.ok(Number.isInteger(pid) && pid > 1, `${file} holds no pid`);
+  return pid;
+}
+
+/** A deadline the test ends itself, once the command is known to run: no race against the clock. */
+function manualDeadline(): { deadline: () => AbortSignal; expire: () => void; made: () => number } {
+  let controller = new AbortController();
+  let made = 0;
+  return {
+    deadline: () => {
+      made += 1;
+      controller = new AbortController();
+      return controller.signal;
+    },
+    expire: () => controller.abort(new DOMException('The deadline passed', 'TimeoutError')),
+    made: () => made,
+  };
+}
+
+/** Node code that writes `pid` to `marker` in one step (a reader never sees it half written). */
+function publish(marker: string, pid = 'process.pid'): string {
+  return `require('fs').writeFileSync(${JSON.stringify(`${marker}.tmp`)}, String(${pid})); require('fs').renameSync(${JSON.stringify(`${marker}.tmp`)}, ${JSON.stringify(marker)});`;
+}
+
+/** A command that runs `setup`, then says it runs (its pid in `marker`), then runs `body`. */
+function startsThen(marker: string, setup: string, body: string): string[] {
+  return ['-e', `${setup} ${publish(marker)} ${body}`];
+}
+
 describe('runnerWithDeadline', () => {
-  it('turns a command that does not answer in time into a failed result', async () => {
-    const run = runnerWithDeadline(200);
-    const result = await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+  let marks = 0;
+  const marker = (): string => path.join(root, `runner-${(marks += 1)}`);
+
+  it('turns a command that does not answer in time into a failed result', async (t) => {
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(200, { deadline: clock.deadline });
+    const ready = marker();
+    const pending = run(process.execPath, startsThen(ready, '', 'setInterval(() => {}, 1000)'));
+    await until(() => exists(ready), t.signal);
+    strays.add(await publishedPid(ready));
+    clock.expire();
+    const result = await pending;
     assert.equal(result.code, -1);
-    assert.match(result.stderr, /did not answer within/);
+    assert.match(result.stderr, /did not answer within 0.2 s/);
   });
 
-  it('gives up on a command whose helper in another session holds its output open', { timeout: 15_000 }, async () => {
-    const run = runnerWithDeadline(200);
-    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes for 4 s.
-    const script = "require('child_process').spawn('sleep', ['4'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); setTimeout(() => {}, 10000)";
-    const started = Date.now();
-    const result = await run(process.execPath, ['-e', script]);
+  it('gives up on a command whose helper in another session holds its output open', { timeout: 120_000 }, async (t) => {
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(200, { deadline: clock.deadline });
+    const ready = marker();
+    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes open until it is killed.
+    const helper = `const h = require('child_process').spawn('sleep', ['600'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }); h.unref(); ${publish(ready, 'h.pid')} setInterval(() => {}, 1000)`;
+    const pending = run(process.execPath, ['-e', helper]);
+    await until(() => exists(ready), t.signal);
+    const helperPid = await publishedPid(ready);
+    strays.add(helperPid);
+    clock.expire();
+    // It answers while the helper still holds the pipes: only that it gave up can end this wait.
+    const result = await pending;
     assert.equal(result.code, -1);
-    assert.ok(Date.now() - started < 3_900, `took ${Date.now() - started} ms`);
+    assert.ok(isPidAlive(helperPid), 'the helper still holds the pipes');
     assert.equal(abandonedLookups(), true);
   });
 
-  it('with shared, gives all its commands one deadline', async () => {
-    const run = runnerWithDeadline(600, { shared: true });
-    const wait = ['-e', 'setTimeout(() => {}, 400)'];
-    assert.equal((await run(process.execPath, wait)).code, 0);
-    assert.match((await run(process.execPath, wait)).stderr, /did not answer within/);
+  it('with shared, gives all its commands one deadline', async (t) => {
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(600, { shared: true, deadline: clock.deadline });
+    assert.equal((await run(process.execPath, ['-e', ''])).code, 0);
+    const ready = marker();
+    const second = run(process.execPath, startsThen(ready, '', 'setInterval(() => {}, 1000)'));
+    await until(() => exists(ready), t.signal);
+    strays.add(await publishedPid(ready));
+    // The deadline the first command started ends the second one too.
+    clock.expire();
+    assert.match((await second).stderr, /did not answer within/);
+    assert.equal(clock.made(), 1);
   });
 
-  it('also ends a command that ignores SIGTERM', async () => {
-    const run = runnerWithDeadline(200);
-    const started = Date.now();
-    const result = await run(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"]);
-    assert.equal(result.code, -1);
-    assert.ok(Date.now() - started < 10_000);
+  it('also ends a command that ignores SIGTERM', { timeout: 120_000 }, async (t) => {
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(200, { deadline: clock.deadline });
+    const ready = marker();
+    const termed = `${ready}.term`;
+    // The handler is in place before it says it runs: the SIGTERM it then gets is the runner's, and it ignores it.
+    const pending = run(process.execPath, startsThen(ready, `process.on('SIGTERM', () => require('fs').writeFileSync(${JSON.stringify(termed)}, 'TERM'));`, 'setInterval(() => {}, 1000)'));
+    await until(() => exists(ready), t.signal);
+    const pid = await publishedPid(ready);
+    strays.add(pid);
+    clock.expire();
+    assert.equal((await pending).code, -1);
+    // SIGKILL followed the ignored SIGTERM.
+    await until(() => !isPidAlive(pid), t.signal);
+    assert.ok(await exists(termed), 'it got SIGTERM first');
   });
 });
 
@@ -400,16 +495,18 @@ describe('ps --all and a cluster', () => {
     await forgetGoneProjectRecords();
   }
 
-  it('gives up on a cluster that does not answer, and says the project may run there', { timeout: 40_000 }, async () => {
+  it('gives up on a cluster that does not answer, and says the project may run there', { timeout: 120_000 }, async () => {
     // `old-api`: recorded by up k8s under a name portler.yml no longer has.
     const dir = await k8sProject('hung-cluster', k8sConfig, ['api', 'old-api']);
     const kubectlDir = path.join(root, 'hung-kubectl');
     await fs.mkdir(kubectlDir, { recursive: true });
-    await fs.writeFile(path.join(kubectlDir, 'kubectl'), '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
+    const signals = path.join(kubectlDir, 'signals');
+    // It does not answer (for 10 minutes, so a broken deadline leaves nothing behind for long) and notes the SIGTERM
+    // it gets: only the deadline can end the wait, and the note proves it did.
+    await fs.writeFile(path.join(kubectlDir, 'kubectl'), `#!/bin/sh\ntrap 'echo TERM >> ${JSON.stringify(signals)}' TERM\ni=0\nwhile [ $i -lt 600 ]; do sleep 1 & wait $!; i=$((i + 1)); done\n`, { mode: 0o755 });
     try {
-      const started = Date.now();
       const { code, entry } = await entryFor(dir, { PATH: `${kubectlDir}${path.delimiter}${binDir}${path.delimiter}${process.env.PATH}` });
-      assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
+      assert.match(await fs.readFile(signals, 'utf8'), /TERM/);
       assert.equal(code, 3);
       assert.equal(entry.status, 'unknown');
       assert.deepEqual(entry.services.map((service) => [service.name, service.status]).sort(), [['api', 'unknown'], ['old-api', 'unknown']]);
@@ -449,20 +546,32 @@ describe('ps --all and a cluster', () => {
 
 describe('volumes --all and a stalled engine', () => {
   it('starts no lookup after one missed its deadline', async () => {
-    const run = runnerWithDeadline(200, { stopAfterMiss: true });
-    assert.match((await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])).stderr, /did not answer within/);
-    const started = Date.now();
-    assert.match((await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])).stderr, /was not asked/);
-    assert.ok(Date.now() - started < 100);
+    const clock = manualDeadline();
+    const started: string[] = [];
+    const run = runnerWithDeadline(200, { stopAfterMiss: true, deadline: clock.deadline }, async (command, args, input, signal) => {
+      started.push(args.join(' '));
+      // Answers only when its deadline ends it.
+      await new Promise((resolve) => signal!.addEventListener('abort', resolve, { once: true }));
+      throw signal!.reason;
+    });
+    const first = run('docker', ['inspect', 'a']);
+    await until(() => started.length === 1);
+    clock.expire();
+    assert.match((await first).stderr, /did not answer within/);
+    assert.match((await run('docker', ['inspect', 'b'])).stderr, /was not asked/);
+    assert.deepEqual(started, ['inspect a']);
   });
 
-  it('stops its lookups and exits 130 on Ctrl-C, also when the engine ignores SIGTERM', { timeout: 20_000 }, async () => {
+  it('stops its lookups and exits 130 on Ctrl-C, also when the engine ignores SIGTERM', { timeout: 120_000 }, async (t) => {
     const stuck = path.join(root, 'stuck-bin');
     await fs.mkdir(stuck, { recursive: true });
-    const marker = path.join(root, 'stuck-started');
+    const started = path.join(root, 'stuck-started');
+    await fs.mkdir(started, { recursive: true });
+    const signals = path.join(root, 'stuck-signals');
+    // Each lookup ignores SIGTERM and notes a SIGINT, both set up before it says (a file named by its pid) that it runs.
     await fs.writeFile(
       path.join(stuck, 'docker'),
-      `#!/bin/sh\nif [ "$1" = version ]; then echo 29; exit 0; fi\nif [ "$1" = volume ] && [ "$2" = ls ]; then printf 'portler-a-1-x\\nportler-b-1-x\\n'; exit 0; fi\necho "$$" >> ${JSON.stringify(marker)}\ntrap '' TERM INT\nwhile :; do sleep 1; done\n`,
+      `#!/bin/sh\nif [ "$1" = version ]; then echo 29; exit 0; fi\nif [ "$1" = volume ] && [ "$2" = ls ]; then printf 'portler-a-1-x\\nportler-b-1-x\\n'; exit 0; fi\ntrap '' TERM\ntrap 'echo INT >> ${JSON.stringify(signals)}' INT\ntouch ${JSON.stringify(started)}/$$.tmp && mv ${JSON.stringify(started)}/$$.tmp ${JSON.stringify(started)}/$$\ni=0\nwhile [ $i -lt 600 ]; do sleep 1 & wait $!; i=$((i + 1)); done\n`,
       { mode: 0o755 },
     );
     const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'volumes', '-a'], {
@@ -470,15 +579,17 @@ describe('volumes --all and a stalled engine', () => {
       env: { ...process.env, PATH: `${stuck}${path.delimiter}${process.env.PATH}`, PORTLER_NO_UPDATE_CHECK: '1' },
       stdio: 'ignore',
     });
-    for (let tries = 0; tries < 100 && !(await fs.access(marker).then(() => true, () => false)); tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    const started = Date.now();
+    clis.push(child);
+    const exited = new Promise<number | null>((resolve) => child.on('exit', (exitCode) => resolve(exitCode)));
+    const lookups = async (): Promise<number[]> => (await fs.readdir(started)).filter((name) => /^\d+$/.test(name)).map(Number);
+    await until(async () => (await lookups()).length > 0, t.signal);
+    for (const pid of await lookups()) strays.add(pid);
     child.kill('SIGINT');
-    const code = await new Promise<number | null>((resolve) => child.on('exit', (exitCode) => resolve(exitCode)));
-    assert.equal(code, 130);
-    assert.ok(Date.now() - started < 8_000, `took ${Date.now() - started} ms`);
-    const pids = (await fs.readFile(marker, 'utf8')).trim().split('\n').map(Number);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    for (const pid of pids) assert.equal(isPidAlive(pid), false, `lookup ${pid} still runs`);
+    assert.equal(await exited, 130);
+    // The lookups got the SIGINT Portler passes on when interrupted (a deadline sends SIGTERM): it was the Ctrl-C that
+    // stopped them, not their deadline.
+    assert.match(await fs.readFile(signals, 'utf8'), /INT/);
+    for (const pid of await lookups()) await until(() => !isPidAlive(pid), t.signal);
   });
 
   it('stops asking once a lookup did not answer', async () => {
