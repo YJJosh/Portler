@@ -281,6 +281,9 @@ function timeoutError(
       : stillWorking
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still at work. Run the ` +
           'command again once it is done.'
+      : owner.host === thisHost && owner.started !== undefined && ownerAlive(owner)
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still running. Wait ` +
+          `for it to finish, or stop it (Ctrl-C where it runs, or "kill ${owner.pid}"), then run this command again.`
       : owner.host === thisHost
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}). If that is not a Portler ` +
           `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`

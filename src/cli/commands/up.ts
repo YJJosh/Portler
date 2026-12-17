@@ -783,8 +783,9 @@ export async function startPhase(
         // container can exit at once, and a readiness check such as `true` must not pass before that.
         const untilContainerRuns = async (): Promise<void> => {
           if (containerRunning === undefined) return;
+          const slowStep = service.docker!.build && !service.docker!.build.generated ? 'an image build' : 'an image pull';
           const notice = setTimeout(() => {
-            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (an image pull can take a while)\n`);
+            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (${slowStep} can take a while; Ctrl-C stops and rolls back)\n`);
           }, CONTAINER_WAIT_NOTICE_MS);
           let running: boolean;
           try {
@@ -913,7 +914,7 @@ export async function startPhase(
 
 /** Foreground startup cancellation, as `up` and `up k8s` install it. */
 export interface StartupCancellation {
-  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none for detached startup. */
+  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none with `detach`. */
   signal: AbortSignal | undefined;
   /** 130, 143 or 129 once a signal arrived. */
   exitCode: () => number | undefined;
@@ -924,7 +925,7 @@ export interface StartupCancellation {
   handOff: <T>(supervise: () => Promise<T>) => Promise<T>;
 }
 
-/** Detached startup installs no handlers; foreground ones exist before startup can spawn anything. */
+/** `detach` installs no handlers (`up k8s -d`); otherwise they exist before startup can spawn anything. */
 export function listenForStartupCancellation(detach: boolean): StartupCancellation {
   if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {}, handOff: (supervise) => supervise() };
   const cancellation = new AbortController();
@@ -970,7 +971,8 @@ export async function startServices(
   requestedRootNames: string[],
   options: StartOptions,
 ): Promise<number> {
-  const cancellation = listenForStartupCancellation(options.detach);
+  // `up -d` too: a Ctrl-C while it waits for a service rolls back what it started, like a foreground start.
+  const cancellation = listenForStartupCancellation(false);
   const { signal } = cancellation;
   // A foreground run's services outlive it in their own sessions: its watcher stops them if this process dies first.
   const watcher = options.detach ? undefined : startWatcher(rawConfig.projectDir);
@@ -988,7 +990,7 @@ export async function startServices(
         signal.throwIfAborted();
       }
       return stack;
-    }, { signal });
+    }, { signal, purpose: 'portler up is starting services' });
 
     if (stack.detached) return 0;
     // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is

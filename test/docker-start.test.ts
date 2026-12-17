@@ -35,6 +35,7 @@ async function fakeDocker(run: string, { stale = false } = {}): Promise<void> {
       'case "$1" in',
       `  network) case "$*" in *'{"id"'*) printf '{"id":"n","labels":{"portler.project":"%s"}}\\n' '${dir}' ;; *) echo '${dir}' ;; esac ;;`,
       `  run) ${run} ;;`,
+      '  build) sleep 1.5 ;;',
       `  inspect) if [ -e '${dir}/new' ]; then ${running('new')}; elif [ -e '${dir}/stale' ]; then ${running('old')}; else echo 'Error: No such object' >&2; exit 1; fi ;;`,
       `  stop|rm) rm -f '${dir}/new' '${dir}/stale' ;;`,
       '  ps) ;;',
@@ -83,6 +84,20 @@ describe('a Docker service counts as started once its container runs', () => {
     const config = await project('    healthcheck: {command: "true", timeout_ms: 500}\n');
     const stack = await startPhase(config, 'docker', ['db'], { detach: true });
     try {
+      await fs.access(path.join(dir, 'new'));
+    } finally {
+      await stack.teardown({ keepAdopted: false });
+    }
+  });
+
+  it('does not count a slow image build against the healthcheck timeout', async () => {
+    await fakeDocker(`touch '${dir}/new'; exec sleep 30`);
+    await fs.writeFile(path.join(dir, 'Dockerfile'), 'FROM scratch\n');
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services:\n  db:\n    build: .\n    healthcheck: {command: "true", timeout_ms: 500}\n');
+    const startedAt = Date.now();
+    const stack = await startPhase(await loadConfig(dir), 'docker', ['db'], { detach: true });
+    try {
+      assert.ok(Date.now() - startedAt >= 1_500, 'startup waited for the build');
       await fs.access(path.join(dir, 'new'));
     } finally {
       await stack.teardown({ keepAdopted: false });

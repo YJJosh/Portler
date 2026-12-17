@@ -40,10 +40,10 @@ of this machine, or none (env fallback: PORTLER_SHARE). "restart" and a later
       ['--image <service>=<image>', 'Run that Docker service from this image instead of building it (repeatable; e.g. the digest reference CI pushed)'],
     ],
     examples: ['portler up -d', 'portler up docker -d web', 'portler up -d --volume-set migration', 'portler up -d --share tailscale'],
-    notes: `Foreground "up": Ctrl-C, SIGTERM or SIGHUP (a closed terminal) during startup cancels
-setup, image builds and readiness waits, stops only this run's services (in k8s mode
-also deleting the Deployments this run created; ones that ran before stay until
-"down k8s") and releases their ports (exit 130/143/129).
+    notes: `Ctrl-C, SIGTERM or SIGHUP (a closed terminal) during startup, also with -d (not
+"up k8s -d"), cancels setup, image builds and pulls and readiness waits, stops only
+this run's services (in k8s mode also deleting the Deployments this run created; ones
+that ran before stay until "down k8s") and releases their ports (exit 130/143/129).
 
 "up" refuses services that still run, also surviving process groups whose leader has
 exited: their PID entries are kept, and "ps" reports "running (group)" with unverified
