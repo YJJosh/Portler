@@ -286,6 +286,11 @@ describe('mise: entries', () => {
     assert.equal(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: Connection refused (os error 111)'], () => undefined), undefined, 'not through a proxy');
     assert.match(proxyFailure(['mise ERROR https://dl.example/x: client error (Connect): tunnel error: proxy authorization required'], through)!, /through the proxy http:\/\/127\.0\.0\.1:9\): the proxy wants a login \(407\)/);
     assert.match(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: unsuccessful'], through)!, /: the proxy did not open a connection for it$/);
+    assert.match(
+      proxyFailure(['mise WARN  HTTP GET https://mise-versions.jdx.dev/data/x.toml attempt 2 failed: error sending request', 'mise WARN  HTTP GET https://api.github.com/repos/a/b/releases attempt 2 failed', 'mise WARN  Remote versions cannot be fetched for a/b: failed to read from mise-versions.jdx.dev (tunnel error: unsuccessful), and from api.github.com after it: client error (Connect): tunnel error: Connection refused (os error 111)'], through)!,
+      /^could not reach https:\/\/api\.github\.com\/repos\/a\/b\/releases \(/,
+      'the URL of the request that failed last',
+    );
     assert.equal(proxyFailure(['mise WARN  Remote versions cannot be fetched for a/b: failed to read GitHub releases of a/b from mise-versions.jdx.dev (tunnel error: unsuccessful), and from api.github.com after it: 403 Forbidden'], through), undefined, 'the last source failed otherwise');
     assert.match(proxyFailure(['mise ERROR error sending request for url (https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64): client error (Connect): tunnel error: unsuccessful'], through)!, /^could not reach https:\/\/github\.com\/jqlang\/jq\/releases\/download\/jq-1\.7\.1\/jq-linux-amd64 \(through/);
   });

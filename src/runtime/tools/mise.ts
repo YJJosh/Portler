@@ -212,6 +212,28 @@ interface MiseOutput {
   said: string[];
 }
 
+const URL_PATTERN = /https?:\/\/[^\s?#)]+/g;
+
+/** The URL of the request that failed last: one in `last` itself, else the newest one to the host `last` names
+ * ("api.github.com after it: …"), else the newest one at all. */
+function failedUrl(last: string, text: string): string | undefined {
+  const own = last.match(URL_PATTERN)?.[0];
+  if (own !== undefined) return own;
+  const all = text.match(URL_PATTERN) ?? [];
+  const host = /^(?:.*\bfrom )?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\b/i.exec(last)?.[1]?.toLowerCase();
+  if (host !== undefined) {
+    const ofHost = all.filter((url) => {
+      try {
+        return new URL(url).hostname === host;
+      } catch {
+        return false;
+      }
+    });
+    return ofHost.at(-1) ?? `https://${host}/`;
+  }
+  return all.at(-1);
+}
+
 /** mise's retry lines for a download it could not get through the proxy, as the one line Portler's own downloads give
  * then, naming where the proxy was set; undefined when mise said nothing like that. */
 export function proxyFailure(said: readonly string[], proxyOf: (url: URL) => URL | undefined): string | undefined {
@@ -222,7 +244,7 @@ export function proxyFailure(said: readonly string[], proxyOf: (url: URL) => URL
   // or "tunnel error: unsuccessful" when the proxy answers the CONNECT with an error.
   const tunnel = /tunnel error: (?:failed to create underlying connection: )?(?:tcp connect error: )?([^()\n]*(?:\(os error \d+\))?)/i.exec(last);
   if (!tunnel) return undefined;
-  const url = /https?:\/\/[^\s?#)]+/.exec(said.join('\n'))?.[0];
+  const url = failedUrl(last, said.join('\n'));
   let target: URL;
   try {
     target = new URL(url ?? 'https://github.com/');
