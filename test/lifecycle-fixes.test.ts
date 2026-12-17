@@ -418,6 +418,12 @@ describe('restart runs setup before it stops', () => {
       const all = new Map([['db', entry], ['api', entry], ['web', entry]]);
       const waiting = await setupBeforeStop(chained, 'local', ['db', 'api', 'web'], new Set(['db', 'api', 'web']), all, [], {});
       assert.ok('done' in waiting && !waiting.done.services.has('api') && !waiting.done.plainBuilds.has('web'), JSON.stringify(waiting));
+      // Two builds into one tag: built before the stop, both services would run the last one.
+      await config('services:\n  api:\n    image: portler-test-app\n    build: {context: ., target: api}\n    command: sleep 30\n    healthcheck: none\n  worker:\n    image: portler-test-app\n    build: {context: ., target: worker}\n    command: sleep 30\n    depends_on: [api]\n    healthcheck: none\n');
+      const shared = await loadConfig(projectDir);
+      const pair = new Map([['api', entry], ['worker', entry]]);
+      const sharing = await setupBeforeStop(shared, 'local', ['api', 'worker'], new Set(['api', 'worker']), pair, [], {});
+      assert.ok('done' in sharing && sharing.done.plainBuilds.size === 0, JSON.stringify(sharing));
     } finally {
       process.env.PATH = oldPath;
       process.env.PORTLER_GLOBAL_DIR = oldGlobal;

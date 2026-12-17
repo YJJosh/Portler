@@ -601,6 +601,12 @@ export async function setupBeforeStop(
   const plainBuilds = new Set<string>();
   // Services whose setup waits for the stop: a build that may use what it writes waits too.
   const deferredSetup = new Set<string>();
+  // An image tag that more than one service builds: each build replaces the one before, and the start builds each
+  // right before its service runs. Built early, every service would run the last one, so those builds wait.
+  const builders = new Map<string, number>();
+  for (const other of Object.values(config.services)) {
+    if (other.docker?.build) builders.set(other.docker.image, (builders.get(other.docker.image) ?? 0) + 1);
+  }
   for (const name of names) {
     const service = config.services[name]!;
     const dependencies = expandAndOrderServices(config, [name]).filter((other) => other !== name);
@@ -620,7 +626,7 @@ export async function setupBeforeStop(
       services.add(name);
     }
     // After its setup steps, as the service shell builds it.
-    if (service.docker?.build && !service.docker.build.generated) {
+    if (service.docker?.build && !service.docker.build.generated && builders.get(service.docker.image) === 1) {
       // With the environment the service shell would have built it with: DOCKER_CONFIG or a proxy from a use_env file.
       const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
       const hostEnv = dockerHostEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
