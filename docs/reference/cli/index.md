@@ -25,6 +25,7 @@ portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
 portler volumes fork-set <new-set> [--prod] [--volume-set <from>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler volumes remove-set <set> [--yes] [--prod]
+portler volumes prune [--yes]
 portler check [--json]
 portler lock [--upgrade | --check]
 portler init
@@ -133,6 +134,7 @@ portler env api --json | jq -r .DATABASE_URL
 | [`portler volumes`](/reference/cli/volumes) | List, fork, and remove managed volumes (`--all`: every Portler volume on this machine) |
 | [`portler compose render`](/reference/cli/compose-render) | Render a plain Docker Compose file from `portler.yml` or `deploy.json` |
 | [`portler k8s render`](/reference/cli/k8s-render) | Generate Kubernetes manifests without applying |
+| [`portler lock`](/reference/cli/lock) | Pin the `runtime:` versions and downloads in `portler.lock` |
 | [`portler check`](/reference/cli/check) | Look up runtime versions for advisories and report end-of-life dates |
 | [`portler init`](/reference/cli/init) | Write a starter portler.yml |
 | [`portler update`](/reference/cli/update) | Update Portler to the newest release |

@@ -19,8 +19,34 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
   - checks `portler.minVersion` against the running Portler version;
   - pins each matching service's image to `images.<service>.ref` (`repository@sha256:…`) and drops its `build:` block;
   - labels each service that runs its pinned image with the release, so tools can tell which release runs (see [Release labels](#release-labels)).
+- Refuses a service whose image Portler builds from `runtime:`, which Docker Compose cannot build: pin it with `--image <service>=<image>` or `--release`.
 - With `--prod`, applies `prod:` overrides (`prod.services`, `prod.env`, `prod.command`, `prod.require`, `prod.setup`).
 - With service names, renders only those services and their dependencies.
+
+## The deploy.json file
+
+A minimal release manifest:
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "todo",
+  "version": "1.0.0",
+  "source": { "commit": "2543223abcdef0" },
+  "portler": { "path": "portler.yml", "sha256": "<sha256 of portler.yml>" },
+  "images": {
+    "api": {
+      "repository": "registry.example/todo-api",
+      "digest": "sha256:<64 hex digits>",
+      "ref": "registry.example/todo-api@sha256:<64 hex digits>"
+    }
+  }
+}
+```
+
+- `schemaVersion` (`1`), `name`, `portler` and `images` are required; `version` and `source` (`commit`, `repository`, `ref`, `kind`) are optional.
+- `portler.sha256` is the lowercase SHA-256 of `portler.yml` (`sha256sum portler.yml`). Without it the file is read unchecked, with a warning. `portler.config` embeds the file's text instead of reading it from `portler.path`, and then needs `portler.sha256`. `portler.minVersion` is the oldest Portler that may render it.
+- Each `images.<service>` has a `digest` (`sha256:` and 64 hex digits) and a `ref` that ends with `@<digest>`. An optional `repository` must be what `ref` has before the `@`.
 
 ## Options
 

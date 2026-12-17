@@ -11,6 +11,18 @@ portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--i
   [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 ```
 
+A production render of an app with a `postgres@18` database and an `api` built from `runtime:`, with the flags it needs:
+
+```sh
+portler k8s render --prod \
+  --image api=registry.example/todo-api@sha256:3dc17e… \
+  --pvc-size db-data=5Gi \
+  --secret todo-secrets \
+  --namespace todo > todo.yaml
+```
+
+`--image` (or `--release deploy.json`, see [the deploy.json file](/reference/cli/compose-render#the-deploy-json-file)) pins a service Portler would otherwise build, `--pvc-size` sizes each `@name` volume, and `--secret` names the existing Secret that holds the secret env values; the render prints the keys it must define (here `DATABASE_URL` and `POSTGRES_PASSWORD`).
+
 ## Local development mode (default)
 
 Without `--prod` or `--release`, `portler k8s render` generates the same manifests as [`portler up k8s`](/guide/kubernetes) — Namespace, Deployments, Services, PersistentVolumeClaims — into `.portler/k8s/` and prints them:

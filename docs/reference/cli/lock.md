@@ -48,7 +48,7 @@ Without `portler.lock`, nothing changes: each entry runs the newest matching rel
         ]
       }
     },
-    "mise:jq@1.7": { "version": "1.7.1" }
+    "mise:jq@1.7": { "version": "1.7" }
   }
 }
 ```
