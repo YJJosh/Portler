@@ -337,6 +337,7 @@ describe('mode-aware addresses and exports', () => {
     await assert.rejects(config('services: {a: {command: x, exports: {Bad: x}}}'), /export names use lowercase/);
     await assert.rejects(config('services: {self: {command: x}}'), /service name "self" is reserved/);
     await assert.rejects(config('services: {env: {command: x}}'), /service name "env" is reserved/);
+    await assert.rejects(config('services: {portler: {command: x}}'), /service name "portler" is reserved \(\$\{portler\.checkout_id\} names this checkout\)/);
   });
 
 });

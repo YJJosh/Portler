@@ -76,7 +76,7 @@ export async function ensureAssignments(
       Object.create(null) as Assignments,
       Object.fromEntries(cached.map(([name, assignment]) => [name, asAllocatedFor(config, name, assignment)])),
     );
-    return { assignments, generatedEnv: buildGeneratedEnv(assignments), view: false };
+    return { assignments, generatedEnv: buildGeneratedEnv(assignments, config), view: false };
   }
 
   // Never re-reserve currently-running services: allocateAssignments would
@@ -85,7 +85,7 @@ export async function ensureAssignments(
 
   const assignments = await allocateAssignments(config, state, reserveServices, running, { recorded: pids?.services });
   if (!view) await writeState(config.projectDir, assignments);
-  return { assignments, generatedEnv: buildGeneratedEnv(assignments), view };
+  return { assignments, generatedEnv: buildGeneratedEnv(assignments, config), view };
 }
 
 // Keeps `PORTLER_<SERVICE>_IMAGE` and `${service.image}` naming the running image when state.json

@@ -14,6 +14,7 @@ import {
 } from '../src/compose/index.ts';
 import { configForRunMode, loadConfigFromText } from '../src/config/index.ts';
 import { applyProduction } from '../src/config/production.ts';
+import { fnv1aBase36 } from '../src/util/hash.ts';
 import { parseYaml } from '../src/parse/yaml.ts';
 import { pathExists } from '../src/util/fs.ts';
 import type { UnknownMap } from '../src/types/index.ts';
@@ -519,6 +520,21 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.deepEqual(parsed.volumes, {
       website: { name: 'portler-hello-cloudler--website', labels: { 'portler.project': 'hello-cloudler', 'portler.volume': 'website' } },
     });
+  });
+
+  it('gives a release render, with or without --prod, the checkout id of the name its volumes carry, in any folder', async () => {
+    const config = HELLO_PORTLER_YML.replace('    env:\n      SECRET_TOKEN:', '    env:\n      DB_NAME: app_${portler.checkout_id}\n      SECRET_TOKEN:');
+    const manifestPath = await writeManifest({}, config);
+    const rendered: string[] = [];
+    for (const prefix of ['a-', 'b-']) {
+      process.chdir(await fs.mkdtemp(path.join(tempDir, prefix)));
+      for (const args of [[], ['--prod']]) {
+        const result = await captureMain(['compose', 'render', ...args, '--release', manifestPath]);
+        assert.equal(result.code, 0, result.stderr);
+        rendered.push((composeServices(result.stdout).api!.environment as Record<string, string>).DB_NAME!);
+      }
+    }
+    assert.deepEqual(rendered, Array(4).fill(`app_${fnv1aBase36('hello-cloudler')}`));
   });
 
   it('ignores extra release image entries (like agent) and pins local-command services from deploy.json', async () => {

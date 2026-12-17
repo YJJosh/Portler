@@ -8,7 +8,7 @@ import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
 import { pathExists } from '../util/fs.ts';
 import { didYouMean } from '../util/suggest.ts';
-import { REFERENCE_PROPERTIES } from '../env/resolve.ts';
+import { PORTLER_REFERENCE, REFERENCE_PROPERTIES } from '../env/resolve.ts';
 import { findDependencyCycle, normalizeDependsOn } from './dependencies.ts';
 import { normalizeEnvSpecs, withGeneratedValues } from './env-spec.ts';
 import { generatedSecret } from '../env/generated-secrets.ts';
@@ -382,8 +382,10 @@ export async function loadConfigFromText(
 
     if (!isObject(writtenService)) throw new Error(`services.${serviceName} must be an object`);
     assertKnownKeys(writtenService, SERVICE_KEYS, `services.${serviceName}.`);
-    if (serviceName === 'self' || serviceName === 'env') {
-      const meaning = serviceName === 'self' ? '${self.port} names the service itself' : '${env.KEY} reads a service\'s own env in its exports';
+    if (serviceName === 'self' || serviceName === 'env' || serviceName === PORTLER_REFERENCE) {
+      const meaning = serviceName === 'self'
+        ? '${self.port} names the service itself'
+        : serviceName === 'env' ? '${env.KEY} reads a service\'s own env in its exports' : '${portler.checkout_id} names this checkout';
       throw new Error(`service name "${serviceName}" is reserved (${meaning}); rename the service`);
     }
     const rawService = await applyServicePreset(writtenService, serviceName, projectDir, { allowFilePresets: options.allowFilePresets });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   assertReleaseMinVersion,
   loadReleaseManifest,
+  releaseProjectName,
   verifyPortlerConfigSha256,
   type ReleaseManifest,
 } from '../compose/index.ts';
@@ -63,7 +64,7 @@ export async function loadRenderInput(
         volumeSetEnv: false,
         allowFilePresets: false,
       });
-      return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: true, warnings };
+      return { config: { ...withReleaseVolumeRoot(config), releaseScope: config.name ?? releaseProjectName(release.name) }, release, releaseLabel, embeddedRelease: true, warnings };
     }
 
     const filePath = await resolveExternalReleaseConfig(cwd, options.file, release.portler.path);
@@ -87,7 +88,7 @@ export async function loadRenderInput(
       // portler.sha256 covers portler.yml only, not the preset files it points to.
       allowFilePresets: release.portler.sha256 === undefined,
     });
-    return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: false, warnings };
+    return { config: { ...withReleaseVolumeRoot(config), releaseScope: config.name ?? releaseProjectName(release.name) }, release, releaseLabel, embeddedRelease: false, warnings };
   }
 
   const config = await loadConfig(cwd, options.file, {

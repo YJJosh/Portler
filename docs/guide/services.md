@@ -55,6 +55,21 @@ When a [proxy block](/guide/proxy) exists, `proxy` can be referenced like a serv
 
 `self` names the service itself, in its own env, setup steps, healthcheck and exports: `${self.port}`, `${self.container}`. A service can also publish named values of its own with [`exports`](#exports).
 
+### One value per checkout
+
+`${portler.checkout_id}` is a short id of this checkout, the same on every run and different in each other checkout, git worktree or clone of the project. Use it to keep what the checkouts share apart, such as database names on one server, a Redis key prefix or a temp folder:
+
+```yaml
+env:
+  DB_NAME: app_${portler.checkout_id}        # app_1wh9lq2 here, app_1u9qesw in a worktree
+tasks:
+  cache-keys: redis-cli --scan --pattern "${portler.checkout_id}:*"
+```
+
+It works wherever references do (env values, setup steps, healthchecks, tasks), and services, setup steps and tasks also get it as `PORTLER_CHECKOUT_ID`, like the other [generated variables](/reference/environment). A service's own `command` resolves no references, so write `$PORTLER_CHECKOUT_ID` there; setup steps that run in the build of an image made from [`runtime:`](/guide/runtimes) are written into it as they are, so they get neither. It holds only lowercase letters and digits, at most 7 of them.
+
+It is the hash Portler already puts into this folder's container and network names (`portler-<folder>-<id>-<service>`), so a container and its database name tell the same checkout. A checkout keeps it while it stays in the same folder; a moved folder gets a new one, as its containers do. Under `--prod` with [`name:`](/guide/setup-and-production), containers take the name instead of the hash, and the id is a hash of the name: every release folder gets the same one, and it differs from the development one. Without `name:` it stays the folder's. `compose render` and `k8s render` resolve it by the same rule, and a render of a `--release` by the name its volumes carry (`name:`, else the release's), so it is the same in any folder. A rendered file carries only `env:` entries, not the generated `PORTLER_*` variables, so for a command that must also work there, give it an env entry such as `DB_SUFFIX: ${portler.checkout_id}` and read `$DB_SUFFIX`. It is not the hash in volume names, which [`worktrees.volumes: share`](/guide/volumes#git-worktrees-and-clones) makes the same for worktrees.
+
 ::: tip Typos don't leak through
 A bare dotted value like `example.com` stays literal, but if either half looks like a reference (`backnd.port`, `backend.prot`), Portler raises an error with a did-you-mean suggestion instead of silently passing the typo to your app.
 :::
@@ -187,5 +202,5 @@ portler logs backend
 When you select services for `up`, their dependencies are included automatically and started in [dependency order](/guide/dependencies).
 
 ::: warning Reserved names
-`docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self` and `env` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
+`docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self`, `env` and `portler` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
 :::

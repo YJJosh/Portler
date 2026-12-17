@@ -497,7 +497,7 @@ export async function startPhase(
     signal: options.signal,
     recorded: pidsBefore?.services,
   });
-  const generatedEnv = buildGeneratedEnv(assignments);
+  const generatedEnv = buildGeneratedEnv(assignments, config);
 
   let newVolumes: Awaited<ReturnType<typeof missingManagedVolumes>>;
   try {
