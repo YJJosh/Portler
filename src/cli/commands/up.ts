@@ -1005,7 +1005,12 @@ export async function startServices(
     if (signal?.aborted) {
       // A signal during the lock's release still belongs to startup; tear down under the lock. With -d nothing supervises
       // what it keeps, so it keeps what another run adopted while the lock was free.
-      await foregroundTeardown({ keepAdopted: stack.detached });
+      try {
+        await foregroundTeardown({ keepAdopted: stack.detached });
+      } catch (error) {
+        // The exit code says a signal ended the start; this says what it left.
+        process.stderr.write(`[portler] warning: rollback was incomplete: ${(error as Error).message}. Run "portler down" to stop what is left.\n`);
+      }
       return cancellation.exitCode()!;
     }
     if (stack.detached) {
