@@ -304,7 +304,7 @@ describe('the volume lock held through an image pull or build', () => {
   it('asks Docker less often the longer the container takes to run', async () => {
     const bin = path.join(dir, 'bin');
     const calls = path.join(dir, 'calls');
-    await write(path.join(bin, 'docker'), `#!/bin/sh\necho "$1" >> ${calls}\n[ "$1" = inspect ] && exit 1\nexit 0\n`);
+    await write(path.join(bin, 'docker'), `#!/bin/sh\necho "$1" >> ${calls}\n[ "$1" = inspect ] && exit 1\n[ "$1" = volume ] && { echo 'Error: No such volume' >&2; exit 1; }\nexit 0\n`);
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
     const projectDir = path.join(dir, 'slow');

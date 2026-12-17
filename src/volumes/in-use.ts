@@ -12,7 +12,7 @@ import { globalStatePath } from '../ports/locations.ts';
 import { withDirLock } from '../util/lock.ts';
 import { sleep } from '../util/sleep.ts';
 import { runDocker } from './docker.ts';
-import { managedVolumesFor } from './manager.ts';
+import { assertVolumesOwned, managedVolumesFor } from './manager.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
 export interface VolumeUser {
@@ -154,6 +154,8 @@ export function startWithVolumesLocked<T>(
     let started = false;
     withVolumeLock(volumeScope(config).prefix, config.volumeSet, `starting ${serviceName} of ${config.projectDir}`, async () => {
       await assertVolumesFree(config, [serviceName]);
+      // A `volumes fork-set` into this set may have been cut short since the check before setup.
+      await assertVolumesOwned(config, [serviceName]);
       const value = await start();
       started = true;
       resolve(value);
