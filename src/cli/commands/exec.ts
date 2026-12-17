@@ -56,7 +56,7 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   const project = await loadRuntimeConfig(filePath, path.dirname(filePath), args.service);
   const service = args.service === undefined ? undefined : project.services[args.service];
   if (args.service !== undefined && !service) {
-    const known = Object.keys(project.services);
+    const known = project.serviceNames;
     throw new Error(`unknown service "${args.service}"${didYouMean(args.service, known)}. Services: ${known.join(', ') || '(none)'}.`);
   }
   const entries = service ? service.runtime : project.runtime;

@@ -464,8 +464,9 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     // A typo or another tool's flag would otherwise read as a service name.
     if (arg.startsWith('-') && arg !== '-') {
       if (command === 'exec' && positionals.length > 0 && !args.includes('--')) {
-        const words = [...positionals, ...args.slice(index)].map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`));
-        throw new Error(`exec takes its command after "--": portler exec -- ${words.join(' ')}`);
+        const quote = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`);
+        const flags = [...(parsed.service === undefined ? [] : ['--service', parsed.service]), ...(parsed.file === undefined ? [] : ['--file', parsed.file])];
+        throw new Error(`exec takes its command after "--": portler exec ${[...flags, '--', ...positionals, ...args.slice(index)].map(quote).join(' ')}`);
       }
       const name = arg.split('=')[0]!;
       throw new Error(`unknown flag "${name}"${didYouMean(name, KNOWN_FLAGS)}. Run "portler --help" to see the available flags.`);

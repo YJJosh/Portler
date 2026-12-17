@@ -14,6 +14,8 @@ export interface RuntimeProject {
   filePath: string;
   projectDir: string;
   runtime?: string[];
+  /** Every service portler.yml names, also one left out of `services` as it failed to load. */
+  serviceNames: string[];
   /** Each service's entries (the top-level ones with its own) and its absolute `cwd`. */
   services: Record<string, { runtime?: string[]; cwd: string }>;
 }
@@ -79,5 +81,5 @@ export async function loadRuntimeConfig(filePath: string, projectDir: string, se
     const loaded = name === service ? await load(name, written) : await load(name, written).catch(() => undefined);
     if (loaded) services[name] = loaded;
   }
-  return { filePath, projectDir, ...(runtime?.length ? { runtime } : {}), services };
+  return { filePath, projectDir, ...(runtime?.length ? { runtime } : {}), serviceNames: Object.keys(root.services), services };
 }

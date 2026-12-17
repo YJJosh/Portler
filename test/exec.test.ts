@@ -73,6 +73,7 @@ describe('portler exec', () => {
     const viaFile = exec(sub, 'exec', '--file', '../portler.yml', '--service', 'db', '--', 'true');
     assert.equal(viaFile.status, 0, viaFile.stderr);
     assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gone', '--', 'true').stderr, /services\.gone\.use: .*missing\.yml/);
+    assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gon', '--', 'true').stderr, /unknown service "gon".*Services: api, db, gone, draft, odd\./);
     const bad = await write('bad/portler.yml', `runtime: node\n${SERVICES}`);
     const result = exec(bad, 'exec', '--', 'true');
     assert.equal(result.status, 1);
@@ -136,6 +137,7 @@ describe('portler exec', () => {
     assert.equal(named.status, 2);
     assert.match(named.stderr, /exec takes its command after "--": for a service's runtime: portler exec --service api -- \.\.\./);
     assert.match(exec(dir, 'x', 'node', '-v').stderr, /error: exec takes its command after "--": portler exec -- node -v\n/);
+    assert.match(exec(dir, 'x', '--service', 'api', 'node', '-v').stderr, /portler exec --service api -- node -v\n/);
     assert.match(exec(dir, 'x', 'sh', '-c', 'echo a b').stderr, /portler exec -- sh -c 'echo a b'\n/);
     assert.match(exec(dir, 'x', 'api', '--bad', '--', 'true').stderr, /unknown flag "--bad"/);
     assert.match(exec(dir, 'x', 'node', 'app.js').stderr, /exec takes its command after "--": portler exec -- node app\.js\n/);
