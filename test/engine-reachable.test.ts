@@ -82,6 +82,16 @@ describe('up when Docker cannot be reached', () => {
     else assert.doesNotMatch(output, /"docker" group/);
   });
 
+  it('says so for a DOCKER_HOST that never answers', async () => {
+    const env = await unreachableDocker('Get "http://10.255.255.1:2375/v1.56/version": dial tcp 10.255.255.1:2375: i/o timeout');
+    const projectDir = path.join(dir, 'app');
+    await fs.mkdir(projectDir);
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  web:\n    image: alpine:3\n    healthcheck: none\n');
+    const { status, output } = up(projectDir, env);
+    assert.equal(status, 1, output);
+    assert.match(output, /Docker is not reachable: Get .*: dial tcp 10\.255\.255\.1:2375: i\/o timeout\. Start Docker/);
+  });
+
   it('says so for a docker context that does not exist', async () => {
     const env = await unreachableDocker('Failed to initialize: unable to resolve docker endpoint: context "gone": context not found: open /home/u/.docker/contexts/meta/x/meta.json: no such file or directory');
     const projectDir = path.join(dir, 'app');

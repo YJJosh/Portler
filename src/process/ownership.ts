@@ -9,7 +9,7 @@ import type { CommandRunner } from '../util/exec.ts';
 import { containerEngine, containerEngineCommand } from './engine.ts';
 
 // What the docker and Podman CLIs print when they cannot reach the daemon (stopped, another DOCKER_HOST, no access).
-const ENGINE_UNREACHABLE = /cannot connect to the docker daemon|failed to connect to the docker api|permission denied while trying to connect to the docker|error during connect|unable to resolve docker endpoint|cannot connect to podman|unable to connect to podman/i;
+const ENGINE_UNREACHABLE = /cannot connect to the docker daemon|failed to connect to the docker api|permission denied while trying to connect to the docker|error during connect|unable to resolve docker endpoint|dial (tcp|unix) \S+: i\/o timeout|cannot connect to podman|unable to connect to podman/i;
 
 /** Throws a plain "not reachable" error when the engine's CLI cannot reach its daemon. Any other failure (an old
  * CLI, a missing one) is left to the command that needs the engine. */
