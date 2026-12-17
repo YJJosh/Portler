@@ -53,4 +53,4 @@ Without `portler.lock`, nothing changes: each entry runs the newest matching rel
 }
 ```
 
-A machine is missing from `downloads` when the release has no build for it.
+A machine is missing from `downloads` when the release has no build for it, or one Portler cannot take: two files fit it equally well, or a file has no checksum. For those, `lock` prints `left out <machine>: <reason>` under the entry.
