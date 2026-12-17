@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { recordKnownProject } from '../src/cli/known-projects.ts';
+import { home, recordKnownProject } from '../src/cli/known-projects.ts';
 import { startIdentity } from '../src/process/identity.ts';
 import { isPidAlive, runCopyPath, updatePids } from '../src/process/pids.ts';
 import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
@@ -318,5 +318,24 @@ describe('down --all, a .portler made again while it stops', () => {
     assert.deepEqual(Object.keys(kept.services), ['api']);
     assert.ok(Object.values((await readRegistry()).ports).some((entry) => entry.project === remade && entry.service === 'api'));
     await fs.rm(remade, { recursive: true });
+  });
+});
+
+describe('down --all, two projects with the same folder name', () => {
+  it('says the folder in the lines after the table, only for those two', async () => {
+    const first = await project('a/twin');
+    const second = await project('b/twin');
+    const solo = await project('solo');
+    const firstWeb = await start(first, 'web', 27913);
+    // Its entry has no start token, so it is left running (the after hook stops it): its failure line must say which twin.
+    const secondWeb = await start(second, 'web', 27914, false);
+    const soloWeb = await start(solo, 'web', 27915);
+    const { stdout, stderr } = await portler(['down', '--all', '--yes']);
+    assert.ok(stdout.includes(`[portler] twin (${home(first)}): stopped web\n`), stdout);
+    assert.ok(stderr.includes(`[portler] twin (${home(second)}): did not stop web (identity not verified)`), stderr);
+    assert.match(stdout, /\[portler\] solo: stopped web\n/);
+    assert.ok(await waitDead(firstWeb.pid));
+    assert.ok(await waitDead(soloWeb.pid));
+    assert.ok(isPidAlive(secondWeb.pid));
   });
 });

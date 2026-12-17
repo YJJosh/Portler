@@ -67,6 +67,20 @@ function label(dir: string): string {
   return printable(projectLabel(dir));
 }
 
+/** What the lines after the table call each project: its folder's name, and the folder too when another project it
+ * stops has a folder of the same name (two checkouts `~/a/app` and `~/b/app`). */
+function lineNames(targets: readonly Target[]): Map<string, string> {
+  const count = new Map<string, number>();
+  for (const { dir } of targets) {
+    const name = label(dir);
+    count.set(name, (count.get(name) ?? 0) + 1);
+  }
+  return new Map(targets.map(({ dir }) => {
+    const name = label(dir);
+    return [dir, count.get(name)! > 1 ? `${name} (${printable(home(dir))})` : name];
+  }));
+}
+
 function modeText(info: PidServiceInfo): string {
   const mode = modeOf(info);
   return mode === 'k8s' ? 'k8s port-forward' : mode;
@@ -203,8 +217,7 @@ function printPlan(plan: Plan, yes: boolean): void {
 
 type Outcome = 'stopped' | 'incomplete';
 
-function report(dir: string, result: StopResult): Outcome {
-  const name = label(dir);
+function report(name: string, result: StopResult): Outcome {
   if (result.stopped.length > 0) process.stdout.write(`[portler] ${name}: stopped ${result.stopped.map(printable).join(', ')}\n`);
   // Nothing ran any more: what an earlier stop left in Docker was removed.
   else if (result.completed.length > 0 && result.failures.length === 0 && result.unverified.length === 0) {
@@ -272,9 +285,8 @@ async function holdsLifecycleLock(dir: string): Promise<boolean> {
   }
 }
 
-async function stopProject(target: Target): Promise<Outcome> {
+async function stopProject(target: Target, name: string): Promise<Outcome> {
   const { dir } = target;
-  const name = label(dir);
   // Set once the stop begins: what fails after that may already have stopped something.
   let started = false;
   try {
@@ -311,7 +323,7 @@ async function stopProject(target: Target): Promise<Outcome> {
           run: runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true }),
           store: snapshotPidStore(dir, state.pids, unchanged),
         });
-        const outcome = report(dir, result);
+        const outcome = report(name, result);
         if ((await folderId(portlerDir(dir))) !== null && !(await unchanged())) {
           process.stderr.write(`[portler] ${name}: its .portler/ was replaced while it stopped, so its ports were kept; "portler down" there shows what runs\n`);
           return 'incomplete';
@@ -356,8 +368,9 @@ export async function commandDownAll(args: ParsedArgs): Promise<number> {
   // As `down` does: a paused container (an interrupted volume copy) would not stop cleanly.
   await unpauseLeftovers(runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true }));
   const incomplete: string[] = [];
+  const names = lineNames(plan.targets);
   for (const target of plan.targets) {
-    if ((await stopProject(target)) === 'incomplete') incomplete.push(target.dir);
+    if ((await stopProject(target, names.get(target.dir)!)) === 'incomplete') incomplete.push(target.dir);
   }
   const stopped = plan.targets.length - incomplete.length;
   process.stdout.write(`[portler] stopped ${stopped} of ${plan.targets.length} ${plan.targets.length === 1 ? 'project' : 'projects'}\n`);
