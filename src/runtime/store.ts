@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { displayUrl, downloadVerified, fetchBytes, type Checksum } from './http.ts';
 import { ALL_TARGETS, targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
-import { keepFile } from './tool.ts';
+import { InstallerError, keepFile } from './tool.ts';
 import { findTool, runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
@@ -132,7 +132,7 @@ async function readIndex(tool: RuntimeTool, url: string, selector: string, signa
     return { releases };
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (!cached) throw new Error(`could not read the ${tool.name} release list: ${(error as Error).message}`);
+    if (!cached) throw error instanceof InstallerError ? error : new Error(`could not read the ${tool.name} release list: ${(error as Error).message}`);
     return { releases: cached.releases, stale: (error as Error).message };
   }
 }
@@ -206,6 +206,7 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   } catch (error) {
     if (signal?.aborted) throw error;
     const fallback = await installedMatch(tool, selector, target);
+    if (fallback === undefined && error instanceof InstallerError) throw error;
     if (fallback === undefined) throw new Error(`${(error as Error).message}. No installed version matches ${selectorLabel(tool.name, selector)} either.`);
     log(`${(error as Error).message}; using the installed ${tool.name} ${fallback}`);
     return plan(fallback);

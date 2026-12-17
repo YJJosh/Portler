@@ -405,7 +405,7 @@ describe('runtime: commands on this machine', () => {
     try {
       const result = await portler(dir, ['run', 't']);
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /error: the project: could not install go 1\.27\.0 for go@1\.27\.0: http:\/\/127\.0\.0\.1:\d+\/go\/go1\.27\.0\.\S+\.tar\.gz does not match its published checksum \(expected sha256 [0-9a-f]{64}, got [0-9a-f]{64}\); nothing was installed/);
+      assert.match(result.stderr, /error: the project: could not install go 1\.27\.0 for go@1\.27\.0: http:\/\/127\.0\.0\.1:\d+\/go\/go1\.27\.0\.\S+\.tar\.gz \(mirror for https:\/\/dl\.google\.com\/go\/go1\.27\.0\.\S+\.tar\.gz\) does not match its published checksum \(expected sha256 [0-9a-f]{64}, got [0-9a-f]{64}\); nothing was installed/);
     } finally {
       upstream.corrupt = false;
     }
@@ -438,7 +438,7 @@ describe('runtime: commands on this machine', () => {
       const unsigned = await portler(dir, ['run', 't']);
       assert.equal(upstream.requests.slice(asked).filter((request) => request.endsWith('.sig')).length, 1, 'a missing signature is asked for once');
       assert.equal(unsigned.status, 1);
-      assert.match(unsigned.stderr, /SHASUMS256\.txt\.sig answered 404 Not Found: this Node\.js release is not signed \(as none before 6\.9 is\), and Portler does not install it/);
+      assert.match(unsigned.stderr, /SHASUMS256\.txt\.sig \(mirror for https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt\.sig\) answered 404 Not Found: this Node\.js release is not signed \(as none before 6\.9 is\), and Portler does not install it/);
     } finally {
       upstream.badSignature = false;
     }
@@ -472,7 +472,7 @@ describe('runtime: commands on this machine', () => {
     const result = await portler(dir, ['run', 't'], { env: offline });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'node 24.2.0\n');
-    assert.match(result.stderr, /could not read the node release list: could not reach http:\/\/127\.0\.0\.1:9\/node\/index\.json: .*; using the installed node 24\.2\.0/);
+    assert.match(result.stderr, /could not read the node release list: could not reach http:\/\/127\.0\.0\.1:9\/node\/index\.json \(mirror for https:\/\/nodejs\.org\/dist\/index\.json\): .*; using the installed node 24\.2\.0/);
     const exact = await portler(dir, ['run', 'exact'], { env: offline });
     assert.equal(exact.status, 0, exact.stderr);
     assert.doesNotMatch(exact.stderr, /runtime:/);
@@ -1291,7 +1291,7 @@ describe('portler check', () => {
       const partly = await portler(dir, ['check']);
       assert.equal(partly.status, 1);
       assert.match(partly.stdout, /node@24\.1\.0 +24\.1\.0\n +advisories: 11 known to OSV\.dev\n/);
-      assert.match(partly.stdout, /advisories by commit: not checked: http:\/\/127\.0\.0\.1:\d+\/github\/nodejs\/node\.git\/git-upload-pack answered 503/);
+      assert.match(partly.stdout, /advisories by commit: not checked: http:\/\/127\.0\.0\.1:\d+\/github\/nodejs\/node\.git\/git-upload-pack \(mirror for https:\/\/github\.com\/nodejs\/node\.git\/git-upload-pack\) answered 503/);
     } finally {
       upstream.gitDown = false;
     }

@@ -8,6 +8,7 @@ import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { lockedPlan, projectLock, type RuntimeLock } from './lock.ts';
 import { installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
+import { InstallerError } from './tool.ts';
 import { splitEntry } from './tools.ts';
 import type { EnvMap } from '../types/index.ts';
 
@@ -45,11 +46,12 @@ async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, sig
     return { ...plan, installed: true };
   } catch (error) {
     if (signal?.aborted) throw error;
-    const reason = `could not install ${plan.tool.name} ${plan.version} for ${entry}: ${(error as Error).message}`;
+    const reason = error instanceof InstallerError ? error.message : `could not install ${plan.tool.name} ${plan.version} for ${entry}: ${(error as Error).message}`;
     // Offline with an index from earlier today, an older install that matches still runs; a download that failed
     // its checks does not quietly turn into an older version.
-    const older = error instanceof UnreachableError ? await installedMatch(plan.tool, selector, target) : undefined;
-    if (older === undefined) throw new Error(reason);
+    const unreachable = error instanceof UnreachableError || (error instanceof InstallerError && error.cause instanceof UnreachableError);
+    const older = unreachable ? await installedMatch(plan.tool, selector, target) : undefined;
+    if (older === undefined) throw error instanceof InstallerError ? error : new Error(reason);
     log(`${reason}; using the installed ${plan.tool.name} ${older}`);
     return { ...plan, version: older, dir: installDir(plan.tool.name, older, target), installed: true };
   }
