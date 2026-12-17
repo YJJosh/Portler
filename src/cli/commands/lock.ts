@@ -51,10 +51,11 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
       process.stdout.write(printable(`  ${entry}  ${kept.version}  kept\n`));
       continue;
     }
-    const locked = await lockEntry(entry);
+    const leftOut: string[] = [];
+    const locked = await lockEntry(entry, undefined, (machine, reason) => leftOut.push(`    left out ${machine}: ${reason}\n`));
     runtimes.set(entry, locked);
     const was = kept && kept.version !== locked.version ? ` (was ${kept.version})` : '';
-    process.stdout.write(printable(`  ${entry}  ${locked.version}${was}  ${machines(locked)}\n`));
+    process.stdout.write(printable(`  ${entry}  ${locked.version}${was}  ${machines(locked)}\n${leftOut.join('')}`));
   }
   await writeLock(file, runtimes);
   process.stdout.write(`wrote ${name} (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'})\n`);

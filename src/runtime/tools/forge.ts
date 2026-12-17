@@ -187,8 +187,18 @@ export function pickFile(files: readonly ReleaseFile[], target: RuntimeTarget, p
   const top = new Set(near.map((entry) => entry.stem)).size > 1 ? near : fits.filter((entry) => best !== undefined && order(entry.rank, best) < 0);
   // The same file under two names (jq-osx-amd64 and jq-macos-amd64) is no choice.
   if (top.length > 1 && top.every((entry) => entry.file.digest !== undefined && entry.file.digest === top[0]!.file.digest)) return top[0]!.file;
-  if (top.length > 1) throw new NoDownloadError(`more than one file fits this machine: ${top.map((entry) => entry.file.name).join(', ')}`);
+  if (top.length > 1) throw new TiedFilesError(top.map((entry) => entry.file));
   return top[0]?.file;
+}
+
+/** Two or more files fit a machine equally well; `files` in the order pickFile ranks them. */
+export class TiedFilesError extends NoDownloadError {
+  readonly files: readonly ReleaseFile[];
+
+  constructor(files: readonly ReleaseFile[]) {
+    super(`more than one file fits this machine: ${files.map((file) => file.name).join(', ')}`);
+    this.files = files;
+  }
 }
 
 // ----------------------------------------------------------------------------------------------------------- tool
@@ -251,15 +261,29 @@ export function forgeTool(name: string): RuntimeTool | undefined {
             },
             async artifacts(target, signal) {
               let file: ReleaseFile | undefined;
+              let hex: string | undefined;
               try {
                 file = pickFile(release.files, target, program);
               } catch (error) {
-                // As NoDownloadError, so an image for both machines keeps the one that has a clear file.
-                throw new NoDownloadError(`${name} ${version}: ${(error as Error).message}`);
+                // Older releases get no digest from GitHub: the release's checksum file can still show one file under two names.
+                // Files of one name (GitLab links) share its line, which proves nothing.
+                const named = error instanceof TiedFilesError && new Set(error.files.map((tied) => tied.name)).size === error.files.length;
+                const unchecked = (failure: unknown) => {
+                  if (failure instanceof NoDownloadError) return undefined;
+                  throw failure;
+                };
+                const sums = named ? await Promise.all((error as TiedFilesError).files.map((tied) => checksumOf(name, release, tied, signal).catch(unchecked))) : [];
+                if (sums.length > 0 && sums[0] !== undefined && sums.every((value) => value === sums[0])) {
+                  file = (error as TiedFilesError).files[0]!;
+                  hex = sums[0];
+                } else {
+                  // As NoDownloadError, so an image for both machines keeps the one that has a clear file.
+                  throw new NoDownloadError(`${name} ${version}: ${(error as Error).message}`);
+                }
               }
               if (!file) throw fail(name, version, target);
               const format = fileFormat(file.name)!;
-              const checksum = { algorithm: 'sha256' as const, hex: await checksumOf(name, release, file, signal) };
+              const checksum = { algorithm: 'sha256' as const, hex: hex ?? await checksumOf(name, release, file, signal) };
               // A bare program keeps the start of its name; an archive's single top folder, if it has one, is the install.
               const artifact: Artifact = format === 'file' ? { url: file.url, checksum, format, root: programName(file.name, program) } : { url: file.url, checksum, format, root: '', hoist: true };
               return [artifact];
