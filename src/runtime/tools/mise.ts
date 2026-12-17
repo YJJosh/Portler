@@ -8,7 +8,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { hostTarget, type RuntimeTarget } from '../platform.ts';
 import { compareVersions, type VersionScheme } from '../versions.ts';
-import type { Release, RuntimeTool } from '../tool.ts';
+import { InstallerError, type Release, type RuntimeTool } from '../tool.ts';
 import { extraCaFiles, trustedCertificates } from '../../net/ca.ts';
 import { loginFor, mirrorHosts, mirrorRules } from '../../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv } from '../../net/proxy.ts';
@@ -16,6 +16,7 @@ import { isPidAlive } from '../../process/pids.ts';
 import { fnv1aBase36 } from '../../util/hash.ts';
 import { stopChildOnAbort } from '../../util/exec.ts';
 import { userNetwork } from '../../net/settings.ts';
+import { maskUrlCredentials } from '../../util/url-credentials.ts';
 import { globalStatePath } from '../../ports/locations.ts';
 
 /** The mise Portler runs. A new version needs the SHA-256 of each file from its release's SHASUMS256.txt. */
@@ -224,7 +225,9 @@ function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.Proces
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-8192);
     });
-    const said = (): string[] => stderr.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]/.test(line));
+    // mise may name a proxy with its login, or a signed download URL whose query holds a key.
+    const said = (): string[] => stderr.split('\n').map((line) => maskUrlCredentials(line.trim()).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?…'))
+      .filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]/.test(line));
     const finish = (error: Error | undefined): void => {
       void cleanup().then(() => {
         if (signal?.aborted) reject(signal.reason);
@@ -283,11 +286,16 @@ async function linkPrograms(dir: string, binPaths: string[]): Promise<number> {
   return count;
 }
 
-/** The mise binary, downloaded and checked first when missing. */
-async function binary(signal?: AbortSignal): Promise<string> {
+/** The mise binary, downloaded and checked first when missing. `entry` is the `mise:` tool it is needed for. */
+async function binary(entry: string, signal?: AbortSignal): Promise<string> {
   // Imported when needed: the store reads this module through the tool list.
   const { installRelease } = await import('../store.ts');
-  return path.join(await installRelease(miseBinary, miseRelease, hostTarget(), signal), 'bin', 'mise');
+  try {
+    return path.join(await installRelease(miseBinary, miseRelease, hostTarget(), signal), 'bin', 'mise');
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new InstallerError(`could not get mise ${MISE_VERSION}, the program Portler installs ${entry} with: ${(error as Error).message}`, { cause: error });
+  }
 }
 
 const tools = new Map<string, RuntimeTool>();
@@ -307,7 +315,7 @@ export function miseTool(name: string): RuntimeTool | undefined {
     indexUrl: () => `mise:${short}@${MISE_VERSION}#${fnv1aBase36(JSON.stringify(miseRules()))}`,
     // mise's own rules decide (a listed version itself first, vendor prefixes, aliases such as lts); empty for none.
     async listVersions(selector, signal) {
-      const { stdout, said } = await runMise(await binary(signal), miseHome('data'), ['latest', `${short}@${selector}`], signal);
+      const { stdout, said } = await runMise(await binary(name, signal), miseHome('data'), ['latest', `${short}@${selector}`], signal);
       // mise answers nothing both for a version it does not have and when it could not read the list; only the
       // second says why. Thrown, so an answer from earlier is used and the cause is named.
       if (stdout.trim() === '' && said.length > 0) throw new Error(said.slice(-3).join('\n'));
@@ -320,7 +328,7 @@ export function miseTool(name: string): RuntimeTool | undefined {
     // The list holds only what mise picked for the selector.
     named: (_selector, releases) => [...releases],
     async install(dir, version, signal) {
-      const mise = await binary(signal);
+      const mise = await binary(name, signal);
       const data = path.join(dir, 'mise');
       await runMise(mise, data, ['install', `${short}@${version}`], signal);
       const paths = (await runMise(mise, data, ['bin-paths', `${short}@${version}`], signal)).stdout.split('\n').map((line) => line.trim()).filter(Boolean);

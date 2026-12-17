@@ -2,10 +2,11 @@
  * mirror), through the mirror rules and the proxy, with an idle timeout. */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import type { IncomingMessage } from 'node:http';
+import { STATUS_CODES, type IncomingMessage } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { authorizationHeader, loginFor, rewriteUrl } from '../net/mirrors.ts';
-import { ConnectionError, request } from '../net/request.ts';
+import { isLoopbackHost, proxyFor, proxyLabel } from '../net/proxy.ts';
+import { ConnectionError, request, type RequestOptions } from '../net/request.ts';
 import { writeAll } from '../util/write-all.ts';
 
 /** No byte for this long ends a request: a stalled connection fails instead of hanging `up`. */
@@ -45,13 +46,45 @@ export function checkUrl(url: string, secure = false): URL {
   throw new Error(`${displayUrl(url)}: runtime downloads use https (plain http only to localhost, and never after https)`);
 }
 
+/** What messages name for a download: the request being made, after the mirror rules, with the proxy it goes through. */
+interface Attempt {
+  label: string;
+}
+
+/** The caller's AbortSignal.timeout fired during a request, which the message names. */
+export class RequestTimeoutError extends Error {
+  name = 'TimeoutError';
+}
+
+function labelled(reason: unknown, attempt: Attempt): unknown {
+  return (reason as Error | undefined)?.name === 'TimeoutError' ? new RequestTimeoutError(attempt.label, { cause: reason }) : reason;
+}
+
+/** The first request of a download, before any redirect. */
+interface FirstHop {
+  target: URL;
+  before: string;
+}
+
+/** `target` for messages, with the URL a mirror rule turned into it, the request that redirected to it, and the proxy,
+ * or that it goes without one. */
+function requestLabel(target: URL, before: string, proxy: URL | undefined, first?: FirstHop): string {
+  const notes: string[] = [];
+  if (first) notes.push(`redirected from ${displayUrl(first.target.href)}`);
+  const source = first ?? { target, before };
+  if (new URL(source.before).href !== source.target.href) notes.push(`mirror for ${displayUrl(source.before)}`);
+  if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)}`);
+  else if (!isLoopbackHost(target.hostname)) notes.push('without a proxy');
+  return notes.length > 0 ? `${displayUrl(target.href)} (${notes.join(', ')})` : displayUrl(target.href);
+}
+
 /** Aborts when `signal` does, or after IDLE_TIMEOUT_MS without `touch()`. */
-function idleController(signal: AbortSignal | undefined, url: string): { signal: AbortSignal; touch: () => void; done: () => void } {
+function idleController(signal: AbortSignal | undefined, attempt: Attempt): { signal: AbortSignal; touch: () => void; done: () => void } {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const touch = (): void => {
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(new UnreachableError(`${url}: no data for ${IDLE_TIMEOUT_MS / 1000} s`)), IDLE_TIMEOUT_MS);
+    timer = setTimeout(() => controller.abort(new UnreachableError(`${attempt.label}: no data for ${IDLE_TIMEOUT_MS / 1000} s`)), IDLE_TIMEOUT_MS);
   };
   const onAbort = (): void => controller.abort(signal!.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
@@ -75,12 +108,25 @@ interface Opened {
   url: string;
 }
 
-/** `url` as Portler requests it: after the mirror rules, checked, with the login for its own host, if any. */
-function hop(url: string, secure: boolean): { target: URL; authorization?: string } {
+/** `url` as Portler requests it: after the mirror rules, checked, with the proxy and the login for its own host. */
+function hop(url: string, secure: boolean, first?: FirstHop): { target: URL; proxy: URL | undefined; label: string; authorization?: string } {
   checkUrl(url, secure);
   const target = checkUrl(rewriteUrl(url), secure);
+  const proxy = proxyFor(target);
+  const label = requestLabel(target, url, proxy, first);
   const login = loginFor(target.hostname);
-  return login ? { target, authorization: authorizationHeader(login, target.hostname) } : { target };
+  return login ? { target, proxy, label, authorization: authorizationHeader(login, target.hostname) } : { target, proxy, label };
+}
+
+/** request(), with a connection failure as an UnreachableError that names the request. */
+async function send(hopped: ReturnType<typeof hop>, options: Omit<RequestOptions, 'proxy'>): Promise<IncomingMessage> {
+  try {
+    return await request(hopped.target, { ...options, proxy: hopped.proxy });
+  } catch (error) {
+    if (options.signal.aborted) throw options.signal.reason;
+    if (error instanceof ConnectionError) throw new UnreachableError(`could not reach ${hopped.label}: ${error.message}`);
+    throw error;
+  }
 }
 
 /** A POST request's body, its type and any other headers. */
@@ -92,31 +138,28 @@ export interface PostBody {
 
 // Redirects are followed here, so every hop passes checkUrl and the mirror rules, and each hop gets only its own
 // host's login: one never follows a redirect to another host.
-async function open(url: string, signal: AbortSignal, sent?: PostBody): Promise<Opened> {
+async function open(url: string, signal: AbortSignal, attempt: Attempt, sent?: PostBody): Promise<Opened> {
   let post = sent !== undefined;
   let current = url;
   // Once any hop was https, every later one must be too.
   let secure = false;
+  let first: FirstHop | undefined;
   for (let redirects = 0; ; redirects += 1) {
-    const { target, authorization } = hop(current, secure);
+    const hopped = hop(current, secure, first);
+    const { target, authorization } = hopped;
+    first ??= { target, before: current };
+    attempt.label = hopped.label;
     secure ||= target.protocol === 'https:';
-    let response: IncomingMessage;
-    try {
-      response = await request(target, {
-        method: post ? 'POST' : 'GET',
-        headers: {
-          'user-agent': 'portler',
-          ...(post ? { ...sent!.headers, 'content-type': sent!.type } : {}),
-          ...(authorization ? { authorization } : {}),
-        },
-        ...(post ? { body: sent!.body } : {}),
-        signal,
-      });
-    } catch (error) {
-      if (signal.aborted) throw signal.reason;
-      if (error instanceof ConnectionError) throw new UnreachableError(error.message);
-      throw error;
-    }
+    const response = await send(hopped, {
+      method: post ? 'POST' : 'GET',
+      headers: {
+        'user-agent': 'portler',
+        ...(post ? { ...sent!.headers, 'content-type': sent!.type } : {}),
+        ...(authorization ? { authorization } : {}),
+      },
+      ...(post ? { body: sent!.body } : {}),
+      signal,
+    });
     const status = response.statusCode ?? 0;
     const location = status >= 300 && status < 400 ? response.headers.location : undefined;
     if (location === undefined) {
@@ -124,12 +167,13 @@ async function open(url: string, signal: AbortSignal, sent?: PostBody): Promise<
         response.destroy();
         // GitHub's API allows 60 requests an hour without a login.
         const limit = target.hostname === 'api.github.com' && (status === 403 || status === 429) ? ' (GitHub\'s limit without a login? See logins: for api.github.com)' : '';
-        throw new UnreachableError(`${displayUrl(target.href)} answered ${status} ${response.statusMessage ?? ''}`.trim() + limit);
+        // The standard text, not the server's own, which may quote the URL with its query.
+        throw new UnreachableError(`${hopped.label} answered ${status} ${STATUS_CODES[status] ?? ''}`.trim() + limit);
       }
       return { response, url: target.href };
     }
     response.destroy();
-    if (redirects >= MAX_REDIRECTS) throw new Error(`${displayUrl(url)}: more than ${MAX_REDIRECTS} redirects`);
+    if (redirects >= MAX_REDIRECTS) throw new Error(`${hopped.label}: more than ${MAX_REDIRECTS} redirects`);
     current = new URL(location, target).href;
     // As browsers do: only 307 and 308 repeat a POST.
     if (status !== 307 && status !== 308) post = false;
@@ -138,28 +182,27 @@ async function open(url: string, signal: AbortSignal, sent?: PostBody): Promise<
 
 /** Where `url` redirects to, without following it: one request, checked like any other hop. */
 export async function redirectTarget(url: string, signal: AbortSignal): Promise<string> {
-  const { target, authorization } = hop(url, false);
+  const hopped = hop(url, false);
+  const { target, authorization } = hopped;
   let response: IncomingMessage;
   try {
-    response = await request(target, { headers: { 'user-agent': 'portler', ...(authorization ? { authorization } : {}) }, signal });
+    response = await send(hopped, { headers: { 'user-agent': 'portler', ...(authorization ? { authorization } : {}) }, signal });
   } catch (error) {
-    if (signal.aborted) throw signal.reason;
-    if (error instanceof ConnectionError) throw new UnreachableError(error.message);
-    throw error;
+    throw labelled(error, hopped);
   }
   response.destroy();
   const status = response.statusCode ?? 0;
   const location = status >= 300 && status < 400 ? response.headers.location : undefined;
-  if (location === undefined) throw new UnreachableError(`${displayUrl(target.href)} answered ${status} instead of a redirect`);
+  if (location === undefined) throw new UnreachableError(`${hopped.label} answered ${status} instead of a redirect`);
   return new URL(location, target).href;
 }
 
 const BROKEN_CONNECTION = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT', 'ERR_STREAM_PREMATURE_CLOSE']);
 
 // A connection that breaks while the body streams, as opposed to a disk error while writing it.
-function bodyError(error: unknown, url: string): unknown {
+function bodyError(error: unknown, attempt: Attempt): unknown {
   const code = (error as NodeJS.ErrnoException).code;
-  return code !== undefined && BROKEN_CONNECTION.has(code) ? new UnreachableError(`${displayUrl(url)}: the connection broke (${(error as Error).message})`) : error;
+  return code !== undefined && BROKEN_CONNECTION.has(code) ? new UnreachableError(`${attempt.label}: the connection broke (${(error as Error).message})`) : error;
 }
 
 /** Release indexes and checksum lists are a few MiB at most. */
@@ -172,22 +215,23 @@ export async function fetchText(url: string, signal?: AbortSignal, json?: unknow
 
 /** fetchText's bytes, or the answer to a POST of `post`; a `.gz` file is unpacked. */
 export async function fetchBytes(url: string, signal?: AbortSignal, post?: PostBody): Promise<Buffer> {
-  const idle = idleController(signal, url);
+  const attempt: Attempt = { label: displayUrl(url) };
+  const idle = idleController(signal, attempt);
   try {
-    const { response } = await open(url, idle.signal, post);
+    const { response } = await open(url, idle.signal, attempt, post);
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of response) {
       idle.touch();
       size += (chunk as Uint8Array).byteLength;
-      if (size > MAX_TEXT_BYTES) throw new Error(`${displayUrl(url)}: more than ${MAX_TEXT_BYTES / 1024 ** 2} MiB, which no release list or checksum file is`);
+      if (size > MAX_TEXT_BYTES) throw new Error(`${attempt.label}: more than ${MAX_TEXT_BYTES / 1024 ** 2} MiB, which no release list or checksum file is`);
       chunks.push(Buffer.from(chunk as Uint8Array));
     }
     const body = Buffer.concat(chunks);
     return new URL(url).pathname.endsWith('.gz') ? gunzipSync(body, { maxOutputLength: MAX_TEXT_BYTES }) : body;
   } catch (error) {
-    if (idle.signal.aborted) throw idle.signal.reason;
-    throw bodyError(error, url);
+    if (idle.signal.aborted) throw labelled(idle.signal.reason, attempt);
+    throw bodyError(error, attempt);
   } finally {
     idle.done();
   }
@@ -212,13 +256,12 @@ export async function downloadVerified(
   onSize?: (bytes: number | undefined, from: string) => void,
 ): Promise<Checksum> {
   const handle = await fs.open(file, 'w');
-  const idle = idleController(signal, url);
+  const attempt: Attempt = { label: displayUrl(url) };
+  const idle = idleController(signal, attempt);
   const algorithm = checksum?.algorithm ?? 'sha256';
   const hash = createHash(algorithm);
-  let from = url;
   try {
-    const opened = await open(url, idle.signal);
-    from = opened.url;
+    const opened = await open(url, idle.signal, attempt);
     const length = Number(opened.response.headers['content-length']);
     onSize?.(Number.isFinite(length) && length > 0 ? length : undefined, opened.url);
     // node:http stops at a declared Content-Length; a chunked answer has no end of its own.
@@ -227,20 +270,20 @@ export async function downloadVerified(
       idle.touch();
       const bytes = chunk as Buffer;
       received += bytes.length;
-      if (received > MAX_DOWNLOAD_BYTES) throw new Error(`${displayUrl(url)} sent more than ${MAX_DOWNLOAD_BYTES} bytes; nothing was installed`);
+      if (received > MAX_DOWNLOAD_BYTES) throw new Error(`${attempt.label} sent more than ${MAX_DOWNLOAD_BYTES} bytes; nothing was installed`);
       hash.update(bytes);
       await writeAll(handle, bytes);
     }
   } catch (error) {
-    if (idle.signal.aborted) throw idle.signal.reason;
-    throw bodyError(error, url);
+    if (idle.signal.aborted) throw labelled(idle.signal.reason, attempt);
+    throw bodyError(error, attempt);
   } finally {
     idle.done();
     await handle.close();
   }
   const actual = hash.digest('hex');
   if (checksum && actual !== checksum.hex.toLowerCase()) {
-    throw new Error(`${displayUrl(from)} does not match its published checksum (expected ${checksum.algorithm} ${checksum.hex}, got ${actual}); nothing was installed`);
+    throw new Error(`${attempt.label} does not match its published checksum (expected ${checksum.algorithm} ${checksum.hex}, got ${actual}); nothing was installed`);
   }
   return { algorithm, hex: actual };
 }

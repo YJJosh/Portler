@@ -38,7 +38,7 @@ case "$1" in
       *) echo 1.7.1 ;;
     esac ;;
   install)
-    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool" >&2; exit 1; fi
+    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool via https://ci:s3cret@proxy.example:3128 for https://dl.example/file.tar.gz?sig=k3y" >&2; exit 1; fi
     if [ "$2" = "slow@1.7.1" ]; then sleep 60 & echo $! > "$(dirname "$0")/../helper.pid"; mkdir -p "$MISE_DATA_DIR/partial"; wait; fi
     tool="\${2%@*}"; version="\${2##*@}"; dir="$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin"
     mkdir -p "$dir" && printf '#!/bin/sh\\necho %s\\n' "$version" > "$dir/$(echo "$tool" | tr ':/' '--')-tool" && chmod 755 "$dir"/*
@@ -80,7 +80,7 @@ async function calls(): Promise<string> {
 before(async () => {
   for (const name of VARIABLES) saved[name] = process.env[name];
   for (const name of VARIABLES) delete process.env[name];
-  server = http.createServer((_request, response) => response.writeHead(200).end('not the mise archive'));
+  server = http.createServer((request, response) => (request.url!.startsWith('/missing/') ? response.writeHead(404).end() : response.writeHead(200).end('not the mise archive')));
   server.on('clientError', (_error, socket) => socket.destroy());
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   globalDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-mise-')));
@@ -106,8 +106,24 @@ describe('mise: entries', () => {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://(.*)$': `${base}/$1` });
     try {
-      await assert.rejects(resolveRuntime(['mise:checked@1.7'], undefined), /checksum/i);
+      await assert.rejects(resolveRuntime(['mise:checked@1.7'], undefined), new RegExp(`^Error: could not get mise ${MISE_VERSION.replaceAll('.', '\\.')}, the program Portler installs mise:checked with: \\S+ \\(mirror for https://github\\.com/jdx/mise/releases/\\S+\\) does not match its published checksum`));
       await assert.rejects(fs.access(path.join(miseDir, 'bin', 'mise')));
+    } finally {
+      delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
+  });
+
+  it('says that the download of mise itself failed, with the URL and status, not that the tool\'s list could not be read', async () => {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://(.*)$': `${base}/missing/$1` });
+    try {
+      await assert.rejects(resolveRuntime(['mise:maven@3'], undefined), (error: Error) => {
+        const url = `${base}/missing/github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-`;
+        assert.ok(error.message.startsWith(`could not get mise ${MISE_VERSION}, the program Portler installs mise:maven with: ${url}`), error.message);
+        assert.match(error.message, /\) answered 404 Not Found$/);
+        assert.doesNotMatch(error.message, /release list|No installed version/);
+        return true;
+      });
     } finally {
       delete process.env.PORTLER_URL_REPLACEMENTS;
     }
@@ -228,7 +244,11 @@ describe('mise: entries', () => {
     await placeFakeMise();
     process.env.FAKE_MISE_FAIL = '1';
     try {
-      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), /no such tool/);
+      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), (error: Error) => {
+        assert.match(error.message, /no such tool via https:\/\/ci:\*\*\*@proxy\.example:3128 for https:\/\/dl\.example\/file\.tar\.gz\?…$/);
+        assert.doesNotMatch(error.message, /s3cret|k3y/);
+        return true;
+      });
     } finally {
       delete process.env.FAKE_MISE_FAIL;
     }

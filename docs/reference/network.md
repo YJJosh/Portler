@@ -6,7 +6,7 @@ Every host Portler itself contacts, which command contacts it, and how to point 
 
 ## Hosts Portler contacts
 
-All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, for a local mirror; `install.sh` and image builds take HTTPS only. Portler's own requests do not use `HTTPS_PROXY`: behind a proxy that requires it, point the variables below at a mirror.
+All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, for a local mirror; `install.sh` and image builds take HTTPS only. Portler's own requests go through the [proxy](/guide/mirrors#proxy) in `HTTPS_PROXY` or the user config, and every URL through the [mirror rules](/guide/mirrors#mirrors).
 
 | Host | When | What is sent | Change or turn off |
 | --- | --- | --- | --- |

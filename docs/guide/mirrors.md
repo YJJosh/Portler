@@ -48,7 +48,7 @@ proxy:
 | `mirrors.images` | [Image rules](#docker-images), tried after the environment's |
 | `logins.<host>` | The login for one host: `username` with `password` or `password_env` (HTTP basic auth), or `token` or `token_env` (a bearer token). A login whose variable is not set is left out. Prefer the `_env` forms, so the file holds no secret |
 | `ca_certs` | PEM files of CAs to trust, besides Node.js's own and the system's. A relative path is relative to the config file |
-| `proxy.https`, `proxy.http`, `proxy.no_proxy` | Used when the environment sets no proxy (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`) or no `NO_PROXY` |
+| `proxy.https`, `proxy.http`, `proxy.no_proxy` | Each one used when the environment names no proxy for its protocol (`HTTPS_PROXY`, `HTTP_PROXY`, or `ALL_PROXY` for both), or no `NO_PROXY` |
 
 ## Proxy
 
@@ -61,9 +61,29 @@ Portler reads the same variables as curl, lowercase first:
 | `ALL_PROXY` | Used when the one above is not set |
 | `NO_PROXY` | Hosts reached directly, separated by commas: `*`, a host or domain (`corp.example` and `.corp.example` cover the domain and its subdomains, `*.corp.example` only the subdomains), an IP, or an IPv4 range such as `10.0.0.0/8`, each with an optional `:port` |
 
-The user config's `proxy:` counts only when the environment sets no proxy at all, `ALL_PROXY` included. Its `no_proxy` counts when the environment sets no `NO_PROXY`.
+The environment wins per protocol, and the user config's `proxy:` fills in what it leaves out:
+
+| The environment sets | `https` downloads go through | `http` goes through |
+| --- | --- | --- |
+| Nothing | `proxy.https` | `proxy.http` |
+| `HTTP_PROXY` only | `proxy.https` | `HTTP_PROXY` |
+| `HTTPS_PROXY` only | `HTTPS_PROXY` | `proxy.http` |
+| `ALL_PROXY` | `HTTPS_PROXY`, else `ALL_PROXY` | `HTTP_PROXY`, else `ALL_PROXY` |
+
+`ALL_PROXY` names a proxy for both protocols, so with it set the config's `https` and `http` count for neither. The config's `no_proxy` counts when the environment sets no `NO_PROXY`. To skip the config's proxy in one shell, set `NO_PROXY='*'`. The same values go to mise and to the builds of [generated images](#in-docker-and-kubernetes-mode).
 
 `localhost` and `127.x.x.x` are always reached directly. SOCKS proxies are not supported. The proxy's login never shows in Portler's messages.
+
+### When a download fails
+
+The message names the URL Portler really asked, after the mirror rules, the upstream URL a rule replaced, and the proxy, or that there was none:
+
+```text
+https://mirror.corp.example/node/v24.2.0/node-v24.2.0-linux-x64.tar.xz (mirror for https://nodejs.org/dist/v24.2.0/node-v24.2.0-linux-x64.tar.xz, through the proxy http://proxy.corp.example:3128) answered 404 Not Found
+https://nodejs.org/dist/index.json (without a proxy): no data for 30 s
+```
+
+After a redirect, the message names the URL that failed and the request that redirected to it (`redirected from …`). A URL in a message never carries a login or a query.
 
 ## Company CA
 

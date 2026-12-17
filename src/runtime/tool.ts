@@ -125,6 +125,10 @@ export function toolFolder(name: string): string {
 /** A release has no build for a machine, as opposed to a list that could not be read. */
 export class NoDownloadError extends Error {}
 
+/** Portler could not get or check a program of its own that lists and installs the tool (mise), as opposed to a fault
+ * of the tool's own list or download. Its message is complete: callers do not put the tool's list in front of it. */
+export class InstallerError extends Error {}
+
 export function fail(tool: string, version: string, target: RuntimeTarget): Error {
   return new NoDownloadError(`${tool} ${version} has no download for ${target.os}-${target.arch}${target.libc === 'musl' ? ' (musl)' : ''}`);
 }

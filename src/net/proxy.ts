@@ -77,17 +77,18 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
   return proxy;
 }
 
-const PROXY_URLS = ['https_proxy', 'http_proxy', 'all_proxy'];
-
-/** The environment's proxy variables, else the user config's `proxy:`. A proxy URL from the environment, ALL_PROXY too,
- * replaces all of the config's, so the config never picks a proxy the environment did not; NO_PROXY counts alone. */
+/** The environment's proxy variables, and from the user config's `proxy:` each one the environment does not set, so the
+ * environment wins per protocol. ALL_PROXY in the environment names a proxy for both protocols: the config's https and
+ * http then count for neither, so the config never overrides a proxy the environment picked. */
 export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const configured = userNetwork(env).proxy;
   const merged: NodeJS.ProcessEnv = { ...env };
-  const envHasProxy = PROXY_URLS.some((name) => variable(name, env) !== undefined);
+  const envHasAll = variable('all_proxy', env) !== undefined;
   for (const [name, value] of Object.entries(configured)) {
-    const isUrl = PROXY_URLS.includes(name.toLowerCase());
-    if (variable(name, env) === undefined && !(isUrl && envHasProxy)) merged[name] = value;
+    if (variable(name, env) !== undefined || (name !== 'no_proxy' && envHasAll)) continue;
+    merged[name] = value;
+    // An empty uppercase one counts as not set here, but a program that reads it first (mise) may not skip it.
+    delete merged[name.toUpperCase()];
   }
   return merged;
 }
