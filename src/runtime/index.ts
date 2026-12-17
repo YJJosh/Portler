@@ -61,7 +61,9 @@ async function resolve(entries: readonly string[], lock: RuntimeLock | undefined
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
   for (const entry of entries) {
     const plan = await ensureInstalled(entry, lock, signal);
-    const env = plan.tool.env(plan.tool.home?.(plan.dir) ?? plan.dir);
+    const home = plan.tool.home?.(plan.dir) ?? plan.dir;
+    await plan.tool.prepare?.(home, hostTarget());
+    const env = plan.tool.env(home);
     result.paths.push(...env.paths);
     Object.assign(result.env, env.env);
     Object.assign(result.defaults!, env.defaults);

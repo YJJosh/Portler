@@ -432,6 +432,28 @@ describe('runtime tools: Python, Java, Rust', () => {
     assert.match((await tool('java').parseIndex(variants)[0]!.artifacts(LINUX_X64))[0]!.url, /jbrsdk_nomod/, 'the plain JDK, not the DCEVM build');
   });
 
+  it('Rust: the helpers in lib/rustlib find libLLVM, also in an install made before', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-rust-home-'));
+    try {
+      const rust = runtimeTool('rust');
+      for (const [target, triple, name] of [
+        [MAC_ARM64, 'aarch64-apple-darwin', 'libLLVM.dylib'],
+        [LINUX_ARM64, 'aarch64-unknown-linux-gnu', 'libLLVM.so.23.1-rust-1.100.1-stable'],
+      ] as const) {
+        const helperLib = path.join(home, 'lib', 'rustlib', triple, 'lib');
+        await fs.mkdir(helperLib, { recursive: true });
+        await fs.writeFile(path.join(home, 'lib', name), 'llvm');
+        await rust.prepare!(home, target);
+        await rust.prepare!(home, target);
+        assert.equal(await fs.readFile(path.join(helperLib, name), 'utf8'), 'llvm', 'rust-objcopy and rust-lld load it from their ../lib');
+        assert.equal(await fs.readlink(path.join(helperLib, name)), `../../../${name}`);
+      }
+      await assert.rejects(fs.lstat(path.join(home, 'lib', 'rustlib', 'aarch64-apple-darwin', 'lib', 'libLLVM.so.23.1-rust-1.100.1-stable')), { code: 'ENOENT' });
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('Rust: the components of the manifest, into one folder, without what each archive repeats', async () => {
     const table = (pkg: string, target: string, available = true) =>
       [
