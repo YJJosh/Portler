@@ -212,6 +212,25 @@ describe('the user config', () => {
     assert.throws(parse('mirrors:\n  urls:\n    "https://a/": "https://ci:pw@art.corp/"'), /carries a login/);
   });
 
+  it('says a mistake in the user config is one there, not an install error of the project', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-userconfig-'));
+    try {
+      const config = path.join(dir, 'config.yml');
+      await fs.writeFile(config, 'proxi:\n  https: http://127.0.0.1:47811\n');
+      await fs.writeFile(path.join(dir, 'portler.yml'), 'runtime: node@22.22.1\n');
+      const { spawnSync } = await import('node:child_process');
+      const run = spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', path.resolve(import.meta.dirname, '../bin/portler.ts'), 'x', '--', 'node', '--version'], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), PORTLER_CONFIG: config, PORTLER_NO_UPDATE_CHECK: '1' },
+      });
+      assert.equal(run.status, 1, run.stderr);
+      assert.equal(run.stderr, `[portler] error: the user config ${config}: unknown key "proxi" (did you mean "proxy"?); use "mirrors", "logins", "ca_certs", "proxy"\n`);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('refuses mirrors in portler.yml: they belong to the machine, not the project', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-project-'));
     try {

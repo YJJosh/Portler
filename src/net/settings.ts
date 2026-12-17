@@ -12,6 +12,15 @@ import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { isObject } from '../util/guards.ts';
+import { didYouMean } from '../util/suggest.ts';
+
+/** A problem in the user's own config file: shown as it is, never as the install error of a project or service. */
+export class UserConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UserConfigError';
+  }
+}
 
 export interface MirrorRule {
   from: string;
@@ -40,7 +49,7 @@ const PROXY_KEYS: Record<string, string> = { https: 'https_proxy', http: 'http_p
 
 function unknownKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {
   for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) throw new Error(`${field}: unknown key "${key}"; use ${allowed.map((name) => `"${name}"`).join(', ')}`);
+    if (!allowed.includes(key)) throw new Error(`${field}: unknown key "${key}"${didYouMean(key, allowed)}; use ${allowed.map((name) => `"${name}"`).join(', ')}`);
   }
 }
 
@@ -211,10 +220,15 @@ export function userNetwork(env: NodeJS.ProcessEnv = process.env): UserNetwork {
     text = readFileSync(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || env.PORTLER_CONFIG?.trim()) {
-      throw new Error(`cannot read ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
+      throw new UserConfigError(`cannot read the user config ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
     }
   }
-  const network = text === undefined ? emptyNetwork() : parseUserNetwork(text, file, env);
+  let network: UserNetwork;
+  try {
+    network = text === undefined ? emptyNetwork() : parseUserNetwork(text, file, env);
+  } catch (error) {
+    throw new UserConfigError(`the user config ${(error as Error).message}`);
+  }
   userCache = { file, network };
   return network;
 }
