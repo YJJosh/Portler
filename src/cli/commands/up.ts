@@ -1032,6 +1032,8 @@ export async function startServices(
   try {
     // The signal also ends a wait for a lock another command holds.
     const stack = await withLifecycleLock(rawConfig.projectDir, async () => {
+      // Once the lock is held, so the state folder can be written: a project whose up failed before that is not listed.
+      await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
       const stack = await startPhase(rawConfig, mode, requestedRootNames, {
         ...options,
         ...(signal ? { signal } : {}),
@@ -1107,7 +1109,6 @@ export async function commandUp(args: ParsedArgs): Promise<number> {
 
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
   assertImageTargets(loadedConfig, args.images);
-  await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const rawConfig = productionServices(loadedConfig, args.prod, requested);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   return startServices(rawConfig, mode, requestedRootNames, {

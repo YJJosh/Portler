@@ -488,7 +488,6 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
   // Dev PVCs are named without a volume set; --volume-set is refused for up k8s.
   const rawConfig = await loadConfig(process.cwd(), args.file, { volumeSetEnv: false });
   assertImageTargets(rawConfig, args.images);
-  await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   const selectedNames = expandAndOrderServices(rawConfig, requestedRootNames);
   const modeConfig = configForRunMode(rawConfig, 'k8s');
@@ -516,6 +515,8 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
     // The lock covers decisions, not the foreground wait; the teardown that ends the wait retakes it.
     // The failure path inside uses the raw teardown, so nothing nests. The signal also ends a lock wait.
     const stack = await withLifecycleLock(config.projectDir, async () => {
+      // Once the lock is held, as up does.
+      await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
       const stack = await startK8sPhase(args, config, cluster, selectedNames, signal);
       // A signal that arrived after the last startup check still rolls back under this lock.
       if (signal?.aborted) {

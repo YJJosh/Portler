@@ -522,7 +522,6 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
   assertImageTargets(loadedConfig, args.images);
-  await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const request: RestartRequest = {
     mode,
     requested,
@@ -536,6 +535,8 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
   // One lock for stop and start: in between, another `up` could start the services and this
   // restart start them again. restart always detaches, so the lock ends with startup.
   return withLifecycleLock(loadedConfig.projectDir, async () => {
+    // Once the lock is held, as up does.
+    await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
     const before = await readPids(loadedConfig.projectDir);
     // Running as startPhase will see it (liveServiceNames): a dependency whose container runs
     // on after its `docker run` shell is gone is running and left alone, not started again.
