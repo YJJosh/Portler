@@ -9,6 +9,7 @@ import {
   type ReleaseManifest,
 } from '../compose/index.ts';
 import { findConfigFile, loadConfig, loadConfigFromText, withReleaseVolumeRoot } from '../config/index.ts';
+import { ConfigNotFoundError } from '../config/loader.ts';
 import { defaultDockerContainer } from '../config/naming.ts';
 import { ownBuild } from '../config/docker.ts';
 import { didYouMean } from '../util/suggest.ts';
@@ -38,7 +39,10 @@ async function resolveExternalReleaseConfig(
     const inside = relative !== undefined && relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     if (inside && (await fs.stat(resolved!)).isFile()) return resolved!;
   }
-  return findConfigFile(cwd);
+  // Run in the folder above, the --release path would name another file: no hint to move there.
+  return findConfigFile(cwd).catch((error: unknown) => {
+    throw error instanceof ConfigNotFoundError ? new Error(error.fact) : error;
+  });
 }
 
 /** Loads either a verified `--release` manifest or a local `portler.yml` without reading `PORTLER_VOLUME_SET`. */

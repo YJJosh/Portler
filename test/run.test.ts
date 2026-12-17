@@ -121,6 +121,18 @@ describe('portler run', () => {
         args.join(' '),
       );
     }
+    // A release manifest named relative to this folder would be another file in the folder above.
+    await fs.writeFile(path.join(sub, 'deploy.json'), JSON.stringify({ schemaVersion: 1, name: 'app', images: {}, portler: {} }), 'utf8');
+    const release = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'compose', 'render', '--release', 'deploy.json'], { cwd: sub, env, encoding: 'utf8' });
+    assert.equal(release.stderr, '[portler] error: could not find portler.yml in the current directory\n', 'no hint with --release');
+    // With its own .portler/, the subfolder is a project of its own: the portler.yml above is another one's.
+    await fs.mkdir(path.join(sub, '.portler'));
+    for (const command of ['ps', 'down']) {
+      const own = spawnSync(process.execPath, ['--experimental-strip-types', cli, command], { cwd: sub, env, encoding: 'utf8' });
+      assert.equal(own.status, 0, own.stderr);
+      assert.match(own.stderr, new RegExp(`^\\[portler\\] warning: could not find portler\\.yml in the current directory; "${command}" goes by \\.portler/ alone$`, 'm'));
+      assert.doesNotMatch(own.stderr, /folder above/, command);
+    }
     await fs.rm(path.join(projectDir, '.git'), { recursive: true });
     const outside = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'run', 'where'], { cwd: sub, env, encoding: 'utf8' });
     assert.equal(outside.stderr, '[portler] error: could not find portler.yml in the current directory\n', 'outside git, as exec');

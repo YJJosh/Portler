@@ -281,8 +281,24 @@ export async function findConfigFile(projectDir: string, explicitFile?: string):
 
   // Other commands than `exec` take the working folder as the project folder, also with --file.
   const above = (await findConfigUpward(projectDir)).file;
-  if (above === undefined) throw new Error('could not find portler.yml in the current directory');
-  throw new Error(`could not find portler.yml in the current directory; ${above} is in a folder above it: run this command in ${path.dirname(above)}`);
+  throw new ConfigNotFoundError(above === undefined ? undefined : { file: above, dir: path.dirname(above) });
+}
+
+/** No portler.yml in the project folder; `above` is the one in a folder above it, within the git checkout. */
+export class ConfigNotFoundError extends Error {
+  override name = 'ConfigNotFoundError';
+  /** `could not find portler.yml in the current directory`, without the hint about the one above. */
+  readonly fact = 'could not find portler.yml in the current directory';
+  readonly above?: { file: string; dir: string };
+
+  constructor(above?: { file: string; dir: string }) {
+    super(
+      above === undefined
+        ? 'could not find portler.yml in the current directory'
+        : `could not find portler.yml in the current directory; ${above.file} is in a folder above it: run this command in ${above.dir}`,
+    );
+    if (above !== undefined) this.above = above;
+  }
 }
 
 export interface LoadConfigOptions {
