@@ -11,6 +11,7 @@ import type { ServiceLiveness, StopResult } from '../../process/index.ts';
 import { assertUsablePortlerDir, portlerDir } from '../../state/index.ts';
 import { pathExists } from '../../util/fs.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
+import { LockTimeoutError } from '../../util/lock.ts';
 import type { PidServiceInfo, PidsFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
 import { printable } from '../../util/terminal.ts';
@@ -240,11 +241,11 @@ async function stopProject(target: Target, run: CommandRunner): Promise<Outcome>
         });
         return outcome;
       },
-      { existing: true, signal: AbortSignal.timeout(LOCK_WAIT_MS) },
+      { existing: true, waitMs: LOCK_WAIT_MS },
     );
   } catch (error) {
     if ((error as { reported?: boolean }).reported) return 'incomplete';
-    const reason = (error as Error).name === 'TimeoutError'
+    const reason = error instanceof LockTimeoutError
       ? `another Portler command has been running there for more than ${LOCK_WAIT_MS / 1000} s, so nothing was stopped`
       : (error as Error).message;
     process.stderr.write(`[portler] ${name}: ${printable(reason)}\n`);

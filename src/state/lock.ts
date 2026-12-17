@@ -45,14 +45,20 @@ export async function withProjectLock<T>(
 export async function withLifecycleLock<T>(
   projectDir: string,
   fn: () => Promise<T>,
-  options: { signal?: AbortSignal; /** Never create `.portler`: a missing one is an error. */ existing?: boolean } = {},
+  options: {
+    signal?: AbortSignal;
+    /** Never create `.portler`: a missing one is an error. */
+    existing?: boolean;
+    /** How long to wait for a live holder; a dead one's lock is still taken over once stale. */
+    waitMs?: number;
+  } = {},
 ): Promise<T> {
   if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     lifecycleLockDir(projectDir),
     {
       staleMs: LIFECYCLE_STALE_MS,
-      waitMs: LIFECYCLE_WAIT_MS,
+      waitMs: options.waitMs ?? LIFECYCLE_WAIT_MS,
       description: 'project lifecycle (up/down/restart)',
       signal: options.signal,
       existingParent: options.existing,
