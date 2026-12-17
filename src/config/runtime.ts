@@ -11,9 +11,10 @@ export function runtimeToolName(entry: string): string {
   return entry.slice(0, entry.lastIndexOf('@'));
 }
 
-/** `ruby@3.4` for `ruby:3.4`, `ruby 3.4`, `go-1.27` or `Ruby@3.4`: a known tool, then a version, in another form. */
+/** `ruby@3.4` for `ruby:3.4`, `ruby 3.4`, `go-1.27`, `Ruby@3.4` or `node:lts`: a known tool, then a version, in another
+ * form. A version without a digit first (`lts`, `zulu-17`) only after `:`, `=` or a space, as `-` can be part of a name. */
 function entryGuess(entry: string): string | undefined {
-  const match = /^([A-Za-z][A-Za-z0-9]*)(?:@|[\s:=-]+)(\d\S*)$/.exec(entry.trim());
+  const match = /^([A-Za-z][A-Za-z0-9]*)(?:@|[\s:=-]+)(\d\S*)$/.exec(entry.trim()) ?? /^([A-Za-z][A-Za-z0-9]*)(?:@|[\s:=]+)([A-Za-z]\S*)$/.exec(entry.trim());
   if (!match) return undefined;
   const toolName = match[1]!.toLowerCase();
   return findTool(toolName) ? `${toolName}@${match[2]}` : undefined;

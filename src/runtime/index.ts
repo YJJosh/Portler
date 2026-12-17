@@ -146,11 +146,11 @@ const notedJava = new Set<string>();
 /** Maven and Gradle without a `java` entry run on the shell's Java; without one, only their own JAVA_HOME error would say so. */
 async function noteMissingJava(entries: readonly string[] | undefined, owner: string, env: EnvMap): Promise<void> {
   const tools = (entries ?? []).map((entry) => splitEntry(entry)[0]);
-  const needs = tools.find((tool) => tool === 'maven' || tool === 'gradle');
-  if (needs === undefined || tools.includes('java') || notedJava.has(owner)) return;
+  const needs = tools.filter((tool) => tool === 'maven' || tool === 'gradle');
+  if (needs.length === 0 || tools.includes('java') || notedJava.has(owner)) return;
   if ((env.JAVA_HOME ?? '') !== '' || (await hasJava(env.PATH ?? ''))) return;
   notedJava.add(owner);
-  process.stderr.write(`[portler] warning: ${printable(owner)}: ${needs} needs Java and finds none: add java@<version> to runtime:, or set JAVA_HOME\n`);
+  process.stderr.write(`[portler] warning: ${printable(owner)}: ${needs.join(' and ')} ${needs.length === 1 ? 'needs' : 'need'} Java and ${needs.length === 1 ? 'finds' : 'find'} none: add java@<version> to runtime:, or set JAVA_HOME\n`);
 }
 
 async function hasJava(searchPath: string): Promise<boolean> {

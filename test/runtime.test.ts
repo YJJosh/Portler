@@ -287,7 +287,7 @@ describe('runtime: in portler.yml', () => {
     await assert.rejects(load('python@three'), /has no version Portler understands; python versions are a version such as 3/);
     await assert.rejects(load('pnpm@10'), /services\.api\.runtime: Portler cannot install "pnpm"/);
     await assert.rejects(load('constructor@24'), /cannot install "constructor"/);
-    for (const [entry, guess] of [['ruby:3.4', 'ruby@3.4'], ['"ruby 3.4"', 'ruby@3.4'], ['go-1.27', 'go@1.27'], ['Ruby@3.4', 'ruby@3.4']]) {
+    for (const [entry, guess] of [['ruby:3.4', 'ruby@3.4'], ['"ruby 3.4"', 'ruby@3.4'], ['go-1.27', 'go@1.27'], ['Ruby@3.4', 'ruby@3.4'], ['node:lts', 'node@lts'], ['java:zulu-17', 'java@zulu-17']]) {
       await assert.rejects(load(entry!), new RegExp(`services\\.api\\.runtime: "${entry!.replaceAll('"', '')}" is not an entry Portler reads; did you mean "${guess}"\\? An entry is tool@version$`));
     }
     await assert.rejects(load('"node@24; rm -rf /"'), /"node@24; rm -rf \/" has no version Portler understands/);
