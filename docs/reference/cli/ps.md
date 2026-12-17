@@ -92,7 +92,7 @@ broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 | `status` | `running` (a service runs), `unknown` (none runs, but one or the project's state could not be checked) or `stopped` |
 | `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded (`error` is `null` when it loaded) |
 | `projectUrl` | The [proxy](/guide/proxy)'s URL, or `null` |
-| `lastUpAt` | When `up` or `restart` last ran there, or `null` for a project without a record |
+| `lastUpAt` | When `up` or `restart` last ran there, as an ISO time in UTC, or `null` for a project without a record. The table's `LAST UP` shows it in this machine's time zone |
 | `services` | One object per service, below |
 | `problems` | What could not be checked, as in the warnings |
 

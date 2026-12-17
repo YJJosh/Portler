@@ -160,6 +160,13 @@ export const swift: RuntimeTool = {
     if (chosen && !TOKEN.test(chosen)) return `PORTLER_SWIFT_PLATFORM is ${JSON.stringify(chosen)}, not a build name such as ubuntu24.04`;
     return `swift.org has no build of it for ${thisPlatform() ?? 'this Linux distribution'}. Set PORTLER_SWIFT_PLATFORM to a build it has, such as ubuntu24.04`;
   },
+  unsupported(target) {
+    if (target.os === 'darwin') {
+      return 'Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image (such as swift:6)';
+    }
+    if (target.libc === 'musl') return 'swift.org has no build for musl Linux (such as Alpine); use a glibc distribution, or an image such as swift:6';
+    return undefined;
+  },
   imageLimit: 'a generated image cannot install swift yet, as swift.org publishes no checksum an image build could check; give the service its own image (such as swift:6), or run it without Docker or Kubernetes mode',
   env: (dir) => ({ paths: [`${dir}/usr/bin`], env: {}, defaults: {} }),
 };

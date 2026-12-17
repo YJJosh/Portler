@@ -92,7 +92,7 @@ The copy runs `cp -a` inside a throwaway `alpine:3` container (through your [reg
 portler up --volume-set <name>
 ```
 
-Runs the stack against the `--<name>` variants of **all** `@` volumes. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
+Runs the stack against the `--<name>` variants of **all** `@` volumes. Without `--volume-set` it runs on the **base set**, the volumes without a `--<name>` part (`-` in the SET column of `portler volumes`). `base` is not a way to name it: `--volume-set base` is a set of its own, and `up` says so when it would create it next to the base set. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 
 `portler restart` comes back on the set a service was started with (it records it), unless you give it another one with `--volume-set`.
 

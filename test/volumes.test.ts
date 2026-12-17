@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { projectVolumeName } from '../src/config/naming.ts';
-import { forkVolume, listProjectVolumes, missingManagedVolumes, podmanVolumeSizes, removeVolume } from '../src/volumes/manager.ts';
+import { forkVolume, listProjectVolumes, missingManagedVolumes, podmanVolumeSizes, removeVolume, warnMissingVolumeSetVariants } from '../src/volumes/manager.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
 let tempDir: string;
@@ -142,6 +142,22 @@ describe('volume lookups', () => {
     assert.deepEqual(await missingManagedVolumes(withService(), []), [], 'no services, no Docker call needed');
     process.env.MOCK_DOCKER_MODE = 'ls-error';
     assert.equal(await missingManagedVolumes(withService(), ['api']), undefined, 'docker volume ls failed');
+  });
+
+  it('says "base" is a set of its own when --volume-set base would make one next to the base set', async (t) => {
+    const base = projectVolumeName(volumeRoot, 'data');
+    const written: string[] = [];
+    t.mock.method(process.stderr, 'write', (chunk: string) => written.push(chunk));
+    process.env.MOCK_VOLUMES = [base, `${base}--fresh`].join(',');
+    await warnMissingVolumeSetVariants(withService('base'), ['api']);
+    await warnMissingVolumeSetVariants(withService('frsh'), ['api']);
+    process.env.MOCK_VOLUMES = `${base}--fresh`;
+    await warnMissingVolumeSetVariants(withService('base'), ['api']);
+    t.mock.restoreAll();
+    assert.equal(written.length, 3);
+    assert.match(written[0]!, /volume set "base" does not exist for "data" — creating a new EMPTY volume\. Existing sets: fresh, the base set \(no --volume-set\)\. "base" names a set of its own: for the base set, leave out --volume-set/);
+    assert.doesNotMatch(written[1]!, /names a set of its own/);
+    assert.doesNotMatch(written[2]!, /names a set of its own/, 'no base set, nothing to mix up');
   });
 
   it('lists volumes even when Docker cannot say who uses them', async () => {

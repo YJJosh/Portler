@@ -241,6 +241,17 @@ describe('runtime tools: Swift', () => {
     await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet/);
   });
 
+  it('says Portler installs Swift on Linux only, with Xcode\'s on macOS, before it reads any list', async () => {
+    const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['swift@6', { version: '6.0.3' }]]) };
+    for (const [target, reason] of [[MAC_ARM64, /Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image/], [MUSL_X64, /swift\.org has no build for musl Linux/]] as const) {
+      await assert.rejects(planVersion('swift', '6', target), new RegExp(`^Error: swift@6: ${reason.source}`));
+      await assert.rejects(lockedPlan('swift@6', lock, target), new RegExp(`^Error: swift@6: ${reason.source}`));
+    }
+    // `lock` works on every machine: one Portler never installs swift on does not hide a version that does not exist.
+    serve('https://www.swift.org/api/v1/install/releases.json', LIST);
+    await assert.rejects(lockEntry('swift@99'), /no swift release matches swift@99/);
+  });
+
   it('installs a build signed with a Swift release key, and refuses another signature or another build in the file', { skip: targetNameOf(hostTarget()) !== 'linux-x64' && 'needs Linux x64 with glibc' }, async () => {
     const stem = 'swift-6.0.3-RELEASE-ubuntu24.04';
     const url = `https://download.swift.org/swift-6.0.3-release/ubuntu2404/swift-6.0.3-RELEASE/${stem}.tar.gz`;
@@ -329,6 +340,16 @@ describe('runtime tools: Python, Java, Rust', () => {
       { url: `https://github.com/astral-sh/python-build-standalone/releases/download/20250612/${file}`, checksum: { algorithm: 'sha256', hex: sum('f') }, format: 'tar.gz', root: 'python' },
     ]);
     assert.equal(python.has(LINUX_ARM64), false);
+  });
+
+  it('Python: a release without a build for this machine names that, and the newest of its line that has one', async () => {
+    const MUSL_ARM64: RuntimeTarget = { os: 'linux', arch: 'arm64', libc: 'musl' };
+    const list = (triple: string, versions: string[]) =>
+      gzipSync(versions.map((version) => `cpython-${version}+20250612-${triple}-install_only_stripped.tar.gz`).join('\n'));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-musl.gz', list('aarch64-unknown-linux-musl', ['3.12.9', '3.13.18']));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-gnu.gz', list('aarch64-unknown-linux-gnu', ['3.13.5', '3.13.18']));
+    await assert.rejects(planVersion('python', '3.13.5', MUSL_ARM64), /^Error: python 3\.13\.5 \(python@3\.13\.5\) has no download for linux-arm64-musl: the newest 3\.13 with one is 3\.13\.18 \(python@3\.13\)$/);
+    await assert.rejects(planVersion('python', '3.11.2', MUSL_ARM64), /^Error: no python release matches python@3\.11\.2/);
   });
 
   it('Java: a vendor and version, Temurin without one, Java 8\'s 8u names, and builds compared by number', () => {

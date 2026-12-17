@@ -1203,10 +1203,19 @@ describe('portler check', () => {
     assert.match(result.stdout, /node@24 +24\.2\.0\n +advisories: none known to OSV\.dev\n +end of life: 24 gets fixes until 2099-04-30$/m);
     assert.match(result.stdout, /go@1\.27 +1\.27\.1\n +advisories: none known to OSV\.dev\n +end of life: 1\.27 gets fixes with no end date announced$/m);
     assert.match(result.stdout, /db +postgres@18 +gets fixes until 2030-11-14/);
-    assert.match(result.stdout, /Not checked: Docker images/);
+    assert.match(result.stdout, /Not checked: Docker images.*\. OSV\.dev lists most, not all, advisories for Node\.js\.$/m);
     const asked = upstream.requests.slice(before);
     assert.ok(!asked.some((request) => request.endsWith('.tar.gz')), asked.join('\n'));
     assert.equal(asked.filter((request) => request === 'POST /osv/v1/query').length, 4, 'Node by version and by commit, Go as stdlib and as toolchain');
+  });
+
+  it('says OSV.dev misses some Node.js advisories only when a node entry was checked', async () => {
+    eol({ 'go/1.27': { isEol: false, eolFrom: null } });
+    upstream.osv.clear();
+    const result = await portler(await project(['runtime: go@1.27']), ['check']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Not checked: Docker images/);
+    assert.doesNotMatch(result.stdout, /Node\.js/);
   });
 
   it('exits 1 and lists the advisories, fixed versions and a newer security release', async () => {

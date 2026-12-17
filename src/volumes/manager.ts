@@ -597,7 +597,7 @@ export async function missingManagedVolumes(config: PortlerConfig, serviceNames:
 }
 
 /** A mistyped `--volume-set` creates an empty variant, which looks like data loss: warns when the variant is missing
- * but the base or other sets exist. Never throws on Docker errors; they surface when the services start. */
+ * but the default or other sets exist. Never throws on Docker errors; they surface when the services start. */
 export async function warnMissingVolumeSetVariants(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (!config.volumeSet) return;
   // A linked checkout copies a missing set from its source first (seedCheckoutVolumes), which says when there is none.
@@ -626,6 +626,9 @@ export async function warnMissingVolumeSetVariants(config: PortlerConfig, servic
       `[portler] warning: volume set "${config.volumeSet}" does not exist for "${name}" — creating a new EMPTY volume. ` +
         `Existing sets: ${[...otherSets, ...(hasBase ? ['the base set (no --volume-set)'] : [])].join(', ')}.` +
         (suggestion ? ` Did you mean "${suggestion}"?` : '') +
+        (hasBase && config.volumeSet === 'base'
+          ? ' "base" names a set of its own: for the base set, leave out --volume-set (and unset PORTLER_VOLUME_SET).'
+          : '') +
         ` Fork one first with "portler volumes fork-set" (or "portler volumes fork") if you wanted its data.\n`,
     );
   }
