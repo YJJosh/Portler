@@ -52,6 +52,8 @@ describe('lifecycle fixes', () => {
     const restart = portler('restart', 'api');
     assert.equal(restart.status, 1);
     assert.match(restart.stdout, /stopped: api/);
+    assert.match(restart.stderr, /startup failed after restart stopped api — releasing allocated ports\n/);
+    assert.doesNotMatch(restart.stderr, /before any service started/);
     assert.match(restart.stderr, /error: .*Restart had stopped api before this; "portler ps" shows what runs now\.\n/);
     assert.doesNotMatch(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
   });
