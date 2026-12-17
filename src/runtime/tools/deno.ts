@@ -2,7 +2,7 @@
  * Deno: the version list is mise's (mise-versions.jdx.dev), the files are on the project's GitHub releases, each with
  * a `.sha256sum` beside it. Releases before 2.0.1 have none, so Portler does not install them.
  */
-import { fail, sumOf, type Release, type RuntimeTool } from '../tool.ts';
+import { fail, noMuslBuilds, sumOf, type Release, type RuntimeTool } from '../tool.ts';
 import type { RuntimeTarget } from '../platform.ts';
 import { compareVersions } from '../versions.ts';
 
@@ -16,6 +16,7 @@ function denoFile(target: RuntimeTarget): string {
 
 export const deno: RuntimeTool = {
   name: 'deno',
+  unsupported: noMuslBuilds('deno'),
   source: () => 'https://mise-versions.jdx.dev',
   indexUrl() {
     return `${this.source()}/deno`;

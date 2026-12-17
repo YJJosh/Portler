@@ -3,7 +3,7 @@
  * repository's ref list) name the builds: `4.0.10`, rebuilt as `4.0.10-2`; Portler takes the newest build. Each build's
  * `.intoto.jsonl` provenance names every file with its SHA-256.
  */
-import { fail, keptUsable, type Release, type RuntimeTool } from '../tool.ts';
+import { fail, keptUsable, noMuslBuilds, type Release, type RuntimeTool } from '../tool.ts';
 import type { RuntimeTarget } from '../platform.ts';
 import { isObject } from '../../util/guards.ts';
 
@@ -39,6 +39,9 @@ export function provenanceDigests(text: string): Map<string, string> {
 
 export const ruby: RuntimeTool = {
   name: 'ruby',
+  unsupported: (target) =>
+    noMuslBuilds('ruby')(target) ??
+    (target.os === 'darwin' && target.arch === 'x64' ? "ruby has no builds for Intel Macs, only for Apple silicon; use the system's ruby without an entry for it" : undefined),
   source: () => REPO,
   indexUrl() {
     return `${this.source()}.git/info/refs?service=git-upload-pack`;

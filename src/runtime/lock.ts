@@ -256,7 +256,7 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
     if (marker) return { tool, version, dir, installed: true };
     const release = await exactRelease(tool, version, target, signal);
     if (!release?.has(target)) {
-      const why = release && tool.noBuild?.(target);
+      const why = release && tool.noBuild?.(target, release);
       throw new Error(`${entry}: the ${tool.name} release list has no ${version} for ${targetName(target)}, which ${path.basename(lock.file)} names${why ? `: ${why}` : ''}`);
     }
     return { tool, version, dir, release, installed: false };

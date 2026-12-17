@@ -96,7 +96,7 @@ export interface RuntimeTool {
    * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
   install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
   /** Why no release has a build for `target`, when the tool can say more than that (Swift's Linux distribution). */
-  noBuild?(target: RuntimeTarget): string | undefined;
+  noBuild?(target: RuntimeTarget, release?: Release): string | undefined;
   /** Why Portler installs no release of it on `target` at all, and what to do instead (Swift on macOS). */
   unsupported?(target: RuntimeTarget): string | undefined;
   /** Which of several builds of a version this machine takes (Swift's Linux distribution), kept in a folder of its own. */
@@ -131,6 +131,14 @@ export class NoDownloadError extends Error {}
 /** Portler could not get or check a program of its own that lists and installs the tool (mise), as opposed to a fault
  * of the tool's own list or download. Its message is complete: callers do not put the tool's list in front of it. */
 export class InstallerError extends Error {}
+
+/** RuntimeTool.unsupported for a tool whose project publishes no build for musl Linux at all, so no version helps. */
+export function noMuslBuilds(tool: string): (target: RuntimeTarget) => string | undefined {
+  return (target) =>
+    target.libc === 'musl'
+      ? `${tool} has no builds for musl Linux (such as Alpine); use a glibc base image such as Debian, or the system's ${tool} without an entry for it`
+      : undefined;
+}
 
 export function fail(tool: string, version: string, target: RuntimeTarget): Error {
   return new NoDownloadError(`${tool} ${version} has no download for ${target.os}-${target.arch}${target.libc === 'musl' ? ' (musl)' : ''}`);
