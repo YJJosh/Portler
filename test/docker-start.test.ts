@@ -4,7 +4,10 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { startPhase } from '../src/cli/commands/up.ts';
+import { checkLaunch, launchConfig, startPhase } from '../src/cli/commands/up.ts';
+import { validateK8sMode } from '../src/cli/commands/up-k8s.ts';
+import { validateImages } from '../src/cli/services.ts';
+import { configForRunMode } from '../src/config/index.ts';
 import { loadConfig } from '../src/config/loader.ts';
 
 let dir: string;
@@ -112,26 +115,49 @@ describe('a Docker service counts as started once its container runs', () => {
 });
 
 describe('a service in a container with no image', () => {
-  it('is refused before any volume, pull or container', async () => {
+  const noImage = /^service "web" runs in a container \(it has volumes: or type: docker\) but names no image\. Add image: or build: to services\.web, or a runtime: so Portler builds the image\.$/;
+  const blockWithoutImage = /^service "web": its docker: block names no image\. Give it image: or build: \(or write "docker: <image>"\), or give services\.web a runtime: so Portler builds the image\.$/;
+
+  async function web(keys: string): Promise<Awaited<ReturnType<typeof loadConfig>>> {
+    await fs.writeFile(path.join(dir, 'portler.yml'), `services:\n  web:\n    command: node server.js\n    port: 3000\n${keys.split('\n').map((line) => `    ${line}`).join('\n')}\n`);
+    return loadConfig(dir);
+  }
+
+  it('is refused before any docker call but the engine probe, so no volume is made', async () => {
     const bin = path.join(dir, 'bin');
     await fs.mkdir(bin, { recursive: true });
-    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> '${dir}/docker-calls'\nexit 1\n`, { mode: 0o755 });
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$1" >> '${dir}/docker-calls'\n[ "$1" = version ] && echo 29.0.0\n`, { mode: 0o755 });
     process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
-    for (const [mode, service] of [
-      ['local', 'volumes: ["@data:/data"]'],
-      ['local', 'volumes: "@data:/data"'],
-      ['local', 'type: docker'],
-      ['docker', 'docker: { volumes: ["@data:/data"] }'],
-      ['docker', 'docker: true'],
+    for (const [mode, keys, message] of [
+      ['local', 'volumes: ["@data:/data"]', noImage],
+      ['local', 'volumes: "@data:/data"', noImage],
+      ['local', 'type: docker', noImage],
+      ['docker', 'docker: { volumes: ["@data:/data"] }', blockWithoutImage],
+      ['docker', 'docker: true', blockWithoutImage],
     ] as const) {
-      await fs.writeFile(path.join(dir, 'portler.yml'), `services:\n  web:\n    command: node server.js\n    port: 3000\n    ${service}\n`);
-      await assert.rejects(
-        startPhase(await loadConfig(dir), mode, ['web'], { detach: true }),
-        /^Error: service "web" runs in a container \(it has volumes:, type: docker or a docker: block\) but names no image\. Add image: or build: to services\.web, or a runtime: so Portler builds the image\.$/,
-        `${mode}: ${service}`,
-      );
+      await assert.rejects(startPhase(await web(keys), mode, ['web'], { detach: true }), (error: Error) => message.test(error.message), `${mode}: ${keys}`);
     }
     const calls = await fs.readFile(path.join(dir, 'docker-calls'), 'utf8').catch(() => '');
-    assert.doesNotMatch(calls, /volume|run|pull|build/, 'no volume, pull, build or container');
+    assert.deepEqual([...new Set(calls.split('\n').filter(Boolean))], ['version']);
+  });
+
+  it('is refused in up k8s and k8s render too, and a run with an image, a build, a runtime or a pinned image passes', async () => {
+    const k8s = configForRunMode(await web('docker: { volumes: ["@data:/data"] }'), 'k8s');
+    assert.throws(() => validateImages(k8s, ['web'], true), (error: Error) => blockWithoutImage.test(error.message));
+    validateK8sMode(configForRunMode(await web('volumes: ["@data:/data"]'), 'k8s'), ['web']);
+
+    for (const [mode, keys] of [
+      ['local', 'image: example/web\nvolumes: ["@data:/data"]'],
+      ['local', 'build: .\nvolumes: ["@data:/data"]'],
+      ['local', 'runtime: node@24\nvolumes: ["@data:/data"]'],
+      ['docker', 'image: example/web\ndocker: { volumes: ["@data:/data"] }'],
+      ['docker', 'build: .\ndocker: true'],
+      ['docker', 'docker: example/web'],
+    ] as const) {
+      const { config } = launchConfig(await web(keys), mode, {});
+      checkLaunch(config, mode, ['web']);
+    }
+    const pinned = launchConfig(await web('volumes: ["@data:/data"]'), 'local', { images: { web: 'example/web:1' } });
+    checkLaunch(pinned.config, 'local', ['web']);
   });
 });

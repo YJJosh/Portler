@@ -41,7 +41,7 @@ import type { Assignments, PidServiceInfo, PortlerConfig, ServiceAssignment } fr
 import type { ParsedArgs } from '../args.ts';
 import { recordKnownProject } from '../known-projects.ts';
 import { printPortTable } from '../table.ts';
-import { dependencyLevels, endOfLifeWarnings, ensureNoOverlap, expandAndOrderServices, noCommandForImage, reportImageOverrides, selectServiceNames, servicesWithPorts, validateGeneratedBuilds, validateImageOverrideTargets } from '../services.ts';
+import { dependencyLevels, endOfLifeWarnings, ensureNoOverlap, expandAndOrderServices, noCommandForImage, reportImageOverrides, selectServiceNames, servicesWithPorts, validateGeneratedBuilds, validateImageOverrideTargets, validateImages } from '../services.ts';
 import { writeGeneratedDockerfiles } from '../../runtime/dockerfile.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { reportShare } from '../../share/report.ts';
@@ -496,6 +496,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
   reportImageOverrides(modeConfig, args.images ?? {});
 
   validateK8sMode(config, selectedNames);
+  validateImages(config, selectedNames, true);
   validateK8sForwards(config, selectedNames);
 
   // As in local mode (startServices in up.ts): a foreground run that gets Ctrl-C, SIGTERM

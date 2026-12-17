@@ -134,7 +134,7 @@ services:
 
 `docker:` accepts:
 
-- `true` — reuse the service's top-level Docker config (or a default image name),
+- `true` — reuse the service's top-level Docker config, or the image built from `runtime:` (with neither, `up docker` refuses it),
 - a string — an image name,
 - an object — full Docker config (`image`, `build`, `container_name`, `volumes`, `env`/`environment`, `command`).
 

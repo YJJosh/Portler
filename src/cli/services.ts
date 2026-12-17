@@ -63,8 +63,7 @@ export function endOfLifeWarnings(config: PortlerConfig, selectedNames: readonly
   return warnings;
 }
 
-/** A container needs an image to run. A generated image holds the project folder, so the service's cwd has to be
- * inside it, and it needs a command to run. */
+/** A generated image holds the project folder, so the service's cwd has to be inside it, and it needs a command to run. */
 export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
     const service = config.services[serviceName]!;
@@ -74,18 +73,28 @@ export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: st
     if (service.runtime?.length && service.docker && !service.docker.imageExplicit && !service.docker.build && !service.docker.command) {
       throw new Error(noCommandForImage(serviceName));
     }
-    if (service.docker && !service.docker.imageExplicit && !service.docker.build) {
-      throw new Error(
-        `service "${serviceName}" runs in a container (it has volumes:, type: docker or a docker: block) but names no image. ` +
-          `Add image: or build: to services.${serviceName}, or a runtime: so Portler builds the image.`,
-      );
-    }
     if (service.docker?.build?.generated && containerWorkdir(config, service) === undefined) {
       throw new Error(
         `service "${serviceName}": cwd "${service.cwd}" is outside the project, so Portler cannot build its image from runtime:. ` +
           `Give services.${serviceName} a docker: block with its own build or image.`,
       );
     }
+  }
+}
+
+/** Before a launch makes volumes or pulls: a container whose config names no image, no build and no runtime would
+ * run an image name Portler made up. `fromBlock`: the run mode takes the container config from `docker:`. */
+export function validateImages(config: PortlerConfig, selectedNames: readonly string[], fromBlock: boolean): void {
+  for (const serviceName of selectedNames) {
+    const service = config.services[serviceName]!;
+    if (!service.docker || service.docker.imageExplicit || service.docker.build) continue;
+    throw new Error(
+      fromBlock && service.dockerModeOverride !== undefined
+        ? `service "${serviceName}": its docker: block names no image. Give it image: or build: (or write "docker: <image>"), ` +
+            `or give services.${serviceName} a runtime: so Portler builds the image.`
+        : `service "${serviceName}" runs in a container (it has volumes: or type: docker) but names no image. ` +
+            `Add image: or build: to services.${serviceName}, or a runtime: so Portler builds the image.`,
+    );
   }
 }
 
