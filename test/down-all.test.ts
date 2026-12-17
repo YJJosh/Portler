@@ -283,4 +283,17 @@ describe('down --all, an unfinished Docker teardown', () => {
     assert.match(stderr, /not fully stopped: .*netleft/);
     await fs.rm(left, { recursive: true });
   });
+
+  it('keeps both entries of dependent services whose network could not be removed', async () => {
+    const pair = await project('netpair');
+    const entry = (dependsOn: string[]): PidServiceInfo => ({ pid: 2147483644, command: 'docker run', cwd: pair, dockerNetwork: 'portler-netpair', dependsOn, startedAt: new Date().toISOString() });
+    await updatePids(pair, (pids) => Object.assign(pids.services, { web: entry(['db']), db: entry([]) }));
+    const { stderr } = await portler(['down', '--all', '--yes']);
+    assert.match(stderr, /netpair: could not remove Docker network "portler-netpair"/);
+    const kept = JSON.parse(await fs.readFile(path.join(pair, '.portler', 'pids.json'), 'utf8')) as { services: Record<string, unknown> };
+    assert.deepEqual(Object.keys(kept.services).sort(), ['db', 'web']);
+    // And the next run lists it again.
+    assert.match((await portler(['down', '--all'])).stdout, /netpair /);
+    await fs.rm(pair, { recursive: true });
+  });
 });

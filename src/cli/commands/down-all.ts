@@ -214,18 +214,27 @@ function report(dir: string, result: StopResult): Outcome {
 function snapshotPidStore(dir: string, pids: PidsFile, unchanged: () => Promise<boolean>): PidStore {
   const own = projectPidStore(dir);
   const current = structuredClone(pids);
+  // This store removed the last entry, and with it pids.json: putting one back (a Docker network that could not be
+  // removed) writes it again.
+  let emptied = false;
   const whileThere = async (write: () => Promise<void>): Promise<void> => {
-    if ((await unchanged()) && (await fs.lstat(pidsPath(dir)).catch(() => null))?.isFile()) await write();
+    if (!(await unchanged())) return;
+    if (emptied || (await fs.lstat(pidsPath(dir)).catch(() => null))?.isFile()) await write();
   };
   return {
     read: async () => structuredClone(current),
     update: async (mutate) => {
       mutate(current);
       await whileThere(() => own.update(mutate));
+      // Written again: from now on it is there to update.
+      if (Object.keys(current.services).length > 0) emptied = false;
     },
     remove: async (names) => {
       for (const serviceName of names) delete current.services[serviceName];
-      await whileThere(() => own.remove(names));
+      await whileThere(async () => {
+        await own.remove(names);
+        if (Object.keys(current.services).length === 0) emptied = true;
+      });
     },
   };
 }
