@@ -157,3 +157,12 @@ export function applyProduction(config: PortlerConfig, prod = false): PortlerCon
     }])),
   });
 }
+
+/** Whether a render leaves out top-level setup that a selected service needs. An image built from `runtime:` runs
+ * those steps in its build, and a plain image (such as a `use:` preset) has no build to run them in. So the warning
+ * stays when a service builds its own Dockerfile or has no container, or when no service is built from `runtime:`. */
+export function topLevelSetupMatters(config: PortlerConfig, selectedNames: readonly string[]): boolean {
+  const dockers = selectedNames.map((name) => config.services[name]?.docker);
+  if (!dockers.some((docker) => docker?.fromRuntime)) return true;
+  return dockers.some((docker) => !docker || (!docker.fromRuntime && docker.build !== undefined));
+}

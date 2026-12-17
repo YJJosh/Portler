@@ -648,6 +648,25 @@ describe('portler compose render --release round trip & determinism', () => {
     }
   });
 
+  it('does not warn about top-level setup when every service that could run it builds from runtime:, and still does for one with its own build', async () => {
+    const base =
+      'runtime: go@1.27\nsetup:\n  - go mod download\nservices:\n  db:\n    use: postgres@18\n' +
+      '  api:\n    command: go run .\n    port: 8080\n    port_env: PORT\n  stats:\n    command: go run ./stats\n';
+    const image = `example/api@sha256:${'a'.repeat(64)}`;
+    const pins = ['--image', `api=${image}`, '--image', `stats=${image}`];
+    const extra = (command: string) => (command === 'k8s' ? ['--pvc-size', 'db-data=1Gi', '--secret', 'app-secrets'] : []);
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), base, 'utf8');
+    for (const command of ['compose', 'k8s']) {
+      const result = await captureMain([command, 'render', '--prod', ...pins, ...extra(command)]);
+      assert.equal(result.code, 0, result.stderr);
+      assert.doesNotMatch(result.stderr, /top-level setup/, `${command}: the runtime: image builds ran it`);
+    }
+    await fs.writeFile(path.join(tempDir, 'portler.yml'), `${base}  web:\n    build: .\n    port: 80\n`, 'utf8');
+    const result = await captureMain(['compose', 'render', '--prod', ...pins]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stderr, /top-level setup has 1 step .*cannot run; omitted/, 'a service with its own Dockerfile does not run it');
+  });
+
   it('labels only the services that run the release image with its name, version and commit, and leaves volumes and other services as they were', async () => {
     const config =
       'name: shop\nproxy:\n  routes:\n    /: web\nservices:\n  api:\n    build: .\n    port: 80\n  web:\n    image: docker.io/library/nginx:1.29-alpine\n    port: 80\n    depends_on: [api, db]\n' +
