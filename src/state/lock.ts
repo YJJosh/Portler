@@ -24,11 +24,15 @@ function lifecycleLockDir(projectDir: string): string {
  * Serializes read-modify-write of `.portler/` files, or two `up` runs drop one's pids.json entry
  * and orphan its process. The inner lock: per file update, never around taking the lifecycle lock.
  */
-export async function withProjectLock<T>(projectDir: string, fn: () => Promise<T>): Promise<T> {
-  await preparePortlerDir(projectDir);
+export async function withProjectLock<T>(
+  projectDir: string,
+  fn: () => Promise<T>,
+  options: { /** Never create `.portler`: a missing one is an error. */ existing?: boolean } = {},
+): Promise<T> {
+  if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     projectLockDir(projectDir),
-    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state' },
+    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state', existingParent: options.existing },
     fn,
   );
 }
@@ -41,20 +45,30 @@ export async function withProjectLock<T>(projectDir: string, fn: () => Promise<T
 export async function withLifecycleLock<T>(
   projectDir: string,
   fn: () => Promise<T>,
-  options: { signal?: AbortSignal } = {},
+  options: {
+    signal?: AbortSignal;
+    /** Never create `.portler`: a missing one is an error. */
+    existing?: boolean;
+    /** How long to wait for a live holder; a dead one's lock is still taken over once stale. */
+    waitMs?: number;
+    /** What the holder does, named to a command that waits for it or times out (a long copy, say). */
+    purpose?: string;
+  } = {},
 ): Promise<T> {
-  await preparePortlerDir(projectDir);
+  if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     lifecycleLockDir(projectDir),
     {
       staleMs: LIFECYCLE_STALE_MS,
-      waitMs: LIFECYCLE_WAIT_MS,
+      waitMs: options.waitMs ?? LIFECYCLE_WAIT_MS,
       description: 'project lifecycle (up/down/restart)',
       signal: options.signal,
+      existingParent: options.existing,
+      ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
     },
     // Again inside: a `clean` this command waited for removed `.gitignore`, which keeps runtime.env out of git.
     async () => {
-      await preparePortlerDir(projectDir);
+      if (!options.existing) await preparePortlerDir(projectDir);
       return fn();
     },
   );

@@ -200,7 +200,7 @@ export function applyImageOverrides(config: PortlerConfig, images: Readonly<Reco
       );
     }
 
-    const docker: DockerConfig = { ...service.docker, image, imageExplicit: true };
+    const docker: DockerConfig = { ...service.docker, image, imageExplicit: true, ...(ownBuild(service.docker) ? { pinnedBuild: true as const } : {}) };
     delete docker.build;
     services[serviceName] = { ...service, docker };
   }
@@ -212,4 +212,9 @@ export function configForRunMode(config: PortlerConfig, mode: RunMode): PortlerC
   if (mode === 'docker') return applyDockerMode(config);
   if (mode === 'k8s') return applyK8sMode(config);
   return config;
+}
+
+/** The service builds its image from its own Dockerfile, not one Portler writes from `runtime:`. */
+export function ownBuild(docker: DockerConfig | undefined): boolean {
+  return docker?.build !== undefined && !docker.build.generated;
 }

@@ -380,6 +380,24 @@ describe('the kubectl context up k8s deployed to', () => {
     });
   }
 
+  it('names the folder a copied or moved checkout\'s record was written for, and never acts on its cluster', { timeout: 60_000 }, async () => {
+    await setContexts(['kind-a', 'kind-b'], 'kind-b');
+    await writeRecord('kind-a');
+    const original = path.join(tempDir, 'original');
+    const record = JSON.parse(await fs.readFile(launchContextPath(projectDir), 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(launchContextPath(projectDir), JSON.stringify({ ...record, project: original }), 'utf8');
+
+    const moved = portler('down', 'k8s');
+    assert.equal(moved.status, 1, moved.output);
+    assert.match(moved.stderr, /which no longer exists, so this folder was moved: what "portler up k8s" started there may still run in kubectl context "kind-a"/);
+    await fs.mkdir(original);
+    const copied = portler('down', 'k8s');
+    assert.equal(copied.status, 1, copied.output);
+    assert.match(copied.stderr, /so this folder is a copy: .* belongs to that folder, manage it there/);
+    assert.deepEqual(mutating(await takeCalls()), [], 'nothing was deleted in either cluster');
+    assert.equal(JSON.parse(await fs.readFile(launchContextPath(projectDir), 'utf8')).project, original, 'the record is kept');
+  });
+
   it('is taken back by a start that removes all it started, unless an earlier start recorded it', { timeout: 60_000 }, async () => {
     await setContexts(['kind-a', 'kind-b'], 'kind-a');
     env.FAKE_KUBECTL_FAIL_APPLY = '1';

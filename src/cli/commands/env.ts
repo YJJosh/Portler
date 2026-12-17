@@ -7,7 +7,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { buildEffectiveEnv, buildGeneratedEnv, buildPrintableEnv, envRequirementProblems, maskSecrets } from '../../env/index.ts';
 import { deployedK8sServices, k8sManifestDir, k8sServiceNames, launchCluster, NAMESPACE_MANIFEST_FILE } from '../../k8s/index.ts';
 import { formatDotEnv } from '../../parse/dotenv.ts';
-import { allocateAssignments } from '../../ports/index.ts';
+import { allocateAssignments, inPortRange, servicesToAllocate } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
 import { liveServiceNames, readPids, serviceLiveness } from '../../process/index.ts';
 import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
@@ -17,6 +17,8 @@ import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, validateDockerMode } from '../services.ts';
 import { k8sForwardConfig, validateK8sForwards, validateK8sMode } from './up-k8s.ts';
+import { projectLock, resolveRuntime } from '../../runtime/index.ts';
+import { printable } from '../../util/terminal.ts';
 
 // The port from state.json, container fields from `config`: state.json keeps the last allocating
 // mode's container and image, which the cache check misses when both modes share a container name.
@@ -62,7 +64,12 @@ export async function ensureAssignments(
       (service.port === undefined && service.name !== PROXY_SERVICE_NAME) ||
       (state?.services[service.name]?.urlHost === service.urlHost && state.services[service.name]?.localUrlHost === service.localUrlHost),
   );
-  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts) {
+  // As allocateAssignments: a stopped service leaves a port outside a since narrowed port_range.
+  const hasPortsInRange = servicesToAllocate(config).every((service) => {
+    const port = state?.services[service.name]?.port;
+    return port === undefined || running.has(service.name) || inPortRange(config, port) || (service.preferDeclaredPort && port === service.port);
+  });
+  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts && hasPortsInRange) {
     // state.json can also hold removed services or ones prod.services leaves out: `env --prod` must
     // not show them, nor `setup --prod` resolve a `${db.url}` that `up --prod` rejects.
     const configured = new Set(configuredWithPorts);
@@ -71,7 +78,7 @@ export async function ensureAssignments(
       Object.create(null) as Assignments,
       Object.fromEntries(cached.map(([name, assignment]) => [name, asAllocatedFor(config, name, assignment)])),
     );
-    return { assignments, generatedEnv: buildGeneratedEnv(assignments), view: false };
+    return { assignments, generatedEnv: buildGeneratedEnv(assignments, config), view: false };
   }
 
   // Never re-reserve currently-running services: allocateAssignments would
@@ -80,7 +87,7 @@ export async function ensureAssignments(
 
   const assignments = await allocateAssignments(config, state, reserveServices, running, { recorded: pids?.services });
   if (!view) await writeState(config.projectDir, assignments);
-  return { assignments, generatedEnv: buildGeneratedEnv(assignments), view };
+  return { assignments, generatedEnv: buildGeneratedEnv(assignments, config), view };
 }
 
 // Keeps `PORTLER_<SERVICE>_IMAGE` and `${service.image}` naming the running image when state.json
@@ -135,12 +142,12 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
   const { mode: requestedMode, requested } = parseRunMode(args.positionals);
   const modeExplicit = requested.length < args.positionals.length;
   if (requested.length > 1) throw new UsageError('env accepts at most one service name');
-  const loadedConfig = await loadConfig(process.cwd(), args.file);
+  const loadedConfig = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
 
   const serviceName = requested[0];
   if (serviceName && !loadedConfig.services[serviceName]) throw new Error(`unknown service "${serviceName}"`);
 
-  return withLifecycleLock(loadedConfig.projectDir, async () => {
+  const shown = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // A recorded service, live or stale, is shown in the run mode and --prod it was started
     // with. A typed mode token or --prod wins, as for restart, with a notice.
     const recordedServices = (await readPids(loadedConfig.projectDir))?.services ?? {};
@@ -211,20 +218,41 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     const notShown = (key: string, message: string): void => {
       process.stderr.write(`[portler] ${key} is not shown: ${message}\n`);
     };
+    // On this machine the service (or a task, without one) runs with the `runtime:` entries, whose variables replace
+    // the env's; in Docker or Kubernetes mode the image sets them.
+    const runtime = mode !== 'local' ? undefined : service ? (service.docker ? undefined : service.runtime) : config.runtime;
+    const owner = service ? `service "${service.name}"` : 'top-level runtime';
     if (!prod) {
       // The development view prints config values, so it hides only what the config marks secret
       // (also through an export) and secret-looking values from the shell or a use_env file.
       const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets, notShown);
       const marked = new Map([...secrets].filter(([, secret]) => secret));
-      printEnv(args.reveal ? printable : maskConfigSecrets(printable, marked), args.json);
-      return 0;
+      return { env: args.reveal ? printable : maskConfigSecrets(printable, marked), runtime, owner, config, baseEnv };
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
     // (process env, then the use_env file, then config) and only the keys it forwards.
     const effective = buildEffectiveEnv(config, service, baseEnv, generatedEnv, assignments, secrets, notShown);
-    printEnv(maskSecrets(effective, args.reveal, secrets), args.json);
-    return 0;
+    return { env: maskSecrets(effective, args.reveal, secrets), runtime, owner, config, baseEnv };
   });
+  // Outside the lock, as for `run`: a tool download does not block `up` or `down`.
+  printEnv(await withRuntimeValues(shown.env, shown.runtime, shown.owner, shown.config, shown.baseEnv), args.json);
+  return 0;
+}
+
+/** `env` with the variables the runtime sets (GOROOT, JAVA_HOME, ...), as `run` and `up` apply them; PATH is left out,
+ * as the view leaves out the shell's. A default (GOTOOLCHAIN) only when neither the view, the shell nor a use_env file sets it. */
+async function withRuntimeValues(env: EnvMap, entries: readonly string[] | undefined, owner: string, config: PortlerConfig, baseEnv: EnvMap): Promise<EnvMap> {
+  if (!entries?.length) return env;
+  let runtime;
+  try {
+    runtime = await resolveRuntime(entries, await projectLock(config));
+  } catch (error) {
+    // The view still helps when the tools cannot be installed (offline, an entry the lock lacks); `run` says so too.
+    process.stderr.write(`[portler] warning: ${printable(`${owner}: ${(error as Error).message}`)}; the variables its runtime sets are not shown\n`);
+    return env;
+  }
+  const defaults = Object.fromEntries(Object.entries(runtime.defaults ?? {}).filter(([key]) => env[key] === undefined && baseEnv[key] === undefined && process.env[key] === undefined));
+  return { ...env, ...defaults, ...runtime.env };
 }
 
 function printEnv(env: EnvMap, json: boolean): void {

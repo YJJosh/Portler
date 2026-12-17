@@ -4,17 +4,19 @@ import { buildProjectEnv } from '../../setup/index.ts';
 import { productionServices } from '../../config/production.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostOwnEnv, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
-import { assertVolumesFree } from '../../volumes/index.ts';
+import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { assertContainerEnv } from '../../process/docker.ts';
-import { liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
+import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
-import { checkLaunch, launchConfig, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
+import { checkLaunch, launchConfig, prepareRuntimes, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
 
 export interface RestartLaunch {
   prod: boolean;
@@ -441,10 +443,14 @@ async function prepareRestart(
   // startPhase's checks, run before the stop on the config it will run: a failure after the stop would
   // leave the services down (run mode, commands, container names, --image targets, required env).
   const finalConfig = rawConfig;
-  const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>): Promise<void> => {
+  // `resolveRuntimes: false` for up's restart hint, which must not download anything.
+  const preflight = async (plan: RestartLaunch, names: string[], liveNow: ReadonlySet<string>, resolveRuntimes = true): Promise<void> => {
     const { config: runConfig } = launchConfig(withVolumeSet(finalConfig, plan), plan.mode, { prod: plan.prod, images: plan.images });
     checkLaunch(runConfig, plan.mode, names);
+    // up's hint path has probed the engine already; a second probe there could not be cancelled.
+    if (resolveRuntimes && plan.mode !== 'k8s' && names.some((name) => runConfig.services[name]?.docker)) await assertEngineReachable();
     await assertVolumesFree(runConfig, names);
+    await assertVolumesOwned(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: plan.prod });
     const projectSetup = plan.setup !== false;
@@ -452,13 +458,15 @@ async function prepareRestart(
     // Every reference resolves too, as startPhase does after the stop, and the composed envs meet their requirements:
     // a typo such as ${missing.url} must not take the running service down.
     const assignments = provisionalAssignments(runConfig, (await readState(runConfig.projectDir))?.services ?? {});
-    const generatedEnv = buildGeneratedEnv(assignments);
+    const generatedEnv = buildGeneratedEnv(assignments, runConfig);
     const envs = new Map<string, EnvMap>();
+    const hostEnvs = new Map<string, EnvMap>();
     for (const name of names) {
       const service = runConfig.services[name]!;
       const built = buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments);
       if (service.docker && plan.mode !== 'k8s') assertContainerEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, runConfig.production === true));
       envs.set(name, built.env);
+      hostEnvs.set(name, service.docker ? buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env : built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(runConfig, service, baseEnv, generatedEnv, assignments));
       // As the image build resolves them (src/process/docker.ts).
       const buildArgs = service.docker?.build?.args ?? {};
@@ -476,6 +484,8 @@ async function prepareRestart(
     }
     const projectEnv = projectSetup && runConfig.setup?.length ? buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv) : {};
     assertEnvRequirements(runConfig, names, baseEnv, { projectSetup, projectEnv, envs });
+    // Last, as it may download: a runtime entry with no release, or one portler.lock does not name, fails here.
+    if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup, hostEnvs, projectEnv);
   };
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
 }
@@ -499,7 +509,7 @@ export async function restartAccepts(
   try {
     const prepared = await prepareRestart(loadedConfig, request, before, runningNow);
     if (prepared.launch.replayed.length > 0 || prepared.launch.droppedPins.length > 0) return false;
-    await prepared.preflight(prepared.launch, prepared.starting, runningNow);
+    await prepared.preflight(prepared.launch, prepared.starting, runningNow, false);
     return true;
   } catch {
     return false;
@@ -511,6 +521,7 @@ export async function restartAccepts(
 export async function commandRestart(args: ParsedArgs): Promise<number> {
   const { mode, requested } = parseRunMode(args.positionals);
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
+  await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const request: RestartRequest = {
     mode,
     requested,
@@ -550,10 +561,19 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
     // proven, or teardown failed): refuse rather than start a second copy, as `down` does.
     if (result.unverified.length > 0 || result.failures.length > 0) {
       const stuck = [...result.unverified, ...result.failures];
+      // A pid that is gone shows nothing in `ps -p`; what is left is its group.
+      const leaderless = result.unverified.filter((name) => {
+        const pid = before?.services[name]?.pid;
+        return pid !== undefined && !isPidAlive(pid);
+      });
+      const group = `"ps -eo pid,pgid,command | awk '$2 == <pid>'"`;
+      const check =
+        leaderless.length === stuck.length
+          ? `list each group with ${group} (its first process is gone)`
+          : `check each pid with "ps -o pid,ppid,lstart,command -p <pid>"${leaderless.length > 0 ? ` (for ${list(leaderless)}, whose first process is gone, list the group with ${group})` : ''}`;
       throw new Error(
         `restart could not stop: ${stuck.join('; ')} — those services are (or may still be) running, so restart will ` +
-          'not start a second copy on top of them. Stop them yourself: check each pid with ' +
-          '"ps -o pid,ppid,lstart,command -p <pid>" and, once you have confirmed it is your service, stop it ' +
+          `not start a second copy on top of them. Stop them yourself: ${check} and, once you have confirmed it is your service, stop it ` +
           '("kill -TERM -<pid>" signals its whole process group), then re-run restart.',
       );
     }
@@ -598,10 +618,18 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           images: launch.images,
           ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
           expectStart: starting,
+          stoppedBefore: result.stopped,
         });
         return 0;
       } catch (error) {
-        if (!(error instanceof StartSetChangedError)) throw error;
+        if (!(error instanceof StartSetChangedError)) {
+          // The error names what restart stopped; what this start began, the rollback stops.
+          // A DOMException (an abort) has a read-only message.
+          if (result.stopped.length > 0 && error instanceof Error && !(error instanceof DOMException)) {
+            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`;
+          }
+          throw error;
+        }
         if (attempt >= 3) {
           throw new Error(
             `services kept exiting while restart was starting them (${error.message}); nothing was started, so ${stoppedText} ` +

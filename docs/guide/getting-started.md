@@ -94,11 +94,11 @@ portler down        # stop everything
 | --- | --- |
 | `portler up [-d]` | Start all services (optionally detached) |
 | `portler up backend` | Start one service (plus its dependencies) |
-| `portler down` | Stop services started by Portler |
+| `portler down` | Stop services started by Portler (`down -a`: list what runs in every project; `--yes` stops it) |
 | `portler restart [service]` | Restart in the background, keeping ports when possible |
-| `portler ps` | Show running services with pid, port, URL |
+| `portler ps` | Show running services with pid, port, URL (`ps -a`: every project on this machine) |
 | `portler logs [service] [--follow]` | Show captured output of detached services |
-| `portler ports` | Show assigned ports |
+| `portler ports` | Show assigned ports, also while nothing runs |
 | `portler env <service>` | Print the resolved env for one service (secrets, such as the password in `DATABASE_URL`, show as `***`; add `--reveal`) |
 | `portler clean` | Remove `.portler/` runtime files and release ports |
 

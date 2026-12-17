@@ -17,7 +17,8 @@ import { k8sForwardConfig } from './up-k8s.ts';
 function listTasks(config: PortlerConfig): number {
   const tasks = Object.entries(config.tasks ?? {});
   if (tasks.length === 0) {
-    process.stdout.write('[portler] no tasks. Define them under "tasks:" in portler.yml, or run "portler run <service> -- <command>".\n');
+    const instead = Object.keys(config.services).length > 0 ? '"portler run <service> -- <command>"' : '"portler exec -- <command>"';
+    process.stdout.write(`[portler] no tasks. Define them under "tasks:" in portler.yml, or run ${instead}.\n`);
     return 0;
   }
   const width = Math.max(...tasks.map(([name]) => name.length));
@@ -35,7 +36,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const named = args.passthrough ? args.positionals.slice(0, args.positionals.length - args.passthrough.length) : args.positionals;
   const { mode: requestedMode, requested } = parseRunMode(named);
   const modeExplicit = requested.length < named.length;
-  const loadedConfig = await loadConfig(process.cwd(), args.file);
+  const loadedConfig = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
   if (requested.length === 0) {
     if (args.passthrough !== undefined) throw new UsageError('usage: portler run <task|service> [-- <command>...]');
     return listTasks(loadedConfig);
@@ -51,7 +52,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const extra = args.passthrough ?? [];
   if (!task && extra.length === 0) throw new Error(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
 
-  const { runEnv, runtime, owner, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
+  const { runEnv, runtime, owner, project, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // Like `portler env`: a service is seen as it was last started, with its --prod and --image pins, unless a mode
     // or --prod is typed. A project task gets the development env unless --prod is typed, as `portler env` shows it.
     const recordedServices = (await readPids(loadedConfig.projectDir))?.services ?? {};
@@ -108,13 +109,14 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     return {
       runEnv: { ...runEnv, ...carried },
       runtime: service ? service.runtime : runConfig.runtime,
-      owner: service ? `service "${service.name}"` : 'the project',
+      owner: service ? `service "${service.name}"` : 'top-level runtime',
+      project: runConfig,
       cwd: service ? resolveServiceCwd(runConfig, service) : runConfig.projectDir,
       command: line,
     };
   });
   // The lock covers only working out the env, so a psql session or a tool download does not block `up` or `down`.
-  const env = await withOwnerRuntime(runEnv, runtime, owner);
+  const env = await withOwnerRuntime(runEnv, runtime, owner, project);
   // With a TTY the command stays in Portler's process group to read the terminal (a signal to
   // Portler reaches only its shell); without one it gets its own group, so signals reach the tree.
   return process.stdin.isTTY ? runForeground(command, cwd, env) : runShell(command, cwd, env);

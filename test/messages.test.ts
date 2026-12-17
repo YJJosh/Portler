@@ -12,6 +12,8 @@ import { readProcessStartToken, writePids } from '../src/process/index.ts';
 import { pidsPath } from '../src/process/pids.ts';
 import type { PidServiceInfo, ServiceConfig } from '../src/types/index.ts';
 import { projectHash } from '../src/util/hash.ts';
+import { withDirLock } from '../src/util/lock.ts';
+import './own-global-dir.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const projects: string[] = [];
@@ -294,5 +296,25 @@ describe('down warns from what is running, not from an edited portler.yml', () =
     assert.match(down.stdout, /no Kubernetes resources found for: db/);
     assert.match(down.stdout, /no running services found/);
     assert.doesNotMatch(down.stderr, /depending on what was stopped/);
+  });
+});
+
+describe('a command that times out on a lock a live command holds', () => {
+  it('says the holder still runs and how to stop it, not to remove the lock by hand', async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-messages-lock-')));
+    const lockDir = path.join(dir, 'lifecycle.lock');
+    const options = { staleMs: 30_000, waitMs: 200, description: 'project lifecycle (up/down/restart)', purpose: 'portler up is starting services' };
+    try {
+      await withDirLock(lockDir, options, async () => {
+        await assert.rejects(withDirLock(lockDir, options, async () => {}), (error: Error) => {
+          assert.match(error.message, new RegExp(`held by pid ${process.pid} on this host \\(since [^,]+, portler up is starting services\\), which is still running`));
+          assert.match(error.message, new RegExp(`stop it \\(Ctrl-C where it runs, or "kill ${process.pid}"\\)`));
+          assert.doesNotMatch(error.message, /by hand/);
+          return true;
+        });
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 });

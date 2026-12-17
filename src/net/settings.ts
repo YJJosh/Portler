@@ -373,6 +373,8 @@ export type NetworkSource = 'policy (locked)' | 'environment' | 'user config' | 
 export interface NetworkLayer<T> {
   source: NetworkSource;
   value: T;
+  /** The user config or policy file it was read from; unset for the environment. */
+  file?: string;
 }
 
 /**
@@ -383,11 +385,12 @@ export interface NetworkLayer<T> {
 export function networkLayers<T>(setting: LockableSetting | 'ca_certs', fromEnv: T, pick: (network: UserNetwork) => T, env: NodeJS.ProcessEnv = process.env): NetworkLayer<T>[] {
   const policy = currentPolicy(env);
   const locked = policy !== undefined && setting !== 'ca_certs' && policy.locked.has(setting);
+  const user = userNetwork(env);
   return [
-    ...(policy && locked ? [{ source: 'policy (locked)' as const, value: pick(policy.network) }] : []),
+    ...(policy && locked ? [{ source: 'policy (locked)' as const, value: pick(policy.network), file: policy.file }] : []),
     { source: 'environment', value: fromEnv },
-    { source: 'user config', value: pick(userNetwork(env)) },
-    ...(policy && !locked ? [{ source: 'policy' as const, value: pick(policy.network) }] : []),
+    { source: 'user config', value: pick(user), ...(user.file === undefined ? {} : { file: user.file }) },
+    ...(policy && !locked ? [{ source: 'policy' as const, value: pick(policy.network), file: policy.file }] : []),
   ];
 }
 

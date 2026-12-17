@@ -2,12 +2,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
-import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
-import { describeRecorded, recordedPidsFile } from '../../process/pids.ts';
-import { projectStatePath, removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
+import { readPids, liveServiceNames, stopServices } from '../../process/index.ts';
+import { describeRecorded, forgetRunCopy, recordedPidsFile } from '../../process/pids.ts';
+import { stopGoneProjects } from '../gone-projects.ts';
+import { removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
-import { pathExists } from '../../util/fs.ts';
+import { CorruptStateFileError } from '../../util/json-file.ts';
+import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
+import { forgetGoneProjectRecords } from '../known-projects.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import type { PidsFile } from '../../types/index.ts';
 
@@ -16,23 +19,23 @@ import type { PidsFile } from '../../types/index.ts';
 async function readPidsForClean(projectDir: string, force: boolean): Promise<PidsFile | null> {
   if (!force) return readPids(projectDir);
 
-  const pidsFile = projectStatePath(projectDir, 'pids.json');
-  const existed = await pathExists(pidsFile);
-  const pids = await readPidsOrNull(projectDir);
-
-  if (existed && pids === null) {
-    const moved = await recordedPidsFile(projectDir);
-    process.stderr.write(
-      moved
-        ? `[portler] warning: pids.json was written for ${moved.project} (this folder is a copy, or was moved); cleaning up ` +
-            `state anyway. It listed ${describeRecorded(moved)}: if they still run, manage them from ${moved.project}, or ` +
-            'move this folder back there first.\n'
-        : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
-            'Any services it tracked are still running — check with "ps" and stop them yourself.\n',
-    );
+  try {
+    // A copy's pids.json reads as none: readPids notes that its services belong to the folder it came from.
+    return await readPids(projectDir);
+  } catch (error) {
+    if (!(error instanceof CorruptStateFileError)) throw error;
   }
-
-  return pids;
+  const moved = await recordedPidsFile(projectDir);
+  process.stderr.write(
+    printable(
+      moved
+        ? `[portler] warning: pids.json was written for ${moved.project} (this folder was moved); cleaning up ` +
+            `state anyway. It listed ${describeRecorded(moved)}: if they still run, stop them yourself.`
+        : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
+            'Any services it tracked are still running — check with "ps" and stop them yourself.',
+    ) + '\n',
+  );
+  return null;
 }
 
 /** Removes `.portler/` and releases the project's ports (--ports: only releases; --global: prunes
@@ -43,10 +46,14 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
     throw new UsageError('--file does not apply to "portler clean --global" unless --ports also cleans the named project');
   }
 
+  let globalCode = 0;
   if (args.global) {
+    // First, so the prune finds their ports free.
+    globalCode = await stopGoneProjects(args.force);
+    await forgetGoneProjectRecords();
     const removed = await pruneGlobalRegistry(args.force);
     process.stdout.write(`[portler] pruned ${removed} stale ${removed === 1 ? 'entry' : 'entries'} from the global registry\n`);
-    if (!args.ports) return 0;
+    if (!args.ports) return globalCode;
   }
 
   const { projectDir } = await loadConfigOrRecord(args.file, 'clean');
@@ -55,7 +62,7 @@ export async function commandClean(args: ParsedArgs): Promise<number> {
   // record a pid in between.
   const code = await withLifecycleLock(projectDir, () => cleanProject(projectDir, args));
   if (!args.ports) await removeEmptyPortlerDir(projectDir);
-  return code;
+  return code || globalCode;
 }
 
 async function cleanProject(projectDir: string, args: ParsedArgs): Promise<number> {
@@ -94,6 +101,7 @@ async function cleanProject(projectDir: string, args: ParsedArgs): Promise<numbe
     // The record is the only way `down k8s` finds the cluster; forgetting it is how a cluster gone for good is dropped.
     const k8sContext = await readLaunchContext(projectDir).catch(() => null);
     const kept = await removeProjectState(projectDir);
+    await forgetRunCopy(projectDir);
     if (k8sContext !== null) {
       process.stderr.write(
         `[portler] warning: forgot kubectl context "${k8sContext}", where "portler up k8s" started this project; what it deployed ` +

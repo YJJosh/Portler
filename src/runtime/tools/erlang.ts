@@ -4,7 +4,7 @@
  * Ubuntu, Debian 12 and anything newer; on macOS the Erlang Ecosystem Foundation's builds (github.com/erlef/otp_builds),
  * whose sigstore bundle names each file's SHA-256.
  */
-import { fail, keptUsable, type Release, type RuntimeTool } from '../tool.ts';
+import { fail, keptUsable, noMuslBuilds, type Release, type RuntimeTool } from '../tool.ts';
 import type { RuntimeTarget } from '../platform.ts';
 import { provenanceDigests } from './ruby.ts';
 
@@ -17,12 +17,29 @@ function hexPath(target: RuntimeTarget): string {
 
 const VERSION = /^(\d+(?:\.\d+)*(?:-rc\d+)?)$/;
 
-/** `OTP-28.1 <commit> <date> <sha256>`: builds without a checksum are left out. */
+const NO_CHECKSUM = 'Hex.pm lists its Linux build without a checksum, so Portler does not install it';
+
+/** `OTP-28.1 <commit> <date> <sha256>`. A build without a checksum (older releases) is listed as a release Portler
+ * cannot install, so the error says so instead of calling the version unknown. */
 function hexReleases(text: string): Release[] {
   return text.split('\n').flatMap((line): Release[] => {
     const [ref, , , sha256] = line.trim().split(/\s+/);
     const version = ref?.startsWith('OTP-') ? ref.slice(4) : undefined;
-    if (!version || !VERSION.test(version) || !sha256 || !/^[0-9a-f]{64}$/.test(sha256)) return [];
+    if (!version || !VERSION.test(version)) return [];
+    if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256)) {
+      return [
+        {
+          version,
+          lts: false,
+          security: false,
+          has: () => false,
+          unchecked: (target) => (target.os === 'linux' && target.libc !== 'musl' ? NO_CHECKSUM : undefined),
+          async artifacts(target) {
+            throw fail('erlang', version, target);
+          },
+        },
+      ];
+    }
     return [
       {
         version,
@@ -68,12 +85,13 @@ function erlefReleases(text: string): Release[] {
 
 export const erlang: RuntimeTool = {
   name: 'erlang',
+  unsupported: noMuslBuilds('erlang'),
   source: () => HEX,
   indexUrl(target) {
     return target.os === 'darwin' ? `${ERLEF}.git/info/refs?service=git-upload-pack` : `${hexPath(target)}/builds.txt`;
   },
   validSelector: () => false,
-  selectorHelp: 'a version such as 28, 28.1 or 28.1.2',
+  selectorHelp: 'a version such as 28, 28.1 or 28.1.1',
   parseIndex(text) {
     return text.includes('refs/tags/') ? erlefReleases(text) : hexReleases(text);
   },

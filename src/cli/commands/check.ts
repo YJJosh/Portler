@@ -1,5 +1,6 @@
 import { loadConfig } from '../../config/index.ts';
-import { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
+import { auditRuntime, projectLock, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
+import { splitEntry } from '../../runtime/tools.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
 import { printable } from '../../util/terminal.ts';
@@ -88,10 +89,11 @@ function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown
  * the `end_of_life` dates of services. Returns 1 when it found something, else 3 when a lookup could not be made, so a
  * clean exit always means a finished check. */
 export async function commandCheck(args: ParsedArgs): Promise<number> {
-  const config = await loadConfig(process.cwd(), args.file);
+  const config = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
   const services = Object.values(config.services);
   const entries = [...new Set([...(config.runtime ?? []), ...services.flatMap((service) => service.runtime ?? [])])];
   const today = new Date().toISOString().slice(0, 10);
+  const lock = entries.length > 0 ? await projectLock(config) : undefined;
   if (!args.json) {
     process.stdout.write('Runtimes (advisories from OSV.dev, end of life from endoflife.date)\n');
     if (entries.length === 0) process.stdout.write('  none: portler.yml has no runtime entries\n');
@@ -99,7 +101,7 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
   const audits: RuntimeAudit[] = [];
   const reports: Array<ReturnType<typeof report>> = [];
   for (const entry of entries) {
-    const audit = await auditRuntime(entry);
+    const audit = await auditRuntime(entry, lock);
     audits.push(audit);
     reports.push(report(audit, today));
     // OSV.dev's and endoflife.date's answers are in these lines.
@@ -132,9 +134,10 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
     process.stdout.write(`  ${service.name}  ${use ?? 'end_of_life'}  ${date < today ? `no more fixes since ${date}` : `gets fixes until ${date}`}\n`);
   }
 
+  const checkedNode = entries.some((entry) => splitEntry(entry)[0] === 'node');
   process.stdout.write(
     '\nNot checked: Docker images (docker scout, trivy), your app\'s dependencies (npm audit and the like), ' +
-      'and presets without a date. OSV.dev lists most, not all, advisories for Node.js.\n',
+      `and presets without a date.${checkedNode ? ' OSV.dev lists most, not all, advisories for Node.js.' : ''}\n`,
   );
   return exitCode;
 }

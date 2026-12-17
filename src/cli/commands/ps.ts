@@ -7,12 +7,14 @@ import { checkableAddresses } from '../../share/ready.ts';
 import { sharesPort } from '../../share/settings.ts';
 import type { PidServiceInfo, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import { portLabel, printJson, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
 
 export async function commandPs(args: ParsedArgs): Promise<number> {
-  const { config, projectDir } = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
+  const loaded = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
+  const { config, projectDir } = loaded;
   // Only filter when names were requested: pids.json may hold entries for
   // services that were since renamed or removed from portler.yml.
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
@@ -43,7 +45,9 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
 
   if (entries.length === 0 && clusterOnly.length === 0) {
     if (args.json) printJson({ services: [] });
-    else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
+    else if (!loaded.config && loaded.noServices) {
+      process.stdout.write(`[portler] no services are running: ${loaded.noServices.fact}. ${loaded.noServices.hint}.\n`);
+    } else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
     return exitCode;
   }
 
@@ -130,15 +134,19 @@ interface ClusterRow {
 // Only while `up k8s` has a launch record, so `ps` asks no cluster for a project that never used one.
 // When that cluster cannot be asked, the services the record names are listed as unknown, and
 // `unreachable` says which cluster and why.
-async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable?: string; listed?: boolean }> {
+export async function clusterRows(
+  config: PortlerConfig,
+  live: Set<string>,
+  run: CommandRunner = runCommand,
+): Promise<{ rows: ClusterRow[]; unreachable?: string; listed?: boolean }> {
   const context = await readLaunchContext(config.projectDir).catch(() => null);
   if (context === null) return { rows: [] };
   let deployed: string[] | undefined;
   let reason = 'kubectl could not list its Deployments';
   try {
-    const launch = await launchCluster(config.projectDir);
+    const launch = await launchCluster(config.projectDir, run);
     if (launch.source === 'gone') reason = 'the context is no longer in the kubeconfig';
-    else deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
+    else deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config, run);
   } catch (error) {
     reason = (error as Error).message;
   }
@@ -151,7 +159,7 @@ async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ 
 }
 
 // Asks the shared address itself, since the forwarder can be missing while the service runs (e.g. a bind it could not make).
-async function sharedLabel(config: PortlerConfig | null, serviceName: string, info: PidServiceInfo, liveness: ServiceLiveness): Promise<string> {
+export async function sharedLabel(config: PortlerConfig | null, serviceName: string, info: PidServiceInfo, liveness: ServiceLiveness): Promise<string> {
   if (!info.share || info.port === undefined || liveness.status === 'dead') return '-';
   // Without a config the entry's own share record has to do.
   const service = config?.services[serviceName];
@@ -166,12 +174,12 @@ async function sharedLabel(config: PortlerConfig | null, serviceName: string, in
 const SHARE_PROBE_MS = 1_000;
 
 // Entries without a runMode are k8s if their command is the port-forward supervisor.
-function transportFromConfig(config: PortlerConfig | null | undefined, serviceName: string): string | null {
+export function transportFromConfig(config: PortlerConfig | null | undefined, serviceName: string): string | null {
   const service = config && Object.hasOwn(config.services, serviceName) ? config.services[serviceName] : undefined;
   return service ? service.transport ?? 'tcp' : null;
 }
 
-function modeOf(info: PidServiceInfo): 'local' | 'docker' | 'k8s' {
+export function modeOf(info: PidServiceInfo): 'local' | 'docker' | 'k8s' {
   if (info.runMode === 'k8s' || info.command.startsWith(`${K8S_FORWARD_COMMAND} `)) return 'k8s';
   return info.dockerContainer ? 'docker' : 'local';
 }
@@ -181,7 +189,7 @@ function modeLabel(info: PidServiceInfo): string {
 }
 
 // A Docker service whose shell is gone but whose container runs on is still serving.
-function statusLabel(liveness: ServiceLiveness): string {
+export function statusLabel(liveness: ServiceLiveness): string {
   if (liveness.status === 'running') return liveness.via === 'pid' ? 'running' : `running (${liveness.via})`;
   if (liveness.status === 'unknown') return 'unknown';
   return 'dead (stale)';

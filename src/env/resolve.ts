@@ -1,5 +1,5 @@
 import { envEntrySecret, envEntryValue, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
-import { k8sName } from '../config/naming.ts';
+import { checkoutId, k8sName } from '../config/naming.ts';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import { didYouMean } from '../util/suggest.ts';
@@ -28,6 +28,9 @@ export interface ResolveOptions {
 }
 
 export class MissingExportValueError extends Error {}
+
+/** The name before the dot of `portler.checkout_id`; no service can have it. */
+export const PORTLER_REFERENCE = 'portler';
 
 /** Text that reads as a reference but names nothing known: it may be meant as the text itself. */
 class UnknownReferenceError extends Error {}
@@ -221,9 +224,21 @@ function exportEnvValue(reference: string, key: string, assignments: Assignments
   return found.value;
 }
 
+const PORTLER_PROPERTIES = ['checkout_id'];
+
+/** `portler.<property>`: a value of the project itself rather than of a service. */
+function portlerValue(reference: string, property: string, options: ResolveOptions): string {
+  if (property !== 'checkout_id') {
+    throw new UnknownReferenceError(`unknown property "${property}" in "${reference}"${didYouMean(property, PORTLER_PROPERTIES)}. Valid properties of portler: ${PORTLER_PROPERTIES.join(', ')}.`);
+  }
+  if (!options.config) throw new Error(`cannot resolve "${reference}" without the project's portler.yml`);
+  return checkoutId(options.config);
+}
+
 function resolveReference(reference: string, assignments: Assignments, options: ResolveOptions): string {
   const { serviceName: written, property } = parseReference(reference);
   if (written === 'env') return exportEnvValue(reference, property, assignments, options);
+  if (written === PORTLER_REFERENCE) return portlerValue(reference, property, options);
   if (written === 'self' && options.self === undefined) {
     throw new Error(`cannot resolve "${reference}": "self" only works in a service's own env, healthcheck, setup or exports`);
   }
@@ -246,6 +261,10 @@ function resolveReference(reference: string, assignments: Assignments, options: 
     }
   }
 
+  const config = options.config;
+  if (config && !serviceOf(config, serviceName) && !(serviceName === PROXY_SERVICE_NAME && config.proxy)) {
+    throw new UnknownReferenceError(`cannot resolve "${reference}": service "${serviceName}" does not exist${didYouMean(serviceName, [...Object.keys(config.services), PORTLER_REFERENCE])}.`);
+  }
   const exportNames = exports ? Object.keys(exports) : [];
   throw new UnknownReferenceError(
     `unknown property "${property}" in service reference "${reference}"${didYouMean(property, [...REFERENCE_PROPERTIES, ...exportNames])}. ` +
@@ -255,7 +274,11 @@ function resolveReference(reference: string, assignments: Assignments, options: 
 
 function isBareReference(serviceName: string, property: string, assignments: Assignments, options: ResolveOptions): boolean {
   if (serviceName === 'env') return options.exportOf !== undefined;
+  // A typo of checkout_id, or a service property, is a mistake to name, not text such as `portler.example`.
+  if (serviceName === PORTLER_REFERENCE) return PORTLER_PROPERTIES.includes(property) || isReferenceProperty(property) || didYouMean(property, PORTLER_PROPERTIES) !== '';
   if (serviceName === 'self' || isReferenceProperty(property) || assignmentOf(assignments, serviceName)) return true;
+  // `portlr.checkout_id` is a typo; `stripe.checkout_id` is text.
+  if (PORTLER_PROPERTIES.includes(property) && didYouMean(serviceName, [PORTLER_REFERENCE]) !== '') return true;
   const exports = serviceOf(options.config, serviceName)?.exports;
   return exports !== undefined && Object.hasOwn(exports, property);
 }

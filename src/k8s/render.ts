@@ -36,7 +36,7 @@ export async function renderManifests(
   for (const warning of checkDevVolumes(config, selectedNames)) {
     process.stderr.write(`[portler] warning: ${warning}\n`);
   }
-  const generatedEnv = buildGeneratedEnv(assignments);
+  const generatedEnv = buildGeneratedEnv(assignments, config);
   const baseEnv = await loadBaseEnv(config);
   // Top-level setup never runs in Kubernetes mode.
   assertEnvRequirements(config, selectedNames, baseEnv, { projectSetup: false });

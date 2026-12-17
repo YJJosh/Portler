@@ -5,6 +5,8 @@ import { parseResourceAmounts, parseRunAsUser, type PodSettings } from '../k8s/s
 
 export interface ParsedArgs {
   file?: string;
+  /** `exec`: the service whose `runtime:` entries the command gets. */
+  service?: string;
   /** `compose render` / `k8s render`: render from a Cloudler-style `deploy.json` release manifest. */
   release?: string;
   prod?: boolean;
@@ -43,10 +45,14 @@ export interface ParsedArgs {
   volumes: boolean;
   /** `ps`, `ports`, `env`, `check`, `update --check` and `volumes list`: one JSON value on stdout, for other tools. */
   json: boolean;
-  /** `update --check`: only report whether a newer release exists. */
+  /** `update --check`: only report whether a newer release exists. `lock --check`: only say whether the lock covers the config. */
   check: boolean;
+  /** `lock --upgrade`: resolve every entry again. */
+  upgrade: boolean;
   /** `volumes prune --yes`: delete what it lists. */
   yes: boolean;
+  /** `ps --all`, `volumes --all`: every project on this machine, not only this one. */
+  all: boolean;
   volumeSet?: string;
   /** `up --share <target>`: make the stack reachable from other machines. */
   share?: string;
@@ -76,13 +82,16 @@ const KNOWN_FLAGS = [
   '--volumes',
   '--json',
   '--check',
+  '--upgrade',
   '--yes',
+  '--all',
   '--volume-set',
   '--file',
   '--release',
   '--image',
   '--share',
   '--namespace',
+  '--service',
   '--secret',
   '--pvc-size',
   '--ingress-host',
@@ -195,7 +204,9 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     volumes: false,
     json: false,
     check: false,
+    upgrade: false,
     yes: false,
+    all: false,
     positionals,
   };
 
@@ -290,8 +301,18 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       continue;
     }
 
+    if (arg === '-a' || arg === '--all') {
+      parsed.all = true;
+      continue;
+    }
+
     if (arg === '--check') {
       parsed.check = true;
+      continue;
+    }
+
+    if (arg === '--upgrade') {
+      parsed.upgrade = true;
       continue;
     }
 
@@ -380,6 +401,15 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
       continue;
     }
 
+    if (arg === '--service' || arg.startsWith('--service=')) {
+      const value = arg === '--service' ? flagValue(args, index) : arg.slice('--service='.length);
+      if (!value) throw new Error('--service requires a service name');
+      if (parsed.service !== undefined) throw new Error('--service given twice');
+      parsed.service = value;
+      if (arg === '--service') index += 1;
+      continue;
+    }
+
     if (arg === '--namespace' || arg.startsWith('--namespace=')) {
       const value = arg === '--namespace' ? flagValue(args, index) : arg.slice('--namespace='.length);
       if (!value) throw new Error('--namespace requires a name');
@@ -442,6 +472,11 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     // A typo or another tool's flag would otherwise read as a service name.
     if (arg.startsWith('-') && arg !== '-') {
+      if (command === 'exec' && positionals.length > 0 && !args.includes('--')) {
+        const quote = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`);
+        const flags = [...(parsed.service === undefined ? [] : ['--service', parsed.service]), ...(parsed.file === undefined ? [] : ['--file', parsed.file])];
+        throw new Error(`exec takes its command after "--": portler exec ${[...flags, '--', ...positionals, ...args.slice(index)].map(quote).join(' ')}`);
+      }
       const name = arg.split('=')[0]!;
       throw new Error(`unknown flag "${name}"${didYouMean(name, KNOWN_FLAGS)}. Run "portler --help" to see the available flags.`);
     }

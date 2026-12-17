@@ -20,5 +20,5 @@ export type { LaunchPlan } from './pids.ts';
 export { spawnService } from './spawn.ts';
 export { signalDecision, stopServices } from './stop.ts';
 export type { StopOptions, StopResult } from './stop.ts';
-export { waitForForegroundServices } from './supervise.ts';
+export { stopOwnChildren, waitForForegroundServices } from './supervise.ts';
 export type { ForegroundTeardown, ForegroundTeardownOptions } from './supervise.ts';

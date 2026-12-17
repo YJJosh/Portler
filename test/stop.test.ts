@@ -13,11 +13,13 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { readProcessStartToken } from '../src/process/identity.ts';
 import { isPidAlive, isPidRunning, processGroupAliveAfterKill, readPids, writePids } from '../src/process/pids.ts';
 import { signalDecision, stopOrder, stopServices } from '../src/process/stop.ts';
-import type { StopHooks } from '../src/process/stop.ts';
+import type { StopHooks, StopOptions } from '../src/process/stop.ts';
 import type { PidsFile, PidServiceInfo } from '../src/types/index.ts';
 import { startZombieGroup } from './zombie-group.ts';
+import './own-global-dir.ts';
 
 let projectDir: string;
+
 const spawned: ChildProcess[] = [];
 
 beforeEach(async () => {
@@ -418,6 +420,36 @@ describe('stopServices: the SIGKILL round', () => {
     await writePidsFile({ api: pidInfo(PID, TOKEN) });
   });
 
+  it('signals a group whose leader is gone only for a service this process started, and never a reused pid', async () => {
+    const run = async (options: StopOptions, leader: 'gone' | 'reused') => {
+      await writePidsFile({ api: pidInfo(PID, TOKEN) });
+      const signals: NodeJS.Signals[] = [];
+      let alive = true;
+      const result = await stopServices(projectDir, undefined, options, stubbornHooks({
+        pidRunning: () => leader === 'reused',
+        readStartToken: async () => (leader === 'reused' ? 'a-stranger-took-this-pid' : null),
+        groupState: () => (alive ? 'alive' : 'gone'),
+        sendSignal: (_pid, signal) => {
+          signals.push(signal);
+          alive = false;
+          return { status: 'sent' };
+        },
+      }));
+      return { signals, result };
+    };
+    const watched = (name: string, pid: number) => (asked: string, info: PidServiceInfo) => asked === name && info.pid === pid;
+    const own = await run({ startedHere: watched('api', PID) }, 'gone');
+    assert.deepEqual(own.signals, ['SIGTERM']);
+    assert.deepEqual(own.result.stopped, ['api']);
+    const other = await run({ startedHere: watched('web', PID) }, 'gone');
+    assert.deepEqual(other.signals, [], 'another service\'s start proves nothing');
+    assert.deepEqual(other.result.unverified, ['api']);
+    const lost = await run({ startedHere: () => false }, 'gone');
+    assert.deepEqual(lost.signals, [], 'a watch that saw the group empty proves nothing');
+    const reused = await run({ startedHere: watched('api', PID) }, 'reused');
+    assert.deepEqual(reused.signals, [], 'a pid another process holds is never signalled');
+  });
+
   it('keeps the entry and never SIGKILLs when the token is RECYCLED or UNREADABLE before SIGKILL', async () => {
     // UNREADABLE: the /proc entry vanished mid-read, or ps failed.
     for (const laterToken of ['a-stranger-took-this-pid', null]) {
@@ -461,6 +493,36 @@ describe('stopServices: the SIGKILL round', () => {
       assert.equal(result.failures.length, 1, name);
       assert.match(result.failures[0]!, failure, name);
       assert.ok((await readPids(projectDir))?.services.api, `${name}: the PID entry must be kept`);
+    }
+  });
+
+  // macOS answers EPERM to kill(-pgid) while every member of the group is exiting or a zombie.
+  it('reports "stopped" when the kernel refuses a signal and the group is gone right after', async () => {
+    for (const refused of ['SIGTERM', 'SIGKILL'] as const) {
+      await writePidsFile({ api: pidInfo(PID, TOKEN) });
+      let goneAt = Number.POSITIVE_INFINITY;
+      const alive = () => Date.now() < goneAt;
+      const signals: NodeJS.Signals[] = [];
+      const result = await stopServices(
+        projectDir,
+        undefined,
+        {},
+        stubbornHooks({
+          pidRunning: alive,
+          groupState: () => (alive() ? 'alive' : 'gone'),
+          sendSignal: (_pid, signal) => {
+            signals.push(signal);
+            if (signal !== refused) return { status: 'sent' };
+            goneAt = Date.now() + 15;
+            return { status: 'error', message: `could not send ${signal} to process group ${PID}: EPERM` };
+          },
+        }),
+      );
+
+      assert.deepEqual(signals, refused === 'SIGTERM' ? ['SIGTERM'] : ['SIGTERM', 'SIGKILL'], refused);
+      assert.deepEqual(result.failures, [], refused);
+      assert.deepEqual(result.stopped, ['api'], refused);
+      assert.equal(await readPids(projectDir), null, `${refused}: the entry is pruned`);
     }
   });
 
@@ -540,7 +602,8 @@ describe('stopServices: a container whose docker run shell is gone', () => {
         'for last; do :; done',
         'case "$1" in',
         `  rm) : > '${removedMarker()}'; exit 0 ;;`,
-        `  inspect) case "$last" in c-cache) printf '%s\\n' '${inspected('cache')}' ;; *) printf '%s\\n' '${inspected('db')}' ;; esac ;;`,
+        `  network) [ "$2" = rm ] && : > '${removedMarker()}-network'; printf '%s\\n' '${JSON.stringify({ id: 'net-id', labels: { 'portler.project': projectDir } })}' ;;`,
+        `  inspect) case "$last" in c-gone) echo "Error: No such object: c-gone" >&2; exit 1 ;; c-cache) printf '%s\\n' '${inspected('cache')}' ;; *) printf '%s\\n' '${inspected('db')}' ;; esac ;;`,
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
         'esac',
         '',
@@ -762,15 +825,25 @@ describe('stopServices: a container whose docker run shell is gone', () => {
     assert.ok(span < confirmMs * 1.6, `db's group was watched for ${span} ms, about one ${confirmMs} ms window, not two`);
   });
 
+  it('removes the network of a kept entry whose container is gone already', { timeout: 15_000 }, async () => {
+    // A live pid without a start token is kept unsignalled; its container no longer exists.
+    const live = await startSleeper();
+    const { result } = await stopRemoved({ db: { ...inDocker(live.pid!, undefined, 'c-gone'), dockerNetwork: 'net-x' } }, { confirmMs: 300 });
+    assert.deepEqual(result.unverified, ['db']);
+    assert.deepEqual(result.containersKept, []);
+    await fs.access(`${removedMarker()}-network`).catch(() => assert.fail('no container of db is left on the network: it is removed'));
+  });
+
   it('still keeps the entry when the group outlives its removed container', { timeout: 15_000 }, async () => {
     const { leader, member } = await orphanedGroup(false);
     try {
-      const { result, signals } = await stopRemoved({ db: inDocker(leader, undefined) }, { confirmMs: 300 });
+      const { result, signals } = await stopRemoved({ db: { ...inDocker(leader, undefined), dockerNetwork: 'net-x' } }, { confirmMs: 300 });
       assert.deepEqual(signals, [], 'nothing is signalled');
       assert.deepEqual(result.stopped, []);
       assert.deepEqual(result.unverified, ['db']);
       assert.deepEqual(result.completed, []);
       assert.deepEqual(result.containersRemoved, ['db'], 'the container is gone even though the entry is kept');
+      await fs.access(`${removedMarker()}-network`).catch(() => assert.fail('with its container gone, nothing holds the network: it is removed'));
       assert.ok((await readPids(projectDir))?.services.db, 'the entry is kept');
       assert.ok(isPidRunning(member), 'the member still runs');
     } finally {
@@ -785,11 +858,11 @@ describe('stopServices: a container whose docker run shell is gone', () => {
 
 describe('stopServices in dependency levels with a Docker network', () => {
   /** A fake docker on PATH that logs every call; `network rm` fails when `networkRmFails`. */
-  async function networkDocker(networkRmFails: boolean): Promise<{ bin: string; log: string }> {
+  async function networkDocker(networkRmFails: boolean, service = 'api'): Promise<{ bin: string; log: string }> {
     const bin = path.join(projectDir, 'fake-bin');
     const log = path.join(projectDir, 'docker.log');
     await fs.mkdir(bin, { recursive: true });
-    const container = JSON.stringify({ id: 'sha256:c-api', labels: { 'portler.project': projectDir, 'portler.service': 'api' }, running: true });
+    const container = JSON.stringify({ id: `sha256:c-${service}`, labels: { 'portler.project': projectDir, 'portler.service': service }, running: true });
     const network = JSON.stringify({ id: 'net-id', labels: { 'portler.project': projectDir } });
     const rm = networkRmFails
       ? `echo "Error response from daemon: error while removing network: network net-x has active endpoints" >&2; exit 1`
@@ -848,11 +921,36 @@ describe('stopServices in dependency levels with a Docker network', () => {
     const services = await mixedStack();
     const { bin } = await networkDocker(true);
     useFakeDocker(bin);
+    let stderr = '';
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      stderr += String(chunk);
+      return true;
+    }) as typeof process.stderr.write;
     const result = await stopServices(projectDir);
+    process.stderr.write = savedWrite;
     assert.equal(result.failures.length, 1);
     assert.match(result.failures[0]!, /could not remove Docker network "net-x"/);
     assert.deepEqual(result.completed, ['db']);
     assert.deepEqual(result.remaining, ['api']);
     assert.deepEqual((await readPids(projectDir))?.services, { api: services.api });
+    assert.doesNotMatch(stderr, /once Docker is reachable/, 'Docker answered, so it is reachable');
+    assert.match(stderr, /re-run "portler down" once the cause is fixed/);
+  });
+
+  it('leaves the network alone while a service on it is kept running for a dependent', { timeout: 15_000 }, async () => {
+    // db runs in Docker on the network; app depends on it and cannot be proven Portler's.
+    const db = await startSleeper();
+    const app = await startSleeper();
+    await writePidsFile({
+      db: { ...pidInfo(db.pid!, (await readProcessStartToken(db.pid!)) ?? undefined), dockerContainer: 'c-db', dockerNetwork: 'net-x', dependsOn: [] },
+      app: { ...pidInfo(app.pid!, undefined), dependsOn: ['db'] },
+    });
+    const { bin, log } = await networkDocker(true, 'db');
+    useFakeDocker(bin);
+    const result = await stopServices(projectDir);
+    assert.deepEqual([...result.remaining].sort(), ['app', 'db']);
+    assert.deepEqual(result.failures, ['did not stop service "db": "app" depends on it and could not be stopped']);
+    const calls = await fs.readFile(log, 'utf8').catch(() => '');
+    assert.doesNotMatch(calls, /network rm/, `the network stays while db runs on it; docker calls:\n${calls}`);
   });
 });

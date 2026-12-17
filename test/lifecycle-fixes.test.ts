@@ -32,15 +32,66 @@ function portler(...args: string[]) {
 const config = (text: string) => fs.writeFile(path.join(projectDir, 'portler.yml'), text, 'utf8');
 
 describe('lifecycle fixes', () => {
+  it('restart refuses an elixir entry without Erlang before it stops anything', async () => {
+    // A PATH with the shell tools and node, and no erl (skipped on a machine whose system folders have one).
+    const searchPath = [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+    if (searchPath.split(path.delimiter).some((dir) => spawnSync('test', ['-x', path.join(dir, 'erl')]).status === 0)) return;
+    env.PATH = searchPath;
+    // A use_env file without PATH leaves the commands Portler's PATH.
+    await fs.writeFile(path.join(projectDir, '.env'), 'GREETING=hi\n');
+    await config('use_env: [.env]\nservices:\n  api:\n    command: exec sleep 30\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('use_env: [.env]\nservices:\n  api:\n    command: exec sleep 30\n    runtime: elixir@1.18\n');
+    const restart = portler('restart', 'api');
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /elixir@1\.18 runs on Erlang, and this machine has no erl on PATH/);
+    assert.doesNotMatch(restart.stdout, /stopped/);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
+  it('restart checks erl on the PATH that env: gives the command, before it stops anything', async () => {
+    const searchPath = [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
+    if (searchPath.split(path.delimiter).some((dir) => spawnSync('test', ['-x', path.join(dir, 'erl')]).status === 0)) return;
+    const withErl = path.join(projectDir, 'fake-bin');
+    await fs.mkdir(withErl, { recursive: true });
+    await fs.writeFile(path.join(withErl, 'erl'), '#!/bin/sh\n', { mode: 0o755 });
+    // The shell has erl; the command's own PATH from env: does not.
+    env.PATH = [withErl, searchPath].join(path.delimiter);
+    const api = `services:\n  api:\n    command: exec sleep 30\n    env: {PATH: "${searchPath}"}\n`;
+    await config(api);
+    assert.equal(portler('up', '-d').status, 0);
+    await config(`${api}    runtime: elixir@1.18\n`);
+    const restart = portler('restart', 'api');
+    assert.notEqual(restart.status, 0);
+    assert.match(restart.stderr, /elixir@1\.18 runs on Erlang, and this machine has no erl on PATH/);
+    assert.doesNotMatch(restart.stdout, /stopped/);
+    assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
   it('restart checks references before it stops anything', async () => {
     await config('services:\n  api:\n    command: exec sleep 30\n');
-    assert.equal(portler('up', '-d').status, 0);
+    const up = portler('up', '-d');
+    assert.equal(up.status, 0, up.stderr);
+    assert.equal(up.stdout.match(/services started in background/g)?.length, 1, up.stdout);
     await config('services:\n  api:\n    command: exec sleep 30\n    env: {TARGET: "${missing.url}"}\n');
     const restart = portler('restart', 'api');
     assert.notEqual(restart.status, 0);
     assert.match(restart.stderr, /missing\.url/);
     assert.doesNotMatch(restart.stdout, /stopped/);
     assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
+  });
+
+  it('restart says the services it stopped are down when starting them fails after the stop', async () => {
+    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "true", always: true}]\n');
+    assert.equal(portler('up', '-d').status, 0);
+    await config('services:\n  api:\n    command: exec sleep 30\n    setup: [{run: "exit 7", always: true}]\n');
+    const restart = portler('restart', 'api');
+    assert.equal(restart.status, 1);
+    assert.match(restart.stdout, /stopped: api/);
+    assert.match(restart.stderr, /startup failed after restart stopped api — releasing allocated ports\n/);
+    assert.doesNotMatch(restart.stderr, /before any service started/);
+    assert.match(restart.stderr, /error: .*Restart had stopped api before this; "portler ps" shows what runs now\.\n/);
+    assert.doesNotMatch(portler('ps').stdout, /api\s+local\s+\d+\s+running/);
   });
 
   it('restart accepts proxy.url with an automatic proxy port, and checks the env of top-level setup before it stops', async () => {
@@ -54,6 +105,49 @@ describe('lifecycle fixes', () => {
     assert.notEqual(refused.status, 0);
     assert.match(refused.stderr, /missing\.url/);
     assert.doesNotMatch(refused.stdout, /stopped/);
+  });
+
+  it('a copy made while the project runs starts with its own ports, and never touches the services of the original', async () => {
+    await config('services:\n  api: {command: "exec sleep 30", port: 4000, healthcheck: none}\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const copy = `${projectDir}-copy`;
+    await fs.cp(projectDir, copy, { recursive: true });
+    try {
+      const inCopy = (...args: string[]) =>
+        spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd: copy, env, encoding: 'utf8' });
+      const original = JSON.parse(await fs.readFile(path.join(projectDir, '.portler', 'pids.json'), 'utf8')).services.api.pid as number;
+
+      // While the original runs: the copy ignores what it lists, once noted, and its down signals nothing.
+      const ports = inCopy('ports');
+      assert.equal(ports.status, 0, ports.stderr);
+      assert.match(ports.stdout, /no state yet/);
+      assert.equal(ports.stderr.match(/was copied from/g)?.length, 1, ports.stderr);
+      assert.match(ports.stderr, new RegExp(`copied from ${projectDir}; the services it lists \\(api \\(pid ${original}\\)\\) belong to that folder`));
+      const down = inCopy('down');
+      assert.equal(down.status, 0, down.stderr);
+      assert.doesNotThrow(() => process.kill(original, 0), 'the original\'s service must not be signalled from the copy');
+
+      // After the original stopped: up, ps and down in the copy work without clean --force.
+      assert.equal(portler('down').status, 0);
+      const up = inCopy('up', '-d');
+      assert.equal(up.status, 0, up.stderr);
+      const ps = inCopy('ps');
+      assert.match(ps.stdout, /api\s+local\s+\d+\s+running/);
+      assert.doesNotMatch(ps.stderr, /copied from/, 'up wrote the copy\'s own pids.json');
+      assert.equal(inCopy('down').status, 0);
+
+      // Plain clean resets a copy too.
+      assert.equal(portler('up', '-d').status, 0);
+      await fs.rm(copy, { recursive: true, force: true });
+      await fs.cp(projectDir, copy, { recursive: true });
+      const clean = inCopy('clean');
+      assert.equal(clean.status, 0, clean.stderr);
+      assert.equal(await fs.stat(path.join(copy, '.portler', 'pids.json')).catch(() => null), null);
+      assert.match(portler('ps').stdout, /api\s+local\s+\d+\s+running/, 'clean in the copy left the original running');
+      assert.equal(portler('down').status, 0);
+    } finally {
+      await fs.rm(copy, { recursive: true, force: true });
+    }
   });
 
   it('a startup that fails on a missing use_env file reserves no port', async () => {

@@ -10,11 +10,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, describe, it } from 'node:test';
 import { extraCaFiles } from '../src/net/ca.ts';
-import { authorizationHeader, loginFor, mirrorRules, parseNetrc, resetNetrcCache, rewriteUrl } from '../src/net/mirrors.ts';
+import { authorizationHeader, loginFor, mirrorHosts, mirrorRules, parseNetrc, resetNetrcCache, rewriteUrl } from '../src/net/mirrors.ts';
 import { parseUserNetwork, resetNetworkSettings } from '../src/net/settings.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { proxyEnv, proxyFor } from '../src/net/proxy.ts';
-import { downloadVerified, fetchText } from '../src/runtime/http.ts';
+import { downloadVerified, fetchText, RequestTimeoutError } from '../src/runtime/http.ts';
+import { describeNetworkError, request } from '../src/net/request.ts';
 
 const TLS = path.resolve(import.meta.dirname, 'fixtures/tls');
 const VARIABLES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy', 'PORTLER_CA_CERTS', 'NODE_EXTRA_CA_CERTS', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'NETRC', 'PORTLER_CONFIG', 'PORTLER_GLOBAL_DIR', 'PORTLER_RELEASES_URL', 'TEST_TOKEN'];
@@ -35,6 +36,29 @@ afterEach(() => {
   }
   resetNetrcCache();
   resetNetworkSettings();
+});
+
+describe('connection errors', () => {
+  it('give a reason when every address of a host failed', async () => {
+    const timedOut = (address: string) => Object.assign(new Error(`connect ETIMEDOUT ${address}`), { code: 'ETIMEDOUT' });
+    const every = Object.assign(new AggregateError([timedOut('192.0.2.1:443'), timedOut('[2001:db8::1]:443')], ''), { code: 'ETIMEDOUT' });
+    assert.equal(describeNetworkError(every), 'every address failed: connect ETIMEDOUT 192.0.2.1:443; connect ETIMEDOUT [2001:db8::1]:443');
+    assert.equal(describeNetworkError(Object.assign(new Error(''), { code: 'ECONNRESET' })), 'the connection failed (ECONNRESET)');
+    assert.equal(describeNetworkError(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' })), 'socket hang up (ECONNRESET)');
+
+    // localhost has one or two addresses here (an IPv6 one may be unreachable); either way the reason names the refusal.
+    const closed = await new Promise<number>((resolve) => {
+      const server = net.createServer().listen(0, '127.0.0.1', () => {
+        const { port } = server.address() as net.AddressInfo;
+        server.close(() => resolve(port));
+      });
+    });
+    const reason = String.raw`(every address failed: )?connect E[A-Z]+ \S+(; connect E[A-Z]+ \S+)*$`;
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal, proxy: undefined }), new RegExp(`^Error: ${reason}`));
+    await assert.rejects(request(new URL(`http://localhost:${closed}/x`), { signal: new AbortController().signal, proxy: undefined }), /ECONNREFUSED/);
+    // The download names the request around that reason.
+    await assert.rejects(fetchText(`http://localhost:${closed}/x`), new RegExp(String.raw`could not reach http://localhost:\d+/x: ${reason}`));
+  });
 });
 
 describe('proxyFor', () => {
@@ -112,6 +136,11 @@ describe('mirror rules', () => {
     assert.equal(rewriteUrl('https://go.dev/dl/?mode=json&include=all', rules), 'https://art.corp/go/?mode=json&include=all');
     assert.equal(rewriteUrl('https://dl.google.com/go/go1.27.1.linux-amd64.tar.gz', rules), 'https://art.corp/go/go1.27.1.linux-amd64.tar.gz', 'where go.dev sends the downloads');
     assert.equal(rewriteUrl('https://nodejs.org/distribution', rules), 'https://nodejs.org/distribution');
+    // A mirror named by host alone still counts as one, for its netrc login.
+    assert.deepEqual([...mirrorHosts({ PORTLER_NODE_MIRROR: 'https://nodejs.mirror.corp' } as NodeJS.ProcessEnv)], ['nodejs.mirror.corp']);
+    // A host the rule builds is no host: no netrc login goes to its first part.
+    const built = JSON.stringify({ 'regex:^https://([^.]+)\\.example\\.org/': 'https://github.com$1.mirror.corp/' });
+    assert.deepEqual([...mirrorHosts({ PORTLER_URL_REPLACEMENTS: built } as NodeJS.ProcessEnv)], []);
   });
 
   it('refuses rules that are not a JSON object of strings or not a regular expression', () => {
@@ -226,11 +255,50 @@ describe('the user config', () => {
     }
   });
 
+  it('fills each proxy the environment does not name from the user config', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-config-'));
+    try {
+      const config = path.join(dir, 'config.yml');
+      await fs.writeFile(config, 'proxy:\n  https: http://config-proxy:3128\n  http: http://config-http:8080\n');
+      setEnv({ PORTLER_CONFIG: config, HTTP_PROXY: 'http://env-http:1' });
+      assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'config-proxy:3128', 'HTTP_PROXY names no proxy for https');
+      assert.equal(proxyFor(new URL('http://a.example/'))?.host, 'env-http:1');
+      assert.equal(proxyEnv().https_proxy, 'http://config-proxy:3128');
+      assert.equal(proxyEnv().http_proxy, 'http://env-http:1', 'the environment\'s HTTP_PROXY, in both spellings, so mise reads the same one');
+      assert.equal(proxyEnv().HTTP_PROXY, 'http://env-http:1');
+      assert.equal(proxyEnv().HTTPS_PROXY, 'http://config-proxy:3128', 'the config\'s, in both spellings');
+      setEnv({ PORTLER_CONFIG: config, https_proxy: 'http://env-https:1' });
+      assert.equal(proxyFor(new URL('http://a.example/'))?.host, 'config-http:8080');
+      setEnv({ PORTLER_CONFIG: config, HTTPS_PROXY: '' });
+      assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'config-proxy:3128', 'an empty variable counts as not set, as in curl');
+      assert.equal(proxyEnv().HTTPS_PROXY, 'http://config-proxy:3128', 'the empty one does not stay next to the config\'s');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('says where a proxy it cannot use came from: the user config or the variable', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-config-'));
+    try {
+      const config = path.join(dir, 'config.yml');
+      await fs.writeFile(config, 'proxy:\n  https: "not a url"\n  http: socks5://config-http:1080\n');
+      setEnv({ PORTLER_CONFIG: config });
+      assert.throws(() => proxyFor(new URL('https://a.example/')), (error: Error) => error.message === `the proxy from proxy.https in ${config} is not a URL`);
+      assert.throws(() => proxyFor(new URL('http://a.example/')), /not socks5 ones \(the proxy from proxy\.http in .*config\.yml\)$/);
+      setEnv({ PORTLER_CONFIG: config, https_proxy: 'not a url' });
+      assert.throws(() => proxyFor(new URL('https://a.example/')), /^Error: the proxy from https_proxy is not a URL$/);
+      setEnv({ PORTLER_CONFIG: config, ALL_PROXY: 'socks5://all:1080' });
+      assert.throws(() => proxyFor(new URL('https://a.example/')), /\(the proxy from ALL_PROXY\)$/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('takes the proxy from the user config unless the environment sets one', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-config-'));
     try {
       const config = path.join(dir, 'config.yml');
-      await fs.writeFile(config, 'proxy:\n  https: http://config-proxy:3128\n  no_proxy: internal.example\n');
+      await fs.writeFile(config, 'proxy:\n  https: http://config-proxy:3128\n  http: http://config-http:8080\n  no_proxy: internal.example\n');
       setEnv({ PORTLER_CONFIG: config });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'config-proxy:3128');
       assert.equal(proxyFor(new URL('https://internal.example/')), undefined);
@@ -240,6 +308,7 @@ describe('the user config', () => {
       setEnv({ PORTLER_CONFIG: config, ALL_PROXY: 'http://env-all:1' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'env-all:1', 'any proxy from the environment replaces the config\'s');
       assert.equal(proxyFor(new URL('https://internal.example/')), undefined, 'the config\'s no_proxy still counts');
+      assert.equal(proxyEnv().http_proxy, undefined, 'ALL_PROXY names the proxy for http too');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -274,6 +343,15 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
       seen.push({ path: request.url!, host: request.headers.host!, ...(request.headers.authorization ? { authorization: request.headers.authorization } : {}) });
       if (request.url === '/index.json') return void response.end('{"ok":true}');
       if (request.url === '/archive.tar.gz') return void response.end(payload);
+      if (request.url === '/hang') return;
+      if (request.url === '/to-gone') {
+        response.writeHead(302, { location: `https://other.test:${mirrorPort}/gone` });
+        return void response.end();
+      }
+      if (request.url === '/release.tar.gz') {
+        response.writeHead(302, { location: `https://other.test:${mirrorPort}/archive.tar.gz` });
+        return void response.end();
+      }
       if (request.url === '/to-other') {
         response.writeHead(302, { location: `https://other.test:${mirrorPort}/index.json` });
         return void response.end();
@@ -342,7 +420,7 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
 
   it('names HTTPS_PROXY when its login is not URL-encoded', async () => {
     setEnv({ HTTPS_PROXY: `http://ci:50%off@127.0.0.1:${proxyPort}`, PORTLER_CA_CERTS: path.join(TLS, 'ca.pem') });
-    await assert.rejects(fetchText(`https://mirror.test:${mirrorPort}/index.json`), /proxy login in HTTPS_PROXY \/ HTTP_PROXY is not URL-encoded; write a "%" in it as %25/);
+    await assert.rejects(fetchText(`https://mirror.test:${mirrorPort}/index.json`), /proxy login from HTTPS_PROXY is not URL-encoded; write a "%" in it as %25/);
   });
 
   it('tunnels https through HTTPS_PROXY with the proxy login, and checks the certificate of the host it asked for', async () => {
@@ -358,10 +436,37 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     setEnv({ HTTPS_PROXY: `http://ci:wrong@127.0.0.1:${proxyPort}`, PORTLER_CA_CERTS: path.join(TLS, 'ca.pem') });
     proxyLogin = 'ci:right';
     await assert.rejects(fetchText(`https://mirror.test:${mirrorPort}/index.json`), (error: Error) => {
-      assert.match(error.message, new RegExp(`the proxy http://127\\.0\\.0\\.1:${proxyPort} answered 407`));
+      assert.match(error.message, new RegExp(`^could not reach https://mirror\\.test:\\d+/index\\.json \\(through the proxy http://127\\.0\\.0\\.1:${proxyPort} from HTTPS_PROXY\\): the proxy answered 407 Proxy Authentication Required to CONNECT mirror\\.test:\\d+$`));
       assert.doesNotMatch(error.message, /wrong/);
       return true;
     });
+  });
+
+  it('names the mirror URL it asked, the upstream one and the proxy when a download fails, without the proxy login', async () => {
+    setEnv({
+      HTTPS_PROXY: `http://ci:s3cret@127.0.0.1:${proxyPort}`,
+      PORTLER_CA_CERTS: path.join(TLS, 'ca.pem'),
+      PORTLER_URL_REPLACEMENTS: JSON.stringify({ 'https://upstream.test/dist/': `https://mirror.test:${mirrorPort}/` }),
+    });
+    proxyLogin = 'ci:s3cret';
+    await assert.rejects(fetchText('https://upstream.test/dist/gone.json'), (error: Error) => {
+      assert.equal(error.message, `https://mirror.test:${mirrorPort}/gone.json (mirror for https://upstream.test/dist/gone.json, through the proxy http://127.0.0.1:${proxyPort} from HTTPS_PROXY) answered 404 Not Found`);
+      return true;
+    });
+    const via = `mirror for https://upstream.test/dist/to-gone, through the proxy http://127.0.0.1:${proxyPort} from HTTPS_PROXY`;
+    await assert.rejects(fetchText('https://upstream.test/dist/to-gone'), (error: Error) => {
+      assert.equal(error.message, `https://other.test:${mirrorPort}/gone (redirected from https://mirror.test:${mirrorPort}/to-gone, ${via}) answered 404 Not Found`);
+      return true;
+    });
+    await assert.rejects(fetchText('https://upstream.test/dist/hang', AbortSignal.timeout(200)), (error: Error) => {
+      assert.ok(error instanceof RequestTimeoutError);
+      assert.equal(error.name, 'TimeoutError', 'callers that look for a timeout by name still find it');
+      assert.equal(error.message, `https://mirror.test:${mirrorPort}/hang (mirror for https://upstream.test/dist/hang, through the proxy http://127.0.0.1:${proxyPort} from HTTPS_PROXY)`);
+      return true;
+    });
+    setEnv({});
+    await assert.rejects(fetchText('https://portler-test.invalid'), /^Error: could not reach https:\/\/portler-test\.invalid\/ \(without a proxy\): /, 'no mirror is named where none was used');
+    await assert.rejects(fetchText('https://portler-test.invalid/index.json'), /^Error: could not reach https:\/\/portler-test\.invalid\/index\.json \(without a proxy\): /);
   });
 
   it('skips the proxy for hosts in NO_PROXY', async () => {
@@ -387,6 +492,9 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     assert.equal(from, `https://mirror.test:${mirrorPort}/archive.tar.gz`);
     const login = `Basic ${Buffer.from('ci:s3cret').toString('base64')}`;
     assert.deepEqual(seen.map((request) => [request.path, request.authorization]), [['/index.json', login], ['/archive.tar.gz', login]]);
+    // A release that redirects to a CDN is named by its own URL, not the CDN's.
+    await downloadVerified('https://upstream.test/dist/release.tar.gz', file, { algorithm: 'sha256', hex: payloadSum }, undefined, (_size, url) => (from = url));
+    assert.equal(from, `https://mirror.test:${mirrorPort}/release.tar.gz`);
 
     // A redirect to a host no rule names gets no login, though netrc has one for it.
     seen.length = 0;

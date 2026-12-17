@@ -12,6 +12,7 @@ import { withLifecycleLock, withLifecycleLockForTeardown, withProjectLock } from
 import { CorruptStateFileError } from '../src/util/json-file.ts';
 import { startIdentitySync } from '../src/process/identity.ts';
 import { isTakeoverAllowed, LockTimeoutError, withDirLock } from '../src/util/lock.ts';
+import './own-global-dir.ts';
 
 const OPTIONS = { staleMs: 30_000, waitMs: 5_000, description: 'test' };
 
@@ -406,15 +407,19 @@ describe('withDirLock', () => {
 
   it('waits past waitMs for a live holder that keeps working, says what it waits for, and names it on a timeout', async () => {
     const lockDir = path.join(dir, 'copy.lock');
-    const options = { staleMs: 30_000, waitMs: 300, heartbeatMs: 50, description: 'test' };
+    // A busy runner can delay the in-process heartbeat timer by a few hundred ms: the waiter follows a heartbeat
+    // seen within 3 × heartbeatMs, so 3 × 250 ms covers that, and the holder releases well past waitMs.
+    const options = { staleMs: 30_000, waitMs: 1_000, heartbeatMs: 250, description: 'test' };
     const writes: string[] = [];
     const write = process.stderr.write;
     process.stderr.write = ((chunk: string) => (writes.push(String(chunk)), true)) as typeof process.stderr.write;
     try {
       let release!: () => void;
-      const holder = withDirLock(lockDir, { ...options, purpose: 'copying the data of /repo for /repo-wt' }, () => new Promise<void>((resolve) => (release = resolve)));
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      setTimeout(() => release(), 1_500);
+      let entered!: () => void;
+      const holding = new Promise<void>((resolve) => (entered = resolve));
+      const holder = withDirLock(lockDir, { ...options, purpose: 'copying the data of /repo for /repo-wt' }, () => new Promise<void>((resolve) => { release = resolve; entered(); }));
+      await holding;
+      setTimeout(() => release(), 3_000);
       const order: string[] = [];
       await withDirLock(lockDir, options, async () => void order.push('waiter'));
       await holder;

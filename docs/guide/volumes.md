@@ -56,6 +56,8 @@ With `fork`, many worktrees can run at the same time, each on its own copy, and 
 
 **Generated secrets** (`generate: true`) of a git worktree are the main checkout's, and a Workler clone reads the source's (never writing there) before it generates its own, so a copied database keeps working with its password.
 
+**Every volume on this machine.** `portler volumes --all` lists every Portler volume with its project and folder (also when the folder is gone), size, and whether a running container, a stopped one or nothing uses it. It works from any folder and deletes nothing; see [`volumes --all`](/reference/cli/volumes#volumes-all).
+
 **Removed checkouts.** `portler volumes` in the main checkout also lists the volumes of its linked checkouts, with each one's checkout, and marks a checkout that no longer exists as *gone*. `portler volumes prune` lists the volumes of gone checkouts, and `portler volumes prune --yes` deletes them. Once three or more removed checkouts still have volumes, an `up` that copies volumes for a new checkout says so; see [Pruning volumes of removed checkouts](#pruning-volumes-of-removed-checkouts).
 
 With `share`, two databases on one data directory would corrupt it, so `up` refuses to mount a volume that a running container of another checkout or tool uses. It checks before it takes ports or runs setup, names the checkout that uses the volume and prints the commands that free it. Two checkouts that start on the same volume set at the same moment take turns, so only one of them gets the volume. `restart` checks this too, before it stops anything. A worktree's volumes are then the main checkout's, so `portler volumes remove` refuses to delete them from a worktree, even with `--force`, and prints the command to run in the main checkout instead.
@@ -90,7 +92,7 @@ The copy runs `cp -a` inside a throwaway `alpine:3` container (through your [reg
 portler up --volume-set <name>
 ```
 
-Runs the stack against the `--<name>` variants of **all** `@` volumes. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
+Runs the stack against the `--<name>` variants of **all** `@` volumes. Without `--volume-set` it runs on the **base set**, the volumes without a `--<name>` part (`-` in the SET column of `portler volumes`). `base` is not a way to name it: `--volume-set base` is a set of its own, and `up` says so when it would create it next to the base set. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 
 `portler restart` comes back on the set a service was started with (it records it), unless you give it another one with `--volume-set`.
 
@@ -103,10 +105,15 @@ Starting with a set that was never forked creates a fresh **empty** variant. Whe
 Volume sets give one checkout several datasets, for example to try a destructive migration and keep the original:
 
 ```bash
-portler down postgres
-portler volumes fork postgres-data migration
-portler up --volume-set migration
+portler down
+portler volumes fork-set migration        # every volume of the base set, at one point in time
+portler up -d --volume-set migration
+# … try the migration; to throw it away:
+portler down
+portler volumes remove-set migration --yes
 ```
+
+[`fork-set`](/reference/cli/volumes#volumes-fork-set-new-set) copies every volume of the active set (all or none); [`fork`](#forking-a-volume) copies one. [`remove-set`](/reference/cli/volumes#volumes-remove-set-set-yes) deletes a whole set again, never the base set.
 
 A linked checkout does not need this: it gets its own copy anyway (see [Git worktrees and clones](#git-worktrees-and-clones)).
 
@@ -117,6 +124,8 @@ portler volumes remove <volume> [--force]
 ```
 
 Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume. In a linked git worktree with `worktrees.volumes: share` it refuses, because the volumes are the main checkout's; run it there.
+
+`portler volumes remove-set <set> --yes` removes every volume of one set this way, refusing the whole set while a container uses any of them.
 
 ## Pruning volumes of removed checkouts
 

@@ -70,7 +70,7 @@ How each setting uses the order:
 | --- | --- |
 | Mirror rules, image rules | All rules, the first place's first. The first rule that matches a URL or image wins |
 | CA files | All files of every place. None removes another's |
-| Proxy URLs (`https`, `http`, `ALL_PROXY`) | Together from the first place that sets any of them |
+| Proxy URLs (`https`, `http`) | Each from the first place that sets it. `ALL_PROXY` in the environment counts as both, so the places after it set neither |
 | `no_proxy` | From the first place that sets it |
 
 So a locked mirror rule wins for the URLs it matches, and other places can still add rules for other URLs. A locked proxy is the whole proxy setting, `no_proxy` included: the environment's and the user's proxy variables and `proxy:` then count for nothing.

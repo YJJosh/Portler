@@ -331,11 +331,13 @@ describe('mode-aware addresses and exports', () => {
     assert.throws(() => buildServiceEnv(cfg, cfg.services.c!, {}, {}, assignments), /"env\.HOME" only works inside a service's exports/);
     assert.throws(() => resolveEnvValue('${self.port}', assignments, { config: cfg }), /"self" only works in a service's own env/);
     assert.throws(() => resolveEnvValue('a.nope', assignments, { config: cfg }), /unknown property "nope".*exports of a: one/);
+    assert.throws(() => resolveEnvValue('${ab.one}', assignments, { config: cfg }), /^Error: cannot resolve "ab\.one": service "ab" does not exist \(did you mean "a"\?\)\. If you mean the text/);
     assert.equal(resolveEnvValue('${self.name}', {}, { config: cfg, self: 'c' }), 'c', 'a portless service has a name');
     await assert.rejects(config('services: {a: {command: x, exports: {url: x}}}'), /exports\.url would hide the built-in "url" property/);
     await assert.rejects(config('services: {a: {command: x, exports: {Bad: x}}}'), /export names use lowercase/);
     await assert.rejects(config('services: {self: {command: x}}'), /service name "self" is reserved/);
     await assert.rejects(config('services: {env: {command: x}}'), /service name "env" is reserved/);
+    await assert.rejects(config('services: {portler: {command: x}}'), /service name "portler" is reserved \(\$\{portler\.checkout_id\} names this checkout\)/);
   });
 
 });

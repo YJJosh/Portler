@@ -1,4 +1,5 @@
 import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedInDevOnly, mergeEnvMaps } from '../config/env-spec.ts';
+import { checkoutId } from '../config/naming.ts';
 import { maskUrlCredentials, urlCredentials } from '../util/url-credentials.ts';
 import { hostOwnEnv, withHostEnvKeys } from './host-keys.ts';
 import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
@@ -216,10 +217,12 @@ export function composeProjectEnv(
   const supplied = new Set([...Object.keys(baseEnv), ...Object.keys(processEnv)]);
   const options = { ...hostResolveOptions(config, null, baseEnv, generatedEnv, assignments), ...(onMissingExportValue ? { onMissingExportValue } : {}) };
   const layers = resolveConfigLayers(config.production === true, config.env, assignments, supplied, required, options);
+  // As in a service's env, the generated value wins over one in the shell.
+  const generated = { PORTLER_CHECKOUT_ID: checkoutId(config) };
   const env: EnvMap = config.production
-    ? { ...layers.defaults, ...layers.values, ...baseEnv, ...processEnv }
-    : { ...layers.defaults, ...processEnv, ...baseEnv, ...layers.values };
-  const explicitKeys = new Set([...(config.production ? required : Object.keys(baseEnv)), ...Object.keys(config.env)]);
+    ? { ...layers.defaults, ...layers.values, ...baseEnv, ...processEnv, ...generated }
+    : { ...layers.defaults, ...processEnv, ...baseEnv, ...layers.values, ...generated };
+  const explicitKeys = new Set([...(config.production ? required : Object.keys(baseEnv)), ...Object.keys(config.env), ...Object.keys(generated)]);
   return { env, explicitKeys, secrets: layers.secrets };
 }
 

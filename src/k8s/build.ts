@@ -4,7 +4,7 @@ import path from 'node:path';
 import { loadBaseEnv } from '../config/index.ts';
 import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
-import { isLoopbackHost, proxyEnv } from '../net/proxy.ts';
+import { isLoopbackHost, proxyEnv, proxyVariableSource } from '../net/proxy.ts';
 import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
@@ -29,7 +29,7 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
 
   // Build args resolve as the image runs: in the cluster, with the same exports as its env.
   const resolveOptions = { config, viewer: serviceViewer(config, service), self: service.name,
-    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments) };
+    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments, config), assignments) };
   const env: EnvMap = {};
   for (const [key, value] of Object.entries(build.args)) {
     args.push('--build-arg', key);
@@ -44,16 +44,6 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
 /** Docker's predefined proxy build args (docs.docker.com/build/building/variables): passed by name, so the value
  * comes from this environment and never shows in a process list, and Docker keeps them out of the image history. */
 const PROXY_ARGS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'];
-
-/** `env` with each proxy variable in both cases: apt reads only `http_proxy`, and curl never reads `HTTP_PROXY`. */
-function withBothCases(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const result = { ...env };
-  for (const name of PROXY_ARGS) {
-    const value = env[name.toLowerCase()]?.trim() || env[name.toUpperCase()]?.trim();
-    if (value) result[name] = value;
-  }
-  return result;
-}
 
 function proxyBuildArgs(env: NodeJS.ProcessEnv): string[] {
   return PROXY_ARGS.filter((name) => env[name]?.trim()).flatMap((name) => ['--build-arg', name]);
@@ -146,16 +136,18 @@ export async function buildServiceImages(
     const generated = service.docker!.build!.generated === true;
     // A generated build keeps env files out with <Dockerfile>.dockerignore, which only BuildKit reads: without
     // BuildKit the build fails instead of copying them in.
-    // The proxy from the user config joins the environment, so `--build-arg HTTPS_PROXY` passes it by name.
+    // The proxy the downloads use (policy, environment, user config) replaces the environment's, in both spellings
+    // (apt reads only `http_proxy`, curl never `HTTP_PROXY`), so `--build-arg HTTPS_PROXY` passes it by name.
     const secrets = generated ? await buildSecrets(networks?.get(serviceName)) : NO_SECRETS;
+    const proxied = proxyEnv();
     const env = generated
-      ? { ...withBothCases(proxyEnv()), ...build.env, ...secrets.env, DOCKER_BUILDKIT: '1' }
+      ? { ...proxied, ...build.env, ...secrets.env, DOCKER_BUILDKIT: '1' }
       : { ...process.env, ...build.env };
     const args = build.args;
     try {
       if (generated) {
         const loopback = loopbackProxy(env);
-        if (loopback) process.stderr.write(`[portler] warning: ${loopback} points at this machine, which a Docker build cannot reach; use an address the build container can reach\n`);
+        if (loopback) process.stderr.write(`[portler] warning: ${proxyVariableSource(loopback, proxied)} points at this machine, which a Docker build cannot reach; use an address the build container can reach\n`);
         // Before the context, which docker build takes last.
         args.splice(args.length - 1, 0, ...proxyBuildArgs(env), ...secrets.args);
       }

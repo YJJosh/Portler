@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
+import { isPortFree } from '../src/ports/probe.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
 import { writePids } from '../src/process/pids.ts';
@@ -147,6 +148,26 @@ describe('allocateAssignments', () => {
     const reservedPort = await findFreePort(statePort);
     const declaredPort = await findFreePort(statePort, reservedPort);
     await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
+    const config = {
+      ...makeConfig('/project-a', [
+        makeService('api'),
+        makeService('web', { port: 3000 }),
+        makeService('db', { port: declaredPort, preferDeclaredPort: true }),
+      ]),
+      portRange: { start: 1024, end: 65_535 },
+    };
+
+    const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
+    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
+    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
+    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
+  });
+
+  it('does not reuse a state port or a reservation outside a narrowed port_range, but keeps a preferred declared port', async () => {
+    const statePort = await findFreePort();
+    const reservedPort = await findFreePort(statePort);
+    const declaredPort = await findFreePort(statePort, reservedPort);
+    await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
     const config = makeConfig('/project-a', [
       makeService('api'),
       makeService('web', { port: 3000 }),
@@ -154,9 +175,40 @@ describe('allocateAssignments', () => {
     ]);
 
     const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
-    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
-    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
-    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
+    for (const name of ['api', 'web']) {
+      const port = assignments[name]!.port;
+      assert.ok(port >= 23600 && port <= 24299, `${name} got ${port}, outside 23600-24299`);
+    }
+    assert.equal(assignments.db!.port, declaredPort, 'a declared port is the user\'s own choice');
+  });
+
+  it('says the range is full instead of falling back to an old port outside it', async () => {
+    const { port: busyPort, close } = await occupyPort();
+    try {
+      const statePort = await findFreePort(busyPort);
+      const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
+      await assert.rejects(
+        allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 could not be opened on 127\\.0\\.0\\.1 \\(another program holds them, or this user or host cannot use them\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
+      );
+    } finally {
+      await close();
+    }
+  });
+
+  it('says a port_range is too small for the services, or below 1024 on Linux, instead of "no free ports"', async () => {
+    const { port: freePort, close } = await occupyPort();
+    await close();
+    const tooSmall = { ...makeConfig('/project-a', [makeService('a'), makeService('b')]), portRange: { start: freePort, end: freePort } };
+    await assert.rejects(
+      allocateAssignments(tooSmall, null, ['a', 'b'], NO_RUNNING),
+      new RegExp(`^Error: port_range ${freePort}-${freePort} has 1 port, but 2 services need one \\(a, b\\); make the range larger$`),
+    );
+    const unprivileged = await fs.readFile('/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8').then(Number, () => 0);
+    if (process.platform === 'linux' && process.getuid?.() !== 0 && unprivileged > 81) {
+      const low = { ...makeConfig('/project-a', [makeService('a')]), portRange: { start: 80, end: 81 } };
+      await assert.rejects(allocateAssignments(low, null, ['a'], NO_RUNNING), /port_range 80-81 lies below \d+, where on Linux only root may open a port/);
+    }
   });
 
   it('moves to a new port when the previous state port is occupied', async () => {
@@ -207,6 +259,57 @@ describe('allocateAssignments', () => {
       assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port);
     } finally {
       await new Promise((resolve) => squatter.close(resolve));
+    }
+  });
+
+  // macOS lets a socket bind 127.0.0.1:P while another holds 0.0.0.0:P (and the reverse), so each needs its own probe.
+  it('skips a port another process holds on the IPv4 wildcard or loopback, whichever the service binds', async (t) => {
+    const cases: { holder: string; ipv6Only?: boolean; service: Partial<ServiceConfig>; probeHost: string }[] = [
+      { holder: '0.0.0.0', service: {}, probeHost: '127.0.0.1' },
+      { holder: '0.0.0.0', service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
+      { holder: '0.0.0.0', service: { host: '0.0.0.0', urlHost: '127.0.0.1' }, probeHost: '0.0.0.0' },
+      { holder: '127.0.0.1', service: { host: '0.0.0.0', urlHost: '192.0.2.1' }, probeHost: '0.0.0.0' },
+      { holder: '::', ipv6Only: false, service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
+      { holder: '::', ipv6Only: true, service: { host: '::1', urlHost: '::1' }, probeHost: '::1' },
+      { holder: '0.0.0.0', service: { host: '::' }, probeHost: '::' },
+      { holder: '127.0.0.1', service: { host: '::' }, probeHost: '::' },
+    ];
+    for (const { holder, ipv6Only, service, probeHost } of cases) {
+      const label = `held on ${holder}${ipv6Only ? ' (IPv6 only)' : ''}, service ${JSON.stringify(service)}`;
+      const port = await findFreePort();
+      const squatter = net.createServer();
+      const bound = await new Promise<boolean>((resolve) => {
+        squatter.once('error', () => resolve(false));
+        squatter.listen({ port, host: holder, ...(ipv6Only === undefined ? {} : { ipv6Only }) }, () => resolve(true));
+      });
+      if (!bound) {
+        t.diagnostic(`skipped ${label}: cannot bind ${holder} on this machine`);
+        continue;
+      }
+      try {
+        assert.equal(await isPortFree(port, probeHost), false, `isPortFree(${probeHost}): ${label}`);
+        const config = makeConfig('/project-wildcard', [makeService('web', { port, preferDeclaredPort: true, ...service })]);
+        assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port, label);
+      } finally {
+        await new Promise((resolve) => squatter.close(resolve));
+      }
+    }
+  });
+
+  // macOS lets an unprivileged program bind 0.0.0.0:80 but not 127.0.0.1:80 (EACCES): the extra probes must not refuse it.
+  it('calls a privileged port free exactly when the service itself could bind it', async (t) => {
+    const bindCode = (port: number, host: string) => new Promise<string>((resolve) => {
+      const server = net.createServer();
+      server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+      server.listen({ port, host, exclusive: true }, () => server.close(() => resolve('ok')));
+    });
+    for (const host of ['0.0.0.0', '::']) {
+      const code = await bindCode(81, host);
+      if (code === 'EADDRINUSE' || code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT') {
+        t.diagnostic(`skipped ${host}: ${code}`);
+        continue;
+      }
+      assert.equal(await isPortFree(81, host), code === 'ok', `${host} binds with ${code}`);
     }
   });
 
@@ -368,7 +471,10 @@ describe('own-port reclaim respects in-flight reservations', () => {
     const port = await findFreePort();
     const projectDir = '/project-reclaim';
     await writeRegistry(registryOf(reservation(projectDir, 'web', port)));
-    const config = makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]);
+    const config = {
+      ...makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]),
+      portRange: { start: 1024, end: 65_535 },
+    };
 
     const assignments = await allocateAssignments(config, makeState(projectDir, { api: port }), ['api', 'web'], NO_RUNNING);
 

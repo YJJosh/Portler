@@ -10,7 +10,11 @@ export class CorruptStateFileError extends Error {
       `invalid ${description}: ${filePath} (${cause}).` +
         (recoveryCommand === ''
           ? ''
-          : ` Run "${recoveryCommand}" to reset ${recoveryCommand.includes('--global') ? 'the global registry' : "this project's runtime state"}.`),
+          : ` Run "${recoveryCommand}" to reset ${
+              recoveryCommand.includes('--global')
+                ? 'the global registry (it also stops the services of projects whose folder is gone)'
+                : "this project's runtime state"
+            }.`),
     );
     this.name = 'CorruptStateFileError';
     this.filePath = filePath;

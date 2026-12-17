@@ -39,6 +39,7 @@ import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/i
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { recordKnownProject } from '../known-projects.ts';
 import { printPortTable } from '../table.ts';
 import { dependencyLevels, endOfLifeWarnings, ensureNoOverlap, expandAndOrderServices, noCommandForImage, reportImageOverrides, selectServiceNames, servicesWithPorts, validateGeneratedBuilds, validateImageOverrideTargets } from '../services.ts';
 import { writeGeneratedDockerfiles } from '../../runtime/dockerfile.ts';
@@ -254,7 +255,7 @@ async function startK8sPhase(
       throw error;
     },
   );
-  const generatedEnv = buildGeneratedEnv(assignments);
+  const generatedEnv = buildGeneratedEnv(assignments, config);
 
   const children = new Map<string, ChildProcess>();
   // Teardown deletes exactly these by label, even when every service was selected: the
@@ -486,6 +487,7 @@ async function startK8sPhase(
 export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promise<number> {
   // Dev PVCs are named without a volume set; --volume-set is refused for up k8s.
   const rawConfig = await loadConfig(process.cwd(), args.file, { volumeSetEnv: false });
+  await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   const selectedNames = expandAndOrderServices(rawConfig, requestedRootNames);
   const modeConfig = configForRunMode(rawConfig, 'k8s');
@@ -531,9 +533,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
     }
 
     process.stdout.write('[portler] services running in Kubernetes; press Ctrl+C to stop them\n');
-    // No await between removing our handlers and the supervisor installing its own.
-    cancellation.unlisten();
-    return waitForForegroundServices(stack.children, () => withLifecycleLockForTeardown(config.projectDir, stack.teardown));
+    return cancellation.handOff(() => waitForForegroundServices(stack.children, () => withLifecycleLockForTeardown(config.projectDir, stack.teardown)));
   } catch (error) {
     const exitCode = cancellation.exitCode();
     if (exitCode !== undefined) return exitCode;

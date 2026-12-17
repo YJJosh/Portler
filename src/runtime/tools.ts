@@ -11,11 +11,15 @@ import { elixir } from './tools/elixir.ts';
 import { forgeTool } from './tools/forge.ts';
 import { erlang } from './tools/erlang.ts';
 import { go } from './tools/go.ts';
+import { gradle } from './tools/gradle.ts';
 import { java } from './tools/java.ts';
+import { maven } from './tools/maven.ts';
+import { miseTool } from './tools/mise.ts';
 import { node } from './tools/node.ts';
 import { python } from './tools/python.ts';
 import { ruby } from './tools/ruby.ts';
 import { rust } from './tools/rust.ts';
+import { swift } from './tools/swift.ts';
 import { zig } from './tools/zig.ts';
 
 export { NoDownloadError, toolFolder, type Artifact, type OsvPackage, type Release, type RuntimeTool, type ToolEnv } from './tool.ts';
@@ -26,14 +30,14 @@ export function splitEntry(entry: string): [string, string] {
   return [entry.slice(0, at), entry.slice(at + 1)];
 }
 
-export const RUNTIME_TOOLS: Readonly<Record<string, RuntimeTool>> = { node, go, python, java, rust, ruby, bun, deno, dotnet, zig, erlang, elixir };
+export const RUNTIME_TOOLS: Readonly<Record<string, RuntimeTool>> = { node, go, python, java, maven, gradle, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, swift };
 
-/** What Portler installs: the tools above, and any `github:`, `gitlab:` or `forgejo:` project's release files. */
-export const SUPPORTED_TOOLS = `${Object.keys(RUNTIME_TOOLS).join(', ')}, and release files of github:owner/repo, gitlab:group/project or forgejo:owner/repo`;
+/** What Portler installs: the tools above, any `github:`, `gitlab:` or `forgejo:` project's release files, and what mise installs. */
+export const SUPPORTED_TOOLS = `${Object.keys(RUNTIME_TOOLS).join(', ')}, release files of github:owner/repo, gitlab:group/project or forgejo:owner/repo, and mise:<tool> for any tool mise installs`;
 
 /** The tool `name` stands for, or undefined. */
 export function findTool(name: string): RuntimeTool | undefined {
-  return (Object.hasOwn(RUNTIME_TOOLS, name) ? RUNTIME_TOOLS[name] : undefined) ?? forgeTool(name);
+  return (Object.hasOwn(RUNTIME_TOOLS, name) ? RUNTIME_TOOLS[name] : undefined) ?? forgeTool(name) ?? miseTool(name);
 }
 
 export function runtimeTool(name: string): RuntimeTool {

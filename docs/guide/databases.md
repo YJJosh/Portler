@@ -164,7 +164,7 @@ api:
       watch: [migrations]
 ```
 
-Setup steps run on your machine even when `api` runs in a container, and they see `${db.address}` as `localhost:<port>`. A step's receipt belongs to the [volume set](/guide/volumes#volume-sets), so `portler up --volume-set fresh` against an empty database runs the migrations there too, and so does the next `up` after `portler volumes remove db-data`.
+Setup steps run on your machine even when `api` runs in a container, and they see `${db.address}` as `localhost:<port>`. The exception is an `api` whose image Portler builds from `runtime:` (no `image:`, `build:` or `dockerfile` of its own, also when a `docker:` block only adds env, volumes or a command) when it runs in a container: its steps run in the image build, without env and without the database, so a migration step fails there ([Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)). Give such a service its own image or build, or run the migration as a [task](/reference/configuration#tasks). A step's receipt belongs to the [volume set](/guide/volumes#volume-sets), so `portler up --volume-set fresh` against an empty database runs the migrations there too, and so does the next `up` after `portler volumes remove db-data`.
 
 A seed step can use `if_missing:` with a marker file, or live in a task you run by hand.
 
@@ -192,4 +192,4 @@ portler run api -- pnpm prisma studio   # any command with api's env
 
 ## Copying a database
 
-`portler volumes fork db-data experiment` copies the database's volume so a branch can try a destructive migration. Copying files under a running database can give a broken copy, so the fork refuses while a running container uses the volume: stop the database first (`portler down db`), or pass `--force` if you accept the risk. See [Volumes](/guide/volumes#forking-a-volume).
+`portler volumes fork-set experiment` copies every `@` volume of the active set (the database's and any others, all at one point in time) into the set `experiment`, so a branch can try a destructive migration with `portler up --volume-set experiment`, and `portler volumes remove-set experiment --yes` throws it away after. `portler volumes fork db-data experiment` copies just the database's volume. Copying files under a running database can give a broken copy, so both refuse while a running container uses the volume: stop the database first (`portler down db`); only `fork` takes `--force`, if you accept the risk. See [Volumes](/guide/volumes#forking-a-volume).

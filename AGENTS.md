@@ -11,7 +11,10 @@ user documentation lives in [`docs/`](docs/).
 - The source is TypeScript that Node runs directly with type stripping.
   Imports use `.ts` extensions, which `tsc` rewrites on build. Only erasable
   syntax works: no `enum`, `namespace` or constructor parameter properties.
-- Before opening a PR, run what CI runs:
+- Before opening a PR, run what CI runs. `scripts/check-pr.sh` runs all of it
+  in one go, plus the standalone binary for this machine and for Linux (that
+  part needs Docker); `--linux` also runs the tests in a Linux container. Keep
+  it in step with `.github/workflows/ci.yml`.
 
   ```sh
   npm run verify       # typecheck (including tests), tests, build, smoke
@@ -44,8 +47,10 @@ user documentation lives in [`docs/`](docs/).
   so those starts reuse compiled code instead of stripping the TypeScript
   again, which halves the suite's CPU time on Node 24 and newer. Node 22
   writes the cache but gets no speedup for TypeScript files.
-- Tests that touch the port registry set `PORTLER_GLOBAL_DIR` to a temp
-  directory. New tests must do the same, so they never touch `~/.portler`.
+- Tests that touch the port registry or write `pids.json` set
+  `PORTLER_GLOBAL_DIR` to a temp directory (in-process: import
+  `test/own-global-dir.ts`). New tests must do the same, so they never touch
+  `~/.portler`, even when a file runs alone.
 - Three zombie-process tests in `pids.test.ts` and `stop.test.ts` only run on
   Linux. On macOS, run them in a container (`--init` reaps orphans, which a
   plain PID 1 does not):
@@ -70,7 +75,7 @@ user documentation lives in [`docs/`](docs/).
 ## Layout
 
 - `bin/portler.ts`: entry point (`src/cli/entry.ts` also runs the hidden
-  `__proxy` and `__share` daemons). `src/index.ts`: the public library API.
+  `__proxy` and `__share` daemons, and `__reap`, the watcher of a foreground `up`). `src/index.ts`: the public library API.
 - The binary has no files next to its code: read package data through
   `src/standalone.ts` (version, presets), and start Portler's own processes
   with `selfCommand` (`src/process/self.ts`), never from `process.argv[1]` or a
@@ -123,11 +128,24 @@ path in the PR description.
     (`src/readiness/index.ts`), cancellable startup command trees (kubectl, builds
     and image loads in `src/util/exec.ts`), the port-forward child in
     `src/k8s/forward-supervisor.ts`, the `kubectl logs -f` children a
-    foreground `up k8s` holds (`followPodLogs` in `src/k8s/kubectl.ts`).
+    foreground `up k8s` holds (`followPodLogs` in `src/k8s/kubectl.ts`), the
+    service children a foreground `up` holds once `pids.json` no longer records
+    them (`stopOwnChildren` in `src/process/supervise.ts`; as `provenOurs`, a
+    group signalled while its leader was unreaped is followed after it exits).
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
-    exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`).
+    exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`). The
+    rollback of a failed startup also counts a group whose leader it spawned
+    and whose group it found alive at every check (each 50 ms) since that leader
+    exited, for the same pid and start identity (`startedHere` in `src/process/stop.ts`, the
+    group watch in `startPhase`, `src/cli/commands/up.ts`). Its limit: a group
+    id emptied and reused within one 50 ms gap would go unseen.
+    The same check runs on the copy of a project's `pids.json` in
+    `~/.portler/runs/` (`src/process/pids.ts`), a second record of what it
+    started: `clean --global` stops a project whose folder is gone by it
+    (`src/cli/gone-projects.ts`). It is written next to `pids.json` under the
+    project lock, not under the registry lock.
     Under `up --share` the recorded leader is the share wrapper
     (`src/share/daemon.ts`), which runs the service shell as its child in the
     same group and only signals itself, to end with the shell's signal.
@@ -154,15 +172,20 @@ path in the PR description.
   full `down k8s --volumes`, which deletes the whole namespace and everything
   in it (`deleteK8sResources`).
 - `down` never deletes named volumes. Only `portler volumes remove` deletes
-  existing ones, and only those this project owns, and `portler volumes prune
+  existing ones, and only those this project owns, `portler volumes remove-set
+  <set> --yes`, only the volumes of that named set (never the base set) this
+  project owns, none while any of them is in use, each re-checked right before
+  under the set's volume lock (`removeVolumeSet` in `src/volumes/sets.ts`),
+  and `portler volumes prune
   --yes`, only volumes labelled as made for a linked checkout of this one whose
   folder is gone, named for that checkout, unused, re-checked right before
   (`pruneCheckoutVolumes` in `src/volumes/checkouts.ts`). The one other
   deletion is a copy (`volumes fork`, or a linked checkout's first `up`)
   rolling back the target it just created when the copy fails, again only
   while it is still ours (`copyIntoNewVolume` in `src/volumes/manager.ts`),
-  or a failed batch of a linked checkout's copies removing the targets it
-  finished (proven by their attempt labels), or removing on a later `up` a
+  or a failed batch of a linked checkout's copies or of `volumes fork-set`
+  removing the targets it finished (proven by their attempt labels;
+  `forkVolumeSet` in `src/volumes/sets.ts`), or removing on a later `up` a
   target an interrupted copy left, proven by the attempt id recorded in
   `~/.portler/copies/` (`src/volumes/seed.ts`).
 - A folder counts as a linked checkout of another one (its data copied, its

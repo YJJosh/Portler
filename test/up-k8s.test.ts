@@ -12,6 +12,10 @@ import { releasePorts } from '../src/ports/index.ts';
 import { readPids, serviceLogPath, stopServices } from '../src/process/index.ts';
 import { readState } from '../src/state/index.ts';
 import { projectHash } from '../src/util/hash.ts';
+import { trustTestKey } from '../src/runtime/pgp.ts';
+import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
+
+trustTestKey(TEST_KEY);
 
 let tempDir: string;
 let projectDir: string;
@@ -130,9 +134,9 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
     const files = ['linux-x64', 'linux-arm64', 'linux-x64-musl', 'osx-x64-tar', 'osx-arm64-tar'];
     const mirror = http.createServer((request, response) => {
       if (request.url === '/index.json') return void response.end(JSON.stringify([{ version: 'v24.0.0', lts: 'Krypton', files }]));
-      if (request.url === '/v24.0.0/SHASUMS256.txt') {
-        return void response.end(files.map((file) => `${'a'.repeat(64)}  node-v24.0.0-${file.replace(/^osx-(\w+)-tar$/, 'darwin-$1')}.tar.gz`).join('\n'));
-      }
+      const sums = Buffer.from(files.map((file) => `${'a'.repeat(64)}  node-v24.0.0-${file.replace(/^osx-(\w+)-tar$/, 'darwin-$1')}.tar.gz`).join('\n'));
+      if (request.url === '/v24.0.0/SHASUMS256.txt') return void response.end(sums);
+      if (request.url === '/v24.0.0/SHASUMS256.txt.sig') return void response.end(signDetached(sums));
       response.writeHead(404).end();
     });
     await new Promise<void>((resolve) => mirror.listen(0, '127.0.0.1', resolve));

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { VERSION } from '../../constants.ts';
 import { available, installKind, isNewer, latestVersion, replaceBinary, replaceProblem, saveCheck, selfUpdateRefusal, sourceOf, sourceUrl, updateCommandFor } from '../../update/index.ts';
 import type { InstallKind } from '../../update/index.ts';
+import { RequestTimeoutError } from '../../runtime/http.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
 
@@ -28,7 +29,8 @@ export async function commandUpdate(args: ParsedArgs): Promise<number> {
   try {
     latest = await latestVersion(source, AbortSignal.timeout(LOOKUP_TIMEOUT_MS));
   } catch (error) {
-    const reason = (error as Error).name === 'TimeoutError' ? `${sourceUrl(source)} did not answer within ${LOOKUP_TIMEOUT_MS / 1000} s` : (error as Error).message;
+    const subject = error instanceof RequestTimeoutError ? error.message : sourceUrl(source);
+    const reason = (error as Error).name === 'TimeoutError' ? `${subject} did not answer within ${LOOKUP_TIMEOUT_MS / 1000} s` : (error as Error).message;
     throw new Error(`could not look up the latest version: ${reason}`);
   }
   await saveCheck(source, { checkedAt: Date.now(), latest });

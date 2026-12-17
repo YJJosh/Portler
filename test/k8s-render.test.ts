@@ -256,7 +256,7 @@ services:
     assert.deepEqual(podSpec(apiDeploy).volumes, [{ name: 'ext-shared-cache', persistentVolumeClaim: { claimName: 'shared-cache' } }]);
     const apiContainer = containerOf(docs, 'api');
     assert.equal(apiContainer.command, undefined);
-    assert.deepEqual(apiContainer.args, ['sh', '-lc', 'node server.js $$(ARG)']);
+    assert.deepEqual(apiContainer.args, ['sh', '-lc', 'exec node server.js $$(ARG)']);
     assert.deepEqual((apiContainer.readinessProbe as UnknownMap).httpGet, { path: '/healthz', port: 4000 });
 
     const env = envOf(apiContainer);
@@ -549,6 +549,15 @@ services:
       runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001, fsGroupChangePolicy: 'OnRootMismatch', seccompProfile: { type: 'RuntimeDefault' },
     });
     assert.deepEqual(containerOf(docs, 'web').securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
+  });
+
+  it('refuses, as up k8s does, an image Portler would build from entries no image can install', async () => {
+    await writeConfig('services:\n  api:\n    runtime: swift@6\n    command: swift run\n    port: 8080\n    port_env: PORT\n');
+    await renderFails([], /^Error: swift@6: a generated image cannot install swift yet, .* \(such as a swift:6\.<minor> tag\)/);
+    await writeConfig('services:\n  api:\n    runtime: maven@3\n    command: mvn x\n    port: 8080\n');
+    await renderFails([], /^Error: service "api": maven@3 runs on java, and a generated image has no java of its own/);
+    await writeConfig('services:\n  api:\n    runtime: swift@6.1\n    image: swift:6.1\n    command: swift run\n    port: 8080\n');
+    assert.equal((await render()).code, 0, 'a service with its own image builds nothing');
   });
 
   it('masks Secret values on stdout but writes them to .portler/k8s', async () => {

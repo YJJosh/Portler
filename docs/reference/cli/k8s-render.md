@@ -11,11 +11,40 @@ portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--i
   [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 ```
 
+A production render of this app, with the flags it needs:
+
+```yaml
+name: todo
+runtime: node@24
+services:
+  db:
+    use: postgres@18
+  api:
+    command: node server.js
+    port: 3000
+    port_env: PORT
+    depends_on: [db]
+    env:
+      DATABASE_URL: ${db.database_url}
+```
+
+
+```sh
+API_IMAGE=registry.example/todo-api@sha256:<64 hex digits>   # the digest CI pushed
+portler k8s render --prod \
+  --image "api=$API_IMAGE" \
+  --pvc-size db-data=5Gi \
+  --secret todo-secrets \
+  --namespace todo > todo.yaml
+```
+
+`--image` (or `--release deploy.json`, see [the deploy.json file](/reference/cli/compose-render#the-deploy-json-file)) pins a service Portler would otherwise build, `--pvc-size` sizes each `@name` volume, and `--secret` names the existing Secret that holds the secret env values; the render prints the keys it must define (here `DATABASE_URL` and `POSTGRES_PASSWORD`).
+
 ## Local development mode (default)
 
 Without `--prod` or `--release`, `portler k8s render` generates the same manifests as [`portler up k8s`](/guide/kubernetes) — Namespace, Deployments, Services, PersistentVolumeClaims — into `.portler/k8s/` and prints them:
 
-- Nothing is applied to the cluster and no images are built or loaded.
+- Nothing is applied to the cluster and no images are built or loaded. Still, an image `up k8s` would build from [`runtime:`](/guide/runtimes#limits) entries it cannot install (`swift`, `mise:`, `maven` without `java`) is refused, as `up k8s` refuses it.
 - With service names, renders only those services (plus their dependencies).
 - `transport: udp` renders UDP container and Service ports; `tcp+udp` renders both protocols with named ports. Unlike `up k8s`, rendering permits UDP-only services because it starts no TCP-only port-forwards.
 - Env values are written into the Deployments as plain values. Secret ones (`secret: true`, [generated values](/reference/configuration#generated-values), secret-looking names, URLs with a password) go into a `Secret` named `<service>-env`, which the Deployment reads with `secretKeyRef`. The files in `.portler/k8s/` hold the real values, so a local-dev manifest is for this machine only; the printed copy shows `***` for them.
@@ -76,6 +105,6 @@ The restricted settings are `runAsNonRoot`, the runtime's default seccomp profil
 | `healthcheck` | `readinessProbe` only (no `livenessProbe`, `failureThreshold: 3`): native `httpGet`, `tcpSocket`, and `exec` (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)` / `$$` escaped) |
 | `proxy:` routes | `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host` is given |
 | `runtime:` services; `--requests`, `--limits`, `--run-as-user`, `--restricted` | Container `resources`, pod and container `securityContext` (see [Security settings](#security-settings)); an image built from `runtime:` runs restricted as user 10001 |
-| `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr |
+| `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr (no warning for the steps of a service built from `runtime:`, which run in its image build, nor for top-level `setup:` when the other services run plain images; see [Docker](/guide/docker)) |
 
 See [Rendering production & release manifests](/guide/kubernetes#rendering-production-release-manifests) for examples and deployment notes.

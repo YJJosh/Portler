@@ -1,19 +1,24 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
 import { abandonedStalledReader } from '../process/relay.ts';
+import { abandonedLookups } from './bounded-runner.ts';
 import { parseArgs, podSettingFlags, UsageError } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
+import { commandLock } from './commands/lock.ts';
 import { commandClean } from './commands/clean.ts';
 import { commandCompose } from './commands/compose.ts';
 import { commandDown } from './commands/down.ts';
+import { commandDownAll } from './commands/down-all.ts';
 import { commandEnv } from './commands/env.ts';
+import { commandExec } from './commands/exec.ts';
 import { commandInit } from './commands/init.ts';
 import { commandK8s } from './commands/k8s.ts';
 import { commandLogs } from './commands/logs.ts';
 import { commandPolicy } from './commands/policy.ts';
 import { commandPorts } from './commands/ports.ts';
 import { commandPs } from './commands/ps.ts';
+import { commandPsAll } from './commands/ps-all.ts';
 import { commandRestart } from './commands/restart.ts';
 import { commandRun } from './commands/run.ts';
 import { commandStart } from './commands/start.ts';
@@ -22,6 +27,7 @@ import { unpauseLeftovers } from '../volumes/index.ts';
 import { commandUp } from './commands/up.ts';
 import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
+import { commandVolumesAll } from './commands/volumes-all.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { currentPolicy } from '../net/settings.ts';
@@ -52,6 +58,49 @@ function usage<T>(parse: () => T): T {
   }
 }
 
+/** The flags each command takes; `help.ts` lists them in its help. */
+export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  up: new Set(['--detach', '--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image', '--share']),
+  setup: new Set(['--volume-set', '--file', '--prod']),
+  start: new Set(['--file', '--prod', '--drain-ms']),
+  down: new Set(['--force', '--volumes', '--file', '--all']),
+  restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
+  clean: new Set(['--global', '--ports', '--force', '--file']),
+  ps: new Set(['--file', '--json', '--all']),
+  logs: new Set(['--follow', '--tail', '--file']),
+  ports: new Set(['--file', '--json']),
+  env: new Set(['--file', '--prod', '--reveal', '--json']),
+  run: new Set(['--file', '--prod']),
+  exec: new Set(['--file', '--service']),
+  volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes', '--all']),
+  compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
+  k8s: new Set([
+    '--file',
+    '--prod',
+    '--release',
+    '--image',
+    '--volume-set',
+    '--namespace',
+    '--secret',
+    '--pvc-size',
+    '--ingress-host',
+    '--ingress-class',
+    '--tls-secret',
+    '--image-pull-secret',
+    '--network-policy',
+    '--requests',
+    '--limits',
+    '--run-as-user',
+    '--restricted',
+    '--no-restricted',
+  ]),
+  check: new Set(['--file', '--json']),
+  lock: new Set(['--file', '--check', '--upgrade']),
+  init: new Set(),
+  update: new Set(['--check', '--force', '--json']),
+  policy: new Set(['--json']),
+};
+
 function validateCommandFlags(command: string, args: ParsedArgs): void {
   const used = [
     ...(args.prod ? ['--prod'] : []),
@@ -65,13 +114,16 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.volumes ? ['--volumes'] : []),
     ...(args.json ? ['--json'] : []),
     ...(args.check ? ['--check'] : []),
+    ...(args.upgrade ? ['--upgrade'] : []),
     ...(args.yes ? ['--yes'] : []),
+    ...(args.all ? ['--all'] : []),
     ...(args.volumeSet !== undefined ? ['--volume-set'] : []),
     ...(args.share !== undefined ? ['--share'] : []),
     ...(args.file !== undefined ? ['--file'] : []),
     ...(args.release !== undefined ? ['--release'] : []),
     ...(args.images !== undefined ? ['--image'] : []),
     ...(args.namespace !== undefined ? ['--namespace'] : []),
+    ...(args.service !== undefined ? ['--service'] : []),
     ...(args.secret !== undefined ? ['--secret'] : []),
     ...(args.pvcSizes !== undefined ? ['--pvc-size'] : []),
     ...(args.ingressHosts !== undefined ? ['--ingress-host'] : []),
@@ -83,46 +135,9 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.reveal ? ['--reveal'] : []),
     ...(args.drainMs !== undefined ? ['--drain-ms'] : []),
   ];
-  const allowed: Record<string, ReadonlySet<string>> = {
-    up: new Set(['--detach', '--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image', '--share']),
-    setup: new Set(['--volume-set', '--file', '--prod']),
-    start: new Set(['--file', '--prod', '--drain-ms']),
-    down: new Set(['--force', '--volumes', '--file']),
-    restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
-    clean: new Set(['--global', '--ports', '--force', '--file']),
-    ps: new Set(['--file', '--json']),
-    logs: new Set(['--follow', '--tail', '--file']),
-    ports: new Set(['--file', '--json']),
-    env: new Set(['--file', '--prod', '--reveal', '--json']),
-    run: new Set(['--file', '--prod']),
-    volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes']),
-    compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
-    k8s: new Set([
-      '--file',
-      '--prod',
-      '--release',
-      '--image',
-      '--volume-set',
-      '--namespace',
-      '--secret',
-      '--pvc-size',
-      '--ingress-host',
-      '--ingress-class',
-      '--tls-secret',
-      '--image-pull-secret',
-      '--network-policy',
-      '--requests',
-      '--limits',
-      '--run-as-user',
-      '--restricted',
-      '--no-restricted',
-    ]),
-    check: new Set(['--file', '--json']),
-    init: new Set(),
-    update: new Set(['--check', '--force', '--json']),
-    policy: new Set(['--json']),
-  };
-  const commandAllowed = allowed[command];
+  const allowed = COMMAND_FLAGS;
+  // `down --all` lists what it would stop, and stops it with --yes; plain `down` takes no --yes.
+  const commandAllowed = command === 'down' && args.all ? new Set([...allowed.down!, '--yes']) : allowed[command];
   if (!commandAllowed) {
     // Before any check of the working folder, so a typo says so wherever it is typed.
     if (command !== 'help') throw new UsageError(`unknown command "${command}"`);
@@ -132,8 +147,9 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
   const unsupported = used.filter((flag) => !commandAllowed.has(flag));
   if (unsupported.length > 0) throw new Error(`${unsupported.join(', ')} ${unsupported.length === 1 ? 'does' : 'do'} not apply to "portler ${command}"`);
   if (command === 'update' && args.json && !args.check) throw new UsageError('--json only applies to "portler update --check"');
+  if (command === 'lock' && args.check && args.upgrade) throw new UsageError('--check writes nothing, so it does not go with --upgrade');
 
-  if (['ports', 'init', 'check', 'update', 'policy'].includes(command) && args.positionals.length > 0) {
+  if (['ports', 'init', 'check', 'lock', 'update', 'policy'].includes(command) && args.positionals.length > 0) {
     throw new Error(`${command} does not accept positional arguments`);
   }
 }
@@ -144,7 +160,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     return 0;
   }
 
-  const command = rawArgs[0]!;
+  // `x` is short for `exec`, as in mise.
+  const command = rawArgs[0] === 'x' ? 'exec' : rawArgs[0]!;
 
   // Hidden: the port-forward supervisor `up k8s` spawns (src/k8s/forward-supervisor.ts).
   if (command === '__k8s-forward') {
@@ -156,7 +173,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   const args = usage(() => parseArgs(rawArgs.slice(1), command));
 
   if (command === '--help' || command === '-h' || args.help) {
-    printHelp();
+    // `portler up --help`, `portler compose render --help`; `portler --help up` and `portler help up --help` too.
+    printHelp(command === 'help' || command.startsWith('-') ? args.positionals : [command, ...args.positionals]);
     return 0;
   }
 
@@ -173,9 +191,11 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   if (command !== 'help') currentPolicy();
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
-  if (UNPAUSING_COMMANDS.has(command)) await unpauseLeftovers();
+  // `--all` works on other projects: it unpauses nothing here (`down --all --yes` does, before it stops anything).
+  if (UNPAUSING_COMMANDS.has(command) && !args.all) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
-  await updateNotice(command, args.json, exitCode);
+  // `--all` works on other projects: no background release check either.
+  if (!args.all) await updateNotice(command, args.json, exitCode);
   return exitCode;
 }
 
@@ -184,7 +204,9 @@ const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 's
 
 // Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
 function usesProjectState(command: string, args: ParsedArgs): boolean {
-  if (['init', 'update', 'help', 'check', 'compose', 'start', 'policy'].includes(command)) return false;
+  // Every project's, from any folder (also the home folder, whose `.portler` is the global one).
+  if (args.all) return false;
+  if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start', 'exec', 'policy'].includes(command)) return false;
   if (command === 'clean') return !args.global || args.ports;
   if (command === 'k8s') return !args.prod && args.release === undefined;
   return true;
@@ -199,13 +221,13 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
     case 'up':
       return commandUp(args);
     case 'down':
-      return commandDown(args);
+      return args.all ? commandDownAll(args) : commandDown(args);
     case 'restart':
       return commandRestart(args);
     case 'clean':
       return commandClean(args);
     case 'ps':
-      return commandPs(args);
+      return args.all ? commandPsAll(args) : commandPs(args);
     case 'logs':
       return commandLogs(args);
     case 'ports':
@@ -214,14 +236,18 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       return commandEnv(args);
     case 'run':
       return commandRun(args);
+    case 'exec':
+      return commandExec(args);
     case 'volumes':
-      return commandVolumes(args);
+      return args.all ? commandVolumesAll(args) : commandVolumes(args);
     case 'compose':
       return commandCompose(args);
     case 'k8s':
       return commandK8s(args);
     case 'check':
       return commandCheck(args);
+    case 'lock':
+      return commandLock(args);
     case 'init':
       return commandInit();
     case 'update':
@@ -229,7 +255,7 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
     case 'policy':
       return commandPolicy(args);
     case 'help':
-      printHelp();
+      printHelp(args.positionals);
       return 0;
     default:
       throw new UsageError(`unknown command "${command}"`);
@@ -247,6 +273,7 @@ export async function runCli(): Promise<void> {
   }
   // The work is done, but its output is incomplete.
   if (outputFailed()) process.exitCode ||= 1;
-  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits.
-  if (abandonedStalledReader()) process.exit();
+  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits; so does the open
+  // pipe of a lookup `--all` gave up on.
+  if (abandonedStalledReader() || abandonedLookups()) process.exit();
 }

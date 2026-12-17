@@ -6,6 +6,7 @@ import { releaseProjectName } from '../compose/release.ts';
 import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName, slug } from '../config/naming.ts';
 import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '../config/volumes.ts';
+import { topLevelSetupMatters } from '../config/production.ts';
 import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
@@ -13,6 +14,7 @@ import { urlCredentials } from '../util/url-credentials.ts';
 import { escapeK8sExpansion, k8sServiceNames, type K8sManifest, managedPvcName } from './manifests.ts';
 import { applyPodSettings, type PodSettings } from './security.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
+import { containerShellCommand } from '../util/container-command.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const K8S_DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -760,7 +762,8 @@ function renderReadinessProbe(
     );
   }
   return {
-    exec: { command: ['sh', '-c', escapeK8sExpansion(resolvedCommand)] },
+    // An image built from runtime: has its tools on PATH only in a login shell, as the service command runs.
+    exec: { command: ['sh', service.docker?.fromRuntime ? '-lc' : '-c', escapeK8sExpansion(resolvedCommand)] },
     ...timing,
   };
 }
@@ -934,7 +937,7 @@ export function renderK8sProd(
   const warnings: string[] = [];
   const instanceName = resolveInstanceName(config, options, warnings);
 
-  if ((config.setup?.length ?? 0) > 0) {
+  if ((config.setup?.length ?? 0) > 0 && topLevelSetupMatters(config, selectedNames)) {
     const count = config.setup!.length;
     warnings.push(
       `top-level setup has ${count} ${count === 1 ? 'step' : 'steps'} that Kubernetes manifests cannot run; omitted (bake build steps into the image or run migrations as a Job).`,
@@ -956,7 +959,8 @@ export function renderK8sProd(
       throw new Error(`service "${serviceName}" has no container config for Kubernetes`);
     }
 
-    if ((service.setup?.length ?? 0) > 0) {
+    // An image built from `runtime:` runs the service's setup steps in its build; a pinned one is expected to have them.
+    if ((service.setup?.length ?? 0) > 0 && !docker.fromRuntime) {
       const count = service.setup!.length;
       warnings.push(
         `service "${serviceName}" has ${count} setup ${count === 1 ? 'step' : 'steps'} that Kubernetes manifests cannot run; omitted (bake build steps into the image or run migrations as a Job).`,
@@ -995,7 +999,7 @@ export function renderK8sProd(
     };
     if (docker.command !== undefined) {
       // `args` replaces CMD while preserving the image's ENTRYPOINT (matching `docker run` and Compose `command:`).
-      container.args = ['sh', '-lc', escapeK8sExpansion(docker.command)];
+      container.args = ['sh', '-lc', escapeK8sExpansion(containerShellCommand(docker.command))];
     }
     if (service.port !== undefined) {
       const protocols = transportProtocols(serviceTransport(service));

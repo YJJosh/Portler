@@ -1,7 +1,7 @@
 /** `runtime:`, the image built from it, `end_of_life` and `portler check`. nodejs.org, go.dev, OSV.dev and endoflife.date
  * are a local HTTP server with archives built by the system `tar`. */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -22,8 +22,13 @@ import { installRelease } from '../src/runtime/store.ts';
 import { RUNTIME_TOOLS } from '../src/runtime/tools.ts';
 import { checkUrl, displayUrl } from '../src/runtime/http.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
+import { trustTestKey } from '../src/runtime/pgp.ts';
+import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 
 const cli = path.resolve(import.meta.dirname, '../bin/portler.ts');
+// The fake nodejs.org signs with the test key; this process and each Portler it starts accept that key.
+trustTestKey(TEST_KEY);
+const trustFixtureKey = path.resolve(import.meta.dirname, 'fixtures/trust-test-key.ts');
 const cleanup: Array<() => Promise<void>> = [];
 const HOST = targetName(hostTarget());
 
@@ -76,6 +81,8 @@ interface Fixture {
   newSecurityRelease?: boolean;
   /** Break the connection in the middle of every archive. */
   cut: boolean;
+  /** Sign Node.js checksum lists with something else in them, or (`missing`) not at all. */
+  badSignature?: boolean | 'missing';
   env: Record<string, string>;
 }
 
@@ -126,10 +133,13 @@ async function startFixture(): Promise<Fixture & { close(): Promise<void> }> {
         const releases = fixture.newRelease ? [{ version: 'v24.3.0', lts: 'Krypton', security: fixture.newSecurityRelease === true }, ...NODE_RELEASES] : NODE_RELEASES;
         return send(200, JSON.stringify(releases.map((release) => ({ ...release, files: NODE_FILES }))));
       }
-      if ((match = /^\/node\/v([^/]+)\/SHASUMS256\.txt$/.exec(url.pathname))) {
+      if ((match = /^\/node\/v([^/]+)\/SHASUMS256\.txt(\.sig)?$/.exec(url.pathname))) {
         const version = match[1]!;
         const lines = await Promise.all(NODE_FILES.map(async (listed) => `${sha(await archive(nodeFile(version, listed), 'node', version))}  ${nodeFile(version, listed)}.tar.gz`));
-        return send(200, `${lines.join('\n')}\n`, 'text/plain');
+        const sums = Buffer.from(`${lines.join('\n')}\n`);
+        if (match[2] && fixture.badSignature === 'missing') return send(404, 'not found');
+        if (match[2]) return send(200, fixture.badSignature ? signDetached(Buffer.from('other')) : signDetached(sums), 'application/pgp-signature');
+        return send(200, sums, 'text/plain');
       }
       if ((match = /^\/node\/v([^/]+)\/(node-v[^/]+)\.tar\.gz$/.exec(url.pathname))) {
         const data = await archive(match[2]!, 'node', match[1]!);
@@ -229,9 +239,9 @@ interface Run {
 }
 
 /** Runs the CLI without blocking this process, which serves the fake upstreams. */
-function portler(projectDir: string, args: string[], options: { pathDirs?: string[]; env?: Record<string, string> } = {}): Promise<Run> {
-  const child = spawn(process.execPath, ['--experimental-strip-types', cli, ...args], {
-    cwd: projectDir,
+function portler(projectDir: string, args: string[], options: { pathDirs?: string[]; env?: Record<string, string>; cwd?: string } = {}): Promise<Run> {
+  const child = spawn(process.execPath, ['--experimental-strip-types', '--import', trustFixtureKey, cli, ...args], {
+    cwd: options.cwd ?? projectDir,
     env: {
       PATH: [...(options.pathDirs ?? []), '/usr/bin', '/bin'].join(path.delimiter),
       PORTLER_GLOBAL_DIR: path.join(projectDir, '.global'),
@@ -277,6 +287,10 @@ describe('runtime: in portler.yml', () => {
     await assert.rejects(load('python@three'), /has no version Portler understands; python versions are a version such as 3/);
     await assert.rejects(load('pnpm@10'), /services\.api\.runtime: Portler cannot install "pnpm"/);
     await assert.rejects(load('constructor@24'), /cannot install "constructor"/);
+    await assert.rejects(load('go:latest'), /Portler cannot install "go:latest"/, 'no hint toward an entry that would not load either');
+    for (const [entry, guess] of [['ruby:3.4', 'ruby@3.4'], ['"ruby 3.4"', 'ruby@3.4'], ['go-1.27', 'go@1.27'], ['Ruby@3.4', 'ruby@3.4'], ['node:lts', 'node@lts'], ['java:zulu-17', 'java@zulu-17']]) {
+      await assert.rejects(load(entry!), new RegExp(`services\\.api\\.runtime: "${entry!.replaceAll('"', '')}" is not an entry Portler reads; did you mean "${guess}"\\? An entry is tool@version$`));
+    }
     await assert.rejects(load('"node@24; rm -rf /"'), /"node@24; rm -rf \/" has no version Portler understands/);
     await assert.rejects(load('[node@24, node@22]'), /lists "node" twice/);
     for (const entry of ['java@corretto-21', 'java@8u442', 'java@semeru-11.0.15+10_openj9-0.32.0', 'elixir@1.18.4-otp-27', 'python@3.14.0b1', 'dotnet@10.0.100']) {
@@ -303,6 +317,25 @@ describe('runtime: commands on this machine', () => {
     '    service: legacy',
   ];
 
+  it('warns when a self-update replaced a program of the shared install', async () => {
+    const dir = await project(['runtime: node@24', 'tasks:', '  v: node']);
+    assert.equal((await portler(dir, ['run', 'v'])).status, 0);
+    const install = path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`);
+    const clean = await portler(dir, ['run', 'v']);
+    assert.doesNotMatch(clean.stderr, /is not what Portler installed/, 'an untouched install');
+    // What `bun upgrade` does to its own file.
+    const program = path.join(install, 'bin', 'node');
+    await fs.writeFile(program, '#!/bin/sh\necho node 99.0.0\n', { mode: 0o755 });
+    const changed = await portler(dir, ['run', 'v']);
+    assert.equal(changed.stdout, 'node 99.0.0\n');
+    assert.match(changed.stderr, new RegExp(`\\[portler\\] runtime: warning: node 24\\.2\\.0 in ${install.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is not what Portler installed: bin/node changed, maybe by a self-update\\. Every project with this version runs the changed one; remove that folder to install 24\\.2\\.0 again`));
+    // An install from before Portler kept the sizes is not judged.
+    const marker = path.join(install, '.portler-runtime.json');
+    const { bins: _bins, ...old } = JSON.parse(await fs.readFile(marker, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(marker, JSON.stringify(old));
+    assert.doesNotMatch((await portler(dir, ['run', 'v'])).stderr, /is not what Portler installed/);
+  });
+
   it('downloads, checks and unpacks a missing version once, and runs tasks with each owner\'s tools', async () => {
     const dir = await project(YAML);
     const before = upstream.requests.length;
@@ -313,7 +346,7 @@ describe('runtime: commands on this machine', () => {
     assert.match(first.stderr, new RegExp(`installed node 24\\.2\\.0 in ${dir}/\\.global/runtimes/node/24\\.2\\.0-${HOST}`));
     assert.deepEqual(
       upstream.requests.slice(before).map((request) => request.replace(/node-v24\.2\.0-.*/, 'node-v24.2.0-…')),
-      ['GET /node/index.json', 'GET /node/v24.2.0/SHASUMS256.txt', 'GET /node/v24.2.0/node-v24.2.0-…'],
+      ['GET /node/index.json', 'GET /node/v24.2.0/SHASUMS256.txt', 'GET /node/v24.2.0/SHASUMS256.txt.sig', 'GET /node/v24.2.0/node-v24.2.0-…'],
     );
 
     const settled = upstream.requests.length;
@@ -363,11 +396,44 @@ describe('runtime: commands on this machine', () => {
     assert.equal((await portler(dir, ['run', 'pinned-version'])).stdout, 'node 24.1.0\n');
   });
 
+  it('env shows the GOROOT and GOTOOLCHAIN the runtime gives a service, not an env: value it replaces', async () => {
+    const dir = await project([
+      'runtime: [go@1.27]',
+      'services:',
+      '  api:',
+      '    command: go',
+      '    healthcheck: none',
+      '    env:',
+      '      GOROOT: /from-yml',
+    ]);
+    const goroot = `${dir}/.global/runtimes/go/1.27.1-${HOST}`;
+    for (const args of [['env', 'api'], ['env']]) {
+      const shown = await portler(dir, args);
+      assert.equal(shown.status, 0, shown.stderr);
+      assert.match(shown.stdout, new RegExp(`^GOROOT=${goroot.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}$`, 'm'), `${args.join(' ')}: ${shown.stdout}`);
+      assert.match(shown.stdout, /^GOTOOLCHAIN=local$/m);
+    }
+    const own = await portler(dir, ['env', 'api'], { env: { GOTOOLCHAIN: 'go1.30.0' } });
+    assert.doesNotMatch(own.stdout, /^GOTOOLCHAIN=/m, 'a GOTOOLCHAIN of the shell stays the service\'s, as for run');
+    await fs.writeFile(path.join(dir, '.env'), 'GOTOOLCHAIN=auto\n');
+    await fs.writeFile(path.join(dir, 'portler.yml'), `use_env: .env\n${await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')}`);
+    assert.doesNotMatch((await portler(dir, ['env', 'api'])).stdout, /^GOTOOLCHAIN=local$/m, 'nor does one of a use_env file');
+    await fs.writeFile(path.join(dir, 'portler.yml'), (await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')).replace('use_env: .env\n', ''));
+
+    await fs.writeFile(path.join(dir, 'portler.yml'), (await fs.readFile(path.join(dir, 'portler.yml'), 'utf8')).replace('go@1.27', 'go@9'));
+    const unknown = await portler(dir, ['env', 'api']);
+    assert.equal(unknown.status, 0, 'env still shows the rest');
+    assert.match(unknown.stdout, /^GOROOT=\/from-yml$/m);
+    assert.match(unknown.stderr, /warning: service "api": .*go@9.*; the variables its runtime sets are not shown/);
+  });
+
   it('names a selector no release matches; prereleases need their exact version', async () => {
     const dir = await project(['services:', '  api:', '    runtime: node@26', '    command: x', 'tasks:', '  t:', '    run: "true"', '    service: api']);
     const result = await portler(dir, ['run', 't']);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /error: service "api": no node release matches node@26; node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
+    assert.match(result.stderr, /error: service "api": no node release matches node@26 \(the newest is 25\.1\.0\); node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
+    const old = await project(['services:', '  api:', '    runtime: node@0.1', '    command: x', 'tasks:', '  t:', '    run: "true"', '    service: api']);
+    assert.match((await portler(old, ['run', 't'])).stderr, /no node release matches node@0\.1 \(the oldest here is \d+\.\d+\.\d+, the newest 25\.1\.0\); node versions are/);
   });
 
   it('allows plain http only to localhost, never as a step down from https, and no login in a mirror URL', () => {
@@ -395,7 +461,7 @@ describe('runtime: commands on this machine', () => {
     try {
       const result = await portler(dir, ['run', 't']);
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /error: the project: could not install go 1\.27\.0 for go@1\.27\.0: http:\/\/127\.0\.0\.1:\d+\/go\/go1\.27\.0\.\S+\.tar\.gz does not match its published checksum \(expected sha256 [0-9a-f]{64}, got [0-9a-f]{64}\); nothing was installed/);
+      assert.match(result.stderr, /error: top-level runtime: could not install go 1\.27\.0 for go@1\.27\.0: http:\/\/127\.0\.0\.1:\d+\/go\/go1\.27\.0\.\S+\.tar\.gz \(mirror for https:\/\/dl\.google\.com\/go\/go1\.27\.0\.\S+\.tar\.gz\) does not match its published checksum \(expected sha256 [0-9a-f]{64}, got [0-9a-f]{64}\); nothing was installed/);
     } finally {
       upstream.corrupt = false;
     }
@@ -412,6 +478,30 @@ describe('runtime: commands on this machine', () => {
     } finally {
       upstream.corrupt = false;
     }
+  });
+
+  it('installs no Node.js whose checksum list a Node.js releaser did not sign', async () => {
+    const dir = await project(['runtime: node@22', 'tasks:', '  t: node', 'services:', '  x:', '    command: "true"']);
+    upstream.badSignature = true;
+    const before = upstream.requests.length;
+    try {
+      const result = await portler(dir, ['run', 't']);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /the signature of https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt does not match it; nothing was installed/);
+      assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'no archive is downloaded');
+      upstream.badSignature = 'missing';
+      const asked = upstream.requests.length;
+      const unsigned = await portler(dir, ['run', 't']);
+      assert.equal(upstream.requests.slice(asked).filter((request) => request.endsWith('.sig')).length, 1, 'a missing signature is asked for once');
+      assert.equal(unsigned.status, 1);
+      assert.match(unsigned.stderr, /SHASUMS256\.txt\.sig \(mirror for https:\/\/nodejs\.org\/dist\/v22\.5\.0\/SHASUMS256\.txt\.sig\) answered 404 Not Found: this Node\.js release is not signed \(as none before 6\.9 is\), and Portler does not install it/);
+    } finally {
+      upstream.badSignature = false;
+    }
+    // The kept copies that failed are read again, and the signed ones count.
+    const fixed = await portler(dir, ['run', 't']);
+    assert.equal(fixed.status, 0, fixed.stderr);
+    assert.equal(fixed.stdout, 'node 22.5.0\n');
   });
 
   it('runs an older install when the connection breaks during a download, and reads a kept checksum file again when it lacks the build', async () => {
@@ -438,7 +528,7 @@ describe('runtime: commands on this machine', () => {
     const result = await portler(dir, ['run', 't'], { env: offline });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, 'node 24.2.0\n');
-    assert.match(result.stderr, /could not read the node release list: could not reach http:\/\/127\.0\.0\.1:9\/node\/index\.json: .*; using the installed node 24\.2\.0/);
+    assert.match(result.stderr, /could not read the node release list: could not reach http:\/\/127\.0\.0\.1:9\/node\/index\.json \(mirror for https:\/\/nodejs\.org\/dist\/index\.json\): .*; using the installed node 24\.2\.0/);
     const exact = await portler(dir, ['run', 'exact'], { env: offline });
     assert.equal(exact.status, 0, exact.stderr);
     assert.doesNotMatch(exact.stderr, /runtime:/);
@@ -504,6 +594,43 @@ describe('runtime: commands on this machine', () => {
     assert.equal(await fs.readFile(path.join(dir, 'root-setup.txt'), 'utf8'), 'node 24.2.0\n');
   });
 
+  it('leaves a running service alone when restart meets an entry with no release or one portler.lock does not name', { timeout: 30_000 }, async () => {
+    const yaml = (entry: string) => [`runtime: ${entry}`, 'services:', '  api:', '    command: exec sleep 30'];
+    const dir = await project(yaml('node@24'));
+    cleanup.unshift(async () => void (await portler(dir, ['down'])));
+    assert.equal((await portler(dir, ['up', '-d'])).status, 0);
+    const pid = (await portler(dir, ['ps', '--json'])).stdout;
+
+    for (const [entry, error, lock] of [
+      ['node@99', /service "api": no node release matches node@99/, false],
+      ['node@24.1.0', /service "api": node@24\.1\.0 is not in portler\.lock/, true],
+    ] as const) {
+      if (lock) {
+        await fs.writeFile(path.join(dir, 'portler.yml'), [...yaml('node@24'), ''].join('\n'));
+        assert.equal((await portler(dir, ['lock'])).status, 0);
+      }
+      await fs.writeFile(path.join(dir, 'portler.yml'), [...yaml(entry), ''].join('\n'));
+      const restart = await portler(dir, ['restart', 'api']);
+      assert.equal(restart.status, 1, entry);
+      assert.match(restart.stderr, error);
+      assert.doesNotMatch(restart.stdout, /stopped: api/, `${entry}: nothing is stopped`);
+      assert.equal((await portler(dir, ['ps', '--json'])).stdout, pid, `${entry}: api still runs as before`);
+    }
+  });
+
+  it('downloads nothing while up decides whether to offer a restart of a running service', { timeout: 30_000 }, async () => {
+    const yaml = (entry: string) => [`runtime: ${entry}`, 'services:', '  api:', '    command: exec sleep 30', ''].join('\n');
+    const dir = await project([yaml('node@24')]);
+    cleanup.unshift(async () => void (await portler(dir, ['down'])));
+    assert.equal((await portler(dir, ['up', '-d'])).status, 0);
+    await fs.writeFile(path.join(dir, 'portler.yml'), yaml('node@22'));
+    const before = downloads().length;
+    const again = await portler(dir, ['up', '-d']);
+    assert.notEqual(again.status, 0);
+    assert.match(again.stderr, /already running/);
+    assert.deepEqual(downloads().slice(before), [], 'node 22 is not downloaded for the hint');
+  });
+
   it('asks no server anything for a project without runtime', async () => {
     const dir = await project(['services:', '  api:', '    command: x', 'tasks:', '  t: echo plain']);
     const before = upstream.requests.length;
@@ -540,6 +667,86 @@ const IMAGE_RUNTIMES = new Map([
 const runScript = (line: string): string => (JSON.parse(line.replace(/^RUN (?:--mount=\S+ )*/, '')) as string[])[2]!;
 const getLine = (arch: string, url: string, sum: string, root: string, login = "''"): string => `\n  ${arch}) get '${url}' sha256 '${sum}' tar.gz '${root}' ${login} ;;\n`;
 const profile = (...lines: string[]): string => `RUN ${JSON.stringify(['sh', '-c', `cat > /etc/profile.d/portler-runtime.sh <<'EOF'\n${lines.join('\n')}\nEOF`])}`;
+
+describe('portler exec', () => {
+  const YAML = [
+    'runtime: node@24',
+    'services:',
+    '  api:',
+    '    runtime: node@22',
+    '    command: node',
+    '  worker:',
+    '    cwd: worker',
+    '    runtime: go@1.27',
+    '    command: go',
+  ];
+  // portler() makes the project folder HOME, and exec never uses a portler.yml in the home folder.
+  const inProject = (dir: string, args: string[], options: { cwd?: string } = {}) => portler(dir, args, { ...options, env: { HOME: '/nonexistent' } });
+
+  it('runs any command with the project\'s or a service\'s tools, from a subfolder of the checkout', async () => {
+    const dir = await project(YAML, { '.git/HEAD': 'ref: refs/heads/main\n', 'web/src/.keep': '' });
+    const web = path.join(dir, 'web', 'src');
+    const first = await inProject(dir, ['exec', '--', 'sh', '-c', 'node; pwd; exit 3'], { cwd: web });
+    assert.equal(first.status, 3, first.stderr);
+    assert.equal(first.stdout, `node 24.2.0\n${web}\n`, 'the top-level entry, in the current folder; stdout is the command\'s');
+    assert.match(first.stderr, /^\[portler\] runtime: downloading node 24\.2\.0 /m);
+    assert.doesNotMatch(first.stderr, /service "/, 'no hint: web is no service\'s folder');
+    const direct = await inProject(dir, ['exec', '--', 'node'], { cwd: web });
+    assert.equal(direct.stdout, 'node 24.2.0\n');
+    assert.doesNotMatch(direct.stderr, /service "/, 'no hint for api\'s node@22: the top level has node');
+
+    assert.equal((await inProject(dir, ['x', '--service', 'api', '--', 'node'], { cwd: web })).stdout, 'node 22.5.0\n');
+    const go = await inProject(dir, ['exec', '--service=worker', '--', 'sh', '-c', 'go; echo "$GOROOT"']);
+    assert.equal(go.stdout, `go 1.27.1\n${dir}/.global/runtimes/go/1.27.1-${HOST}\n`, go.stderr);
+    await assert.rejects(fs.access(path.join(dir, '.portler')), 'no project state');
+  });
+
+  it('points to a service whose own entries the command likely wants', async () => {
+    const dir = await project(YAML, { '.git/HEAD': 'ref: refs/heads/main\n', 'worker/cmd/.keep': '' });
+    const hint = '[portler] service "worker" has go@1.27 of its own: "portler exec --service worker -- ..." runs with it\n';
+    const byTool = await inProject(dir, ['exec', '--', 'true']);
+    assert.equal(byTool.status, 0, byTool.stderr);
+    assert.ok(!byTool.stderr.includes('worker'), byTool.stderr);
+    assert.ok((await inProject(dir, ['exec', '--', 'go', 'version'])).stderr.includes(hint), 'its program is the service\'s tool');
+    assert.ok(!(await inProject(dir, ['exec', '--', './go'])).stderr.includes('worker'), 'a program given by its path is not the tool');
+    const inFolder = await inProject(dir, ['exec', '--', 'true'], { cwd: path.join(dir, 'worker', 'cmd') });
+    assert.ok(inFolder.stderr.includes(hint), `it runs in the service's folder: ${inFolder.stderr}`);
+  });
+
+  it('notes that maven has no Java when there is no java entry, no JAVA_HOME and no java on PATH', async () => {
+    const dir = await project(['runtime: maven@3.9.9']);
+    const maven = path.join(dir, '.global', 'runtimes', 'maven', `3.9.9-${HOST}`);
+    await fs.mkdir(maven, { recursive: true });
+    await fs.writeFile(path.join(maven, '.portler-runtime.json'), JSON.stringify({ tool: 'maven', version: '3.9.9', target: HOST, lts: false, artifacts: [] }));
+    const withJava = path.join(dir, 'jdk', 'bin');
+    await fs.mkdir(withJava, { recursive: true });
+    await fs.writeFile(path.join(withJava, 'java'), '#!/bin/sh\n', { mode: 0o755 });
+    const note = /\[portler\] warning: top-level runtime: maven needs Java and finds none: add java@<version> to runtime:, or set JAVA_HOME\n/;
+    const none = await portler(dir, ['exec', '--', '/bin/sh', '-c', 'echo ran'], { env: { HOME: '/nonexistent', PATH: path.join(dir, 'empty') } });
+    assert.equal(none.stdout, 'ran\n', none.stderr);
+    assert.match(none.stderr, note);
+    assert.doesNotMatch((await portler(dir, ['exec', '--', '/bin/sh', '-c', 'true'], { env: { HOME: '/nonexistent', PATH: withJava } })).stderr, note);
+    assert.doesNotMatch((await portler(dir, ['exec', '--', '/bin/sh', '-c', 'true'], { env: { HOME: '/nonexistent', PATH: path.join(dir, 'empty'), JAVA_HOME: path.join(dir, 'jdk') } })).stderr, note);
+  });
+
+  it('fails instead of running with the shell\'s tools when an entry cannot be installed or is not the locked one', async () => {
+    const missing = await project(['runtime: node@26', 'services:', '  x:', '    command: "true"']);
+    const result = await inProject(missing, ['exec', '--', 'echo', 'ran']);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /error: top-level runtime: no node release matches node@26/);
+
+    const dir = await project(YAML);
+    assert.equal((await inProject(dir, ['lock'])).status, 0);
+    const lock = JSON.parse(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8')) as { runtimes: Record<string, { downloads: Record<string, Array<{ checksum: string }>> }> };
+    lock.runtimes['node@24']!.downloads[HOST]![0]!.checksum = 'f'.repeat(64);
+    await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(lock));
+    const changed = await inProject(dir, ['exec', '--', 'echo', 'ran']);
+    assert.equal(changed.status, 1);
+    assert.equal(changed.stdout, '');
+    assert.match(changed.stderr, new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names`));
+  });
+});
 
 describe('runtime: the image Docker and Kubernetes mode build', () => {
   const YAML = [
@@ -616,7 +823,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     }
 
     const docker = configForRunMode(raw, 'docker');
-    assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/data' '\/cache' && chown 10001:10001 '\/data' '\/cache'\n/);
+    assert.ok(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').some((line) => line.startsWith('RUN ["sh","-c","own() {') && line.endsWith(`own '/data' && own '/cache'"]`)));
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
     assert.match(shell, ownerFix);
@@ -639,6 +846,24 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     });
   });
 
+  it('gives the image user the folders it creates above a volume, and keeps the owner of those that were there', async () => {
+    const dir = await project(['services:', '  web: { runtime: node@24, command: node x, volumes: ["@other:/home/app/.cache/other", "@t:/tmp", "@up:/home/x/../../tmp/../home/app/.cache/other/"] }']);
+    const docker = configForRunMode(await loadConfig(dir), 'docker');
+    const step = renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').find((line) => line.startsWith('RUN ["sh","-c","own() {'));
+    assert.ok(step, 'a step makes the folders');
+    const root = path.join(dir, 'root');
+    await fs.mkdir(path.join(root, 'home', 'app'), { recursive: true });
+    await fs.mkdir(path.join(root, 'tmp'));
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'chown'), `#!/bin/sh\nshift\nfor f in "$@"; do echo "\${f#${root}}" >> ${JSON.stringify(path.join(dir, 'chowned'))}; done\n`, { mode: 0o755 });
+    const script = (JSON.parse(step!.slice('RUN '.length)) as string[])[2]!.replaceAll("own '/", `own '${root}/`);
+    const result = spawnSync('sh', ['-c', script], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok((await fs.stat(path.join(root, 'home', 'app', '.cache', 'other'))).isDirectory());
+    assert.deepEqual((await fs.readFile(path.join(dir, 'chowned'), 'utf8')).trim().split('\n').sort(), ['/home/app/.cache', '/home/app/.cache/other', '/tmp']);
+  });
+
   it('gives the image user only Docker volumes, keeps a top-level build and a docker: command, and checks a volume in one labelled container', async () => {
     const dir = await project([
       'services:',
@@ -656,7 +881,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     ]);
     const raw = await loadConfig(dir);
     const docker = configForRunMode(raw, 'docker');
-    assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/scratch' '\/app\/seed' '\/ro' && chown 10001:10001 '\/scratch' '\/app\/seed' '\/ro'\n/, 'no folder for a bind mount, whose target may be a file');
+    assert.ok(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').some((line) => line.endsWith(`own '/scratch' && own '/app/seed' && own '/ro'"]`)), 'no folder for a bind mount, whose target may be a file');
 
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     assert.match(shell, / -v portler-[\w-]+-seed:\/app\/seed:nocopy /, 'the check copies no image files into a nocopy volume');
@@ -722,6 +947,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.deepEqual(lines.slice(7), [
       profile(`export PATH='/opt/portler/runtimes/node/24.2.0/bin':"$PATH"`),
       'ENV HOME=/home/app',
+      'ENV LANG=C.UTF-8',
       'WORKDIR /app',
       'COPY --chown=10001:10001 . .',
       'USER 10001:10001',
@@ -787,6 +1013,17 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(merged.indexOf('!.env.production') < merged.indexOf('.env'), 'a use_env file stays out whatever the project re-includes');
   });
 
+  it('refuses an image whose maven or gradle has no java next to it, before reading any release list', async () => {
+    const load = async (yaml: string[]) => configForRunMode(await loadConfig(await project(yaml)), 'docker');
+    const own = await load(['services:', '  api:', '    runtime: maven@3', '    command: mvn x']);
+    await assert.rejects(writeGeneratedDockerfiles(own, ['api']), /^Error: service "api": maven@3 runs on java, and a generated image has no java of its own/);
+    // Top-level setup steps run in the image with the top-level entries only.
+    const top = await load(['runtime: gradle@9', 'setup: gradle build', 'services:', '  api:', '    runtime: java@21', '    command: java x']);
+    await assert.rejects(writeGeneratedDockerfiles(top, ['api']), /^Error: the top-level runtime: gradle@9 runs on java/);
+    const inherited = await load(['runtime: java@21', 'services:', '  api:', '    runtime: maven@3', '    command: mvn x']);
+    assert.deepEqual(inherited.services.api!.runtime, ['java@21', 'maven@3'], 'a service gets the top-level java');
+  });
+
   it('writes both files only for services with a generated build, with the versions and Linux checksums this machine resolves', async () => {
     const dir = await project(YAML, { 'apps/api/x': '', '.dockerignore': 'tmp\n', '.containerignore': 'podman-only\n' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
@@ -824,7 +1061,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       '    command: node server.js',
       '    setup: echo on-host > service-setup.txt',
     ]);
-    // A `docker` that owns the project network, has no containers, and runs one as a sleep.
+    // A `docker` that owns the project network and runs a container as a sleep, which `inspect` then reports running.
     const bin = path.join(dir, 'bin');
     await fs.mkdir(bin);
     const log = path.join(dir, 'docker-calls.log');
@@ -836,7 +1073,9 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         'case "$1" in',
         `  build) echo "$DOCKER_BUILDKIT" > '${dir}/buildkit.txt'; exit 0 ;;`,
         `  network) echo '${dir}' ;;`,
-        '  run) exec sleep 30 ;;',
+        `  run) touch '${dir}/running'; exec sleep 30 ;;`,
+        `  inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;;`,
+        `  stop|rm) rm -f '${dir}/running' ;;`,
         '  *) echo "Error: No such object" >&2; exit 1 ;;',
         'esac',
         '',
@@ -847,17 +1086,14 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
 
     const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin] });
     assert.equal(up.status, 0, up.stdout + up.stderr);
-    // The detached service shell reaches `docker run` after `up -d` has returned.
-    let calls: string[] = [];
-    for (let attempt = 0; attempt < 100 && !calls.some((call) => call.startsWith('run ')); attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
-    }
+    // `up -d` returns once the container runs.
+    const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
-    assert.equal(calls[0], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'the build is the first docker call');
+    assert.equal(calls[0], 'version --format {{.Server.Version}}', 'up first asks whether Docker answers');
+    assert.equal(calls[1], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'then the build comes before any other docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
     assert.equal(await fs.readFile(path.join(dir, 'buildkit.txt'), 'utf8'), '1\n', 'only BuildKit reads the Dockerfile\'s own ignore file');
-    assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc node server.js`)), calls.join('\n'));
+    assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc exec node server.js`)), calls.join('\n'));
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     assert.match(dockerfile, /RUN \["sh","-lc","echo on-host > service-setup\.txt"\]/);
     assert.match(dockerfile, /node-v24\.2\.0-linux-x64\.tar\.gz/, 'the image gets the version this machine runs');
@@ -865,6 +1101,42 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     await assert.rejects(fs.access(path.join(dir, 'service-setup.txt')), 'the service\'s setup runs in the image, not here');
     const order = up.stdout.split('\n');
     assert.ok(order.findIndex((line) => line.includes('building image')) < order.findIndex((line) => line.includes('setup project')), up.stdout);
+  });
+
+  it('shows on the terminal of "up -d" the owner notice its docker run script wrote to the log, and nothing the app printed', { timeout: 30_000 }, async () => {
+    const dir = await project(['runtime: node@24', 'services:', '  api:', '    command: node server.js', '    volumes: ["@data:/data"]']);
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    // The owner check container prints the notice it gets as its next-to-last argument, as the real one does for a
+    // root-owned volume; the service container prints a look-alike for another volume.
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        'case "$1" in',
+        '  build) exit 0 ;;',
+        `  network) echo '${dir}' ;;`,
+        '  run) case "$*" in',
+        '    *--entrypoint*) eval "notice=\\${$(($# - 1))}"; printf \'%s\\n\' "$notice" >&2 ;;',
+        `    *) echo '[portler] volume "other" belongs to root; giving it to user 10001, which the image built from runtime: runs as'; touch '${dir}/running'; exec sleep 30 ;;`,
+        '  esac ;;',
+        `  inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;;`,
+        `  volume) case "$*" in *'index .Labels'*) echo '${dir}' ;; *) echo 'Error: No such volume' >&2; exit 1 ;; esac ;;`,
+        '  ps) ;;',
+        `  stop|rm) rm -f '${dir}/running' ;;`,
+        '  *) echo "Error: No such object" >&2; exit 1 ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    cleanup.unshift(async () => void (await portler(dir, ['down'], { pathDirs: [bin] })));
+
+    const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin] });
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const notices = up.stdout.split('\n').filter((line) => line.includes('belongs to root'));
+    assert.equal(notices.length, 1, up.stdout);
+    assert.match(notices[0]!, /^\[portler\] volume "portler-[\w-]+-data" belongs to root; giving it to user 10001/);
   });
 
   it('hands the build the proxy by name, the company CA and only the mirror logins it needs, as secrets it removes after', { timeout: 30_000 }, async () => {
@@ -889,7 +1161,10 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '  done',
         '  exit 0',
         'fi',
-        `case "$1" in network) echo '${dir}' ;; run) exec sleep 30 ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
+        `case "$1" in network) echo '${dir}' ;; run) touch '${dir}/running'; exec sleep 30 ;; ` +
+          `inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; ` +
+          `printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;; ` +
+          `stop|rm) rm -f '${dir}/running' ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
         '',
       ].join('\n'),
       { mode: 0o755 },
@@ -918,6 +1193,43 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.match(await fs.readFile(`${generatedDockerfilePath(dir, 'api')}.dockerignore`, 'utf8'), /\nnetrc\n/, 'a netrc in the project stays out of the image');
     const caHash = createHash('sha256').update(await fs.readFile(path.join(dir, 'secret-portler-ca'))).digest('hex');
     assert.ok(dockerfile.includes(`update-ca-certificates # sha256 ${caHash}`), 'a new CA changes the step, so Docker does not reuse the old one from its cache');
+  });
+
+  it('hands the build the proxy a locked admin policy sets, not the environment\'s or the user config\'s, and names the policy in its warning', { timeout: 30_000 }, async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node server.js']);
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    const log = path.join(dir, 'docker-calls.log');
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$*" >> '${log}'`,
+        `if [ "$1" = build ]; then env | grep -iE '^(https?|no|all)_proxy=' | sort | sed 's/^/ENV /' >> '${log}'; exit 0; fi`,
+        `case "$1" in network) echo '${dir}' ;; run) touch '${dir}/running'; exec sleep 30 ;; ` +
+          `inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; ` +
+          `printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;; ` +
+          `stop|rm) rm -f '${dir}/running' ;; *) echo "Error: No such object" >&2; exit 1 ;; esac`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const policyFile = path.join(dir, 'policy.yml');
+    await fs.writeFile(policyFile, 'version: 1\nnetwork:\n  proxy: { https: "http://127.0.0.1:3128", no_proxy: [corp.example] }\n  locked: [proxy]\n', { mode: 0o644 });
+    const config = path.join(dir, 'config.yml');
+    await fs.writeFile(config, 'proxy:\n  http: http://user-proxy.example:1\n');
+    const env = { PORTLER_POLICY_FILE: policyFile, PORTLER_CONFIG: config, HTTPS_PROXY: 'http://env-proxy.example:2', ALL_PROXY: 'http://env-all.example:3', NO_PROXY: '*' };
+    cleanup.unshift(async () => void (await portler(dir, ['down'], { pathDirs: [bin], env })));
+
+    const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin], env });
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const calls = await fs.readFile(log, 'utf8');
+    const build = calls.split('\n').find((call) => call.startsWith('build '))!;
+    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy /);
+    assert.doesNotMatch(build, /ALL_PROXY|HTTP_PROXY|all_proxy|http_proxy/i, 'nothing the policy does not set');
+    const seen = calls.split('\n').filter((line) => line.startsWith('ENV ')).sort();
+    assert.deepEqual(seen, ['ENV HTTPS_PROXY=http://127.0.0.1:3128', 'ENV NO_PROXY=corp.example', 'ENV https_proxy=http://127.0.0.1:3128', 'ENV no_proxy=corp.example']);
+    assert.ok(up.stderr.includes(`warning: network.proxy.https in the admin policy ${policyFile} points at this machine`), up.stderr);
   });
 
   // The image's own tools: Debian has them all; a Mac without GNU coreutils lacks sha512sum.
@@ -1093,10 +1405,19 @@ describe('portler check', () => {
     assert.match(result.stdout, /node@24 +24\.2\.0\n +advisories: none known to OSV\.dev\n +end of life: 24 gets fixes until 2099-04-30$/m);
     assert.match(result.stdout, /go@1\.27 +1\.27\.1\n +advisories: none known to OSV\.dev\n +end of life: 1\.27 gets fixes with no end date announced$/m);
     assert.match(result.stdout, /db +postgres@18 +gets fixes until 2030-11-14/);
-    assert.match(result.stdout, /Not checked: Docker images/);
+    assert.match(result.stdout, /Not checked: Docker images.*\. OSV\.dev lists most, not all, advisories for Node\.js\.$/m);
     const asked = upstream.requests.slice(before);
     assert.ok(!asked.some((request) => request.endsWith('.tar.gz')), asked.join('\n'));
     assert.equal(asked.filter((request) => request === 'POST /osv/v1/query').length, 4, 'Node by version and by commit, Go as stdlib and as toolchain');
+  });
+
+  it('says OSV.dev misses some Node.js advisories only when a node entry was checked', async () => {
+    eol({ 'go/1.27': { isEol: false, eolFrom: null } });
+    upstream.osv.clear();
+    const result = await portler(await project(['runtime: go@1.27']), ['check']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Not checked: Docker images/);
+    assert.doesNotMatch(result.stdout, /Node\.js/);
   });
 
   it('exits 1 and lists the advisories, fixed versions and a newer security release', async () => {
@@ -1135,7 +1456,7 @@ describe('portler check', () => {
       const partly = await portler(dir, ['check']);
       assert.equal(partly.status, 1);
       assert.match(partly.stdout, /node@24\.1\.0 +24\.1\.0\n +advisories: 11 known to OSV\.dev\n/);
-      assert.match(partly.stdout, /advisories by commit: not checked: http:\/\/127\.0\.0\.1:\d+\/github\/nodejs\/node\.git\/git-upload-pack answered 503/);
+      assert.match(partly.stdout, /advisories by commit: not checked: http:\/\/127\.0\.0\.1:\d+\/github\/nodejs\/node\.git\/git-upload-pack \(mirror for https:\/\/github\.com\/nodejs\/node\.git\/git-upload-pack\) answered 503/);
     } finally {
       upstream.gitDown = false;
     }
@@ -1227,5 +1548,248 @@ describe('portler check', () => {
     const result = await portler(await project(YAML), ['check', 'api']);
     assert.equal(result.status, 2);
     assert.match(result.stderr, /check does not accept positional arguments/);
+  });
+});
+
+describe('portler lock', () => {
+  const YAML = ['runtime: node@24', 'services:', '  api:', '    runtime: go@1.27', '    command: x', 'tasks:', '  t: node', '  g:', '    run: go', '    service: api'];
+  const readLockFile = async (dir: string) => JSON.parse(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8')) as {
+    portlerLock: number;
+    runtimes: Record<string, { version: string; downloads?: Record<string, Array<{ url: string; algorithm: string; checksum: string }>> }>;
+  };
+  const withNewRelease = async <T>(run: () => Promise<T>): Promise<T> => {
+    upstream.newRelease = true;
+    try {
+      return await run();
+    } finally {
+      upstream.newRelease = false;
+    }
+  };
+
+  it('records the upstream downloads for every machine, and up, run and check then use only those', async () => {
+    const dir = await project(YAML);
+    const before = upstream.requests.length;
+    const locked = await portler(dir, ['lock']);
+    assert.equal(locked.status, 0, locked.stderr);
+    assert.match(locked.stdout, /^ {2}go@1\.27 +1\.27\.1 +linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, darwin-x64, darwin-arm64$/m);
+    assert.match(locked.stdout, /^ {2}node@24 +24\.2\.0 /m);
+    assert.match(locked.stdout, /wrote portler\.lock \(2 entries\)/);
+    assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'nothing is downloaded');
+
+    const lock = await readLockFile(dir);
+    assert.equal(lock.portlerLock, 1);
+    assert.deepEqual(Object.keys(lock.runtimes), ['go@1.27', 'node@24']);
+    const node = lock.runtimes['node@24']!;
+    assert.deepEqual(Object.keys(node.downloads!), ['linux-x64', 'linux-arm64', 'linux-x64-musl', 'linux-arm64-musl', 'darwin-x64', 'darwin-arm64']);
+    assert.deepEqual(node.downloads!['linux-arm64'], [
+      {
+        url: 'https://nodejs.org/dist/v24.2.0/node-v24.2.0-linux-arm64.tar.gz',
+        algorithm: 'sha256',
+        checksum: sha(await archive('node-v24.2.0-linux-arm64', 'node', '24.2.0')),
+      },
+    ]);
+    assert.ok(!JSON.stringify(lock).includes('127.0.0.1'), 'mirror URLs are never recorded');
+
+    // A newer release does not move a locked entry: run, check and the image keep 24.2.0, and nothing writes the lock.
+    const text = await fs.readFile(path.join(dir, 'portler.lock'), 'utf8');
+    await withNewRelease(async () => {
+      const run = await portler(dir, ['run', 't']);
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(run.stdout, 'node 24.2.0\n');
+      const kept = await portler(dir, ['lock']);
+      assert.equal(kept.status, 0, kept.stderr);
+      assert.match(kept.stdout, /^ {2}node@24 +24\.2\.0 +kept$/m);
+      assert.equal(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8'), text);
+
+      const check = await portler(dir, ['check', '--json']);
+      assert.equal((JSON.parse(check.stdout) as { runtimes: Array<{ entry: string; version: string }> }).runtimes.find((entry) => entry.entry === 'node@24')!.version, '24.2.0');
+    });
+    // The release list the runs above kept is from before 24.3.0: an upgrade reads it again.
+    await withNewRelease(async () => {
+      const upgraded = await portler(dir, ['lock', '--upgrade']);
+      assert.equal(upgraded.status, 0, upgraded.stderr);
+      assert.match(upgraded.stdout, /^ {2}node@24 +24\.3\.0 \(was 24\.2\.0\) /m);
+      assert.equal((await readLockFile(dir)).runtimes['node@24']!.version, '24.3.0');
+    });
+    const go = await portler(dir, ['run', 'g']);
+    assert.equal(go.status, 0, go.stderr);
+    assert.equal(go.stdout, 'go 1.27.1\n');
+
+    const covered = await portler(dir, ['lock', '--check']);
+    assert.equal(covered.status, 0, covered.stderr);
+    assert.match(covered.stdout, /portler\.lock covers every runtime entry of portler\.yml \(2\)/);
+  });
+
+  it('lock --check fails, without telling to lock again, when an entry has no download for this machine', async () => {
+    const dir = await project(YAML);
+    assert.equal((await portler(dir, ['lock'])).status, 0);
+    const lock = await readLockFile(dir);
+    delete lock.runtimes['node@24']!.downloads![targetName(hostTarget())];
+    await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(lock));
+    const check = await portler(dir, ['lock', '--check']);
+    assert.equal(check.status, 1, check.stdout);
+    assert.equal(check.stderr, `[portler] node@24: node 24.2.0 has no download for this machine (${targetName(hostTarget())}) in portler.lock; pick a version that has one\n`);
+  });
+
+  it('refuses an entry the lock lacks, a download other than the locked one, and an install that differs, and writes nothing', async () => {
+    const dir = await project(YAML);
+    assert.equal((await portler(dir, ['lock'])).status, 0);
+    const good = await fs.readFile(path.join(dir, 'portler.lock'), 'utf8');
+    const edit = async (change: (lock: Awaited<ReturnType<typeof readLockFile>>) => void) => {
+      const lock = JSON.parse(good) as Awaited<ReturnType<typeof readLockFile>>;
+      change(lock);
+      await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(lock));
+    };
+
+    await edit((lock) => {
+      for (const list of Object.values(lock.runtimes['node@24']!.downloads!)) list[0]!.checksum = 'f'.repeat(64);
+    });
+    const before = upstream.requests.length;
+    const changed = await portler(dir, ['run', 't']);
+    assert.equal(changed.status, 1);
+    assert.match(changed.stderr, new RegExp(`node@24: the node 24\\.2\\.0 download for ${HOST} is not the one portler\\.lock names`));
+    assert.ok(!upstream.requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'nothing is downloaded');
+    await assert.rejects(fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`)));
+
+    await fs.writeFile(path.join(dir, 'portler.lock'), good);
+    assert.equal((await portler(dir, ['run', 't'])).status, 0);
+    await edit((lock) => {
+      lock.runtimes['node@24']!.downloads![HOST]![0]!.checksum = 'f'.repeat(64);
+    });
+    const installed = await portler(dir, ['run', 't']);
+    assert.equal(installed.status, 1);
+    assert.match(installed.stderr, /node@24: the node 24\.2\.0 installed in \S+ is not the download portler\.lock names; it is left as it is, since other projects may use it\. Remove that folder to install the locked one/);
+    const marker = path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`, '.portler-runtime.json');
+    await fs.access(marker);
+    // Portler 0.6 wrote markers without the list of downloads.
+    await fs.writeFile(path.join(dir, 'portler.lock'), good);
+    await fs.writeFile(marker, JSON.stringify({ tool: 'node', version: '24.2.0', target: HOST, lts: true, url: 'https://nodejs.org/dist/x', sha256: '0'.repeat(64) }));
+    assert.match((await portler(dir, ['run', 't'])).stderr, /node 24\.2\.0 installed in \S+ is not the download portler\.lock names/);
+
+    await edit((lock) => {
+      delete lock.runtimes['node@24']!.downloads![HOST];
+    });
+    assert.match((await portler(dir, ['run', 't'])).stderr, new RegExp(`node@24: node 24\\.2\\.0 in portler\\.lock has no download for ${HOST}`));
+
+    await edit((lock) => {
+      delete lock.runtimes['node@24'];
+      lock.runtimes['node@22'] = lock.runtimes['go@1.27']!;
+    });
+    const missing = await portler(dir, ['run', 't']);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /error: top-level runtime: node@24 is not in portler\.lock; run "portler lock" to add it/);
+    const check = await portler(dir, ['lock', '--check']);
+    assert.equal(check.status, 1);
+    assert.match(check.stderr, /node@24: in portler\.yml, not in portler\.lock\n.*node@22: in portler\.lock, not in portler\.yml\n.*run "portler lock" to update portler\.lock/);
+    const lockText = await fs.readFile(path.join(dir, 'portler.lock'), 'utf8');
+
+    await edit((lock) => {
+      lock.runtimes['node@24']!.version = '../24.2.0';
+    });
+    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock: runtimes\["node@24"\]\.version is not a version\. Fix the file, or remove it and run "portler lock"/);
+    await edit((lock) => {
+      lock.runtimes['node@24']!.downloads = {};
+    });
+    assert.match((await portler(dir, ['run', 't'])).stderr, /runtimes\["node@24"\]\.downloads names no machine/);
+    await edit((lock) => {
+      lock.portlerLock = 2;
+    });
+    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock was written by a newer Portler; update Portler\n/);
+    for (const args of [['lock'], ['lock', '--upgrade']]) {
+      const broken = await portler(dir, args);
+      assert.equal(broken.status, 1, 'a file Portler cannot read as its lock is never overwritten');
+      assert.match(broken.stderr, /written by a newer Portler/);
+    }
+    assert.notEqual(await fs.readFile(path.join(dir, 'portler.lock'), 'utf8'), lockText);
+
+    // A lock that names a release the entry does not ask for, with that release's real downloads.
+    await fs.writeFile(path.join(dir, 'portler.lock'), good);
+    const older = JSON.parse(good) as Awaited<ReturnType<typeof readLockFile>>;
+    const node22 = await project(['runtime: node@22', 'services:', '  x:', '    command: x']);
+    assert.equal((await portler(node22, ['lock'])).status, 0);
+    older.runtimes['node@24'] = (await readLockFile(node22)).runtimes['node@22']!;
+    await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(older));
+    const downgraded = await portler(dir, ['run', 't']);
+    assert.equal(downgraded.status, 1);
+    assert.match(downgraded.stderr, /node@24: portler\.lock does not fit it, as 22\.5\.0 is not a node 24 release; run "portler lock" to resolve it again/);
+    const mismatch = await portler(dir, ['lock', '--check']);
+    assert.equal(mismatch.status, 1);
+    assert.match(mismatch.stderr, /node@24: portler\.lock does not fit it, as 22\.5\.0 is not a node 24 release/);
+    const fixed = await portler(dir, ['lock']);
+    assert.equal(fixed.status, 0, fixed.stderr);
+    assert.match(fixed.stdout, /^ {2}node@24 +24\.2\.0 \(was 22\.5\.0\) /m);
+
+    // node@lts locked to a release that is no LTS one: refused before and after it is installed.
+    const lts = await project(['runtime: node@lts', 'tasks:', '  t: node', '  n:', '    run: node', '    service: x', 'services:', '  x:', '    runtime: node@25', '    command: x']);
+    assert.equal((await portler(lts, ['lock'])).status, 0);
+    const ltsLock = await readLockFile(lts);
+    ltsLock.runtimes['node@lts'] = ltsLock.runtimes['node@25']!;
+    await fs.writeFile(path.join(lts, 'portler.lock'), JSON.stringify(ltsLock));
+    assert.match((await portler(lts, ['run', 't'])).stderr, /node@lts: portler\.lock does not fit it, as node 25\.1\.0 is not a lts release/);
+    assert.equal((await portler(lts, ['run', 'n'])).status, 0, 'node@25 installs 25.1.0');
+    assert.match((await portler(lts, ['run', 't'])).stderr, /node 25\.1\.0 is not a lts release/);
+
+    await fs.rm(path.join(dir, 'portler.lock'));
+    const none = await portler(dir, ['lock', '--check']);
+    assert.equal(none.status, 1);
+    assert.match(none.stderr, /portler\.lock does not exist; run "portler lock" to write it/);
+    assert.equal((await portler(dir, ['lock', '--check', '--upgrade'])).status, 2);
+    assert.equal((await portler(dir, ['lock', 'api'])).status, 2);
+  });
+
+  it('names the lock after the config without taking another program\'s, refuses mirror URLs, and checks the locked version without a download for this machine', async () => {
+    const dir = await project([], { 'yarn.yml': ['runtime: node@24', 'services:', '  x:', '    command: x', ''].join('\n'), 'yarn.lock': 'yarn lock\n' });
+    const locked = await portler(dir, ['lock', '--file', 'yarn.yml']);
+    assert.equal(locked.status, 0, locked.stderr);
+    assert.match(locked.stdout, /wrote yarn\.portler\.lock/);
+    assert.equal(await fs.readFile(path.join(dir, 'yarn.lock'), 'utf8'), 'yarn lock\n');
+    assert.equal((await portler(dir, ['lock', '--check', '--file', 'yarn.yml'])).status, 0);
+    // The hints name the --file the lock is for: plain "portler lock" would update another lock, or find no portler.yml.
+    await fs.writeFile(path.join(dir, 'yarn.yml'), ['runtime: node@22', 'services:', '  x:', '    command: x', ''].join('\n'));
+    const stale = await portler(dir, ['lock', '--check', '--file', 'yarn.yml']);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /run "portler lock --file yarn\.yml" to update yarn\.portler\.lock/);
+    const notLocked = await portler(dir, ['exec', '--file', 'yarn.yml', '--', 'node']);
+    assert.match(notLocked.stderr, /node@22 is not in yarn\.portler\.lock; run "portler lock --file yarn\.yml" to add it/);
+    await fs.writeFile(path.join(dir, 'yarn.yml'), ['runtime: node@24', 'services:', '  x:', '    command: x', ''].join('\n'));
+
+    // A rule that sends some other host to nodejs.org makes nodejs.org a mirror here.
+    const mirrored = await portler(await project(YAML), ['lock'], { env: { PORTLER_URL_REPLACEMENTS: JSON.stringify({ 'https://elsewhere.example/': 'https://nodejs.org/' }) } });
+    assert.equal(mirrored.status, 1);
+    assert.match(mirrored.stderr, /node@24: the release names a download on the mirror nodejs\.org, not upstream; a lock holds only upstream URLs/);
+
+    const lock = JSON.parse(await fs.readFile(path.join(dir, 'yarn.portler.lock'), 'utf8')) as Awaited<ReturnType<typeof readLockFile>>;
+    delete lock.runtimes['node@24']!.downloads![HOST];
+    // An older version than node@24 picks without the lock, so the check shows it read the lock.
+    lock.runtimes['node@24']!.version = '24.1.0';
+    await fs.writeFile(path.join(dir, 'yarn.portler.lock'), JSON.stringify(lock));
+    // check only needs the version, so a lock made for other machines is fine.
+    const check = await portler(dir, ['check', '--file', 'yarn.yml']);
+    assert.notEqual(check.status, 3, check.stdout + check.stderr);
+    assert.match(check.stdout, /^ {2}node@24 {2}24\.1\.0$/m);
+  });
+
+  it('builds the image from the locked downloads, and refuses one that differs', async () => {
+    const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node x', '    port: 4000']);
+    assert.equal((await portler(dir, ['lock'])).status, 0);
+    const config = configForRunMode(await loadConfig(dir), 'docker');
+    const saved = { ...process.env };
+    Object.assign(process.env, upstream.env, { PORTLER_GLOBAL_DIR: path.join(dir, '.global') });
+    try {
+      await withNewRelease(() => writeGeneratedDockerfiles(config, ['api']));
+      const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
+      assert.match(dockerfile, /node-v24\.2\.0-linux-x64\.tar\.gz/);
+      assert.doesNotMatch(dockerfile, /24\.3\.0/);
+
+      const lock = await readLockFile(dir);
+      lock.runtimes['node@24']!.downloads!['linux-arm64']![0]!.checksum = 'f'.repeat(64);
+      await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(lock));
+      await assert.rejects(writeGeneratedDockerfiles(config, ['api']), /node 24\.2\.0 download for linux-arm64 is not the one portler\.lock names/);
+    } finally {
+      for (const key of [...Object.keys(upstream.env), 'PORTLER_GLOBAL_DIR']) {
+        if (saved[key] === undefined) delete process.env[key];
+        else process.env[key] = saved[key];
+      }
+    }
   });
 });

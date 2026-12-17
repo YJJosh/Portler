@@ -56,6 +56,8 @@ export interface LockOptions {
   heartbeatMs?: number;
   /** With heartbeatMs: the longest a waiter waits for live holders in all (a holder stuck at work still touches it). */
   followMaxMs?: number;
+  /** Never create the lock's folder: a missing one is an error. */
+  existingParent?: boolean;
 }
 
 export interface LockDirStat {
@@ -279,6 +281,9 @@ function timeoutError(
       : stillWorking
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still at work. Run the ` +
           'command again once it is done.'
+      : owner.host === thisHost && owner.started !== undefined && isProcessAlive(owner.pid) && startIdentitySync(owner.pid) === owner.started
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still running. Wait ` +
+          `for it to finish, or stop it (Ctrl-C where it runs, or "kill ${owner.pid}"), then run this command again.`
       : owner.host === thisHost
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}). If that is not a Portler ` +
           `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`
@@ -296,7 +301,7 @@ function timeoutError(
 }
 
 async function acquire(lockDir: string, options: LockOptions): Promise<{ release: () => Promise<void>; token: string }> {
-  await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
+  if (!options.existingParent) await fs.mkdir(path.dirname(lockDir), { recursive: true, mode: 0o700 });
   const startedAt = Date.now();
   const host = os.hostname();
   const token = randomToken();
@@ -317,6 +322,10 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
   for (;;) {
     options.signal?.throwIfAborted();
+    // A folder the caller checked may be swapped for a link while it waits: then nothing in it is a lock of ours.
+    if (options.existingParent && (await fs.lstat(path.dirname(lockDir)).catch(() => null))?.isSymbolicLink()) {
+      throw new Error(`${path.dirname(lockDir)} is a symbolic link, not Portler's; its lock was not taken. Remove the link and run the command again.`);
+    }
     // Only this poll's takeover error: the lock it was about may have changed owner since.
     takeoverError = null;
     try {
@@ -356,6 +365,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
           const failed = await takeOverStaleLock(lockDir, async () => {
             const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
+            if (options.existingParent && (await fs.lstat(path.dirname(lockDir)).catch(() => null))?.isSymbolicLink()) return false;
             return (
               again !== 'changed' && again.dev === snapshot.dev && again.ino === snapshot.ino && again.mtimeMs === snapshot.mtimeMs &&
               isTakeoverAllowed(again.owner, Date.now() - again.mtimeMs, options.staleMs, host)

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { extraCaFiles } from '../src/net/ca.ts';
 import { imageRules } from '../src/net/images.ts';
 import { mirrorRules } from '../src/net/mirrors.ts';
-import { proxyEnv, proxySettings } from '../src/net/proxy.ts';
+import { proxyEnv, proxyFor, proxySettings, proxySource } from '../src/net/proxy.ts';
 import { currentPolicy, parsePolicy, resetNetworkSettings } from '../src/net/settings.ts';
 import { available } from '../src/update/index.ts';
 
@@ -154,43 +154,76 @@ describe('the order of the network settings', () => {
 
     assert.deepEqual(mirrorRules().map((rule) => rule.to), ['https://policy.example/node/', 'https://env.example/node/', 'https://user.example/node/']);
     assert.deepEqual(imageRules().map((rule) => rule.to), ['policy.example/docker/']);
+    const policyFile = process.env.PORTLER_POLICY_FILE!;
     assert.deepEqual(proxySettings(), {
-      https_proxy: { value: 'http://policy-proxy.example:3128', source: 'policy (locked)' },
-      no_proxy: { value: 'corp.example', source: 'policy (locked)' },
+      https_proxy: { value: 'http://policy-proxy.example:3128', source: 'policy (locked)', where: `network.proxy.https in the admin policy ${policyFile}` },
+      no_proxy: { value: 'corp.example', source: 'policy (locked)', where: `network.proxy.no_proxy in the admin policy ${policyFile}` },
     });
     const env = proxyEnv();
     assert.equal(env.https_proxy, 'http://policy-proxy.example:3128');
-    assert.equal(env.HTTPS_PROXY, undefined, 'the environment\'s own proxy is gone, in both spellings');
+    assert.equal(env.HTTPS_PROXY, 'http://policy-proxy.example:3128', 'the policy\'s proxy in both spellings, so mise and curl read the same');
+    assert.equal(env.NO_PROXY, 'corp.example');
   });
 
   it('takes all of a locked proxy from the policy, NO_PROXY too', async () => {
-    await policy(['version: 1', 'network:', '  proxy: { https: "http://policy-proxy.example:3128" }', '  locked: [proxy]']);
+    const file = await policy(['version: 1', 'network:', '  proxy: { https: "http://policy-proxy.example:3128" }', '  locked: [proxy]']);
     process.env.NO_PROXY = '*';
     process.env.HTTP_PROXY = 'http://env-proxy.example:2';
-    assert.deepEqual(proxySettings(), { https_proxy: { value: 'http://policy-proxy.example:3128', source: 'policy (locked)' } });
-    assert.equal(proxyEnv().no_proxy, undefined, 'the environment\'s NO_PROXY cannot send downloads around a locked proxy');
+    await userConfig(['proxy: { http: "http://user-proxy.example:1", no_proxy: [a.example] }']);
+    assert.deepEqual(proxySettings(), { https_proxy: { value: 'http://policy-proxy.example:3128', source: 'policy (locked)', where: `network.proxy.https in the admin policy ${file}` } });
+    const env = proxyEnv();
+    assert.equal(env.no_proxy ?? env.NO_PROXY, undefined, 'the environment\'s NO_PROXY cannot send downloads around a locked proxy');
+    assert.equal(env.http_proxy ?? env.HTTP_PROXY, undefined, 'nor its HTTP_PROXY, nor the user config\'s');
   });
 
-  it('takes the proxy URLs together from the first place that sets one, and NO_PROXY on its own', async () => {
-    await policy(FULL);
+  it('sends a download through a locked proxy whatever the environment and the user config say, and names the policy as its source', async () => {
+    const file = await policy(['version: 1', 'network:', '  proxy: { https: "http://policy-proxy.example:3128", no_proxy: [corp.example] }', '  locked: [proxy]']);
+    await userConfig(['proxy: { https: "http://user-proxy.example:1", http: "http://user-proxy.example:1" }']);
+    process.env.HTTPS_PROXY = 'http://env-proxy.example:2';
+    process.env.ALL_PROXY = 'http://env-all.example:3';
+    process.env.NO_PROXY = 'nodejs.org';
+    const proxy = proxyFor(new URL('https://nodejs.org/dist/index.json'));
+    assert.equal(proxy?.host, 'policy-proxy.example:3128', 'the environment\'s NO_PROXY does not bypass it');
+    assert.equal(proxySource(proxy!), `network.proxy.https in the admin policy ${file}`);
+    assert.equal(proxyFor(new URL('https://repo.corp.example/')), undefined, 'the policy\'s own no_proxy counts');
+    assert.equal(proxyFor(new URL('http://deb.example/')), undefined, 'no http proxy in the policy: none, not the environment\'s ALL_PROXY or the user config\'s');
+  });
+
+  it('names the policy in the error about a proxy it cannot use', async () => {
+    const file = await policy(['version: 1', 'network:', '  proxy: { https: "http://policy-proxy.example:3128" }']);
+    assert.equal(proxySource(proxyFor(new URL('https://a.example/'))!), `network.proxy.https in the admin policy ${file}`);
+    // A policy's proxy is checked when the policy is read; the message path is the same as for the user config's.
+    process.env.HTTPS_PROXY = 'socks5://env:1080';
+    assert.throws(() => proxyFor(new URL('https://a.example/')), /\(the proxy from HTTPS_PROXY\)$/, 'an unlocked policy\'s proxy is not used when the environment sets one');
+  });
+
+  it('fills each proxy from the first place that sets it, so an unlocked policy fills in what the others leave out', async () => {
+    const file = await policy(FULL);
     await userConfig(['proxy: { http: "http://user-proxy.example:1" }']);
     assert.deepEqual(proxySettings(), {
-      http_proxy: { value: 'http://user-proxy.example:1', source: 'user config' },
-      no_proxy: { value: 'corp.example', source: 'policy' },
-    }, 'the user config\'s proxy URL keeps the policy\'s out; the policy\'s NO_PROXY still counts');
+      https_proxy: { value: 'http://policy-proxy.example:3128', source: 'policy', where: `network.proxy.https in the admin policy ${file}` },
+      http_proxy: { value: 'http://user-proxy.example:1', source: 'user config', where: `proxy.http in ${process.env.PORTLER_CONFIG}` },
+      no_proxy: { value: 'corp.example', source: 'policy', where: `network.proxy.no_proxy in the admin policy ${file}` },
+    });
 
+    process.env.HTTPS_PROXY = 'http://env-proxy.example:2';
+    resetNetworkSettings();
+    assert.equal(proxySettings().https_proxy!.where, 'HTTPS_PROXY', 'the environment comes before an unlocked policy');
+
+    delete process.env.HTTPS_PROXY;
     process.env.ALL_PROXY = 'http://env-proxy.example:2';
     resetNetworkSettings();
-    assert.deepEqual(Object.keys(proxySettings()), ['all_proxy', 'no_proxy']);
+    assert.deepEqual(Object.keys(proxySettings()), ['all_proxy', 'no_proxy'], 'ALL_PROXY names both protocols: the places after it set neither');
     assert.equal(proxySettings().all_proxy!.source, 'environment');
+    assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'env-proxy.example:2');
   });
 
   it('is what it was without a policy', async () => {
     await userConfig(['proxy: { https: "http://user-proxy.example:1", no_proxy: [user.example] }']);
     process.env.NO_PROXY = 'env.example';
     assert.deepEqual(proxySettings(), {
-      https_proxy: { value: 'http://user-proxy.example:1', source: 'user config' },
-      no_proxy: { value: 'env.example', source: 'environment' },
+      https_proxy: { value: 'http://user-proxy.example:1', source: 'user config', where: `proxy.https in ${process.env.PORTLER_CONFIG}` },
+      no_proxy: { value: 'env.example', source: 'environment', where: 'NO_PROXY' },
     });
   });
 });

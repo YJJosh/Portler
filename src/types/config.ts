@@ -49,6 +49,8 @@ export interface DockerConfig {
   commandFromService?: true;
   /** Portler derived this container from the service's `runtime`: its setup steps belong to the image, also when `--image` pins one. */
   fromRuntime?: true;
+  /** A pinned image (`--image`, `--release`) stands in for the service's own build: its own Dockerfile, or a command it ran on the machine. */
+  pinnedBuild?: true;
 }
 
 export interface K8sVolumeConfig {
@@ -192,6 +194,9 @@ export interface PortlerConfig {
   dockerNetworkExplicit?: true;
   /** Set by applyProduction: the deployment (process env, then use_env files) wins over config env. */
   production?: boolean;
+  /** Set for a render of a `--release`: the name that scopes its volumes (`name:`, else the release's), and so its
+   * `portler.checkout_id`. */
+  releaseScope?: string;
   /** Set by applyDockerMode and applyK8sMode; absent for a plain (local) run. */
   runMode?: 'docker' | 'k8s';
   filePath: string;

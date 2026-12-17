@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { assertMinPortlerVersion, findConfigFile, loadBaseEnv, loadConfig, resolveServiceCwd } from '../src/config/loader.ts';
+import { assertMinPortlerVersion, findConfigFile, loadBaseEnv, loadConfig, NoServicesError, resolveServiceCwd } from '../src/config/loader.ts';
 import { normalizeHealthcheck } from '../src/config/healthcheck.ts';
 import { DEFAULT_PORT_RANGE } from '../src/constants.ts';
 
@@ -32,6 +32,32 @@ describe('findConfigFile', () => {
     const yamlDir = await makeProject({ 'portler.yaml': 'services:\n  api:\n    port: 3000\n' });
     assert.equal(await findConfigFile(yamlDir), path.join(yamlDir, 'portler.yaml'));
     await assert.rejects(findConfigFile(await makeProject({})), /could not find portler\.yml/);
+  });
+});
+
+describe('a portler.yml without services', () => {
+  it('loads with tasks, a top-level runtime or setup for a command that allows it, and fails otherwise saying what the file has', async () => {
+    const tasksOnly = await makeProject({ 'portler.yml': 'tasks:\n  lint: echo lint\n' });
+    const config = await loadConfig(tasksOnly, undefined, { allowNoServices: true });
+    assert.deepEqual(Object.keys(config.services), []);
+    assert.deepEqual(Object.keys(config.tasks ?? {}), ['lint']);
+    await assert.rejects(loadConfig(tasksOnly), (error: Error) => {
+      assert.ok(error instanceof NoServicesError);
+      assert.equal(error.message, 'portler.yml has no services, which this command needs. It only has "tasks:"; use portler run <task>');
+      return true;
+    });
+    const runtimeAndSetup = await makeProject({ 'portler.yml': 'runtime: [node@24]\nsetup: [echo hi]\nservices: {}\n' });
+    assert.equal((await loadConfig(runtimeAndSetup, undefined, { allowNoServices: true })).runtime?.[0], 'node@24');
+    await assert.rejects(loadConfig(runtimeAndSetup), /It only has "runtime:" and "setup:"; use portler exec -- <command> or portler setup$/);
+    const all = await makeProject({ 'portler.yml': 'tasks: {a: echo}\nruntime: node@24\nsetup: echo hi\n' });
+    await assert.rejects(loadConfig(all), /It only has "tasks:", "runtime:" and "setup:"; use portler run <task>, portler exec -- <command> or portler setup$/);
+  });
+
+  it('still refuses a file with nothing to do, or services that are not a mapping', async () => {
+    for (const text of ['env:\n  A: b\n', 'services: {}\ntasks: {}\n', 'services:\nruntime: []\n']) {
+      await assert.rejects(loadConfig(await makeProject({ 'portler.yml': text }), undefined, { allowNoServices: true }), /^Error: portler\.yml must contain a top-level "services:" mapping with at least one service, or "tasks:", a top-level "runtime:" or "setup:"$/, text);
+    }
+    await assert.rejects(loadConfig(await makeProject({ 'portler.yml': 'services: [api]\ntasks:\n  a: echo\n' }), undefined, { allowNoServices: true }), /must contain a top-level "services:" mapping/);
   });
 });
 
@@ -117,13 +143,19 @@ describe('loadConfig', () => {
       ['services:\n', /must contain a top-level "services:" mapping/],
       ['services:\n  docker:\n    port: 3000\n', /service name "docker" is reserved/],
       ['services:\n  api:\n    port: 3000\n    depends_on:\n      - ghost\n', /depends on unknown service "ghost"/],
-      ['services:\n  api:\n    port: soon\n', /services\.api\.port must be an integer/],
+      ['services:\n  api:\n    port: soon\n', /services\.api\.port must be a whole number such as 5080, got the text "soon"$/],
+      ['services:\n  api:\n    command: x\n    port: "5080"\n', /services\.api\.port must be a whole number such as 5080, got the text "5080" \(write it without quotes\)$/],
+      ['services:\n  api:\n    command: x\n    port: "50.5"\n', /services\.api\.port must be a whole number such as 5080, got the text "50\.5"$/],
+      ['services:\n  api:\n    command: x\n    port: 50.5\n', /services\.api\.port must be a whole number such as 5080, got 50\.5$/],
+      ['services:\n  api:\n    command: x\n    port: [5080]\n', /services\.api\.port must be a whole number such as 5080, got a list$/],
       ['services:\n  api:\n    command: x\n    port: 0\n', /services\.api\.port must be a port between 1 and 65535, got 0/],
       ['services:\n  api:\n    command: x\n    port: -1\n', /must be a port between 1 and 65535/],
       ['services:\n  api:\n    command: x\n    port: 70000\n', /must be a port between 1 and 65535/],
+      ['services:\n  api:\n    command: x\n    port: 1e20\n', /services\.api\.port must be a port between 1 and 65535, got 100000000000000000000$/],
       ['services:\n  api:\n    command: x\n    port: 3000\n    port_env: [app.port]\n', /port_env "app\.port" is not an env variable name/],
       ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 0\n', /replicas must be at least 1/],
-      ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 9007199254740992\n', /integer within JavaScript's safe range/],
+      ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 9007199254740992\n', /replicas must be between -9007199254740991 and 9007199254740991, got 9007199254740992/],
+      ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: -9007199254740992\n', /replicas must be between -9007199254740991 and 9007199254740991, got -9007199254740992/],
     ];
     for (const [yaml, error] of cases) {
       await assert.rejects(loadConfig(await makeProject({ 'portler.yml': yaml })), error, yaml);
@@ -179,6 +211,47 @@ describe('loadConfig', () => {
       'portler.yml': ['services:', '  api:', '    command: x', '    healthcheck: http', ''].join('\n'),
     });
     await assert.rejects(loadConfig(http), /type "http" requires a url or services\.api\.port/);
+  });
+
+  it('refuses an http healthcheck url that is only a path, which no check can reach', async () => {
+    for (const url of ['/', '/health']) {
+      const dir = await makeProject({
+        'portler.yml': ['services:', '  web:', '    command: x', '    port: 8000', '    healthcheck:', '      type: http', `      url: ${url}`, ''].join('\n'),
+      });
+      await assert.rejects(
+        loadConfig(dir),
+        new RegExp(`services\\.web\\.healthcheck\\.url "${url}" is only a path; give a full URL such as "http://localhost:\\$\\{self\\.port\\}${url}", or leave out url`),
+      );
+    }
+    const portless = await makeProject({ 'portler.yml': 'services:\n  web:\n    command: x\n    healthcheck: {url: /health}\n' });
+    await assert.rejects(loadConfig(portless), /url "\/health" is only a path; give a full URL such as "http:\/\/localhost:8080\/health"$/, 'no self.port to suggest without a port');
+  });
+
+  it('refuses an http healthcheck url without http:// or https://, or without a host', async () => {
+    const cases: Array<[string, RegExp]> = [
+      ['healthz', /url "healthz" has no http:\/\/ or https:\/\/, so no check can reach it; give a full URL such as "http:\/\/localhost:\$\{self\.port\}\/healthz"/],
+      ['localhost:3000/x', /url "localhost:3000\/x" has no http:\/\/ or https:\/\/.*"http:\/\/localhost:3000\/x"/],
+      ['"not a url"', /url "not a url" has no http:\/\//],
+      ['ftp://x/', /url "ftp:\/\/x\/" uses ftp:\/\/; an http healthcheck needs http:\/\/ or https:\/\//],
+      ['http:///x', /url "http:\/\/\/x" has no host; give a full URL such as "http:\/\/localhost:\$\{self\.port\}\/x"/],
+      ['"http://:3000/x"', /url "http:\/\/:3000\/x" has no host; give a full URL such as "http:\/\/localhost:\$\{self\.port\}\/x"/],
+      ['"http://?q=1"', /url "http:\/\/\?q=1" has no host/],
+      ['api.internal/health', /url "api\.internal\/health" has no http:\/\/.*"http:\/\/api\.internal\/health"/],
+    ];
+    for (const [url, expected] of cases) {
+      const dir = await makeProject({
+        'portler.yml': ['services:', '  web:', '    command: x', '    port: 8000', '    healthcheck:', '      type: http', `      url: ${url}`, ''].join('\n'),
+      });
+      await assert.rejects(loadConfig(dir), expected, url);
+    }
+    for (const url of ['HTTP://localhost:${self.port}/x', 'https://example.test', '"${self.url}/health"', 'http://${self.host}:${self.port}', 'self.url', 'web.local_url']) {
+      const dir = await makeProject({
+        'portler.yml': ['services:', '  web:', '    command: x', '    port: 8000', '    healthcheck:', '      type: http', `      url: ${url}`, ''].join('\n'),
+      });
+      await loadConfig(dir);
+    }
+    const portless = await makeProject({ 'portler.yml': 'services:\n  web:\n    command: x\n    healthcheck: {url: healthz}\n' });
+    await assert.rejects(loadConfig(portless), /give a full URL such as "http:\/\/localhost:8080\/healthz"$/, 'no self.port to suggest without a port');
   });
 
   it('rejects managed volume names that normalize ambiguously', async () => {
@@ -250,6 +323,7 @@ describe('unknown keys', () => {
     await assert.rejects(load('services:\n  api:\n    comand: echo hi\n'), /unknown key "services\.api\.comand" \(did you mean "command"\?\)/);
     await assert.rejects(load('services:\n  api:\n    command: x\n    helthcheck: x\n'), /unknown key "services\.api\.helthcheck" \(did you mean "healthcheck"\?\)/);
     await assert.rejects(load('servics:\n  api: {command: x}\nservices:\n  api: {command: x}\n'), /unknown key "servics" \(did you mean "services"\?\)/);
+    await assert.rejects(load('services:\n  db: {command: x}\n  api:\n    command: x\n    depend_on: [db]\n'), /unknown key "services\.api\.depend_on" \(did you mean "depends_on"\?\)/);
     const config = await load('x-owner: team-a\nservices:\n  api:\n    command: x\n    x-note: kept out\n');
     assert.equal(config.services.api!.command, 'x');
   });

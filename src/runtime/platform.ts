@@ -31,6 +31,16 @@ export function hostTarget(): RuntimeTarget {
   return host;
 }
 
+/** Every machine a runtime download can be for, as `portler lock` records them. */
+export const ALL_TARGETS: readonly RuntimeTarget[] = [
+  { os: 'linux', arch: 'x64', libc: 'glibc' },
+  { os: 'linux', arch: 'arm64', libc: 'glibc' },
+  { os: 'linux', arch: 'x64', libc: 'musl' },
+  { os: 'linux', arch: 'arm64', libc: 'musl' },
+  { os: 'darwin', arch: 'x64' },
+  { os: 'darwin', arch: 'arm64' },
+];
+
 /** The two Linux machines a generated image is built for, by Debian's architecture name. */
 export const IMAGE_TARGETS = { amd64: { os: 'linux', arch: 'x64', libc: 'glibc' }, arm64: { os: 'linux', arch: 'arm64', libc: 'glibc' } } as const satisfies Record<
   string,

@@ -1,6 +1,6 @@
 # portler.yml reference
 
-Portler looks for `portler.yml` (or `portler.yaml`) in the current directory; `-f/--file <path>` selects another file. The file must contain a top-level `services:` mapping with at least one service.
+Portler looks for `portler.yml` (or `portler.yaml`) in the current directory; `-f/--file <path>` selects another file. The file must contain a top-level `services:` mapping with at least one service, or, without services, `tasks:`, a top-level `runtime:` or `setup:` ([a file without services](#a-file-without-services)).
 
 ::: warning Still changing
 The `portler.yml` format is being improved and can change in breaking ways in upcoming releases. Check the [release notes](https://github.com/YJJosh/Portler/releases) when you upgrade.
@@ -26,10 +26,10 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 | --- | --- | --- | --- |
 | `min_portler_version` | string | — | The oldest Portler release the project works with, such as `0.7.0`. An older Portler refuses the project before it reads anything else and says to update, so a team gets one clear error instead of a failure on a key the old version doesn't know. Portler 0.6 doesn't know the key and fails on it as an unknown key; 0.5 and older ignore it, so a team that still has those needs another way to require the version |
 | `setup` | string \| list of commands and steps | — | Host shell commands run from the project root; a step object adds `if_missing`, `always` or `watch`. See [Setup and prod](#setup-and-prod) |
-| `runtime` | string \| list | — | Language versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`, `java@corretto-21`): node, go, python, java, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, and release files of `github:owner/repo`, `gitlab:group/project` or `forgejo:owner/repo`. Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
+| `runtime` | string \| list | — | Language versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`, `java@corretto-21`): node, go, python, java, maven, gradle, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, swift, release files of `github:owner/repo`, `gitlab:group/project` or `forgejo:owner/repo`, and any tool mise installs (`mise:jq@1.7`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
 | `prod` | object | — | Production `setup` replacement, `env` overrides, `require` (keys the deployment must supply) and `services` (which services run), used with `--prod` |
-| `services` | mapping | — (required) | The services to run; see [Service options](#service-options) |
+| `services` | mapping | — (required unless the file has `tasks`, `runtime` or `setup`) | The services to run; see [Service options](#service-options) and [a file without services](#a-file-without-services) |
 | `tasks` | mapping | — | Named commands for [`portler run`](/reference/cli/run); see [tasks](#tasks) |
 | `use_env` | string \| list | `[]` | `.env` file(s) loaded for all services, later files win. Alias: `env_file` |
 | `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
@@ -81,12 +81,12 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 A service becomes a **Docker service** (runs in Docker even under plain `portler up`) when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`.
 
 ::: warning Reserved service names
-`docker` and `k8s` are always reserved (they select run modes on the command line). `self` and `env` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports)). `proxy` is reserved when a `proxy:` block exists.
+`docker` and `k8s` are always reserved (they select run modes on the command line). `self`, `env` and `portler` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports); `${portler.checkout_id}` names this checkout). `proxy` is reserved when a `proxy:` block exists.
 :::
 
 ## Setup and prod
 
-`setup` accepts a command or a list; each entry runs sequentially through the shell, stopping on the first non-zero exit. Root setup runs from the project root; service setup runs in its `cwd`. Setup is always on the host, even for Docker services.
+`setup` accepts a command or a list; each entry runs sequentially through the shell, stopping on the first non-zero exit. Root setup runs from the project root; service setup runs in its `cwd`. Setup runs on the host, also for Docker services, except for a service whose image Portler builds from `runtime:`: its steps run in that image build, without env and without other services (see [Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)).
 
 `setup` may also be a single step object. A list entry is a command string or a step object with `run` and one of three modifiers:
 
@@ -238,6 +238,26 @@ tasks:
 
 Task names use letters, digits, `_`, `:`, `.` and `-`, and cannot be a service name, `docker` or `k8s`.
 
+### A file without services
+
+A project that runs nothing for long, only commands and tools, needs no `services:`:
+
+```yaml
+runtime: [java@21, maven@3]
+tasks:
+  build: mvn -B package
+  test: mvn -B test
+```
+
+`portler run`, `portler exec`, `portler setup`, `portler env`, `portler lock` and `portler check` work with it. Commands that need a service say so and exit 1:
+
+```text
+$ portler up
+[portler] error: portler.yml has no services, which this command needs. It only has "tasks:" and "runtime:"; use portler run <task> or portler exec -- <command>
+```
+
+`portler ps`, `portler down` and `portler clean` find nothing running. Where `.portler/` exists, they warn that the file has no services and go by what it records, so they still stop what an earlier version of the file started. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
+
 ## depends_on
 
 ```yaml
@@ -266,12 +286,12 @@ healthcheck:                  # object form
   type: http                  # none | tcp | http | command; inferred when omitted
   url: http://localhost:${backend.port}/healthz    # for type: http
   command: ./scripts/check.sh # for type: command; alias: test
-  timeout_ms: 60000           # default 60000
+  timeout_ms: 60000           # default 60000; for a Docker service, from when its container runs
   interval_ms: 500            # default 500
   accept: [200, 401]          # http only: statuses that mean ready (default: any 2xx or 3xx)
 ```
 
-Type inference: `command`/`test` present → `command`; `url` present → `http`; otherwise `tcp`. Default for a service with a `port` is a TCP check on the assigned port, and no check for a `transport: udp` port, which Portler cannot probe without speaking the app's protocol (use a `command` check for that). For services that run in a container, the connection must also stay open for a moment (200 ms) or the peer must send something, because Docker's port proxy accepts connections even while nothing listens inside the container and never sends data itself; a `timeout_ms` shorter than that can never pass for a container whose listener stays silent. An explicit `command` check requires a command, an explicit `tcp` check requires a service port that is not UDP only, and an `http` check requires either a URL or a service port that is not UDP only. An `http` check counts a 2xx or 3xx response as ready; a 401 or 404 is not (the server is up, but the route or the credentials are not), unless `accept:` lists the statuses that count, for example `accept: [200, 404]`. `ready:` is an alias for `healthcheck:`. Timings must be positive and no greater than `2147483647`ms (Node clamps larger timers to 1ms).
+Type inference: `command`/`test` present → `command`; `url` present → `http`; otherwise `tcp`. Default for a service with a `port` is a TCP check on the assigned port, and no check for a `transport: udp` port, which Portler cannot probe without speaking the app's protocol (use a `command` check for that). For services that run in a container, the connection must also stay open for a moment (200 ms) or the peer must send something, because Docker's port proxy accepts connections even while nothing listens inside the container and never sends data itself; a `timeout_ms` shorter than that can never pass for a container whose listener stays silent. An explicit `command` check requires a command, an explicit `tcp` check requires a service port that is not UDP only, and an `http` check requires either a URL or a service port that is not UDP only. The URL must be a full `http://` or `https://` one with a host: a path alone (`/health`), a url without a scheme (`healthz`, `localhost:3000/health`), another scheme (`ftp://`) or no host (`http:///health`) is refused when the file loads; write `http://localhost:${self.port}/health`, or leave `url` out to check the port. A url that starts with a reference (`${api.url}/health`) or is exactly one (`api.url`) is checked once it resolves: if it is no such URL then, `up` fails at once instead of waiting for the timeout. An `http` check counts a 2xx or 3xx response as ready; a 401 or 404 is not (the server is up, but the route or the credentials are not), unless `accept:` lists the statuses that count, for example `accept: [200, 404]`. `ready:` is an alias for `healthcheck:`. Timings must be positive and no greater than `2147483647`ms (Node clamps larger timers to 1ms).
 
 ## build
 
@@ -372,9 +392,9 @@ See [Proxy: one project URL](/guide/proxy).
 
 ## Service references
 
-Env values (top-level and per-service) can reference other services, either as the whole value (`backend.url`) or interpolated (`${postgres.port}`). Valid properties: `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports). `self` names the service whose env, setup, healthcheck or exports it is (`${self.port}`). `$${a.b}` gives the text `${a.b}` instead of resolving it; a `$$` anywhere else stays as written.
+Env values (top-level and per-service) can reference other services, either as the whole value (`backend.url`) or interpolated (`${postgres.port}`). Valid properties: `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports). `self` names the service whose env, setup, healthcheck or exports it is (`${self.port}`). `${portler.checkout_id}` is an id of this checkout, different in each worktree or clone ([one value per checkout](/guide/services#one-value-per-checkout)); `portler` is no service's name. `$${a.b}` gives the text `${a.b}` instead of resolving it; a `$$` anywhere else stays as written.
 
-`address` is `host:port` as the reader sees it: `localhost:<assigned port>` from a process on your machine (including setup steps, healthcheck commands and `portler run`), `<service>:<port>` from a container on the project network or from a pod in [Kubernetes mode](/guide/kubernetes), and `host.docker.internal:<assigned port>` from a container reaching a local process. `url`, `port` and `host` are always the host-side values. With [`up --share`](/guide/sharing#references-between-services), `url` and `url_host` give the shared address and `local_url` the one this machine uses; without it `local_url` equals `url`. See [Services & environment](/guide/services#service-references).
+`address` is `host:port` as the reader sees it: `localhost:<assigned port>` from a process on your machine (including setup steps, healthcheck commands and `portler run`), `<service>:<port>` from a container on the project network or from a pod in [Kubernetes mode](/guide/kubernetes), and `host.docker.internal:<assigned port>` from a container reaching a local process. `url`, `port` and `host` are the host-side values while Portler runs the project and in a plain `k8s render`; `compose render` and `k8s render --prod` or `--release` allocate no host ports, so there they, `url_host` and `local_url` are the in-network ones (`http://<service>:<port>`), like `address`. See [Services & environment](/guide/services#one-address-for-every-mode). With [`up --share`](/guide/sharing#references-between-services), `url` and `url_host` give the shared address and `local_url` the one this machine uses; without it `local_url` equals `url`. See [Services & environment](/guide/services#service-references).
 
 On native Linux Docker, Portler adds a `host.docker.internal:host-gateway` mapping. A local process reached from a container must listen on an interface reachable from the Docker bridge (for example `0.0.0.0`), not only loopback. Keep the host firewall restricted as appropriate. Docker Desktop supplies its own host gateway.
 
