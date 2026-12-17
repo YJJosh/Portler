@@ -137,7 +137,7 @@ when an export reads it.`,
     about: `Runs a "tasks:" entry, or "run <service> -- <command>", on this machine with that service's
 env as seen from here (e.g. \${db.address} is localhost:<port>). Exits with the command's status.`,
     flags: [['--prod', 'Use the production overrides']],
-    examples: ['portler run migrate', 'portler run api -- npm test', 'portler run docker db -- psql "$DATABASE_URL"'],
+    examples: ['portler run migrate', 'portler run api -- npm test', "portler run api -- sh -c 'echo $DATABASE_URL'"],
     notes: `"run <service>" uses the mode, --prod and --image pin the service was last started with
 ("run docker <service>" keeps a recorded --prod too). A task without a service gets the
 development env unless --prod is given. Portler options go before "--".`,
