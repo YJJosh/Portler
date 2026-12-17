@@ -334,6 +334,8 @@ async function startK8sPhase(
   try {
     // Inside the rollback, so a failed write releases the ports and the launch record.
     await writeState(config.projectDir, assignments);
+    // As up does: once the ports and state are written.
+    await recordKnownProject(config.projectDir, config.filePath);
     await writeRuntimeEnv(config.projectDir, generatedEnv);
     printPortTable(assignments, config.proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
@@ -495,7 +497,6 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
   // Dev PVCs are named without a volume set; --volume-set is refused for up k8s.
   const rawConfig = await loadConfig(process.cwd(), args.file, { volumeSetEnv: false });
   assertImageTargets(rawConfig, args.images);
-  await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   const selectedNames = expandAndOrderServices(rawConfig, requestedRootNames);
   const modeConfig = configForRunMode(rawConfig, 'k8s');

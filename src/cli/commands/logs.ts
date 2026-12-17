@@ -14,6 +14,7 @@ import type { ParsedArgs } from '../args.ts';
 import { readerGone } from '../output.ts';
 import { selectServiceNames, selectServiceTargets } from '../services.ts';
 import { containerEngine, containerEngineCommand } from '../../process/engine.ts';
+import { describeStateError } from '../../util/state-errors.ts';
 
 const FOLLOW_POLL_MS = 250;
 // Each look for a service's next run reads pids.json and runs `docker inspect`.
@@ -157,7 +158,7 @@ async function logStats(handle: FileHandle, filePath: string): Promise<Stats> {
 // Fails at once, so a reader that closes the pipe later still sees exit code 1.
 function readFailed(serviceName: string, error: unknown): 1 {
   process.exitCode = 1;
-  process.stderr.write(`[portler] could not read the log of "${serviceName}": ${(error as Error).message}\n`);
+  process.stderr.write(`[portler] could not read the log of "${serviceName}": ${describeStateError(error) ?? (error as Error).message}\n`);
   return 1;
 }
 

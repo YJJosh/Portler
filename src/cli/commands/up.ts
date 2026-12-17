@@ -561,6 +561,9 @@ export async function startPhase(
   try {
     await writeState(config.projectDir, assignments);
     await writeRuntimeEnv(config.projectDir, generatedEnv);
+    // Once its ports and state are written: a project whose start failed before that (a folder Portler cannot
+    // write, a path too long) is not listed by ps --all.
+    await recordKnownProject(config.projectDir, config.filePath);
 
     printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
@@ -1132,7 +1135,6 @@ export async function commandUp(args: ParsedArgs): Promise<number> {
 
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
   assertImageTargets(loadedConfig, args.images);
-  await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const rawConfig = productionServices(loadedConfig, args.prod, requested);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   return startServices(rawConfig, mode, requestedRootNames, {
