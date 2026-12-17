@@ -86,7 +86,7 @@ A service becomes a **Docker service** (runs in Docker even under plain `portler
 
 ## Setup and prod
 
-`setup` accepts a command or a list; each entry runs sequentially through the shell, stopping on the first non-zero exit. Root setup runs from the project root; service setup runs in its `cwd`. Setup is always on the host, even for Docker services.
+`setup` accepts a command or a list; each entry runs sequentially through the shell, stopping on the first non-zero exit. Root setup runs from the project root; service setup runs in its `cwd`. Setup runs on the host, also for Docker services, except for a service whose image Portler builds from `runtime:`: its steps run in that image build, without env and without other services (see [Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)).
 
 `setup` may also be a single step object. A list entry is a command string or a step object with `run` and one of three modifiers:
 

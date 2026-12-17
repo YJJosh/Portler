@@ -164,7 +164,7 @@ api:
       watch: [migrations]
 ```
 
-Setup steps run on your machine even when `api` runs in a container, and they see `${db.address}` as `localhost:<port>`. A step's receipt belongs to the [volume set](/guide/volumes#volume-sets), so `portler up --volume-set fresh` against an empty database runs the migrations there too, and so does the next `up` after `portler volumes remove db-data`.
+Setup steps run on your machine even when `api` runs in a container, and they see `${db.address}` as `localhost:<port>`. The exception is an `api` whose image Portler builds from `runtime:` (no `image:`, `build:` or `dockerfile` of its own, also when a `docker:` block only adds env, volumes or a command) when it runs in a container: its steps run in the image build, without env and without the database, so a migration step fails there ([Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)). Give such a service its own image or build, or run the migration as a [task](/reference/configuration#tasks). A step's receipt belongs to the [volume set](/guide/volumes#volume-sets), so `portler up --volume-set fresh` against an empty database runs the migrations there too, and so does the next `up` after `portler volumes remove db-data`.
 
 A seed step can use `if_missing:` with a marker file, or live in a task you run by hand.
 
