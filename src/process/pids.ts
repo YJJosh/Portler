@@ -207,8 +207,8 @@ export async function readPidsOrNull(projectDir: string): Promise<PidsFile | nul
   }
 }
 
-export async function writePids(projectDir: string, pids: PidsFile): Promise<void> {
-  await writeJsonFile(pidsPath(projectDir), pids);
+export async function writePids(projectDir: string, pids: PidsFile, options: { existingDir?: boolean } = {}): Promise<void> {
+  await writeJsonFile(pidsPath(projectDir), pids, options);
   await copyRun(projectDir, pids);
 }
 
@@ -397,15 +397,16 @@ export async function updatePids(projectDir: string, mutate: (pids: PidsFile) =>
   });
 }
 
-/** Drops `startingBy` from the entry `isOurs` accepts, if pids.json still holds it; else writes nothing. */
+/** Drops `startingBy` from the entry `isOurs` accepts, if pids.json still holds it; else writes nothing. A short wait:
+ * the mark is shown only, and never holds up a startup or its rollback for long. Never makes `.portler/` again. */
 export async function clearStarting(projectDir: string, serviceName: string, isOurs: (entry: PidServiceInfo) => boolean): Promise<void> {
   await withProjectLock(projectDir, async () => {
     const pids = await readPids(projectDir);
     const entry = pids?.services[serviceName];
     if (!pids || !entry || entry.startingBy === undefined || !isOurs(entry)) return;
     delete entry.startingBy;
-    await writePids(projectDir, pids);
-  }, { existing: true });
+    await writePids(projectDir, pids, { existingDir: true });
+  }, { existing: true, waitMs: 1_000 });
 }
 
 export async function removePidEntries(projectDir: string, serviceNames?: string[]): Promise<void> {

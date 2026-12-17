@@ -27,12 +27,12 @@ function lifecycleLockDir(projectDir: string): string {
 export async function withProjectLock<T>(
   projectDir: string,
   fn: () => Promise<T>,
-  options: { /** Never create `.portler`: a missing one is an error. */ existing?: boolean } = {},
+  options: { /** Never create `.portler`: a missing one is an error. */ existing?: boolean; waitMs?: number } = {},
 ): Promise<T> {
   if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     projectLockDir(projectDir),
-    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state', existingParent: options.existing },
+    { staleMs: LOCK_STALE_MS, waitMs: options.waitMs ?? LOCK_WAIT_MS, description: 'project state', existingParent: options.existing },
     fn,
   );
 }

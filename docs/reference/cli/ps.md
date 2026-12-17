@@ -96,6 +96,7 @@ broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 | `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded (`error` is `null` when it loaded) |
 | `projectUrl` | The [proxy](/guide/proxy)'s URL, or `null` |
 | `lastUpAt` | When `up` or `restart` last ran there, as an ISO time in UTC, or `null` for a project without a record. The table's `LAST UP` shows it in this machine's time zone |
+| `starting` | `true` while an `up`, `up k8s` or `restart` holds the project's lifecycle lock; a project in its setup steps then still has `status` `stopped`, and the table's `FOLDER` says which command starts it (`portler up is starting services, pid 1234`) |
 | `services` | One object per service, below |
 | `problems` | What could not be checked, as in the warnings |
 

@@ -61,6 +61,9 @@ it('ps says starting while up waits for a service, and down says at once that it
   await until('up holds the lifecycle lock', () => fs.access(path.join(projectDir, '.portler', 'lifecycle.lock', 'owner')).then(() => true, () => false));
   const before = portler(projectDir, ['ps']);
   assert.match(before.stdout, new RegExp(`no services are running yet: portler up is starting services \\(pid ${up.pid}\\)\\. Run "portler ps" again`));
+  assert.match(portler(projectDir, ['ps', '--all']).stdout, new RegExp(`\\(portler up is starting services, pid ${up.pid}\\)`));
+  const listed = (JSON.parse(portler(projectDir, ['ps', '--all', '--json']).stdout) as { projects: Array<{ dir: string; status: string; starting: boolean }> }).projects;
+  assert.deepEqual(listed.filter((project) => project.dir === projectDir).map((project) => [project.status, project.starting]), [['stopped', true]]);
   assert.deepEqual(JSON.parse(portler(projectDir, ['ps', '--json']).stdout), { services: [] });
 
   await fs.writeFile(path.join(projectDir, 'go'), '');
@@ -204,4 +207,23 @@ it('down --all stops a service that became ready while it waited for the up that
   assert.equal((await once(down, 'exit'))[0], 0, downOut);
   assert.doesNotMatch(downOut, /changed since it was listed/);
   assert.deepEqual(psRows(projectDir), []);
+});
+
+it('clearing the mark never makes a moved .portler/ again, and gives up soon on a held lock', { timeout: 30_000 }, async () => {
+  const projectDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-starting-')));
+  cleanup.push(() => fs.rm(projectDir, { recursive: true, force: true }));
+  const { clearStarting, readPids } = await import('../src/process/pids.ts');
+  const { withProjectLock } = await import('../src/state/lock.ts');
+  await recordedSleeper(projectDir, process.pid);
+  const started = Date.now();
+  await withProjectLock(projectDir, () => assert.rejects(clearStarting(projectDir, 'slow', () => true), /timed out/));
+  assert.ok(Date.now() - started < 5_000, 'a short wait');
+  await clearStarting(projectDir, 'slow', () => true);
+  assert.equal((await readPids(projectDir))?.services.slow?.startingBy, undefined);
+
+  // Moved right after pids.json was read.
+  await recordedSleeper(projectDir, process.pid);
+  const { renameSync } = await import('node:fs');
+  await assert.rejects(clearStarting(projectDir, 'slow', () => (renameSync(path.join(projectDir, '.portler'), path.join(projectDir, 'moved')), true)));
+  assert.equal(await fs.access(path.join(projectDir, '.portler')).then(() => true, () => false), false);
 });

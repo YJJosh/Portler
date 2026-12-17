@@ -9,7 +9,7 @@ import type { ServiceLiveness } from '../../process/index.ts';
 import { pidsPath } from '../../process/pids.ts';
 import { launchContextPath, launchedServices, readLaunchContext } from '../../k8s/index.ts';
 import { assertUsablePortlerDir, portlerDir, readState, statePath } from '../../state/index.ts';
-import { lifecycleLockHolder } from '../../state/lock.ts';
+import { lifecycleLockHolder, STARTING_PURPOSES } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
@@ -59,6 +59,8 @@ interface ProjectView {
   problems: string[];
   /** The cluster `up k8s` deployed to could not be asked. */
   clusterUnreachable: boolean;
+  /** An `up` or `restart` holds the project's lifecycle lock now: what it does, for the table. */
+  startingBy: string | null;
 }
 
 type EntryCheck = 'absent' | 'file' | 'unusable';
@@ -221,9 +223,9 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     if (entry.status === 'running' && entry.via === 'group') problems.push(`${name}: ${entry.message}`);
   }
   const shared = await Promise.all(kept.map(({ name, info, liveness: entry }) => sharedLabel(config, name, info, entry)));
-  const holder = folder === 'present' && kept.some(({ info, earlierRun }) => !earlierRun && info.startingBy !== undefined)
-    ? await lifecycleLockHolder(known.dir).catch(() => null)
-    : null;
+  // Also with nothing recorded yet: `up` may still be in its setup steps.
+  const holder = folder === 'present' ? await lifecycleLockHolder(known.dir).catch(() => null) : null;
+  const startingBy = holder?.purpose !== undefined && STARTING_PURPOSES.includes(holder.purpose) ? `${holder.purpose}, pid ${holder.pid}` : null;
   const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) =>
     recordedService(config, name, info, entry, shared[index]!, earlierRun, holder !== null && !earlierRun && info.startingBy === holder.pid && entry.status === 'running'));
 
@@ -292,6 +294,7 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     services,
     problems,
     clusterUnreachable,
+    startingBy,
   };
 }
 
@@ -307,7 +310,8 @@ const STATUS_ORDER = { running: 0, unknown: 1, stopped: 2 } as const;
 function folderNote(project: ProjectView): string {
   if (project.folder === 'gone') return project.status === 'stopped' ? 'folder gone' : 'folder gone; "portler clean --global" stops what still runs';
   if (project.folder === 'unknown') return 'folder cannot be checked';
-  return project.config.error ? 'portler.yml cannot be loaded' : '';
+  if (project.config.error) return 'portler.yml cannot be loaded';
+  return project.status === 'stopped' && project.startingBy ? project.startingBy : '';
 }
 
 function printProjects(projects: ProjectView[]): void {
@@ -385,6 +389,7 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
         config: project.config,
         projectUrl: project.projectUrl,
         lastUpAt: project.lastUpAt,
+        starting: project.startingBy !== null,
         services: project.services.map(serviceJson),
         problems: project.problems,
       })),

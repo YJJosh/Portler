@@ -471,6 +471,8 @@ async function startK8sPhase(
         if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
       await ready.record(PROXY_SERVICE_NAME, info);
+      // The mark can wait a moment for the project lock: the proxy must still run after it.
+      if (proxyExited) throw new Error(`the proxy exited while the stack was still starting. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       signal?.throwIfAborted();
     }
     if (config.proxy) process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);

@@ -948,6 +948,8 @@ export async function startPhase(
         if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
       await ready.record(PROXY_SERVICE_NAME, info);
+      // The mark can wait a moment for the project lock: the proxy must still run after it.
+      if (proxyExited) throw new Error(`the proxy exited while the stack was still starting. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       await assertMembersAlive();
       options.signal?.throwIfAborted();
     }
