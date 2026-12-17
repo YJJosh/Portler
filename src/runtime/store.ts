@@ -35,6 +35,35 @@ export interface Marker {
   lts: boolean;
   /** Where each file came from, and its checksum. */
   artifacts: Array<{ url: string; algorithm: string; checksum: string }>;
+  /** The size of each of the tool's programs (RuntimeTool.bins) once installed, so a self-update (`bun upgrade`) that
+   * replaces one in this shared folder is noticed. Not its time, which a copy of the folder changes. */
+  bins?: Record<string, { size: number }>;
+}
+
+async function binStamps(tool: RuntimeTool, home: string): Promise<NonNullable<Marker['bins']>> {
+  const stamps: NonNullable<Marker['bins']> = {};
+  for (const bin of tool.bins) {
+    const stat = await fs.stat(path.join(home, ...bin.split('/')));
+    stamps[bin] = { size: stat.size };
+  }
+  return stamps;
+}
+
+/** The programs of the install in `dir` that are no longer the files Portler installed; empty for an install made
+ * before Portler kept their sizes. */
+export async function changedBins(tool: RuntimeTool, dir: string): Promise<string[]> {
+  const recorded: unknown = (await readMarker(dir))?.bins;
+  // A marker from before Portler kept the sizes, or one edited by hand, is not judged.
+  if (typeof recorded !== 'object' || recorded === null) return [];
+  const home = tool.home?.(dir) ?? dir;
+  const changed: string[] = [];
+  for (const [bin, stamp] of Object.entries(recorded as Record<string, unknown>)) {
+    const size = (stamp as { size?: unknown } | null)?.size;
+    if (typeof size !== 'number') continue;
+    const stat = await fs.stat(path.join(home, ...bin.split('/'))).catch(() => undefined);
+    if (stat?.size !== size) changed.push(bin);
+  }
+  return changed;
 }
 
 function versionsOf(tool: RuntimeTool): VersionScheme {
@@ -300,13 +329,14 @@ async function isRunnable(file: string): Promise<boolean> {
   return stat !== undefined && stat.isFile() && (await fs.access(file, fsConstants.X_OK).then(() => true, () => false));
 }
 
-function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[], checksums: readonly Checksum[]): string {
+function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[], checksums: readonly Checksum[], bins: Marker['bins']): string {
   const marker: Marker = {
     tool: tool.name,
     version: release.version,
     target: targetName(target),
     lts: release.lts,
     artifacts: artifacts.map((artifact, index) => ({ url: artifact.url, algorithm: checksums[index]!.algorithm, checksum: checksums[index]!.hex })),
+    bins,
   };
   return `${JSON.stringify(marker, null, 2)}\n`;
 }
@@ -321,7 +351,7 @@ async function installInPlace(tool: RuntimeTool, release: Release, target: Runti
     for (const bin of tool.bins) {
       if (!(await isRunnable(path.join(dir, ...bin.split('/'))))) throw new Error(`the install has no ${bin}; nothing was installed`);
     }
-    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, [], []), { mode: 0o644 });
+    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, [], [], await binStamps(tool, tool.home?.(dir) ?? dir)), { mode: 0o644 });
   } catch (error) {
     await fs.rm(dir, { recursive: true, force: true });
     throw error;
@@ -397,7 +427,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         for (const bin of tool.bins) {
           if (!(await isRunnable(path.join(home, ...bin.split('/'))))) throw new Error(`${artifacts[0]!.url} has no ${bin}; nothing was installed`);
         }
-        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts, checksums), { mode: 0o644 });
+        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts, checksums, await binStamps(tool, home)), { mode: 0o644 });
         // A folder without the marker is a leftover from before the marker was written; it is not in use.
         await fs.rm(dir, { recursive: true, force: true });
         await fs.rename(unpacked, dir);
