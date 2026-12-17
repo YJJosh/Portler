@@ -229,6 +229,8 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
 export async function lockedPlan(entry: string, lock: RuntimeLock, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const locked = lockedEntry(lock, entry);
   const tool = runtimeTool(splitEntry(entry)[0]);
+  const unsupported = tool.unsupported?.(target);
+  if (unsupported) throw new Error(`${entry}: ${unsupported}`);
   const { version } = locked;
   const dir = installDir(tool.name, version, target);
   const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === version);

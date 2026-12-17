@@ -186,6 +186,8 @@ function selectorLabel(tool: string, selector: string): string {
  */
 export async function planVersion(toolName: string, selector: string, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const tool = runtimeTool(toolName);
+  const unsupported = tool.unsupported?.(target);
+  if (unsupported) throw new Error(`${selectorLabel(tool.name, selector)}: ${unsupported}`);
   const scheme = versionsOf(tool);
   const installed = await installedReleases(tool.name, target);
   const plan = (version: string, release?: Release): Plan => ({
