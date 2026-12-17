@@ -35,7 +35,12 @@ const args = process.argv.slice(2);
 const [a, b] = args;
 if (a === 'version') { console.log('29.0.0'); process.exit(0); }
 if (a === 'image') process.exit(0);
-if (a === 'volume' && b === 'ls') { for (const name of Object.keys(state.volumes)) console.log(name); process.exit(0); }
+if (a === 'volume' && b === 'ls') {
+  const filter = args.includes('--filter') ? args[args.indexOf('--filter') + 1].slice('label='.length) : undefined;
+  const [key, ...value] = (filter ?? '').split('=');
+  for (const [name, labels] of Object.entries(state.volumes)) if (!filter || labels[key] === value.join('=')) console.log(name);
+  process.exit(0);
+}
 if (a === 'volume' && b === 'inspect') {
   const name = args.at(-1);
   if (!(name in state.volumes)) { console.error('Error: No such volume: ' + name); process.exit(1); }
@@ -148,7 +153,7 @@ describe('volumes fork-set', () => {
     await docker({ volumes: { [`${prefix()}pgdata`]: owned('pgdata') }, users: { [`${prefix()}pgdata`]: ['shop-db'] } });
     await assert.rejects(forkVolumeSet(await config(), 'trial', command), /pgdata is in use by shop-db, and a copy of a running database can be broken/);
 
-    await assert.rejects(forkVolumeSet(await config('nothing'), 'trial', command), /set "nothing" has no volumes of this project to copy\. Its volume sets: the base set\./);
+    await assert.rejects(forkVolumeSet(await config('nothing'), 'trial', command), /set "nothing" has no volumes of this project to copy\. This project's volume sets: the base set\.$/);
 
     await docker({ volumes: { [`${prefix()}pgdata`]: owned('pgdata'), [`${prefix()}uploads`]: {} } });
     await assert.rejects(forkVolumeSet(await config(), 'trial', command), /uploads of the base set is not labelled portler\.project=.*, so Portler does not copy it/);
@@ -274,8 +279,18 @@ describe('volumes remove-set', () => {
     });
     await assert.rejects(removeVolumeSet(await config(), 'trial', true, command), /uploads--trial is in use by shop-files\. Nothing was removed\. Stop and remove the containers that use it, also stopped ones/);
     assert.equal(Object.keys(await volumes()).length, 2);
-    await assert.rejects(removeVolumeSet(await config(), 'other', true, command), /set "other" has no volumes\. Its volume sets: trial\./);
+    await assert.rejects(removeVolumeSet(await config(), 'other', true, command), /set "other" has no volumes\. This project's volume sets: trial\.$/);
     await assert.rejects(removeVolumeSet(await config(), '', true, command), /it never removes the base set/);
+  });
+
+  it('lists only sets remove-set can remove when the named one has no volumes', async () => {
+    await docker({ volumes: { [`${prefix()}pgdata`]: owned('pgdata'), [`${prefix()}pgdata--exp`]: owned('pgdata', 'exp') } });
+    await assert.rejects(removeVolumeSet(await config(), 'base', true, command), /set "base" has no volumes\. This project's volume sets: exp\.$/);
+    await docker({ volumes: { [`${prefix()}pgdata`]: owned('pgdata'), [`${prefix()}pgdata--foreign`]: { 'portler.project': '/elsewhere', 'portler.volume': 'pgdata' } } });
+    await assert.rejects(
+      removeVolumeSet(await config(), 'nonexistent', true, command),
+      /set "nonexistent" has no volumes\. This project has no volume sets besides the base set\.$/,
+    );
   });
 
   it('refuses in a worktree that shares the main checkout\'s volumes, naming the command to run there', async () => {

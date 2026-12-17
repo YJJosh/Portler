@@ -54,14 +54,21 @@ async function volumesOfSet(config: PortlerConfig, set: string | undefined): Pro
   return volumes.sort((left, right) => left.name.localeCompare(right.name));
 }
 
-async function otherSets(config: PortlerConfig): Promise<string> {
-  const result = await runDocker(['volume', 'ls', '--format', '{{.Name}}']);
+/** The sets this project has, for an error about one it lacks; without `withBase`, only sets remove-set can remove. */
+async function otherSets(config: PortlerConfig, withBase: boolean): Promise<string> {
+  // Only volumes labelled as this project's: a set of someone else's volumes under the name is none remove-set takes.
+  const result = await runDocker(['volume', 'ls', '--filter', `label=${PROJECT_LABEL}=${volumeScope(config).owner}`, '--format', '{{.Name}}']);
   const sets = new Set<string>();
+  let hasBase = false;
   for (const fullName of result.stdout.split('\n').map((line) => line.trim()).filter(Boolean)) {
     const parsed = parseProjectVolumeName(config, fullName);
-    if (parsed !== undefined) sets.add(parsed.volumeSet === undefined ? 'the base set' : parsed.volumeSet);
+    if (parsed === undefined) continue;
+    if (parsed.volumeSet === undefined) hasBase = true;
+    else sets.add(parsed.volumeSet);
   }
-  return sets.size === 0 ? 'This project has no volumes yet.' : `Its volume sets: ${[...sets].sort().join(', ')}.`;
+  const names = [...[...sets].sort(), ...(withBase && hasBase ? ['the base set'] : [])];
+  if (names.length > 0) return `This project's volume sets: ${names.join(', ')}.`;
+  return hasBase ? 'This project has no volume sets besides the base set.' : 'This project has no volumes yet.';
 }
 
 // Sorted, so two commands that lock the same two sets cannot each hold one and wait for the other.
@@ -137,7 +144,7 @@ export async function forkVolumeSet(config: PortlerConfig, rawTarget: string, co
       );
     }
     const copies = volumes.filter((volume) => volume.owned).map((volume) => ({ ...volume, to: volumeFullName(prefix, volume.name, target) }));
-    if (copies.length === 0) throw new Error(`${setLabel(source)} has no volumes of this project to copy. ${await otherSets(config)}`);
+    if (copies.length === 0) throw new Error(`${setLabel(source)} has no volumes of this project to copy. ${await otherSets(config, true)}`);
     for (const copy of copies) {
       const partial = await unfinishedForkSet(copy.fullName, copy.labels);
       if (partial !== undefined) {
@@ -228,7 +235,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
   const owner = volumeScope(config).owner;
 
   const listed = await volumesOfSet(config, set);
-  if (listed.length === 0) throw new Error(`set "${set}" has no volumes. ${await otherSets(config)}`);
+  if (listed.length === 0) throw new Error(`set "${set}" has no volumes. ${await otherSets(config, false)}`);
   const owned = listed.filter((volume) => volume.owned);
   for (const volume of listed) {
     process.stdout.write(volume.owned ? `[portler] ${volume.fullName}\n` : `[portler] ${volume.fullName}: not labelled ${PROJECT_LABEL}=${owner}, so Portler leaves it\n`);
