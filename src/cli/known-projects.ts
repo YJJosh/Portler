@@ -63,9 +63,14 @@ async function globalJsonFiles(dir: string, problems: string[]): Promise<string[
   return names.filter((name) => name.endsWith('.json')).sort().map((name) => path.join(dir, name));
 }
 
+/** undefined when it is no plain file, cannot be read or holds no JSON. */
 async function readJsonFile(file: string): Promise<unknown> {
   if (!(await fs.lstat(file).catch(() => null))?.isFile()) return undefined;
-  return fs.readFile(file, 'utf8').then((text) => JSON.parse(text) as unknown, () => undefined);
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8')) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Every project of the three sources, with what each says. A file that cannot be read becomes a problem, never an error. */

@@ -108,16 +108,16 @@ export function podmanVolumeSizes(text: string): Map<string, string> {
   return sizes;
 }
 
-/** Sizes by volume name; empty when the engine cannot say. */
-export async function volumeSizes(options: DockerCommandOptions = {}): Promise<Map<string, string>> {
-  const sizes = new Map<string, string>();
-  const podman = containerEngine() === 'podman';
-  const result = await runDocker(podman ? ['system', 'df', '-v'] : ['system', 'df', '-v', '--format', '{{ json .Volumes }}'], options);
-  if (result.code !== 0) return sizes;
-  if (podman) return podmanVolumeSizes(result.stdout);
+/** The engine command that prints volume sizes; `parseVolumeSizes` reads its output. */
+export function volumeSizesCommand(): string[] {
+  return containerEngine() === 'podman' ? ['system', 'df', '-v'] : ['system', 'df', '-v', '--format', '{{ json .Volumes }}'];
+}
 
+export function parseVolumeSizes(stdout: string): Map<string, string> {
+  if (containerEngine() === 'podman') return podmanVolumeSizes(stdout);
+  const sizes = new Map<string, string>();
   try {
-    const entries: unknown = JSON.parse(result.stdout);
+    const entries: unknown = JSON.parse(stdout);
     if (!Array.isArray(entries)) return sizes;
     for (const entry of entries) {
       if (typeof entry === 'object' && entry !== null) {
@@ -128,8 +128,12 @@ export async function volumeSizes(options: DockerCommandOptions = {}): Promise<M
   } catch {
     // Older Docker versions render this format differently; sizes stay blank.
   }
-
   return sizes;
+}
+
+async function volumeSizes(): Promise<Map<string, string>> {
+  const result = await runDocker(volumeSizesCommand());
+  return result.code === 0 ? parseVolumeSizes(result.stdout) : new Map();
 }
 
 // A failed query throws: it is no proof that nothing uses the volume, so fork and remove refuse.

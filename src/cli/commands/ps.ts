@@ -7,6 +7,7 @@ import { checkableAddresses } from '../../share/ready.ts';
 import { sharesPort } from '../../share/settings.ts';
 import type { PidServiceInfo, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
+import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import { portLabel, printJson, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
@@ -130,15 +131,19 @@ interface ClusterRow {
 // Only while `up k8s` has a launch record, so `ps` asks no cluster for a project that never used one.
 // When that cluster cannot be asked, the services the record names are listed as unknown, and
 // `unreachable` says which cluster and why.
-export async function clusterRows(config: PortlerConfig, live: Set<string>): Promise<{ rows: ClusterRow[]; unreachable?: string; listed?: boolean }> {
+export async function clusterRows(
+  config: PortlerConfig,
+  live: Set<string>,
+  run: CommandRunner = runCommand,
+): Promise<{ rows: ClusterRow[]; unreachable?: string; listed?: boolean }> {
   const context = await readLaunchContext(config.projectDir).catch(() => null);
   if (context === null) return { rows: [] };
   let deployed: string[] | undefined;
   let reason = 'kubectl could not list its Deployments';
   try {
-    const launch = await launchCluster(config.projectDir);
+    const launch = await launchCluster(config.projectDir, run);
     if (launch.source === 'gone') reason = 'the context is no longer in the kubeconfig';
-    else deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config);
+    else deployed = await deployedK8sServices(launch.cluster, launch.source === 'recorded' ? { ...config, k8sNamespace: launch.namespace } : config, run);
   } catch (error) {
     reason = (error as Error).message;
   }

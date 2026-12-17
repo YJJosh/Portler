@@ -186,7 +186,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // `--all` only reads: it unpauses nothing.
   if (UNPAUSING_COMMANDS.has(command) && !args.all) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
-  await updateNotice(command, args.json, exitCode);
+  // `--all` only reads: no background release check either.
+  if (!args.all) await updateNotice(command, args.json, exitCode);
   return exitCode;
 }
 

@@ -36,6 +36,7 @@ if (args[0] === 'ps') {
   for (const user of JSON.parse(process.env.MOCK_USERS)[volume] ?? []) console.log(user.join('\\t'));
   process.exit(0);
 }
+if (args[0] === 'system' && process.env.MOCK_SIZES_FAIL) { console.error('df failed'); process.exit(1); }
 if (args[0] === 'system') { console.log(JSON.stringify([{ Name: 'portler-shop-abc-db', Size: '12MB' }])); process.exit(0); }
 process.exit(1);
 `;
@@ -156,6 +157,36 @@ describe('ps --all', () => {
     assert.deepEqual(await fs.readdir(globalDir, { recursive: true }), before);
   });
 
+  it('reads no state file through a link, skips a damaged record, and reports a recorded portler.yml that is gone', async () => {
+    const leaky = await project('leaky');
+    await recordKnownProject(leaky, path.join(leaky, 'portler.yml'));
+    await fs.mkdir(path.join(leaky, '.portler'));
+    await fs.writeFile(path.join(root, 'secret.json'), '{}');
+    await fs.symlink(path.join(root, 'secret.json'), path.join(leaky, '.portler', 'state.json'));
+    const custom = await project('custom');
+    await recordKnownProject(custom, path.join(custom, 'portler.other.yml'));
+    await fs.writeFile(path.join(globalDir, 'projects', 'damaged.json'), '{not json');
+    const { code, stdout, stderr } = await portler(['ps', '-a', '--json']);
+    assert.equal(code, 0, stderr);
+    const byName = new Map((JSON.parse(stdout) as { projects: ProjectJson[] }).projects.map((entry) => [entry.name, entry]));
+    assert.match(byName.get('leaky')!.problems.join('\n'), /state\.json is a symbolic link/);
+    assert.match(byName.get('custom')!.config.error ?? '', /portler\.other\.yml/);
+    assert.deepEqual(byName.get('custom')!.services, []);
+    assert.match(stderr, /damaged\.json is not a readable project record/);
+    await fs.rm(path.join(globalDir, 'projects', 'damaged.json'));
+  });
+
+  it('lists what a run left when the folder\'s pids.json is gone but the copy still records it', async () => {
+    const remade = await project('remade');
+    const web = await runningService(remade);
+    await updatePids(remade, (pids) => Object.assign(pids.services, { web }));
+    await fs.rm(path.join(remade, '.portler', 'pids.json'));
+    const { stdout } = await portler(['ps', '-a', '--json']);
+    const entry = (JSON.parse(stdout) as { projects: Array<ProjectJson & { services: Array<{ earlierRun: boolean }> }> }).projects.find((candidate) => candidate.dir === remade)!;
+    assert.equal(entry.status, 'running');
+    assert.deepEqual(entry.services.map((service) => [service.name, service.status, service.earlierRun]), [['web', 'running', true]]);
+  });
+
   it('takes no service names and no --file', async () => {
     assert.equal((await portler(['ps', '-a', 'web'])).code, 2);
     assert.equal((await portler(['ps', '--all', '--file', 'x.yml'])).code, 2);
@@ -237,6 +268,18 @@ describe('volumes --all', () => {
   it('applies only to the list', async () => {
     assert.equal((await portler(['volumes', 'prune', '--all'], { env })).code, 2);
     assert.equal((await portler(['volumes', '--all', '--prod'], { env })).code, 2);
+    assert.equal((await portler(['volumes', '-a', '--yes'], { env })).code, 2);
+    assert.equal((await portler(['volumes', '-a', '--force'], { env })).code, 2);
+  });
+
+  it('keeps what it found and exits 3 when a lookup fails', async () => {
+    const { code, stdout, stderr } = await portler(['volumes', '-a', '--json'], { env: { ...env, MOCK_SIZES_FAIL: '1' } });
+    assert.equal(code, 3);
+    const result = JSON.parse(stdout) as { volumes: Array<{ size: string | null }>; problems: string[] };
+    assert.equal(result.volumes.length, Object.keys(labels).length);
+    assert.ok(result.volumes.every((volume) => volume.size === null));
+    assert.match(result.problems.join('\n'), /volume sizes could not be read/);
+    assert.match(stderr, /volume sizes could not be read/);
   });
 });
 
@@ -246,5 +289,13 @@ describe('runnerWithDeadline', () => {
     const result = await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
     assert.equal(result.code, -1);
     assert.match(result.stderr, /did not answer within/);
+  });
+
+  it('also ends a command that ignores SIGTERM', async () => {
+    const run = runnerWithDeadline(200);
+    const started = Date.now();
+    const result = await run(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"]);
+    assert.equal(result.code, -1);
+    assert.ok(Date.now() - started < 10_000);
   });
 });

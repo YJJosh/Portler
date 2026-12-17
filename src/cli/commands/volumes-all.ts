@@ -3,14 +3,14 @@
 import os from 'node:os';
 import path from 'node:path';
 import { SOURCE_LABEL } from '../../config/volumes.ts';
-import { containerEngine } from '../../process/engine.ts';
+import { containerEngine, containerEngineCommand } from '../../process/engine.ts';
 import { PROJECT_LABEL, SERVICE_LABEL, parseInspectLabels } from '../../process/ownership.ts';
-import { runDocker, type DockerCommandResult } from '../../volumes/docker.ts';
-import { volumeSizes } from '../../volumes/manager.ts';
+import { parseVolumeSizes, volumeSizesCommand } from '../../volumes/manager.ts';
+import type { CommandResult } from '../../util/exec.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson, printTable } from '../table.ts';
-import { folderState, type FolderState } from './ps-all.ts';
+import { folderState, runnerWithDeadline, type FolderState } from './ps-all.ts';
 
 const ENGINE_DEADLINE_MS = 15_000;
 // `docker volume inspect` takes names as arguments: chunks keep the command line short.
@@ -39,18 +39,14 @@ interface VolumeView {
   users: VolumeUser[];
 }
 
-async function engine(args: string[]): Promise<DockerCommandResult> {
-  try {
-    return await runDocker(args, { signal: AbortSignal.timeout(ENGINE_DEADLINE_MS) });
-  } catch (error) {
-    const reason = (error as Error).name === 'AbortError' || (error as Error).name === 'TimeoutError'
-      ? `did not answer within ${ENGINE_DEADLINE_MS / 1000} s`
-      : (error as Error).message;
-    return { code: -1, stdout: '', stderr: reason };
-  }
+// Cancelled as a process group with SIGKILL after a grace period: an engine CLI that ignores SIGTERM cannot hold the list up.
+const runWithDeadline = runnerWithDeadline(ENGINE_DEADLINE_MS);
+
+function engine(args: string[]): Promise<CommandResult> {
+  return runWithDeadline(containerEngineCommand(), args);
 }
 
-function failure(args: string[], result: DockerCommandResult): string {
+function failure(args: string[], result: CommandResult): string {
   return `"${containerEngine()} ${args.slice(0, 2).join(' ')}" failed: ${result.stderr.trim().split('\n')[0] || `exit code ${result.code}`}`;
 }
 
@@ -64,7 +60,7 @@ async function labelsOf(names: string[], problems: string[]): Promise<Map<string
       const tab = line.indexOf('\t');
       if (tab > 0) labels.set(line.slice(0, tab), parseInspectLabels(line.slice(tab + 1)) ?? {});
     }
-    if (result.code !== 0 && result.stdout.trim() === '') problems.push(failure(args, result));
+    if (result.code !== 0) problems.push(failure(args, result));
   }
   return labels;
 }
@@ -115,7 +111,7 @@ function projectLabel(volume: VolumeView): string {
 export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
   const [subcommand = 'list', ...rest] = args.positionals;
   if (!['list', 'ls'].includes(subcommand) || rest.length > 0) throw new UsageError('--all only applies to "portler volumes [list]"');
-  for (const [given, flag] of [[args.file, '--file'], [args.volumeSet, '--volume-set'], [args.prod, '--prod']] as const) {
+  for (const [given, flag] of [[args.file, '--file'], [args.volumeSet, '--volume-set'], [args.prod, '--prod'], [args.force, '--force'], [args.yes, '--yes']] as const) {
     if (given !== undefined && given !== false) throw new UsageError(`${flag} does not apply to "portler volumes --all"`);
   }
 
@@ -137,8 +133,9 @@ export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
   const names = listed.stdout.split('\n').map((line) => line.trim()).filter((name) => name.startsWith('portler-'));
   const [labels, sizes, users] = await Promise.all([
     labelsOf(names, problems),
-    volumeSizes({ signal: AbortSignal.timeout(ENGINE_DEADLINE_MS) }).catch(() => {
-      problems.push('volume sizes could not be read');
+    engine(volumeSizesCommand()).then((result) => {
+      if (result.code === 0) return parseVolumeSizes(result.stdout);
+      problems.push(`volume sizes could not be read: ${failure(volumeSizesCommand(), result)}`);
       return new Map<string, string>();
     }),
     inBatches(names, USER_LOOKUPS_AT_ONCE, usersOf),
