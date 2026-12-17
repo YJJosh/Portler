@@ -1,11 +1,12 @@
 import type { Assignments, PortTransport } from '../types/index.ts';
+import { displayWidth, padToWidth } from '../util/text-width.ts';
 
-/** `indent` goes before every line, the dashes too. */
+/** `indent` goes before every line, the dashes too. Columns line up by display width, so wide (CJK) text does too. */
 export function printTable(headers: string[], rows: string[][], indent = ''): void {
-  const widths = headers.map((header, column) => Math.max(header.length, ...rows.map((row) => (row[column] ?? '').length)));
+  const widths = headers.map((header, column) => Math.max(displayWidth(header), ...rows.map((row) => displayWidth(row[column] ?? ''))));
   const line = (cells: string[]): string =>
     cells
-      .map((cell, column) => (column === cells.length - 1 ? cell : cell.padEnd(widths[column]!)))
+      .map((cell, column) => (column === cells.length - 1 ? cell : padToWidth(cell, widths[column]!)))
       .join('  ')
       .trimEnd();
 

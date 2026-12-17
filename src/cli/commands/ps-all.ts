@@ -15,6 +15,7 @@ import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile 
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
 import { printable } from '../../util/terminal.ts';
+import { fitEnd, fitMiddle } from '../../util/text-width.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { folderState, home, knownProjects, projectLabel, type FolderState, type KnownProject } from '../known-projects.ts';
 import { printJson, printTable, portLabel } from '../table.ts';
@@ -322,8 +323,31 @@ function folderNote(project: ProjectView): string {
 }
 
 /** The folder's name, and the `name:` from portler.yml when that differs. */
+// Longer names and folders are cut, so one of them does not widen every row; --json has them whole.
+const NAME_COLUMNS = 40;
+const FOLDER_COLUMNS = 80;
+
+// Escaped before it is measured and cut, with tabs and line breaks as spaces, so a cell is one line of known width.
+function cell(text: string): string {
+  return printable(text).replace(/[\t\r\n]/g, ' ');
+}
+
 function nameText(project: ProjectView): string {
-  return project.name === project.folderName || project.name === path.basename(project.dir) ? project.folderName : `${project.folderName} (name: ${project.name})`;
+  const folderName = fitEnd(cell(project.folderName), NAME_COLUMNS);
+  return project.name === project.folderName || project.name === path.basename(project.dir) ? folderName : `${folderName} (name: ${fitEnd(cell(project.name), NAME_COLUMNS)})`;
+}
+
+function folderText(project: ProjectView): string {
+  return fitMiddle(cell(home(project.dir)), FOLDER_COLUMNS);
+}
+
+/** folderText, but whole for folders that would look the same once cut. */
+function folderTexts(projects: readonly ProjectView[]): Map<ProjectView, string> {
+  const cut = new Map(projects.map((project) => [project, folderText(project)]));
+  const counts = new Map<string, number>();
+  for (const text of cut.values()) counts.set(text, (counts.get(text) ?? 0) + 1);
+  for (const [project, text] of cut) if ((counts.get(text) ?? 0) > 1) cut.set(project, cell(home(project.dir)));
+  return cut;
 }
 
 function printProjects(projects: ProjectView[]): void {
@@ -331,6 +355,7 @@ function printProjects(projects: ProjectView[]): void {
     process.stdout.write('[portler] no projects known on this machine yet. "portler up" in a project adds it.\n');
     return;
   }
+  const folders = folderTexts(projects);
   const active = projects.filter((project) => project.status !== 'stopped');
   for (const project of active) {
     // Only an entry whose container mounts "@" volumes records a set.
@@ -342,7 +367,7 @@ function printProjects(projects: ProjectView[]): void {
       ...(project.projectUrl ? [`url: ${project.projectUrl}`] : []),
       ...(folderNote(project) ? [folderNote(project)] : []),
     ];
-    process.stdout.write(`${printable(nameText(project))}  ${project.status}  ${printable(home(project.dir))}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
+    process.stdout.write(`${nameText(project)}  ${project.status}  ${folders.get(project)!}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
     const rows = project.services
       .filter((service) => service.status !== 'stopped')
       .map((service) => {
@@ -364,9 +389,9 @@ function printProjects(projects: ProjectView[]): void {
     printTable(
       ['STOPPED', 'LAST UP', 'FOLDER'],
       stopped.map((project) => [
-        printable(nameText(project)),
+        nameText(project),
         project.lastUpAt ? localMinute(project.lastUpAt) : '-',
-        `${printable(home(project.dir))}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
+        `${folders.get(project)!}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
     );
   }
@@ -385,9 +410,9 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
 
   for (const problem of problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   for (const project of projects) {
-    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(problem)}\n`);
+    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${nameText(project)} (${folderText(project)}): ${printable(problem)}\n`);
     if (project.config.error && project.folder === 'present') {
-      process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
+      process.stderr.write(`[portler] warning: ${nameText(project)} (${folderText(project)}): ${printable(project.config.error)}\n`);
     }
   }
 
