@@ -72,6 +72,7 @@ function modeText(info: PidServiceInfo): string {
 }
 
 function entryText(entry: Entry): string {
+  if (entry.liveness.status === 'dead') return `${printable(entry.name)} (not running; what is left in Docker is removed)`;
   const text = `${printable(entry.name)} (${modeText(entry.info)}`;
   return entry.unproven ? `${text}; ${entry.unproven}, so it may be left running)` : `${text})`;
 }
@@ -87,10 +88,15 @@ async function unproven(info: PidServiceInfo, liveness: ServiceLiveness): Promis
   return verdict === 'match' ? null : 'its process is not proven to be the one Portler started';
 }
 
-async function liveEntries(dir: string, pids: PidsFile, run: CommandRunner): Promise<Entry[]> {
+/** `withCleanup`: also dead entries that still name a Docker container or network (the project's own pids.json). */
+async function liveEntries(dir: string, pids: PidsFile, run: CommandRunner, withCleanup = false): Promise<Entry[]> {
   const entries = Object.entries(pids.services);
   const liveness = await Promise.all(entries.map(([name, info]) => serviceLiveness(dir, name, info, run)));
-  const live = entries.flatMap(([name, info], index) => (liveness[index]!.status === 'dead' ? [] : [{ name, info, liveness: liveness[index]! }]));
+  // An entry kept after a Docker container or network could not be removed: `down` there retries that cleanup.
+  const pending = (info: PidServiceInfo): boolean => info.dockerContainer !== undefined || info.dockerNetwork !== undefined;
+  const live = entries.flatMap(([name, info], index) =>
+    liveness[index]!.status === 'dead' && !(withCleanup && pending(info)) ? [] : [{ name, info, liveness: liveness[index]! }],
+  );
   return Promise.all(live.map(async (entry) => ({ ...entry, unproven: await unproven(entry.info, entry.liveness) })));
 }
 
@@ -140,7 +146,7 @@ async function planProject(known: KnownProject, plan: Plan, run: CommandRunner):
     plan.left.push({ dir, services: ['what "portler up k8s" deployed'], reason: `the cluster is not touched; "portler down k8s" in ${home(dir)} deletes it` });
   }
   if (state.pids === null) return;
-  const entries = await liveEntries(dir, state.pids, run);
+  const entries = await liveEntries(dir, state.pids, run, true);
   if (entries.length === 0) return;
   plan.targets.push({ dir, services: JSON.stringify(state.pids.services), entries });
 }

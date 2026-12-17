@@ -270,3 +270,17 @@ describe('down --all, what up k8s left', () => {
     await fs.rm(emptied, { recursive: true });
   });
 });
+
+describe('down --all, an unfinished Docker teardown', () => {
+  it('lists a project whose entry was kept for a Docker network, and retries it with --yes', async () => {
+    const left = await project('netleft');
+    await updatePids(left, (pids) => Object.assign(pids.services, { db: { pid: 2147483645, command: 'docker run', cwd: left, dockerNetwork: 'portler-netleft', startedAt: new Date().toISOString() } }));
+    const plan = await portler(['down', '--all']);
+    assert.match(plan.stdout, /netleft .*db \(not running; what is left in Docker is removed\)/);
+    // No Docker here: the retry fails again, says so, and keeps the entry.
+    const { stderr } = await portler(['down', '--all', '--yes']);
+    assert.match(stderr, /netleft: could not remove Docker network "portler-netleft"/);
+    assert.match(stderr, /not fully stopped: .*netleft/);
+    await fs.rm(left, { recursive: true });
+  });
+});
