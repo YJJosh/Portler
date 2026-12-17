@@ -13,7 +13,7 @@ import { configForRunMode, loadConfig } from '../src/config/index.ts';
 import { commandDown } from '../src/cli/commands/down.ts';
 import { commandUp } from '../src/cli/commands/up.ts';
 import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
-import { pidInfoFor, readPids, runCopyPath, writePids } from '../src/process/pids.ts';
+import { pidInfoFor, readPids, runCopyPath, updatePids, writePids } from '../src/process/pids.ts';
 import { pathExists } from '../src/util/fs.ts';
 import { CorruptStateFileError } from '../src/util/json-file.ts';
 import type { PidServiceInfo, ServiceConfig } from '../src/types/index.ts';
@@ -541,6 +541,12 @@ describe('a moved or copied project folder', () => {
       await fs.rm(path.join(original, '.portler', 'pids.json'));
       await writePids(projectDir, listing(process.pid));
       await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run, and that folder no longer tracks them\. Check that they still run/);
+      // An up at the old path since keeps that run in an earlier copy, and its new pids.json lists other entries.
+      await updatePids(original, (fresh) => {
+        fresh.services.web = { pid: 424243, command: 'x', cwd: original, startedAt: new Date(Date.now() + 1000).toISOString() };
+      });
+      await assert.rejects(readPids(projectDir), /so this folder was moved and that path made again/);
+      await fs.rm(path.join(original, '.portler', 'pids.json'));
       // Nothing it lists runs any more.
       await writePids(projectDir, listing(424242));
       assert.equal(await readPids(projectDir), null);
@@ -548,9 +554,12 @@ describe('a moved or copied project folder', () => {
       await fs.writeFile(path.join(original, '.portler', 'pids.json'), JSON.stringify(listing(process.pid)));
       await writePids(projectDir, listing(process.pid));
       assert.equal(await readPids(projectDir), null);
-      // The original stopped since (down removes its pids.json and run copy): a container entry is no moved run either.
+      // The original stopped since and nothing of the moved run is kept (down removes the pids.json and run copy): a
+      // container entry is no moved run either.
       await fs.rm(path.join(original, '.portler', 'pids.json'));
-      await fs.rm(runCopyPath(original));
+      const runs = path.dirname(runCopyPath(original));
+      const stem = path.basename(runCopyPath(original), '.json');
+      for (const name of await fs.readdir(runs)) if (name.startsWith(stem)) await fs.rm(path.join(runs, name));
       await writePids(projectDir, { ...listing(process.pid), services: { api: { ...listing(process.pid).services.api, dockerContainer: 'portler-x-api' } } });
       assert.equal(await readPids(projectDir), null);
 

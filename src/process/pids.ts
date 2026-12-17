@@ -84,12 +84,13 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
   // leads back to this folder, which is no copy.
   const originalExists = existsSync(pids.project);
   const sameFolder = originalExists && sameRealPath(pids.project, projectDir);
-  // The original tracks its run in its pids.json; once it stopped (down removes the copy in runs/ too), or never
-  // recorded one, nothing of what this file lists is anyone's. A run copy without a pids.json there is a moved run.
-  const originalTracks = originalExists && existsSync(pidsPath(pids.project));
-  const movedRun = originalExists && !originalTracks && existsSync(runCopyPath(pids.project));
+  // The original's pids.json still lists these entries: a copy made while it ran. Only a copy in runs/ lists them (the
+  // current one, or one an up there kept from an earlier run): this folder was moved and that path made again. Neither:
+  // the original stopped them since (down removes both), and they are no one's.
+  const originalTracks = originalExists && listsAny(readPidsFileSync(pidsPath(pids.project)), pids);
+  const movedRun = originalExists && !originalTracks && runCopiesOf(pids.project).some((copy) => listsAny(copy, pids));
   if (originalExists && !sameFolder && (!movedRun || !running)) {
-    if (originalTracks && !notedCopies.has(projectDir)) {
+    if (originalTracks && running && !notedCopies.has(projectDir)) {
       notedCopies.add(projectDir);
       process.stderr.write(
         printable(
@@ -121,6 +122,40 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
               `run. Move the folder back to ${pids.project} and run "portler down" there`,
     '',
   );
+}
+
+function readPidsFileSync(file: string): PidsFile | null {
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    return isPidsFile(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The current and earlier copies in runs/ of a project's pids.json. */
+function runCopiesOf(projectDir: string): PidsFile[] {
+  const dir = path.dirname(runCopyPath(projectDir));
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .map((name) => path.join(dir, name))
+    .filter((file) => runCopyKind(file, projectDir) !== null)
+    .map(readPidsFileSync)
+    .filter((copy): copy is PidsFile => copy !== null && copy.project === projectDir);
+}
+
+/** Whether `record` lists one of `pids`' entries: the same service, pid and start. */
+function listsAny(record: PidsFile | null, pids: PidsFile): boolean {
+  if (record === null) return false;
+  return Object.entries(pids.services).some(([name, info]) => {
+    const other = record.services[name];
+    return other !== undefined && other.pid === info.pid && other.startedAt === info.startedAt;
+  });
 }
 
 function sameRealPath(a: string, b: string): boolean {
