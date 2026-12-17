@@ -375,8 +375,9 @@ mirror such as JFrog Artifactory; logins come from there or ~/.netrc. None of th
 portler.yml: it is about the machine's network. Image builds get the same proxy, CA and
 logins (as build secrets), and their apt follows a rule for http://deb.debian.org/debian/.
 "mirrors: images:" ("docker.io/": "<registry mirror>/") or PORTLER_IMAGE_REPLACEMENTS send
-the images Docker pulls to a registry mirror. An admin policy can set all of this for the
-machine, and lock the mirrors or the proxy; "portler policy" shows where each comes from.`,
+the images Docker pulls to a registry mirror. An admin policy can set the mirrors, CA files and
+proxy for the machine, and lock the mirrors or the proxy; "portler policy" shows where each
+comes from.`,
   },
   init: {
     group: 'Portler',

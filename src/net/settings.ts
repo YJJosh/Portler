@@ -276,7 +276,7 @@ function readPolicyText(file: string, system: boolean): string {
   } catch (error) {
     throw unreadable(error);
   }
-  if (!folder.isDirectory()) throw policyError(file, `is in ${path.dirname(file)}, which is a symlink`);
+  if (!folder.isDirectory()) throw policyError(file, `is in ${path.dirname(file)}, which ${folder.isSymbolicLink() ? 'is a symlink' : 'is not a folder'}`);
   if (!owners.includes(folder.uid) || (folder.mode & 0o022) !== 0) throw policyError(file, `is in ${path.dirname(file)}, which must belong to ${who} and be writable only by its owner`);
   let fd: number;
   try {

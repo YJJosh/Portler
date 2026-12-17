@@ -39,10 +39,12 @@ export async function commandPolicy(args: ParsedArgs): Promise<number> {
     ...listRows('ca_certs', caFileLayers(), (file) => file),
   ];
   const proxy = proxySettings();
+  // A locked proxy is the whole setting: what it leaves out is none because of the policy.
+  const unset: Source = policy?.locked.has('proxy') ? 'policy (locked)' : 'built-in';
   for (const name of ['https_proxy', 'http_proxy', 'all_proxy', 'no_proxy']) {
     const setting = proxy[name];
     const value = name === 'no_proxy' ? setting?.value : setting && withoutLogin(setting.value);
-    rows.push(setting ? { setting: `proxy.${name}`, value: value || '(none)', source: setting.source } : { setting: `proxy.${name}`, value: '(none)', source: 'built-in' });
+    rows.push(setting ? { setting: `proxy.${name}`, value: value || '(none)', source: setting.source } : { setting: `proxy.${name}`, value: '(none)', source: unset });
   }
   const updates = policy?.updates ?? {};
   // As the notice decides: the policy's `false` holds; otherwise the environment can still turn it off.

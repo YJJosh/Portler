@@ -130,6 +130,10 @@ describe('the policy file', () => {
     resetNetworkSettings();
     assert.throws(() => currentPolicy(), /which is a symlink/);
 
+    process.env.PORTLER_POLICY_FILE = path.join(file, 'policy.yml');
+    resetNetworkSettings();
+    assert.throws(() => currentPolicy(), /policy\.yml, which is not a folder/);
+
     const pipe = path.join(path.dirname(file), 'pipe.yml');
     spawnSync('mkfifo', [pipe]);
     process.env.PORTLER_POLICY_FILE = pipe;
@@ -351,6 +355,10 @@ describe('portler policy and the commands', () => {
     assert.deepEqual(find('proxy.https_proxy'), { setting: 'proxy.https_proxy', value: 'http://policy-proxy.example:3128', source: 'policy' });
     assert.deepEqual(find('updates.check'), { setting: 'updates.check', value: 'true', source: 'built-in' });
     assert.deepEqual(find('updates.self_update'), { setting: 'updates.self_update', value: 'false', source: 'policy' });
+
+    const locked = await run(await policy(['version: 1', 'network: { locked: [proxy] }']), 'policy', '--json');
+    const lockedRows = (JSON.parse(locked.stdout) as { settings: Array<{ setting: string; value: string; source: string }> }).settings;
+    assert.deepEqual(lockedRows.filter((row) => row.setting.startsWith('proxy.')).map((row) => `${row.value} ${row.source}`), Array(4).fill('(none) policy (locked)'), 'a locked proxy that sets nothing is no proxy because of the policy');
 
     const table = await run(file, 'policy');
     assert.match(table.stdout, /^Admin policy: .*policy\.yml \(from PORTLER_POLICY_FILE\); locked: mirrors\n/);

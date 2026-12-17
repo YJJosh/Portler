@@ -115,6 +115,7 @@ proxy.all_proxy      (none)                                                     
 proxy.no_proxy       corp.example,10.0.0.0/8                                        policy
 updates.check        false                                                          policy
 updates.self_update  false                                                          policy
+updates.message      Portler updates come with the company's software center.       policy
 ```
 
 See [`portler policy`](/reference/cli/policy).
