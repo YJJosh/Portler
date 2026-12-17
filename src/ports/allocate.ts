@@ -55,6 +55,11 @@ async function isFreeFor(config: PortlerConfig, service: ServiceConfig, port: nu
   return true;
 }
 
+/** An earlier port outside a since narrowed port_range is not reused; a declared port is the user's own choice. */
+export function inPortRange(config: PortlerConfig, port: number): boolean {
+  return port >= config.portRange.start && port <= config.portRange.end;
+}
+
 async function choosePort(
   config: PortlerConfig,
   service: ServiceConfig,
@@ -63,8 +68,7 @@ async function choosePort(
   ownRegisteredPort?: number,
 ): Promise<number> {
   const { start, end } = config.portRange;
-  // An earlier port outside a since narrowed port_range is not reused; a declared port is the user's own choice.
-  const inRange = (port: number) => port >= start && port <= end;
+  const inRange = (port: number) => inPortRange(config, port);
   // reservedPorts includes ports handed out earlier in this loop. Nothing is bound
   // yet, so without it two services restarting together could get the same port.
   if (
