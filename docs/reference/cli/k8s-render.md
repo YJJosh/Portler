@@ -76,6 +76,6 @@ The restricted settings are `runAsNonRoot`, the runtime's default seccomp profil
 | `healthcheck` | `readinessProbe` only (no `livenessProbe`, `failureThreshold: 3`): native `httpGet`, `tcpSocket`, and `exec` (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)` / `$$` escaped) |
 | `proxy:` routes | `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host` is given |
 | `runtime:` services; `--requests`, `--limits`, `--run-as-user`, `--restricted` | Container `resources`, pod and container `securityContext` (see [Security settings](#security-settings)); an image built from `runtime:` runs restricted as user 10001 |
-| `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr |
+| `depends_on` / `setup:` | Used for document ordering (`depends_on`) and omitted with warnings on stderr (no warning for the steps of a service built from `runtime:`, which run in its image build) |
 
 See [Rendering production & release manifests](/guide/kubernetes#rendering-production-release-manifests) for examples and deployment notes.
