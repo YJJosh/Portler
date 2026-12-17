@@ -335,8 +335,11 @@ async function assertUsableHosts(
     options.signal?.throwIfAborted();
     const problem = await hostProblem(host, transport);
     if (problem === undefined) continue;
-    const fromConfig = [...keys].some((key) => !key.startsWith('--'));
-    const where = `host "${host}" (${[...keys].join(', ')}${fromConfig ? ` in ${path.basename(config.filePath)}` : ''})`;
+    const configKeys = [...keys].filter((key) => !key.startsWith('--'));
+    const fromConfig = configKeys.length > 0;
+    const flags = [...keys].filter((key) => key.startsWith('--'));
+    const named = [...(fromConfig ? [`${configKeys.join(', ')} in ${path.basename(config.filePath)}`] : []), ...flags];
+    const where = `host "${host}" (${named.join(', ')})`;
     if (problem === LOOKUP_FAILED) throw new Error(`could not look up ${where}: ${problem}. Try again, or use an address such as 127.0.0.1`);
     // A recorded share replays an address the machine may have lost since (a VPN that went down).
     const fix = share && !fromConfig

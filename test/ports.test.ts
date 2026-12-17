@@ -218,6 +218,11 @@ describe('allocateAssignments', () => {
       const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
       const shared = { ...makeConfig('/project-a', [makeService('api', { localUrlHost: 'localhost' })]), share };
       await assert.rejects(allocateAssignments(shared, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.7" \(--share tailscale\) is not an address on this machine/);
+      const both = { ...makeConfig('/project-a', [makeService('api', { host: '192.0.2.7', localUrlHost: 'localhost' })]), share };
+      await assert.rejects(
+        allocateAssignments(both, null, ['api'], NO_RUNNING),
+        /^Error: host "192\.0\.2\.7" \(services\.api\.host in portler\.yml, --share tailscale\) is not an address on this machine: [^.]+\. Use an address/,
+      );
     });
     assert.deepEqual((await readRegistry()).ports, {}, 'nothing reserved');
   });
@@ -226,7 +231,7 @@ describe('allocateAssignments', () => {
     assert.equal(await hostProblem('localhost'), undefined, 'localhost is probed on 127.0.0.1');
     assert.equal(await hostProblem('127.0.0.1', 'udp'), undefined);
     assert.equal(await hostProblem('127.0.0.1', 'tcp+udp'), undefined);
-    assert.match((await hostProblem('fe80::1'))!, /needs a zone|no network interface|has no IPv6/);
+    assert.match((await hostProblem('fe80::1'))!, /needs a zone/);
     const bad = makeService('api', { host: '192.0.2.1' });
     const running = new Set(['api']);
     const kept = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running, { recorded: { api: { port: 23999 } } });
