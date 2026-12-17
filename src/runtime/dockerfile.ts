@@ -188,12 +188,11 @@ function volumeMountPaths(service: ServiceConfig): string[] {
   return [...new Set(paths)];
 }
 
-// After the runtime installs, so a changed volume does not download them again. mkdir and chown, not install -d,
-// which would also reset the mode of a folder the base image has (/tmp is 1777). The folders mkdir creates above a
-// mount point go to the image user too: one below ~/.cache would leave ~/.cache to root, and no tool could write its
-// own cache folder next to it.
+// After the runtime installs, so a changed volume does not download them again. mkdir and chown, not install -d (which
+// resets the mode of /tmp); the folders mkdir makes above a mount point go to the user too (~/.cache for ~/.cache/x).
 function volumeFolders(service: ServiceConfig): string[] {
-  const paths = volumeMountPaths(service);
+  // Normalized, so `/opt/x/../../data` walks up from `/data`, never to `/opt` or `/`.
+  const paths = [...new Set(volumeMountPaths(service).map((target) => path.posix.normalize(target).replace(/(.)\/+$/, '$1')))].filter((target) => target !== '/');
   if (paths.length === 0) return [];
   const own = `own() { dir=$1; set --; up=$(dirname "$dir"); while [ ! -e "$up" ]; do set -- "$up" "$@"; up=$(dirname "$up"); done; mkdir -p "$dir" && chown ${IMAGE_UID}:${IMAGE_UID} "$dir" "$@"; }`;
   return [run(`${own}; ${paths.map((target) => `own ${quote(target)}`).join(' && ')}`)];

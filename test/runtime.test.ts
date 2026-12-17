@@ -775,7 +775,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
   });
 
   it('gives the image user the folders it creates above a volume, and keeps the owner of those that were there', async () => {
-    const dir = await project(['services:', '  web: { runtime: node@24, command: node x, volumes: ["@other:/home/app/.cache/other", "@t:/tmp"] }']);
+    const dir = await project(['services:', '  web: { runtime: node@24, command: node x, volumes: ["@other:/home/app/.cache/other", "@t:/tmp", "@up:/home/x/../../tmp/../home/app/.cache/other/"] }']);
     const docker = configForRunMode(await loadConfig(dir), 'docker');
     const step = renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').find((line) => line.startsWith('RUN ["sh","-c","own() {'));
     assert.ok(step, 'a step makes the folders');
