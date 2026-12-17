@@ -546,6 +546,16 @@ describe('a moved or copied project folder', () => {
       await fs.writeFile(path.join(original, '.portler', 'pids.json'), JSON.stringify(listing(process.pid)));
       await writePids(projectDir, listing(process.pid));
       assert.equal(await readPids(projectDir), null);
+
+      // A link left at the old path leads back to this folder: moved, not copied, even with a pids.json there.
+      const link = `${original}-link`;
+      await fs.symlink(projectDir, link);
+      try {
+        await writePids(projectDir, { ...listing(process.pid), project: link });
+        await assert.rejects(readPids(projectDir), /written for .*-link, which is now a link to this folder, so this folder was moved: .* may still run/);
+      } finally {
+        await fs.rm(link, { force: true });
+      }
     } finally {
       await fs.rm(original, { recursive: true, force: true });
     }

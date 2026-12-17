@@ -1,6 +1,6 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { managedVolumeName, resolveServiceCwd } from '../config/index.ts';
@@ -80,9 +80,11 @@ const notedCopies = new Set<string>();
 function foreignEntries(pids: PidsFile, projectDir: string): null {
   const listed = `the services it lists (${describeRecorded(pids)})`;
   const running = mayStillRun(pids);
-  // Checked once: the original could go between two checks.
+  // Checked once: the original could go between two checks. A link left at the old path (`mv a b && ln -s b a`)
+  // leads back to this folder, which is no copy.
   const originalExists = existsSync(pids.project);
-  if (originalExists && (!running || existsSync(pidsPath(pids.project)))) {
+  const sameFolder = originalExists && sameRealPath(pids.project, projectDir);
+  if (originalExists && !sameFolder && (!running || existsSync(pidsPath(pids.project)))) {
     if (running && !notedCopies.has(projectDir)) {
       notedCopies.add(projectDir);
       process.stderr.write(
@@ -94,20 +96,32 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
     }
     return null;
   }
+  const stopYourself = 'Stop them yourself ("kill -TERM -- -<pid>"), then "portler clean --force" here resets this state';
   throw new CorruptStateFileError(
     pidsPath(projectDir),
     'Portler PID file',
-    originalExists
-      ? `it was written for ${pids.project}, which no longer records them, so this folder was moved and that path made ` +
-          `again: ${listed} may still run, and only this file names them. Stop them yourself ("kill -TERM -- -<pid>"), ` +
-          'then "portler clean --force" here resets this state'
-      : running
-        ? `it was written for ${pids.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
-            `run. Move the folder back to ${pids.project} and run "portler down" there`
-        : `it was written for ${pids.project}, which no longer exists, so this folder was moved; none of ${listed} ` +
-            'runs any more, so "portler clean --force" resets this state',
+    !running
+      ? `it was written for ${pids.project}${originalExists ? ', which is now a link to this folder' : ', which no longer exists'}, ` +
+          `so this folder was moved; none of ${listed} runs any more, so ` +
+          '"portler clean --force" resets this state'
+      : sameFolder
+        ? `it was written for ${pids.project}, which is now a link to this folder, so this folder was moved: ${listed} ` +
+            `may still run. ${stopYourself}`
+        : originalExists
+          ? `it was written for ${pids.project}, which no longer records them, so this folder was moved and that path ` +
+              `made again: ${listed} may still run, and only this file names them. ${stopYourself}`
+          : `it was written for ${pids.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
+              `run. Move the folder back to ${pids.project} and run "portler down" there`,
     '',
   );
+}
+
+function sameRealPath(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
 }
 
 /** `name (pid N)` for each recorded service. */
