@@ -93,6 +93,32 @@ describe('clean --global and gone projects', () => {
     assert.ok(!Object.values(registry.ports).some((entry) => (entry as { project: string }).project === dir), 'its ports are released');
   });
 
+  it('writes a gone folder whose name has control characters escaped, as ps --all does', { timeout: 30_000 }, async () => {
+    const dir = await project('esc\u001b[31mred');
+    const { child, info } = await service();
+    await record(dir, { web: info });
+    await fs.rm(dir, { recursive: true });
+    const exited = once(child, 'exit');
+    // Portler's own lines only; anything else (the test runner's) passes on as written.
+    const lines: string[] = [];
+    const write = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array, ...rest: unknown[]) => {
+      if (typeof chunk === 'string' && chunk.startsWith('[portler]')) {
+        lines.push(chunk);
+        return true;
+      }
+      return (write as (...args: unknown[]) => boolean)(chunk, ...rest);
+    }) as typeof process.stdout.write;
+    try {
+      assert.equal(await stopGoneProjects(), 0);
+    } finally {
+      process.stdout.write = write;
+    }
+    await exited;
+    assert.match(lines.join(''), /esc\\u\{1b\}\[31mred is gone: stopped web/);
+    assert.ok(!lines.join('').includes('\u001b'), 'no raw escape character reaches the terminal');
+  });
+
   it('reports and never signals what it cannot prove, and drops a pid now used by another process', { timeout: 30_000 }, async () => {
     const dir = await project('unproven');
     const unproven = await service();

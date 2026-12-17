@@ -284,6 +284,11 @@ describe('ps --all', () => {
 
     const down = await portler(['down', '--all']);
     assert.match(down.stdout, /^ {2}bar +.*\/bar +web /m, 'down --all lists it by the same name');
+    // The root folder: `name` stays what it was (the last part of the path, ""), `folderName` is "/". Only read.
+    await recordKnownProject('/', '/portler.yml');
+    const rootEntry = (JSON.parse((await portler(['ps', '-a', '--json'])).stdout) as { projects: Array<ProjectJson & { folderName: string }> }).projects.find((entry) => entry.dir === '/');
+    assert.deepEqual([rootEntry?.name, rootEntry?.folderName], ['', '/']);
+    assert.match((await portler(['ps', '-a'])).stdout, /^\/ +(\d{4}-|-)/m, 'no "(name: )" note');
     // Warnings name it the same way.
     await fs.writeFile(path.join(copy, '.portler', 'pids.json'), '{', { flag: 'w' }).catch(async () => {
       await fs.mkdir(path.join(copy, '.portler'), { recursive: true });
