@@ -366,9 +366,10 @@ async function resolveLogSources(config: PortlerConfig, serviceNames: string[], 
     const containerName = entry?.dockerContainer;
     const filePath = serviceLogPath(projectDir, serviceName);
 
+    // Read before the lookup: a run that replaces the container meanwhile then shows twice, never not at all.
+    const fileBefore = containerName ? await currentFileGeneration(filePath) : undefined;
     const containerId = containerName ? await ownedContainerId(containerName, projectDir, serviceName) : undefined;
-    // Right after the lookup: a later run (one that replaces the container) writes a newer file.
-    const runFile = containerId ? await currentFileGeneration(filePath) : undefined;
+    const runFile = containerId ? fileBefore : undefined;
     const localGone = !(serviceName === PROXY_SERVICE_NAME && config.proxy) && (!entry || (hasLaunchRecord && (await serviceLiveness(projectDir, serviceName, entry)).status === 'dead'));
     const inCluster = entry?.runMode === 'k8s' || (localGone && hasLaunchRecord && (await deployedNames())?.includes(serviceName));
     if (inCluster) {

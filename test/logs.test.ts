@@ -381,6 +381,7 @@ d="${projectDir}"
 if [ "$1" = "inspect" ]; then
   [ -f "$d/docker-down" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
   case "$*" in *StartedAt*) cat "$d/container-started"; exit 0 ;; esac
+  [ -f "$d/next-log" ] && mv "$d/next-log" "$d/.portler/logs/db.log"
   id=$(cat "$d/container-id" 2>/dev/null) || { echo "Error: No such container: $6" >&2; exit 1; }
   printf '{"id":"%s","labels":{"portler.project":"%s","portler.service":"%s"},"running":%s}\\n' "$id" "$d" "$(cat "$d/container-service")" "$(cat "$d/container-running")"
   exit 0
@@ -491,6 +492,22 @@ it('follows a Docker service into its next container once it runs, the same one 
   await fs.rename(`${logPath}.new`, logPath);
   await follow.nextPoll();
   assert.match(follow.output(), /\[db\] OUT-id2\+since=start-2\n\[db\] NEXT-RUN\n$/);
+});
+
+it('shows the log file of a run that replaced the container while logs -f looked it up', async (t) => {
+  await fs.writeFile(serviceLogPath(projectDir, 'db'), 'OLD-RUN\n');
+  const { set } = await fakeFollowDocker(projectDir);
+  await set('next-log', 'NEXT-RUN\n');
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${projectDir}:${oldPath ?? ''}`;
+  t.after(() => {
+    process.env.PATH = oldPath;
+  });
+  const follow = followPolls(t, ['db', '-f']);
+  await follow.started;
+  await set('container-running', 'false');
+  await follow.nextPoll();
+  assert.equal(follow.output(), '[db] OUT-id1\n[db] NEXT-RUN\n');
 });
 
 it('ends a Docker follow with 1 when docker logs fails twice on a container that still runs, and waits when it stopped', async (t) => {
