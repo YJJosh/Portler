@@ -7,6 +7,7 @@ import {
   planUp,
   setNameProblem,
   shareTargetProblem,
+  shellQuote,
   type UpChoice,
 } from '../commands.ts';
 import {
@@ -167,7 +168,7 @@ export class ProjectListScreen implements Screen {
     else if (key === 'v') app.push(new VolumesScreen());
     else if (key === 'R') void app.host.reload();
     else if (!project) return;
-    else if (key === 'enter' || key === 'right' || key === 'l') app.push(new ProjectScreen(project.dir));
+    else if (key === 'enter' || key === 'right') app.push(new ProjectScreen(project.dir));
     else if (key === 'u') app.act(planUp(project, { services: [], volumeSet: undefined, share: undefined }, app.snapshot?.volumes?.volumes));
     else if (key === 'd') app.act(planDown(project));
     else if (key === 'r') app.act(planRestart(project));
@@ -293,7 +294,7 @@ export class ProjectScreen implements Screen {
     lines.push('');
     const preview = planUp(project, this.choice(app), volumes);
     if (!('blocked' in preview)) {
-      const shown = preview.steps.map((step) => 'portler ' + step.args.join(' ')).join(' && ');
+      const shown = preview.steps.map((step) => 'portler ' + step.args.map(shellQuote).join(' ')).join(' && ');
       lines.push(theme.dim('u runs: ') + shown);
     }
     return lines.slice(0, height);
