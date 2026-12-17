@@ -275,7 +275,8 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
 
   const statuses = new Set(services.map((service) => service.status));
   return {
-    name: config?.name ?? projectLabel(known.dir),
+    // As before this field had a folder name too ("" for /): scripts may compare it.
+    name: config?.name ?? path.basename(known.dir),
     folderName: projectLabel(known.dir),
     dir: known.dir,
     folder,
@@ -307,7 +308,7 @@ function folderNote(project: ProjectView): string {
 
 /** The folder's name, and the `name:` from portler.yml when that differs. */
 function nameText(project: ProjectView): string {
-  return project.name === project.folderName ? project.folderName : `${project.folderName} (name: ${project.name})`;
+  return project.name === project.folderName || project.name === path.basename(project.dir) ? project.folderName : `${project.folderName} (name: ${project.name})`;
 }
 
 function printProjects(projects: ProjectView[]): void {
@@ -369,9 +370,9 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
 
   for (const problem of problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   for (const project of projects) {
-    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(project.folderName)} (${printable(project.dir)}): ${printable(problem)}\n`);
+    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(problem)}\n`);
     if (project.config.error && project.folder === 'present') {
-      process.stderr.write(`[portler] warning: ${printable(project.folderName)} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
+      process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
     }
   }
 

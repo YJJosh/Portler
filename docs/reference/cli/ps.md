@@ -66,7 +66,7 @@ For each project it checks, as `ps` does, whether each recorded service still ru
 
 Ctrl-C stops the lookups it started and exits 130.
 
-Running projects come first, each with its running services, then the stopped ones in one table. A project is called by its folder's name, as in [`down --all`](/reference/cli/down#every-project-down-all) and [`volumes --all`](/reference/cli/volumes#volumes-all), so two checkouts of one app have two names; when the `name:` in its `portler.yml` differs, it follows in parentheses:
+Running projects come first, each with its running services, then the stopped ones in one table. A project is called by its folder's name, as in [`down --all`](/reference/cli/down#every-project-down-all) and [`volumes --all`](/reference/cli/volumes#volumes-all), so two checkouts of one app in differently named folders have two names (the path after it tells apart two with the same folder name); when the `name:` in its `portler.yml` differs, it follows in parentheses:
 
 ```text
 $ portler ps -a

@@ -283,7 +283,13 @@ describe('ps --all', () => {
     assert.deepEqual([names(bar), names(copy), names(same), names(shop)], [[['foo', 'bar']], [['foo', 'bar-copy']], [['same', 'same']], [['shop', 'shop']]]);
 
     const down = await portler(['down', '--all']);
-    assert.match(down.stdout, /^ {2}bar +\S*bar +web /m, 'down --all lists it by the same name');
+    assert.match(down.stdout, /^ {2}bar +.*\/bar +web /m, 'down --all lists it by the same name');
+    // Warnings name it the same way.
+    await fs.writeFile(path.join(copy, '.portler', 'pids.json'), '{', { flag: 'w' }).catch(async () => {
+      await fs.mkdir(path.join(copy, '.portler'), { recursive: true });
+      await fs.writeFile(path.join(copy, '.portler', 'pids.json'), '{');
+    });
+    assert.match((await portler(['ps', '-a'])).stderr, /^\[portler\] warning: bar-copy \(name: foo\) \(/m);
   });
 
   it('takes no service names and no --file', async () => {
