@@ -51,6 +51,7 @@ Stopping 3 projects:
 - **Safe against a command running there.** It waits up to 10 s for an `up`, `down` or `restart` that runs in a project, and skips that project if it does not finish; a lock left by a command that died is taken over once it is stale (about 30 s). A project whose `pids.json` changed after it was listed is not touched. A folder or `.portler/` removed meanwhile is never made again. Each Docker command may take up to 30 s; once one does not answer, that project's other Docker commands are not asked, and what needed them is reported as not stopped. A `.portler/` that is removed or made again while it stops is not written to, and the new one keeps its ports.
 - **One bad project is not the end.** A project that cannot be checked (a damaged entry) is listed under "Not checked", and the others as usual.
 - **Keeps going.** A project that cannot be stopped (Docker is down, a service is not proven Portler's) is reported, and the next one is stopped.
+- **Which folder.** The lines after the table call a project by its folder's name. When two projects it stops have folders of the same name (`~/a/app` and `~/b/app`), their lines also say the folder: `[portler] app (~/b/app): stopped web`.
 - **Exit code.** Without `--yes`: 0. With `--yes`: 0 when everything listed was stopped, 1 when anything was left running, could not be stopped or was not checked.
 - Takes no service names, no `docker`/`k8s`, and no `--file`, `--force`, `--volumes` or `--json` (exit 2). `portler ps --all --json` lists what runs, for a script.
 
