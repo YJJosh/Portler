@@ -11,9 +11,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 linux_tests=false
-case "${1:-}" in
-  '') ;;
-  --linux) linux_tests=true ;;
+case "$#:${1:-}" in
+  0:) ;;
+  1:--linux) linux_tests=true ;;
   *) echo "usage: scripts/check-pr.sh [--linux]" >&2; exit 2 ;;
 esac
 
@@ -24,12 +24,13 @@ tmp="$PWD/dist-bin/check-pr"
 rm -rf "$tmp" && mkdir -p "$tmp"
 trap 'rm -rf "$tmp"' EXIT
 
-# A missing or stale install: install from the lockfile, as CI does.
-npm ls --depth=0 >/dev/null 2>&1 || { step "npm ci"; npm ci; }
+step "npm ci"
+npm ci --no-audit --no-fund
 step "verify on $(uname -s) with Node $(node -v)"
-npm run verify
+# Without PORTLER_GLOBAL_DIR, npm test makes a fresh state folder: the tests never see yours.
+env -u PORTLER_GLOBAL_DIR npm run verify
 step "npm pack --dry-run"
-npm pack --dry-run 2>&1 | tail -n 4
+npm pack --dry-run
 step "docs:build"
 npm run docs:build
 
@@ -67,7 +68,7 @@ if $linux_tests; then
   # A copy of the checkout without node_modules or build output: npm ci installs Linux packages in the container.
   # Not root, as on a CI runner: some tests check file permissions.
   COPYFILE_DISABLE=1 tar --no-xattrs --exclude=./node_modules --exclude=./dist --exclude=./dist-bin --exclude=./docs/.vitepress/cache \
-    --exclude=./docs/.vitepress/dist -cf - . |
+    --exclude=./docs/.vitepress/dist --exclude=./.worktrees --exclude=./.portler -cf - . |
     docker run --rm -i --init --user node node:22 bash -c 'set -e; mkdir ~/work; cd ~/work; tar -xf -; npm ci --no-audit --no-fund >/dev/null; npm run check; npm test'
 fi
 step "all checks passed"
