@@ -1176,6 +1176,23 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     assert.equal((await files('e-linux-amd64.tar.gz', 'e-darwin-arm64.tar.gz', 'e-darwin-arm64.tar.gz.sha256', 'f-darwin-arm64.sha256', 'SHA256SUMS'))[0]!.checksum!.hex, sum('5'));
   });
 
+  it('takes one file under two names when the release\'s checksum file gives both one sum, and lock names a machine it leaves out', async () => {
+    const base = 'https://codeberg.org/acme/twins/releases/download/1.7.1';
+    const names = ['twins-linux-amd64', 'twins-macos-amd64', 'twins-osx-amd64', 'twins-macos-arm64', 'twins-osx-arm64'];
+    serve('https://codeberg.org/api/v1/repos/acme/twins/releases?limit=50', JSON.stringify([
+      { tag_name: 'twins-1.7.1', assets: [...names, 'sha256sum.txt'].map((name) => ({ name, browser_download_url: `${base}/${name}` })) },
+    ]));
+    serve(`${base}/sha256sum.txt`, [
+      `${sum('1')}  twins-linux-amd64`, `${sum('2')}  twins-macos-amd64`, `${sum('2')}  twins-osx-amd64`,
+      `${sum('3')}  twins-macos-arm64`, `${sum('4')}  twins-osx-arm64`, '',
+    ].join('\n'));
+    const leftOut: string[] = [];
+    const locked = await lockEntry('forgejo:acme/twins@1.7', undefined, (machine, reason) => leftOut.push(`${machine}: ${reason}`));
+    assert.deepEqual(locked.downloads!['darwin-x64'], [{ url: `${base}/twins-macos-amd64`, algorithm: 'sha256', checksum: sum('2') }]);
+    assert.equal(locked.downloads!['darwin-arm64'], undefined, 'two different files fit');
+    assert.deepEqual(leftOut, ['darwin-arm64: forgejo:acme/twins 1.7.1: more than one file fits this machine: twins-macos-arm64, twins-osx-arm64']);
+  });
+
   it('unpacks the one folder of an archive as the install, and checks its links where they end up', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-forge-'));
     try {

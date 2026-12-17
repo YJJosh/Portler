@@ -168,8 +168,9 @@ function assertUpstream(entry: string, url: string): void {
   if (mirrorHosts().has(host)) throw new Error(`${entry}: the release names a download on the mirror ${host}, not upstream; a lock holds only upstream URLs`);
 }
 
-/** Resolves `entry` for every machine: what `portler lock` records. Needs the network. */
-export async function lockEntry(entry: string, signal?: AbortSignal): Promise<LockedRuntime> {
+/** Resolves `entry` for every machine: what `portler lock` records. Needs the network. `onLeftOut` hears each machine
+ * whose release has a build Portler cannot take (two files fit, no checksum), which the lock then leaves out. */
+export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?: (machine: string, reason: string) => void): Promise<LockedRuntime> {
   const [name, selector] = splitEntry(entry);
   const tool = runtimeTool(name);
   // Fresh lists, read once each: a kept one may predate a release, and one that cannot be read must not look like a
@@ -213,7 +214,10 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
     try {
       artifacts = await release.artifacts(target, signal);
     } catch (error) {
-      if (error instanceof NoDownloadError) continue;
+      if (error instanceof NoDownloadError) {
+        onLeftOut?.(targetName(target), (error as Error).message);
+        continue;
+      }
       throw new Error(`${tool.name} ${plan.version} for ${targetName(target)}: ${(error as Error).message}`);
     }
     for (const artifact of artifacts) assertUpstream(entry, artifact.url);

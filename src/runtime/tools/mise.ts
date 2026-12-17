@@ -207,7 +207,8 @@ async function removeDeadRuns(): Promise<void> {
 
 interface MiseOutput {
   stdout: string;
-  /** What mise said on stderr, without its notes on the deprecated default package settings Portler sets. */
+  /** What mise said on stderr, without its notes on the deprecated default package settings Portler sets, and without
+   * its hint to run it with --verbose or MISE_VERBOSE=1: the user does not run this mise, and it reads no MISE_ variable. */
   said: string[];
 }
 
@@ -227,7 +228,7 @@ function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.Proces
     });
     // mise may name a proxy with its login, or a signed download URL whose query holds a key.
     const said = (): string[] => stderr.split('\n').map((line) => maskUrlCredentials(line.trim()).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?…'))
-      .filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]/.test(line));
+      .filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]|Run with --verbose or MISE_VERBOSE=1/.test(line));
     const finish = (error: Error | undefined): void => {
       void cleanup().then(() => {
         if (signal?.aborted) reject(signal.reason);
