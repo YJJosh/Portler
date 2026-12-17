@@ -211,12 +211,23 @@ function runtimeVolumeOwnerCommands(config: PortlerConfig, docker: DockerConfig)
     const fullNameValue = volumeFullName(volumeScope(config).prefix, mount.name, config.volumeSet);
     // nocopy as in the service's mount: the check must not copy the image's files into a new volume.
     const volume = shellQuote(`${fullNameValue}:${mount.destination}${options.includes('nocopy') ? ':nocopy' : ''}`);
-    const message = shellQuote(`[portler] volume "${fullNameValue}" belongs to root; giving it to user ${IMAGE_UID}, which the image built from runtime: runs as`);
+    const message = shellQuote(volumeOwnerNotice(fullNameValue));
     return [
       `${cli()} run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
         `-c ${shellQuote(script)} sh ${shellQuote(mount.destination)} ${message} ${IMAGE_UID}:${IMAGE_UID}`,
     ];
   });
+}
+
+function volumeOwnerNotice(fullName: string): string {
+  return `[portler] volume "${fullName}" belongs to root; giving it to user ${IMAGE_UID}, which the image built from runtime: runs as`;
+}
+
+const VOLUME_OWNER_NOTICE = /^\[portler\] volume "[^"]+" belongs to root; giving it to user \d+, which the image built from runtime: runs as$/;
+
+/** The notices runtimeVolumeOwnerCommands printed, found in a detached service's log. */
+export function volumeOwnerNotices(log: string): string[] {
+  return log.split('\n').filter((line) => VOLUME_OWNER_NOTICE.test(line));
 }
 
 function buildArgCarrier(key: string): string {

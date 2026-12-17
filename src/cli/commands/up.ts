@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, proxyServiceConfig, type RunMode } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
@@ -5,7 +6,8 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
-import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
+import { assertContainerEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
+import { assertEngineReachable } from '../../process/ownership.ts';
 import {
   isPidAlive,
   liveServiceNames,
@@ -432,6 +434,8 @@ export async function startPhase(
   const orderedNames = expandAndOrderServices(raw, requestedRootNames);
   const images = options.images ?? {};
   const pidsBefore = await readPids(rawConfig.projectDir);
+  // Before the checks below, which read a failed inspect as "running" or blame a volume.
+  if (orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable();
   // Running as `ps` reports it: starting a Docker service whose container outlived its `docker run`
   // shell would remove that container. One that cannot be inspected counts as running too.
   const runningNames = new Set(
@@ -769,6 +773,10 @@ export async function startPhase(
             running = await containerRunning;
           } finally {
             clearTimeout(notice);
+            // The `docker run` script writes to the log with -d; a change of owners in the user's volume belongs on the terminal.
+            if (logFilePath && service.docker!.build?.generated) {
+              for (const line of volumeOwnerNotices(await fs.readFile(logFilePath, 'utf8').catch(() => ''))) process.stdout.write(`${line}\n`);
+            }
           }
           options.signal?.throwIfAborted();
           if (!running || childExited) {
