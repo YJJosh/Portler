@@ -908,7 +908,8 @@ export async function startPhase(
     process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);
   }
 
-  if (options.detach) {
+  // With a signal, startServices says it once a late signal can no longer roll the start back.
+  if (options.detach && !options.signal) {
     process.stdout.write('[portler] services started in background\n');
   }
 
@@ -1002,11 +1003,16 @@ export async function startServices(
         ? stack.teardown(teardownOptions)
         : withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown(teardownOptions));
     if (signal?.aborted) {
-      // A signal during the lock's release still belongs to startup; tear down under the lock.
-      await foregroundTeardown({ keepAdopted: false });
+      // A signal during the lock's release still belongs to startup; tear down under the lock. With -d nothing supervises
+      // what it keeps, so it keeps what another run adopted while the lock was free.
+      await foregroundTeardown({ keepAdopted: stack.detached });
       return cancellation.exitCode()!;
     }
-    if (stack.detached) return 0;
+    if (stack.detached) {
+      cancellation.unlisten();
+      process.stdout.write('[portler] services started in background\n');
+      return 0;
+    }
 
     return await cancellation.handOff(() => waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive }));
   } catch (error) {
