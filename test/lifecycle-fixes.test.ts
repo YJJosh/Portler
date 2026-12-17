@@ -34,7 +34,9 @@ const config = (text: string) => fs.writeFile(path.join(projectDir, 'portler.yml
 describe('lifecycle fixes', () => {
   it('restart checks references before it stops anything', async () => {
     await config('services:\n  api:\n    command: exec sleep 30\n');
-    assert.equal(portler('up', '-d').status, 0);
+    const up = portler('up', '-d');
+    assert.equal(up.status, 0, up.stderr);
+    assert.equal(up.stdout.match(/services started in background/g)?.length, 1, up.stdout);
     await config('services:\n  api:\n    command: exec sleep 30\n    env: {TARGET: "${missing.url}"}\n');
     const restart = portler('restart', 'api');
     assert.notEqual(restart.status, 0);

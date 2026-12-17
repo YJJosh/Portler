@@ -990,7 +990,11 @@ export async function startServices(
       });
       // A signal that arrived after the last startup check still rolls back under this lock.
       if (signal?.aborted) {
-        await stack.teardown({ keepAdopted: false });
+        try {
+          await stack.teardown({ keepAdopted: false });
+        } catch (error) {
+          process.stderr.write(`[portler] warning: rollback was incomplete: ${(error as Error).message}. Run "portler down" to stop what is left.\n`);
+        }
         signal.throwIfAborted();
       }
       return stack;
