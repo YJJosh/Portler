@@ -31,7 +31,7 @@ portler update [--check [--json] | --force]
 | Flag | Description |
 | --- | --- |
 | `-f, --file <path>` | Use a specific portler.yml file (not for `init`; for `logs`, `-f` means `--follow`; use `--file` there) |
-| `-h, --help` | Show help (also `portler help`) |
+| `-h, --help` | Show help (also `portler help`). `portler <command> --help` or `portler help <command>` shows one command's flags, examples and notes |
 | `-v, --version` | Print the version (also `portler version`) |
 
 Portler options go before `--`: everything after it is the command `run` or `exec` runs.

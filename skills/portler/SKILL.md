@@ -32,6 +32,7 @@ portler k8s render [--prod] [--release deploy.json]      # render k8s YAML (pure
 portler check                             # advisories for runtime: versions, end-of-life dates
 portler lock [--upgrade|--check]          # pin runtime: versions and downloads in portler.lock
 portler update [--check|--force]          # update the standalone binary (npm, npx, checkout: prints the command)
+portler help <command>                    # one command's flags, examples and notes (also portler <command> --help)
 ```
 
 ## Working in a checkout
