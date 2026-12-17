@@ -1,6 +1,7 @@
 import { VERSION } from '../constants.ts';
 import { isForwardSpec, runForwardSupervisor } from '../k8s/index.ts';
 import { abandonedStalledReader } from '../process/relay.ts';
+import { abandonedLookups } from './bounded-runner.ts';
 import { parseArgs, podSettingFlags, UsageError } from './args.ts';
 import type { ParsedArgs } from './args.ts';
 import { commandCheck } from './commands/check.ts';
@@ -263,6 +264,7 @@ export async function runCli(): Promise<void> {
   }
   // The work is done, but its output is incomplete.
   if (outputFailed()) process.exitCode ||= 1;
-  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits.
-  if (abandonedStalledReader()) process.exit();
+  // A write to a reader that stopped reading stays pending, and Node waits for it before it exits; so does the open
+  // pipe of a lookup `--all` gave up on.
+  if (abandonedStalledReader() || abandonedLookups()) process.exit();
 }

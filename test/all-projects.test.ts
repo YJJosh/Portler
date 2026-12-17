@@ -10,7 +10,7 @@ import { forgetGoneProjectRecords, recordKnownProject } from '../src/cli/known-p
 import { DEADLINE_TEXT, runnerWithDeadline } from '../src/cli/bounded-runner.ts';
 import { usersOfAll } from '../src/cli/commands/volumes-all.ts';
 import { startIdentity } from '../src/process/identity.ts';
-import { runCopyPath, updatePids } from '../src/process/pids.ts';
+import { isPidAlive, runCopyPath, updatePids } from '../src/process/pids.ts';
 import type { PidServiceInfo } from '../src/types/index.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
@@ -357,7 +357,8 @@ describe('ps --all and a cluster', () => {
   }
 
   it('gives up on a cluster that does not answer, and says the project may run there', { timeout: 40_000 }, async () => {
-    const dir = await k8sProject('hung-cluster', k8sConfig);
+    // `old-api`: recorded by up k8s under a name portler.yml no longer has.
+    const dir = await k8sProject('hung-cluster', k8sConfig, ['api', 'old-api']);
     const kubectlDir = path.join(root, 'hung-kubectl');
     await fs.mkdir(kubectlDir, { recursive: true });
     await fs.writeFile(path.join(kubectlDir, 'kubectl'), '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
@@ -367,7 +368,7 @@ describe('ps --all and a cluster', () => {
       assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
       assert.equal(code, 3);
       assert.equal(entry.status, 'unknown');
-      assert.deepEqual(entry.services.map((service) => [service.name, service.status]), [['api', 'unknown']]);
+      assert.deepEqual(entry.services.map((service) => [service.name, service.status]).sort(), [['api', 'unknown'], ['old-api', 'unknown']]);
     } finally {
       await forget(dir);
     }
@@ -403,6 +404,39 @@ describe('ps --all and a cluster', () => {
 });
 
 describe('volumes --all and a stalled engine', () => {
+  it('starts no lookup after one missed its deadline', async () => {
+    const run = runnerWithDeadline(200, { stopAfterMiss: true });
+    assert.match((await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])).stderr, /did not answer within/);
+    const started = Date.now();
+    assert.match((await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])).stderr, /was not asked/);
+    assert.ok(Date.now() - started < 100);
+  });
+
+  it('stops its lookups and exits 130 on Ctrl-C, also when the engine ignores SIGTERM', { timeout: 20_000 }, async () => {
+    const stuck = path.join(root, 'stuck-bin');
+    await fs.mkdir(stuck, { recursive: true });
+    const marker = path.join(root, 'stuck-started');
+    await fs.writeFile(
+      path.join(stuck, 'docker'),
+      `#!/bin/sh\nif [ "$1" = version ]; then echo 29; exit 0; fi\nif [ "$1" = volume ] && [ "$2" = ls ]; then printf 'portler-a-1-x\\nportler-b-1-x\\n'; exit 0; fi\necho "$$" >> ${JSON.stringify(marker)}\ntrap '' TERM INT\nwhile :; do sleep 1; done\n`,
+      { mode: 0o755 },
+    );
+    const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'volumes', '-a'], {
+      cwd: root,
+      env: { ...process.env, PATH: `${stuck}${path.delimiter}${process.env.PATH}`, PORTLER_NO_UPDATE_CHECK: '1' },
+      stdio: 'ignore',
+    });
+    for (let tries = 0; tries < 100 && !(await fs.access(marker).then(() => true, () => false)); tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+    const started = Date.now();
+    child.kill('SIGINT');
+    const code = await new Promise<number | null>((resolve) => child.on('exit', (exitCode) => resolve(exitCode)));
+    assert.equal(code, 130);
+    assert.ok(Date.now() - started < 8_000, `took ${Date.now() - started} ms`);
+    const pids = (await fs.readFile(marker, 'utf8')).trim().split('\n').map(Number);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    for (const pid of pids) assert.equal(isPidAlive(pid), false, `lookup ${pid} still runs`);
+  });
+
   it('stops asking once a lookup did not answer', async () => {
     const asked: string[] = [];
     const results = await usersOfAll(['a', 'b', 'c', 'd', 'e'], 2, async (name) => {

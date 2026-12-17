@@ -41,7 +41,7 @@ interface VolumeView {
 }
 
 // Cancelled as a process group with SIGKILL after a grace period: an engine CLI that ignores SIGTERM cannot hold the list up.
-const runWithDeadline = runnerWithDeadline(ENGINE_DEADLINE_MS);
+const runWithDeadline = runnerWithDeadline(ENGINE_DEADLINE_MS, { stopAfterMiss: true });
 
 function engine(args: string[]): Promise<CommandResult> {
   return runWithDeadline(containerEngineCommand(), args);

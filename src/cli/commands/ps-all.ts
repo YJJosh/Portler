@@ -226,11 +226,13 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
   } else if (launch === 'recorded' && config) {
     const live = new Set(services.filter((service) => service.status !== 'dead' && !service.earlierRun).map((service) => service.name));
     const cluster = await clusterRows(config, live, runnerWithDeadline(CLUSTER_DEADLINE_MS, { shared: true })).catch((clusterError: Error) => ({ rows: [], unreachable: clusterError.message }));
+    for (const row of cluster.rows) replaceWithClusterRow(row.name, row.status);
     if (cluster.unreachable !== undefined) {
       clusterUnreachable = true;
       problems.push(`could not reach the cluster this project runs in (${cluster.unreachable})`);
+      // Also what `up k8s` recorded under a name portler.yml no longer has, which plain `ps` leaves out.
+      for (const name of (await launchedServices(known.dir).catch(() => undefined)) ?? []) replaceWithClusterRow(name, 'unknown');
     }
-    for (const row of cluster.rows) replaceWithClusterRow(row.name, row.status);
   } else if (launch === 'recorded') {
     // Without a portler.yml the cluster cannot be asked which Deployments are this project's: what `up k8s` recorded may run.
     clusterUnreachable = true;
