@@ -1643,6 +1643,14 @@ describe('portler lock', () => {
     assert.match(locked.stdout, /wrote yarn\.portler\.lock/);
     assert.equal(await fs.readFile(path.join(dir, 'yarn.lock'), 'utf8'), 'yarn lock\n');
     assert.equal((await portler(dir, ['lock', '--check', '--file', 'yarn.yml'])).status, 0);
+    // The hints name the --file the lock is for: plain "portler lock" would update another lock, or find no portler.yml.
+    await fs.writeFile(path.join(dir, 'yarn.yml'), ['runtime: node@22', 'services:', '  x:', '    command: x', ''].join('\n'));
+    const stale = await portler(dir, ['lock', '--check', '--file', 'yarn.yml']);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /run "portler lock --file yarn\.yml" to update yarn\.portler\.lock/);
+    const notLocked = await portler(dir, ['exec', '--file', 'yarn.yml', '--', 'node']);
+    assert.match(notLocked.stderr, /node@22 is not in yarn\.portler\.lock; run "portler lock --file yarn\.yml" to add it/);
+    await fs.writeFile(path.join(dir, 'yarn.yml'), ['runtime: node@24', 'services:', '  x:', '    command: x', ''].join('\n'));
 
     // A rule that sends some other host to nodejs.org makes nodejs.org a mirror here.
     const mirrored = await portler(await project(YAML), ['lock'], { env: { PORTLER_URL_REPLACEMENTS: JSON.stringify({ 'https://elsewhere.example/': 'https://nodejs.org/' }) } });

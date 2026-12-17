@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
-import { lockEntry, lockMismatch, lockPath, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
+import { lockCommand, lockEntry, lockMismatch, lockPath, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printable } from '../../util/terminal.ts';
 
@@ -20,9 +20,9 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
   const configName = path.basename(config.filePath);
 
   if (args.check) {
-    const lock = await readLock(file);
+    const lock = await readLock(file, config.filePath);
     if (!lock) {
-      process.stderr.write(`[portler] ${name} does not exist; run "portler lock" to write it\n`);
+      process.stderr.write(`[portler] ${name} does not exist; run "${lockCommand(config.filePath)}" to write it\n`);
       return 1;
     }
     const problems = [
@@ -34,7 +34,7 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
       ...[...lock.runtimes.keys()].filter((entry) => !entries.includes(entry)).map((entry) => `${entry}: in ${name}, not in ${configName}`),
     ];
     if (problems.length > 0) {
-      process.stderr.write(printable(`${problems.map((problem) => `[portler] ${problem}`).join('\n')}\n[portler] run "portler lock" to update ${name}\n`));
+      process.stderr.write(printable(`${problems.map((problem) => `[portler] ${problem}`).join('\n')}\n[portler] run "${lockCommand(config.filePath)}" to update ${name}\n`));
       return 1;
     }
     process.stdout.write(`${name} covers every runtime entry of ${configName} (${entries.length})\n`);
@@ -42,7 +42,7 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
   }
 
   // A file that is not a lock Portler can read is never overwritten.
-  const old = await readLock(file);
+  const old = await readLock(file, config.filePath);
   const runtimes = new Map<string, LockedRuntime>();
   for (const entry of entries) {
     const kept = old?.runtimes.get(entry);
