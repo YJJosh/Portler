@@ -247,7 +247,7 @@ export function dockerShellEnv(config: PortlerConfig, service: ServiceConfig, as
   const resolveOptions = { config, viewer: serviceViewer(config, service), self: service.name,
     exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments, config), assignments) };
   return Object.fromEntries(
-    Object.entries(build.args).map(([key, value]) => [buildArgCarrier(key), resolveEnvValue(value, assignments, resolveOptions)]),
+    Object.entries(build.args).map(([key, value]) => [buildArgCarrier(key), resolveEnvValue(value, assignments, { ...resolveOptions, envValue: true })]),
   );
 }
 

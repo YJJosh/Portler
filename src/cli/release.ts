@@ -12,9 +12,8 @@ import { findConfigFile, loadConfig, loadConfigFromText, withReleaseVolumeRoot }
 import { ConfigNotFoundError } from '../config/loader.ts';
 import { defaultDockerContainer } from '../config/naming.ts';
 import { ownBuild } from '../config/docker.ts';
-import { didYouMean } from '../util/suggest.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
-import { noCommandForImage } from './services.ts';
+import { noCommandForImage, unknownService } from './services.ts';
 import { UsageError } from './args.ts';
 
 export interface LoadedRenderInput {
@@ -142,7 +141,7 @@ export function validateRenderImageFlags(
   const known = Object.keys(config.services);
   for (const name of Object.keys(images)) {
     if (!Object.hasOwn(config.services, name)) {
-      throw new Error(`--image: unknown service "${name}"${didYouMean(name, known)}`);
+      throw new UsageError(`--image: ${unknownService(name, known).message}`);
     }
     if (!selected.has(name)) {
       throw new Error(

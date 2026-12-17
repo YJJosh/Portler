@@ -46,10 +46,52 @@ describe('help', () => {
     assert.equal(helpHelp.stderr, '');
   });
 
-  it('prints the main help and exits 0 for words that name no command', () => {
-    const result = spawnSync(process.execPath, ['--experimental-strip-types', 'bin/portler.ts', 'help', 'nope'], { encoding: 'utf8' });
-    assert.equal(result.status, 0);
-    assert.equal(result.stdout, helpText().text);
-    assert.match(result.stderr, /no help for "nope"/);
+  it('exits 2 with the usage error of an unknown command for help on words that name no command', () => {
+    const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', 'bin/portler.ts', ...args], { encoding: 'utf8' });
+    const unknown = '[portler] error: unknown command "upp" (did you mean "up"?). Run "portler --help" to see the commands.\n';
+    for (const args of [['upp'], ['help', 'upp'], ['upp', '--help'], ['--help', 'upp']]) {
+      const result = run(...args);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', unknown], args.join(' '));
+    }
+    assert.equal(run('compose', 'nope', '--help').stderr, '[portler] error: unknown compose subcommand "nope". Run "portler compose --help" to see its usage.\n');
+    assert.match(run('verison').stderr, /\(did you mean "version"\?\)/);
+    assert.deepEqual([run('volumes', 'nope', '--help').status, run('volumes', 'nope', '--help').stderr], [2, '[portler] error: unknown volumes subcommand "nope". Run "portler volumes --help" to see its usage.\n']);
+    // help and version have no page of their own: their help is the main help.
+    for (const args of [['help'], ['help', 'help'], ['help', 'version'], ['version', '--help'], ['--help', 'help'], ['-v', '--help']]) {
+      const result = run(...args);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, helpText().text, ''], args.join(' '));
+    }
+  });
+
+  it('shows the volumes help for each volumes subcommand', () => {
+    const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', 'bin/portler.ts', ...args], { encoding: 'utf8' });
+    for (const sub of ['list', 'fork', 'fork-set', 'remove', 'rm', 'remove-set', 'prune']) {
+      const result = run('volumes', sub, '--help');
+      assert.deepEqual([result.status, result.stderr], [0, ''], sub);
+      assert.match(result.stdout, /^portler volumes: /, sub);
+      assert.match(result.stdout, new RegExp(`^  portler volumes \\[?${sub === 'rm' ? 'remove' : sub}[\\] ]`, 'm'), sub);
+    }
+  });
+
+  it('gives every usage error exit 2 and points to the help that has the answer', () => {
+    const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', 'bin/portler.ts', ...args], { encoding: 'utf8' });
+    const cases: Array<[string[], string]> = [
+      [['up', '--bogus'], 'unknown flag "--bogus". Run "portler up --help" to see the available flags.'],
+      [['--help', '--bogus'], 'unknown flag "--bogus". Run "portler --help" to see the available flags.'],
+      [['upp', '--bogus'], 'unknown command "upp" (did you mean "up"?). Run "portler --help" to see the commands.'],
+      [['-f', 'other.yml', 'ps'], '"-f" goes after the command: portler ps --file other.yml'],
+      [['--file', 'my file.yml', 'logs', 'web'], `"--file" goes after the command: portler logs --file 'my file.yml' web`],
+      // `x` is a command too, but here the value of --file.
+      [['--file', 'x', 'ps'], '"--file" goes after the command: portler ps --file x'],
+      [['--no-restricted', 'web', 'k8s', 'render'], '"--no-restricted" goes after the command: portler k8s --no-restricted web render'],
+      [['-f', 'a.yml', 'upp'], '"-f" goes after the command: portler <command> --file a.yml. Run "portler --help" to see the commands.'],
+      [['-v', 'extra'], '-v takes no arguments or flags'],
+      [['-v', '--json'], '-v takes no arguments or flags'],
+      [['version', '--file', 'x'], 'version takes no arguments or flags'],
+    ];
+    for (const [args, message] of cases) {
+      const result = run(...args);
+      assert.deepEqual([result.status, result.stderr], [2, `[portler] error: ${message}\n`], args.join(' '));
+    }
   });
 });

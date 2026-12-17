@@ -111,3 +111,11 @@ describe('parseYaml edge cases from formatYaml output', () => {
     assert.deepEqual(parseYaml(`a: ${'['.repeat(50)}${']'.repeat(50)}\n`).a !== undefined, true);
   });
 });
+
+describe('quoted strings over several lines', () => {
+  it('say that a quoted string ends on its line and what to use instead', () => {
+    for (const text of ['env:\n  ML: "a\n    b"\n', "env:\n  ML: 'a\n    b'\n", '- "a\n  b"\n']) {
+      assert.throws(() => parseYaml(text, 'portler.yml'), /unterminated (double|single)-quoted string: Portler's YAML reads a quoted string only within one line; for text over several lines use a block scalar \(\| or >\)/, text);
+    }
+  });
+});

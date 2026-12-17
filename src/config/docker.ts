@@ -4,6 +4,7 @@ import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
 import { generatedDockerConfig } from './runtime.ts';
+import { assertContainerName, assertImageReference } from './image-ref.ts';
 import { isObject, normalizeEnvObject, normalizeStringArray, optionalString } from './scalars.ts';
 import type { DockerBuildConfig, DockerConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -62,6 +63,16 @@ function readDockerEnv(raw: UnknownMap, pathPrefix: string): UnknownMap {
   return normalizeEnvSpecs(normalizeEnvObject(raw.env ?? raw.environment, `${pathPrefix}.env/environment`), `${pathPrefix}.env`);
 }
 
+function optionalImage(value: unknown, name: string): string | undefined {
+  const image = optionalString(value, name);
+  return image === undefined ? undefined : assertImageReference(image, name);
+}
+
+function optionalContainerName(value: unknown, name: string): string | undefined {
+  const container = optionalString(value, name);
+  return container === undefined ? undefined : assertContainerName(container, name);
+}
+
 function normalizeDockerConfigFromObject(
   rawDocker: UnknownMap,
   serviceName: string,
@@ -70,12 +81,11 @@ function normalizeDockerConfigFromObject(
   fallbackImage?: string,
   fallbackImageExplicit?: true,
 ): DockerConfig {
-  const rawImage = optionalString(rawDocker.image, `${pathPrefix}.image`);
+  const rawImage = optionalImage(rawDocker.image, `${pathPrefix}.image`);
   const build = normalizeDockerBuild(rawDocker.build, rawDocker, serviceName, pathPrefix);
   const volumes = normalizeStringArray(rawDocker.volumes, `${pathPrefix}.volumes`);
-  const explicitContainerName =
-    optionalString(rawDocker.container_name, `${pathPrefix}.container_name`) ??
-    optionalString(rawDocker.containerName, `${pathPrefix}.containerName`);
+  const explicitContainerName = optionalContainerName(rawDocker.container_name, `${pathPrefix}.container_name`) ??
+    optionalContainerName(rawDocker.containerName, `${pathPrefix}.containerName`);
   const containerName = explicitContainerName ?? defaultDockerContainer(projectDir, serviceName);
   const imageExplicit = rawImage !== undefined || fallbackImageExplicit === true;
 
@@ -96,7 +106,7 @@ export function normalizeTopLevelDockerConfig(
   serviceName: string,
   projectDir: string,
 ): DockerConfig | undefined {
-  const rawImage = optionalString(rawService.image, `services.${serviceName}.image`);
+  const rawImage = optionalImage(rawService.image, `services.${serviceName}.image`);
   const build = normalizeDockerBuild(rawService.build, rawService, serviceName);
   const explicitType = optionalString(rawService.type, `services.${serviceName}.type`);
   const volumes = normalizeStringArray(rawService.volumes, `services.${serviceName}.volumes`);
@@ -132,7 +142,7 @@ export function normalizeDockerModeConfig(
 
   if (typeof rawDocker === 'string') {
     return {
-      image: rawDocker,
+      image: assertImageReference(rawDocker, `services.${serviceName}.docker`),
       imageExplicit: true,
       containerName: defaultDockerContainer(projectDir, serviceName),
       volumes: [],

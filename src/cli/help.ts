@@ -187,7 +187,8 @@ tools. Portler options go before "--". A portler.yml with only "runtime:" (no se
     usage: ['ps [service...] [--json]', 'ps --all [--json]'],
     about: `Lists the services Portler started for this project: mode, pid, status, port, URL and container.
 With --all, from any folder: every project Portler knows on this machine (each that "up" or
-"restart" ran in, and what still runs), running ones first, then the stopped ones.`,
+"restart" ran in, and what still runs), running ones first, then the stopped ones. Each is
+named by its folder, as in "down --all", with its "name:" after it when that differs.`,
     flags: [
       ['-a, --all', 'Every project on this machine, not only this one. Read-only: starts, stops and changes nothing'],
       ['--json', 'Print one JSON value instead of the table'],
@@ -520,12 +521,12 @@ export function helpText(words: readonly string[] = []): { text: string; found: 
   return found ? { text: commandHelp(found[0], found[1]), found: true } : { text: mainHelp(), found: words.length === 0 };
 }
 
-/** The main help, or one command's (`portler help up`, `portler up --help`). Help always exits 0, so words that name
- * no command print the main help with a note on stderr. */
-export function printHelp(words: readonly string[] = []): void {
+/** The main help, or one command's (`portler help up`, `portler up --help`). False, printing nothing, for words that
+ * name no command: the caller reports a usage error. */
+export function printHelp(words: readonly string[] = []): boolean {
   const help = helpText(words);
-  if (!help.found) process.stderr.write(`[portler] no help for "${words.join(' ')}"; these are the commands:\n`);
-  process.stdout.write(help.text);
+  if (help.found) process.stdout.write(help.text);
+  return help.found;
 }
 
 /** Every command the help covers, as typed after `portler`. */
