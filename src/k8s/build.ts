@@ -6,7 +6,7 @@ import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv, proxyVariableSource } from '../net/proxy.ts';
 import { currentPolicy } from '../net/settings.ts';
-import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecret, type GeneratedBuild, type ImageNetwork } from '../runtime/dockerfile.ts';
+import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import { maskUrlCredentials } from '../util/url-credentials.ts';
@@ -71,7 +71,7 @@ function loopbackProxy(env: NodeJS.ProcessEnv): { name: string; url: URL } | und
 }
 
 /** Why a build cannot use a proxy on this machine, and what to use. Docker Desktop (macOS, Windows) reaches this
- * machine as host.docker.internal, from a build too; Docker on Linux has no such name in a build. */
+ * machine as host.docker.internal, from a build too; Docker Engine on Linux has no such name in a build. */
 export function loopbackProxyHint(source: string, url: URL, platform: NodeJS.Platform = process.platform, engine = containerEngine()): string {
   const hint = `${source} points at this machine, which a Docker build cannot reach; use an address the build container can reach`;
   if (engine !== 'docker' || (platform !== 'darwin' && platform !== 'win32')) return hint;
@@ -90,9 +90,8 @@ const NO_SECRETS: BuildSecrets = { args: [], env: {}, cleanup: async () => {} };
 
 /** The BuildKit secrets a generated build mounts. Only the CA goes through a file, which is no secret: one an
  * interrupted build leaves behind does no harm. */
-export async function buildSecrets(network: (ImageNetwork & Partial<GeneratedBuild>) | undefined): Promise<BuildSecrets> {
-  const scripts = network?.scripts ?? [];
-  if (!network || (network.caFiles.length === 0 && network.loginHosts.length === 0 && network.apt.length === 0 && scripts.length === 0)) return NO_SECRETS;
+export async function buildSecrets(network: ImageNetwork | undefined): Promise<BuildSecrets> {
+  if (!network || (network.caFiles.length === 0 && network.loginHosts.length === 0 && network.apt.length === 0)) return NO_SECRETS;
   const args: string[] = [];
   const env: Record<string, string> = {};
   // One curl config per host, holding only that host's login.
@@ -115,15 +114,8 @@ export async function buildSecrets(network: (ImageNetwork & Partial<GeneratedBui
     args.push('--secret', `id=${APT_LOGIN_SECRET},env=PORTLER_BUILD_APT_LOGIN`);
   }
   const aptHttps = network.apt.some(({ to }) => to.startsWith('https:'));
-  if (network.caFiles.length === 0 && !aptHttps && scripts.length === 0) return { args, env, cleanup: async () => {} };
+  if (network.caFiles.length === 0 && !aptHttps) return { args, env, cleanup: async () => {} };
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-build-'));
-  // The install steps' scripts, which keeps them out of the steps Docker prints. Files, not variables: a remote
-  // Podman before 5.8 reads an `env=` secret from its own environment.
-  for (const [index, script] of scripts.entries()) {
-    const file = path.join(dir, `install-${index}.sh`);
-    await fs.writeFile(file, script.content);
-    args.push('--secret', `id=${script.id},src=${file}`);
-  }
   if (network.caFiles.length > 0) {
     const file = path.join(dir, 'ca.pem');
     await fs.writeFile(file, caBundle(network.caFiles));
@@ -159,7 +151,7 @@ export async function buildServiceImages(
   signal?: AbortSignal,
   loadedBaseEnv?: EnvMap,
   /** What writeGeneratedDockerfiles returned: each generated build's CA files and login hosts. */
-  networks?: ReadonlyMap<string, GeneratedBuild>,
+  networks?: ReadonlyMap<string, ImageNetwork>,
   /** A plain build's environment, as the service shell would build it with (dockerHostEnv); else this process's. */
   hostEnvs?: ReadonlyMap<string, EnvMap>,
 ): Promise<string[]> {
@@ -177,8 +169,6 @@ export async function buildServiceImages(
     // BuildKit the build fails instead of copying them in.
     // The proxy the downloads use (policy, environment, user config) replaces the environment's, in both spellings
     // (apt reads only `http_proxy`, curl never `HTTP_PROXY`), so `--build-arg HTTPS_PROXY` passes it by name.
-    // Its install steps need the scripts writeGeneratedDockerfiles wrote with it.
-    if (generated && !networks?.has(serviceName)) throw new Error(`internal: the image build for ${serviceName} has no Dockerfile written in this run`);
     const secrets = generated ? await buildSecrets(networks?.get(serviceName)) : NO_SECRETS;
     const proxied = generated ? proxyEnv() : undefined;
     const env = proxied

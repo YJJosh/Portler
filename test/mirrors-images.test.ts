@@ -8,9 +8,8 @@ import { loadConfig } from '../src/config/index.ts';
 import { configForRunMode } from '../src/config/docker.ts';
 import { fullImageName, mirroredImage, pullThroughMirror } from '../src/net/images.ts';
 import { normalizeImageRules, resetNetworkSettings } from '../src/net/settings.ts';
-import { aptMirrors, imageNetwork, renderDockerBuild, type ImageRuntime } from '../src/runtime/dockerfile.ts';
+import { aptMirrors, imageNetwork, renderDockerfile, type ImageRuntime } from '../src/runtime/dockerfile.ts';
 import { buildSecrets } from '../src/k8s/build.ts';
-import { inline } from './inline-install.ts';
 
 const dirs: string[] = [];
 // This machine's own mirror settings stay out of the tests, and come back after them.
@@ -60,7 +59,7 @@ async function dockerfile(yaml: string[]): Promise<string[]> {
   await fs.writeFile(path.join(dir, 'portler.yml'), `${['services:', '  api:', '    runtime: node@24', '    command: node app.js', ...yaml].join('\n')}\n`);
   const config = configForRunMode(await loadConfig(dir), 'docker');
   const runtimes = new Map([['node@24', NODE]]);
-  return inline(renderDockerBuild(config, config.services.api!, runtimes, imageNetwork(runtimes.values()))).split('\n');
+  return renderDockerfile(config, config.services.api!, runtimes, imageNetwork(runtimes.values())).split('\n');
 }
 
 describe('image mirrors', () => {

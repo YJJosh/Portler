@@ -154,7 +154,7 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
       const dockerfile = path.join(projectDir, '.portler', 'build', 'api.Dockerfile');
       const builds = (await fs.readFile(log, 'utf8')).split('\n').filter((call) => call.startsWith('build '));
       assert.equal(builds.length, 1);
-      assert.match(builds[0]!, new RegExp(` -f ${dockerfile} --secret id=portler-install-[0-9a-f]{12},src=\\S+ ${projectDir}$`));
+      assert.match(builds[0]!, new RegExp(` -f ${dockerfile} ${projectDir}$`));
       assert.match(await fs.readFile(dockerfile, 'utf8'), /RUN \["sh","-lc","npm ci"\]/, 'the setup step k8s mode does not run here is in the image');
       await stopServices(projectDir);
       await releasePorts(projectDir);

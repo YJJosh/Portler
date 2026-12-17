@@ -16,7 +16,7 @@ import { serviceManifests } from '../src/k8s/manifests.ts';
 import { dockerShellCommand } from '../src/process/docker.ts';
 import { imageRuntimeDir, type ImageRuntime } from '../src/runtime/dockerfile.ts';
 import type { Artifact } from '../src/runtime/tools.ts';
-import { dockerfileIgnorePath, generatedDockerfilePath, renderDockerBuild, renderDockerignore, writeGeneratedDockerfiles } from '../src/runtime/index.ts';
+import { dockerfileIgnorePath, generatedDockerfilePath, renderDockerfile, renderDockerignore, writeGeneratedDockerfiles } from '../src/runtime/index.ts';
 import { hostTarget, IMAGE_TARGETS, targetName } from '../src/runtime/platform.ts';
 import { installRelease } from '../src/runtime/store.ts';
 import { RUNTIME_TOOLS } from '../src/runtime/tools.ts';
@@ -24,14 +24,6 @@ import { checkUrl, displayUrl } from '../src/runtime/http.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
-import { inline } from './inline-install.ts';
-
-// The Dockerfile writeGeneratedDockerfiles wrote, then the copies of its install scripts.
-const written = async (dir: string, service: string): Promise<string> => {
-  const copies = path.join(dir, '.portler', 'build', `${service}.install`);
-  const files = await fs.readdir(copies).catch(() => []);
-  return [await fs.readFile(generatedDockerfilePath(dir, service), 'utf8'), ...(await Promise.all(files.sort().map((file) => fs.readFile(path.join(copies, file), 'utf8'))))].join('\n');
-};
 
 const cli = path.resolve(import.meta.dirname, '../bin/portler.ts');
 // The fake nodejs.org signs with the test key; this process and each Portler it starts accept that key.
@@ -834,7 +826,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     }
 
     const docker = configForRunMode(raw, 'docker');
-    assert.ok(inline(renderDockerBuild(docker, docker.services.web!, IMAGE_RUNTIMES)).split('\n').some((line) => line.startsWith('RUN ["sh","-c","own() {') && line.endsWith(`own '/data' && own '/cache'"]`)));
+    assert.ok(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').some((line) => line.startsWith('RUN ["sh","-c","own() {') && line.endsWith(`own '/data' && own '/cache'"]`)));
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
     assert.match(shell, ownerFix);
@@ -860,7 +852,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
   it('gives the image user the folders it creates above a volume, and keeps the owner of those that were there', async () => {
     const dir = await project(['services:', '  web: { runtime: node@24, command: node x, volumes: ["@other:/home/app/.cache/other", "@t:/tmp", "@up:/home/x/../../tmp/../home/app/.cache/other/"] }']);
     const docker = configForRunMode(await loadConfig(dir), 'docker');
-    const step = inline(renderDockerBuild(docker, docker.services.web!, IMAGE_RUNTIMES)).split('\n').find((line) => line.startsWith('RUN ["sh","-c","own() {'));
+    const step = renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').find((line) => line.startsWith('RUN ["sh","-c","own() {'));
     assert.ok(step, 'a step makes the folders');
     const root = path.join(dir, 'root');
     await fs.mkdir(path.join(root, 'home', 'app'), { recursive: true });
@@ -892,7 +884,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     ]);
     const raw = await loadConfig(dir);
     const docker = configForRunMode(raw, 'docker');
-    assert.ok(inline(renderDockerBuild(docker, docker.services.web!, IMAGE_RUNTIMES)).split('\n').some((line) => line.endsWith(`own '/scratch' && own '/app/seed' && own '/ro'"]`)), 'no folder for a bind mount, whose target may be a file');
+    assert.ok(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').some((line) => line.endsWith(`own '/scratch' && own '/app/seed' && own '/ro'"]`)), 'no folder for a bind mount, whose target may be a file');
 
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     assert.match(shell, / -v portler-[\w-]+-seed:\/app\/seed:nocopy /, 'the check copies no image files into a nocopy volume');
@@ -938,33 +930,6 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(prod.services['prod-only']!.docker!.command, 'node server.js');
   });
 
-  it('keeps the install script out of the step, which Docker prints several times when it fails', async () => {
-    const dir = await project(YAML, { 'apps/api/x': '' });
-    const config = configForRunMode(await loadConfig(dir), 'docker');
-    const build = renderDockerBuild(config, config.services.api!, IMAGE_RUNTIMES);
-    const steps = build.dockerfile.split('\n').filter((line) => line.includes('portler-install-'));
-    assert.equal(steps.length, 2, build.dockerfile);
-    for (const [index, step] of steps.entries()) {
-      const script = build.scripts[index]!;
-      assert.equal(step, `RUN --mount=type=secret,id=${script.id},required=true ["sh","/run/secrets/${script.id}"]`);
-      assert.ok(step.length < 140, step);
-      // Docker's cache ignores a secret's content: the id changes with it.
-      assert.equal(script.id, `portler-install-${createHash('sha256').update(script.content).digest('hex').slice(0, 12)}`);
-    }
-    assert.deepEqual(build.scripts.map((script) => script.file.replace(/-[0-9a-f]{12}\.sh$/, '')), ['.portler/build/api.install/node-24.2.0', '.portler/build/api.install/go-1.27.1']);
-    assert.ok(build.scripts[0]!.content.startsWith("set -eu\ndir='/opt/portler/runtimes/node/24.2.0'\nget() {\n"));
-    assert.doesNotMatch(build.dockerfile, /get\(\) \{|curl -/, 'no script in the Dockerfile');
-    assert.match(renderDockerignore(config, config.services.api!, undefined), /\n\.portler\n/, 'and none in the build context, which COPY puts into the image');
-    const { buildSecrets } = await import('../src/k8s/build.ts');
-    const secrets = await buildSecrets({ caFiles: [], loginHosts: [], apt: [], aptLoginHosts: [], scripts: build.scripts });
-    // Files: a remote Podman before 5.8 reads an `env=` secret from its own environment.
-    const sources = secrets.args.filter((arg) => arg !== '--secret').map((arg) => /^id=([^,]+),src=(.+)$/.exec(arg)!);
-    assert.deepEqual(sources.map((match) => match[1]), build.scripts.map((script) => script.id));
-    for (const [index, match] of sources.entries()) assert.equal(await fs.readFile(match[2]!, 'utf8'), build.scripts[index]!.content);
-    await secrets.cleanup();
-    await assert.rejects(fs.access(sources[0]![2]!), 'gone after the build');
-  });
-
   it('names host.docker.internal for a proxy on this machine with Docker Desktop', async () => {
     const { loopbackProxyHint } = await import('../src/k8s/build.ts');
     const url = new URL('http://user:secret@127.0.0.1:47811');
@@ -977,7 +942,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
   it('writes a Dockerfile that downloads each tool, checks it, and runs the setup steps with the right tools', async () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
-    const lines = inline(renderDockerBuild(config, config.services.api!, IMAGE_RUNTIMES)).split('\n');
+    const lines = renderDockerfile(config, config.services.api!, IMAGE_RUNTIMES).split('\n');
     assert.deepEqual(lines.slice(2, 5), [
       'FROM docker.io/library/debian:13-slim',
       'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 && rm -rf /var/lib/apt/lists/*',
@@ -1010,19 +975,19 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     ]);
 
     const prod = applyProduction(config, true);
-    assert.ok(inline(renderDockerBuild(prod, prod.services.api!, IMAGE_RUNTIMES)).includes('RUN ["sh","-lc","pnpm install --frozen-lockfile"]'), 'prod.setup replaces setup in the image too');
+    assert.ok(renderDockerfile(prod, prod.services.api!, IMAGE_RUNTIMES).includes('RUN ["sh","-lc","pnpm install --frozen-lockfile"]'), 'prod.setup replaces setup in the image too');
 
     // A tool's setup command is a file of the install: './Install', not a command looked up on PATH.
     const erlang = { ...imageRuntime('erlang', '28.1'), setup: RUNTIME_TOOLS.erlang!.setup!(IMAGE_TARGETS.amd64)! };
     const erlangConfig = configForRunMode(await loadConfig(await project(['services:', '  api:', '    runtime: erlang@28', '    command: x'])), 'docker');
-    const withErlang = inline(renderDockerBuild(erlangConfig, erlangConfig.services.api!, new Map([['erlang@28', erlang]]))).split('\n').find((line) => line.includes('erlang/28.1'))!;
+    const withErlang = renderDockerfile(erlangConfig, erlangConfig.services.api!, new Map([['erlang@28', erlang]])).split('\n').find((line) => line.includes('erlang/28.1'))!;
     assert.ok(runScript(withErlang).includes(`\n(cd "$dir" && './Install' '-cross' '-minimal' "$dir")\ntest -x "$dir"/'bin/erl'`), runScript(withErlang));
 
     // Files an archive leaves out on this machine (Rust's manifest.in) stay out of the image too.
     const rust = imageRuntime('rust', '1.83.0');
     rust.downloads.amd64 = rust.downloads.amd64!.map((artifact) => ({ ...artifact, skip: ['manifest.in'] }));
     const rustConfig = configForRunMode(await loadConfig(await project(['services:', '  api:', '    runtime: rust@1.83.0', '    command: x'])), 'docker');
-    const withRust = runScript(inline(renderDockerBuild(rustConfig, rustConfig.services.api!, new Map([['rust@1.83.0', rust]]))).split('\n').find((line) => line.includes('rust/1.83.0'))!);
+    const withRust = runScript(renderDockerfile(rustConfig, rustConfig.services.api!, new Map([['rust@1.83.0', rust]])).split('\n').find((line) => line.includes('rust/1.83.0'))!);
     assert.ok(withRust.includes(`\n  shift 6; for skip in "$@"; do rm -rf "/tmp/runtime.unpacked/$root/$skip"; done\n`), withRust);
     assert.ok(withRust.includes(`tar.gz 'rust' '' 'manifest.in' ;;`), withRust);
   });
@@ -1032,19 +997,19 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const both = configForRunMode(await loadConfig(await project(['runtime: node@24', 'setup: npm ci', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
     const untooled = configForRunMode(await loadConfig(await project(['setup: make prepare', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
     const installs = (text: string) => text.split('\n').filter((line) => line.includes('get() {')).map((line) => /runtimes\/(\w+\/[\d.]+)'/.exec(line)![1]);
-    assert.deepEqual(installs(inline(renderDockerBuild(same, same.services.api!, IMAGE_RUNTIMES))), ['node/24.2.0']);
-    assert.deepEqual(installs(inline(renderDockerBuild(both, both.services.api!, IMAGE_RUNTIMES))), ['node/24.2.0', 'node/22.5.0']);
-    const lines = inline(renderDockerBuild(untooled, untooled.services.api!, IMAGE_RUNTIMES)).split('\n');
+    assert.deepEqual(installs(renderDockerfile(same, same.services.api!, IMAGE_RUNTIMES)), ['node/24.2.0']);
+    assert.deepEqual(installs(renderDockerfile(both, both.services.api!, IMAGE_RUNTIMES)), ['node/24.2.0', 'node/22.5.0']);
+    const lines = renderDockerfile(untooled, untooled.services.api!, IMAGE_RUNTIMES).split('\n');
     const copy = lines.indexOf('COPY --chown=10001:10001 . .');
     assert.ok(lines.findIndex((line) => line.includes('get() {')) < copy, 'every install comes before the project is copied');
     assert.ok(lines.indexOf('RUN ["sh","-lc","make prepare"]') < lines.findIndex((line, i) => i > copy && line.includes('node/22.5.0/bin')), 'a top-level step without top-level tools runs before the service\'s are put on PATH');
-    assert.throws(() => inline(renderDockerBuild(same, same.services.api!, new Map())), /service "api": node@24 was not resolved for the image/);
+    assert.throws(() => renderDockerfile(same, same.services.api!, new Map()), /service "api": node@24 was not resolved for the image/);
     const unused = configForRunMode(await loadConfig(await project(['runtime: node@24', 'services:', '  api:', '    runtime: node@22', '    command: node x'])), 'docker');
-    assert.match(inline(renderDockerBuild(unused, unused.services.api!, new Map([['node@22', IMAGE_RUNTIMES.get('node@22')!]]))), /node\/22\.5\.0/, 'top-level entries without top-level setup are not needed');
+    assert.match(renderDockerfile(unused, unused.services.api!, new Map([['node@22', IMAGE_RUNTIMES.get('node@22')!]])), /node\/22\.5\.0/, 'top-level entries without top-level setup are not needed');
     const dollar = configForRunMode(await loadConfig(await project(['services:', '  api:', "    cwd: app $src it's", '    runtime: node@24', '    command: node x'])), 'docker');
     const broken = configForRunMode(await loadConfig(await project(['services:', '  api:', '    cwd: "a\\nb"', '    runtime: node@24', '    command: node x'])), 'docker');
-    assert.throws(() => inline(renderDockerBuild(broken, broken.services.api!, IMAGE_RUNTIMES)), /cwd "a\nb" has a line break, which a Dockerfile cannot hold/);
-    assert.ok(inline(renderDockerBuild(dollar, dollar.services.api!, IMAGE_RUNTIMES)).includes("\nWORKDIR /app/app \\$src it\\'s\n"), 'Docker would expand $src and read the quote');
+    assert.throws(() => renderDockerfile(broken, broken.services.api!, IMAGE_RUNTIMES), /cwd "a\nb" has a line break, which a Dockerfile cannot hold/);
+    assert.ok(renderDockerfile(dollar, dollar.services.api!, IMAGE_RUNTIMES).includes("\nWORKDIR /app/app \\$src it\\'s\n"), 'Docker would expand $src and read the quote');
   });
 
   it('keeps what setup creates, the env files and Portler\'s state out of the image', async () => {
@@ -1082,27 +1047,18 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       assert.match(await fs.readFile(dockerfileIgnorePath(dir, 'api'), 'utf8'), /\n\npodman-only\n\n# Added by Portler/, 'Podman reads .containerignore first');
       delete process.env.PORTLER_CONTAINER_ENGINE;
       await writeGeneratedDockerfiles(config, ['api', 'web', 'db']);
-      // A copy from an older build goes on the next write: only this build's scripts stay.
-      const stale = path.join(dir, '.portler', 'build', 'api.install', 'node-24.1.0-000000000000.sh');
-      await fs.writeFile(stale, 'old\n');
-      await writeGeneratedDockerfiles(config, ['api', 'web', 'db']);
-      await assert.rejects(fs.access(stale), 'an old copy is removed');
     } finally {
       for (const key of [...Object.keys(upstream.env), 'PORTLER_GLOBAL_DIR', 'PORTLER_CONTAINER_ENGINE']) {
         if (saved[key] === undefined) delete process.env[key];
         else process.env[key] = saved[key];
       }
     }
-    assert.deepEqual((await fs.readdir(path.join(dir, '.portler', 'build'))).sort(), ['api.Dockerfile', 'api.Dockerfile.dockerignore', 'api.install']);
+    assert.deepEqual((await fs.readdir(path.join(dir, '.portler', 'build'))).sort(), ['api.Dockerfile', 'api.Dockerfile.dockerignore']);
     assert.match(await fs.readFile(dockerfileIgnorePath(dir, 'api'), 'utf8'), /\n\ntmp\n\n# Added by Portler/);
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     const goSum = createHash('sha256').update(await archive('go', 'go', '1.27.1')).digest('hex');
     const nodeSum = createHash('sha256').update(await archive('node-v24.2.0-linux-arm64', 'node', '24.2.0')).digest('hex');
-    const copies = path.join(dir, '.portler', 'build', 'api.install');
-    const files = (await fs.readdir(copies)).sort();
-    assert.deepEqual(files.map((file) => file.replace(/-[0-9a-f]{12}\.sh$/, '')), ['go-1.27.1', 'node-24.2.0'], 'a copy of each install script to read');
-    const scripts = (await Promise.all(files.map((file) => fs.readFile(path.join(copies, file), 'utf8')))).join('\n');
-    for (const file of files) assert.ok(dockerfile.includes(`--mount=type=secret,id=portler-install-${file.slice(-15, -3)},required=true`), dockerfile);
+    const scripts = dockerfile.split('\n').filter((line) => line.includes('get() {')).map(runScript).join('\n');
     assert.ok(scripts.includes(getLine('amd64', `${upstream.url}/go/go1.27.1.linux-amd64.tar.gz`, goSum, 'go')), scripts);
     assert.ok(scripts.includes(getLine('arm64', `${upstream.url}/node/v24.2.0/node-v24.2.0-linux-arm64.tar.gz`, nodeSum, 'node-v24.2.0-linux-arm64')), scripts);
     await assert.rejects(fs.access(path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`)), 'nothing is installed on this machine for the image');
@@ -1146,11 +1102,11 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     const calls = (await fs.readFile(log, 'utf8')).split('\n').filter(Boolean);
     const image = configForRunMode(await loadConfig(dir), 'docker').services.api!.docker!.image;
     assert.equal(calls[0], 'version --format {{.Server.Version}}', 'up first asks whether Docker answers');
-    assert.match(calls[1]!, new RegExp(`^build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} --secret id=portler-install-[0-9a-f]{12},src=\\S+ ${dir}$`), 'then the build comes before any other docker call, with the install script as a secret');
+    assert.equal(calls[1], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'then the build comes before any other docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
     assert.equal(await fs.readFile(path.join(dir, 'buildkit.txt'), 'utf8'), '1\n', 'only BuildKit reads the Dockerfile\'s own ignore file');
     assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc exec node server.js`)), calls.join('\n'));
-    const dockerfile = await written(dir, 'api');
+    const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     assert.match(dockerfile, /RUN \["sh","-lc","echo on-host > service-setup\.txt"\]/);
     assert.match(dockerfile, /node-v24\.2\.0-linux-x64\.tar\.gz/, 'the image gets the version this machine runs');
     assert.equal(await fs.readFile(path.join(dir, 'root-setup.txt'), 'utf8'), 'node 24.2.0\n', 'top-level setup runs on this machine with the top-level tools');
@@ -1235,7 +1191,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(up.status, 0, up.stdout + up.stderr);
     const build = (await fs.readFile(log, 'utf8')).split('\n').find((call) => call.startsWith('build '))!;
     // Both cases: apt reads only the lowercase name, curl never the uppercase HTTP_PROXY.
-    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy --secret id=portler-ca,src=\S+ --secret id=portler-login-0,env=PORTLER_BUILD_LOGIN_0 --secret id=portler-install-[0-9a-f]{12},src=\S+ /);
+    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy --secret id=portler-ca,src=\S+ --secret id=portler-login-0,env=PORTLER_BUILD_LOGIN_0 /);
     assert.doesNotMatch(build, /proxypass|s3cret/, 'no secret in the process list');
     // printenv adds a line break of its own.
     assert.equal((await fs.readFile(path.join(dir, 'secret-portler-login-0'), 'utf8')).trimEnd(), `header = "Authorization: Basic ${Buffer.from('ci:s3cret').toString('base64')}"`, 'only the login of the mirror the image downloads from');
@@ -1243,11 +1199,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     await assert.rejects(fs.access(/src=(\S+)/.exec(build.slice(build.indexOf('id=portler-ca')))![1]!), 'the CA file is gone after the build');
 
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
-    assert.match(dockerfile, /\nRUN --mount=type=secret,id=portler-ca,required=true \["sh","-c","cp \/run\/secrets\/portler-ca \/usr\/local\/share\/ca-certificates\/portler-ca.crt && update-ca-certificates # sha256 [0-9a-f]{64}"\]\nENV NODE_EXTRA_CA_CERTS=\/etc\/ssl\/certs\/ca-certificates.crt\nRUN groupadd [^\n]*\nRUN --mount=type=secret,id=(portler-install-[0-9a-f]{12}),required=true --mount=type=secret,id=portler-login-0,required=true \["sh","\/run\/secrets\/\1"\]\n/);
-    const install = await fs.readFile(path.join(dir, `secret-${/id=(portler-install-[0-9a-f]{12})/.exec(dockerfile)![1]}`), 'utf8');
-    assert.match(install, /\n {2}amd64\) get 'http:\/\/127\.0\.0\.1:\d+\/node\/[^']+' sha256 '[0-9a-f]{64}' tar\.gz '[^']+' \/run\/secrets\/portler-login-0 ;;/, 'the build got the install script as a secret');
-    assert.match(install, /curl [^\n]*\$\{6:\+-K "\$6"\} "\$1"/, 'curl reads the login from the secret');
-    assert.doesNotMatch(install, /s3cret|BEGIN CERTIFICATE/);
+    assert.match(dockerfile, /\nRUN --mount=type=secret,id=portler-ca,required=true \["sh","-c","cp \/run\/secrets\/portler-ca \/usr\/local\/share\/ca-certificates\/portler-ca.crt && update-ca-certificates # sha256 [0-9a-f]{64}"\]\nENV NODE_EXTRA_CA_CERTS=\/etc\/ssl\/certs\/ca-certificates.crt\nRUN groupadd [^\n]*\nRUN --mount=type=secret,id=portler-login-0,required=true \["sh","-c",".*amd64\) get 'http:\/\/127\.0\.0\.1:\d+\/node\/[^']+' sha256 '[0-9a-f]{64}' tar\.gz '[^']+' \/run\/secrets\/portler-login-0 ;;/);
+    assert.match(dockerfile, /curl [^"]*\$\{6:\+-K \\"\$6\\"\} \\"\$1\\"/, 'curl reads the login from the secret');
     assert.doesNotMatch(dockerfile, /s3cret|BEGIN CERTIFICATE/, 'neither the login nor the CA is written into the Dockerfile');
     assert.match(await fs.readFile(`${generatedDockerfilePath(dir, 'api')}.dockerignore`, 'utf8'), /\nnetrc\n/, 'a netrc in the project stays out of the image');
     const caHash = createHash('sha256').update(await fs.readFile(path.join(dir, 'secret-portler-ca'))).digest('hex');
@@ -1313,8 +1266,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
         '  file=$(printf "%s\\n" "$@" | grep -A1 -x -- -f | tail -n 1)',
         '  echo "#7 [4/6] RUN [sh -c set -eu ...]" >&2',
         '  echo "#7 0.300 curl: (7) Failed to connect to 127.0.0.1 port 3128 after 0 ms: Could not connect to server" >&2',
-        '  script=$(printf "%s\\n" "$@" | sed -n "s/^id=portler-install-[0-9a-f]*,src=//p" | head -n 1)',
-        `  echo "#7 0.301 $(grep -o "portler: could not download [^']*" "$script" | head -n 1)" >&2`,
+        `  echo "#7 0.301 $(grep -o "portler: could not download [^']*" "$file" | head -n 1)" >&2`,
         '  echo "#7 ERROR: process did not complete successfully: exit code: 1" >&2',
         '  echo "ERROR: failed to solve: exit code: 1" >&2',
         '  exit 1',
@@ -1361,7 +1313,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       env: { paths: [], env: {}, defaults: {} },
     });
     const config = configForRunMode(await loadConfig(dir), 'docker');
-    const render = (zipSum: string) => inline(renderDockerBuild(config, config.services.api!, new Map([['node@24', runtime(zipSum)]]))).split('\n');
+    const render = (zipSum: string) => renderDockerfile(config, config.services.api!, new Map([['node@24', runtime(zipSum)]])).split('\n');
     const lines = render(await digest('sha512', 'tool.zip'));
     assert.equal(lines[3], 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git unzip xz-utils && rm -rf /var/lib/apt/lists/*');
 
@@ -1410,7 +1362,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       ['github:acme/b@1', runtime('github:acme/b', { url: 'https://example.test/b-linux-amd64', checksum: { algorithm: 'sha256', hex: await sum('b-linux-amd64') }, format: 'file', root: 'b' })],
     ]);
     const config = configForRunMode(await loadConfig(dir), 'docker');
-    const scripts = inline(renderDockerBuild(config, config.services.api!, runtimes)).split('\n').filter((line) => line.includes('get() {')).map(runScript);
+    const scripts = renderDockerfile(config, config.services.api!, runtimes).split('\n').filter((line) => line.includes('get() {')).map(runScript);
     assert.ok(scripts[0]!.includes(`dir='/opt/portler/runtimes/github/acme/a/1.0.0'`), 'no ":" in the folder, which goes on PATH');
     const stubs = path.join(dir, 'stubs');
     await fs.mkdir(stubs);
@@ -1906,7 +1858,7 @@ describe('portler lock', () => {
     Object.assign(process.env, upstream.env, { PORTLER_GLOBAL_DIR: path.join(dir, '.global') });
     try {
       await withNewRelease(() => writeGeneratedDockerfiles(config, ['api']));
-      const dockerfile = await written(dir, 'api');
+      const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
       assert.match(dockerfile, /node-v24\.2\.0-linux-x64\.tar\.gz/);
       assert.doesNotMatch(dockerfile, /24\.3\.0/);
 
