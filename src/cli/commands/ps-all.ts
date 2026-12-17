@@ -224,7 +224,7 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
   }
   const shared = await Promise.all(kept.map(({ name, info, liveness: entry }) => sharedLabel(config, name, info, entry)));
   // Also with nothing recorded yet: `up` may still be in its setup steps.
-  const holder = folder === 'present' ? await lifecycleLockHolder(known.dir).catch(() => null) : null;
+  const holder = folder === 'present' && unsafe === null ? await lifecycleLockHolder(known.dir).catch(() => null) : null;
   const startingBy = holder?.purpose !== undefined && STARTING_PURPOSES.includes(holder.purpose) ? `${holder.purpose}, pid ${holder.pid}` : null;
   const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) =>
     recordedService(config, name, info, entry, shared[index]!, earlierRun, holder !== null && !earlierRun && info.startingBy === holder.pid && entry.status === 'running'));
