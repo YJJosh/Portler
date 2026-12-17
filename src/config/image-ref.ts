@@ -22,7 +22,7 @@ export function assertImageReference(value: string, name: string): string {
 /** Throws unless `value` is a container name Docker takes. */
 export function assertContainerName(value: string, name: string): string {
   if (!CONTAINER_NAME.test(value)) {
-    throw new Error(`${name} "${value}" is not a Docker container name: use at least two letters, digits, "_", "." or "-", starting with a letter or digit`);
+    throw new Error(`${name} "${value}" is not a Docker container name: use two or more characters: letters, digits, "_", "." or "-", starting with a letter or digit`);
   }
   return value;
 }

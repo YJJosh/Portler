@@ -73,7 +73,7 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | `build` | string \| object | — | Docker build config; makes this a Docker service. See [build](#build) |
 | `dockerfile` | string | — | Shorthand for `build: {context: ., dockerfile: ...}` |
 | `volumes` | list | `[]` | Docker volumes; makes this a Docker service. See [volumes](#volumes) |
-| `container_name` | string | `portler-<project>-<hash>-<service>` | Docker container name (at least two letters, digits, `_`, `.` or `-`, starting with a letter or digit); must be unique across the project's services in a run mode. Alias: `containerName` |
+| `container_name` | string | `portler-<project>-<hash>-<service>` | Docker container name (two or more characters: letters, digits, `_`, `.` or `-`, starting with a letter or digit); must be unique across the project's services in a run mode. Alias: `containerName` |
 | `type` | `docker` | — | Force Docker service without other Docker keys |
 | `docker` | `true` \| string \| object | — | Docker-mode override, used only by `portler up docker`. See [docker](#docker-mode-override) |
 | `k8s` | `true` \| object | — | Kubernetes-mode config, used only by `portler up k8s`. See [k8s](#k8s) |
