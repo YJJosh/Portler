@@ -53,8 +53,13 @@ describe('help', () => {
       const result = run(...args);
       assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', unknown], args.join(' '));
     }
-    assert.equal(run('compose', 'nope', '--help').stderr, '[portler] error: unknown command "compose nope". Run "portler --help" to see the commands.\n');
-    assert.equal(run('help').status, 0);
+    assert.equal(run('compose', 'nope', '--help').stderr, '[portler] error: unknown compose subcommand "nope". Run "portler compose --help" to see its usage.\n');
+    assert.match(run('verison').stderr, /\(did you mean "version"\?\)/);
+    // help and version have no page of their own: their help is the main help.
+    for (const args of [['help'], ['help', 'help'], ['help', 'version'], ['version', '--help'], ['--help', 'help'], ['-v', '--help']]) {
+      const result = run(...args);
+      assert.deepEqual([result.status, result.stdout, result.stderr], [0, helpText().text, ''], args.join(' '));
+    }
   });
 
   it('shows the volumes help for each volumes subcommand', () => {
@@ -75,8 +80,12 @@ describe('help', () => {
       [['upp', '--bogus'], 'unknown command "upp" (did you mean "up"?). Run "portler --help" to see the commands.'],
       [['-f', 'other.yml', 'ps'], '"-f" goes after the command: portler ps --file other.yml'],
       [['--file', 'my file.yml', 'logs', 'web'], `"--file" goes after the command: portler logs --file 'my file.yml' web`],
-      [['-v', 'extra'], '-v takes no arguments'],
-      [['version', 'extra'], 'version takes no arguments'],
+      // `x` is a command too, but here the value of --file.
+      [['--file', 'x', 'ps'], '"--file" goes after the command: portler ps --file x'],
+      [['-f', 'a.yml', 'upp'], '"-f" goes after the command: portler <command> --file a.yml. Run "portler --help" to see the commands.'],
+      [['-v', 'extra'], '-v takes no arguments or flags'],
+      [['-v', '--json'], '-v takes no arguments or flags'],
+      [['version', '--file', 'x'], 'version takes no arguments or flags'],
     ];
     for (const [args, message] of cases) {
       const result = run(...args);

@@ -423,7 +423,7 @@ Usage: ${PACKAGE_NAME} <command> [options]
 ${groups.join('\n\n')}
 
 Common options
-  -f, --file <path>  Use another portler.yml, after the command (not for "init", "update"; in "logs" -f is --follow)
+  -f, --file <path>  Use another portler.yml (not for "init" and "update"; in "logs", -f is --follow)
   -h, --help         Show help
   -v, --version      Print the version
 

@@ -53,7 +53,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     );
   }
   const extra = args.passthrough ?? [];
-  if (!task && extra.length === 0) throw new Error(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
+  if (!task && extra.length === 0) throw new UsageError(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
 
   const { runEnv, runtime, owner, project, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // Like `portler env`: a service is seen as it was last started, with its --prod and --image pins, unless a mode

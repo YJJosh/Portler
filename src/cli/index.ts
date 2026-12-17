@@ -102,18 +102,36 @@ export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
 /** What `portler <word>` takes as a command, also as `portler help <word>`. */
 const COMMAND_NAMES: readonly string[] = [...Object.keys(COMMAND_FLAGS), 'help', 'x'];
 
+/** `help` and `version` have no page of their own: their help is the main help. */
+const MAIN_HELP_WORDS = new Set(['help', 'version']);
+
 function unknownCommand(words: readonly string[]): UsageError {
-  return new UsageError(`unknown command "${words.join(' ')}"${didYouMean(words[0] ?? '', COMMAND_NAMES)}. Run "portler --help" to see the commands.`);
+  const [first = '', second] = words;
+  // `portler compose foo --help` says what `portler compose foo` says.
+  if (COMMAND_NAMES.includes(first) && second !== undefined) {
+    return new UsageError(`unknown ${first} subcommand "${second}". Run "portler ${first} --help" to see its usage.`);
+  }
+  return new UsageError(`unknown command "${first}"${didYouMean(first, [...COMMAND_NAMES, 'version'])}. Run "portler --help" to see the commands.`);
 }
 
-/** `portler -f other.yml ps`: flags go after the command. Undefined when no command follows the flag. */
-function flagBeforeCommand(rawArgs: readonly string[]): UsageError | undefined {
-  const at = rawArgs.findIndex((word) => COMMAND_NAMES.includes(word));
-  if (at <= 0) return undefined;
+/** The flags that take the next word as their value, which is never the command. */
+const VALUE_FLAGS = new Set([
+  '-f', '--file', '--volume-set', '--image', '--release', '--namespace', '--tail', '--drain-ms', '--share', '--service', '--secret',
+  '--pvc-size', '--ingress-host', '--ingress-class', '--tls-secret', '--image-pull-secret', '--requests', '--limits', '--run-as-user',
+]);
+
+/** `portler -f other.yml ps`: flags go after the command. */
+function flagBeforeCommand(rawArgs: readonly string[]): UsageError {
+  let at = 0;
+  while (at < rawArgs.length && rawArgs[at]!.startsWith('-')) at += VALUE_FLAGS.has(rawArgs[at]!) ? 2 : 1;
+  const command = rawArgs[at];
   // In `logs`, -f is --follow.
-  const moved = [rawArgs[at]!, ...rawArgs.slice(0, at).map((word) => (word === '-f' ? '--file' : word)), ...rawArgs.slice(at + 1)];
+  const flags = rawArgs.slice(0, Math.min(at, rawArgs.length)).map((word) => (word === '-f' ? '--file' : word));
   const quote = (word: string) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'"'"'`)}'`);
-  return new UsageError(`"${rawArgs[0]}" goes after the command: portler ${moved.map(quote).join(' ')}`);
+  if (command === undefined || !COMMAND_NAMES.includes(command)) {
+    return new UsageError(`"${rawArgs[0]}" goes after the command: portler <command> ${flags.map(quote).join(' ')}. Run "portler --help" to see the commands.`);
+  }
+  return new UsageError(`"${rawArgs[0]}" goes after the command: portler ${[command, ...flags, ...rawArgs.slice(at + 1)].map(quote).join(' ')}`);
 }
 
 function validateCommandFlags(command: string, args: ParsedArgs): void {
@@ -188,7 +206,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   const atStart = ['--help', '-h', '--version', '-v', 'version'].includes(command);
   if (!atStart && !COMMAND_NAMES.includes(command)) {
     // Before the flags are read, so `portler upp --tail 5` names the command, not the flag.
-    throw (command.startsWith('-') ? flagBeforeCommand(rawArgs) : undefined) ?? unknownCommand([command]);
+    throw command.startsWith('-') ? flagBeforeCommand(rawArgs) : unknownCommand([command]);
   }
 
   const args = usage(() => parseArgs(rawArgs.slice(1), command));
@@ -196,12 +214,12 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   if (command === '--help' || command === '-h' || command === 'help' || args.help) {
     // `portler up --help`, `portler compose render --help`; `portler --help up` and `portler help up --help` too.
     const words = command === 'help' || command.startsWith('-') ? args.positionals : [command, ...args.positionals];
-    if (!printHelp(words)) throw unknownCommand(words);
+    if (!printHelp(MAIN_HELP_WORDS.has(words[0] ?? '') ? [] : words)) throw unknownCommand(words);
     return 0;
   }
 
   if (command === '--version' || command === '-v' || command === 'version') {
-    if (args.positionals.length > 0) throw new UsageError(`${command} takes no arguments`);
+    if (rawArgs.length > 1) throw new UsageError(`${command} takes no arguments or flags`);
     process.stdout.write(`${VERSION}\n`);
     return 0;
   }

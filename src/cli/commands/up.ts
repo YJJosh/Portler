@@ -43,6 +43,7 @@ import { portlerDirGone, startWatcher, type RunWatcher } from '../reap.ts';
 import { commandUpK8s } from './up-k8s.ts';
 import { printPortTable } from '../table.ts';
 import {
+  assertImageTargets,
   dependencyLevels,
   endOfLifeWarnings,
   ensureNoOverlap,
@@ -1103,6 +1104,7 @@ export async function commandUp(args: ParsedArgs): Promise<number> {
   }
 
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
+  assertImageTargets(loadedConfig, args.images);
   await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const rawConfig = productionServices(loadedConfig, args.prod, requested);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
