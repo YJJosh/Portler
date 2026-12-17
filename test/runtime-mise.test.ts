@@ -30,6 +30,11 @@ case "$1" in
   latest)
     echo "mise WARN  deprecated [setting.python.default_packages_file]: Default python package files are deprecated." >&2
     if [ -n "\${FAKE_MISE_OFFLINE:-}" ]; then echo "mise WARN  Remote versions cannot be fetched for $2" >&2; exit 0; fi
+    if [ -n "\${FAKE_MISE_TUNNEL:-}" ]; then
+      echo "mise WARN  HTTP GET https://api.github.com/repos/koalaman/shellcheck/releases?per_page=100 attempt 2 failed after 189µs (transient): error sending request; retrying in 682ms" >&2
+      echo "mise WARN  Remote versions cannot be fetched for koalaman/shellcheck: failed to read GitHub releases of koalaman/shellcheck from mise-versions.jdx.dev (error sending request: client error (Connect): tunnel error: failed to create underlying connection: tcp connect error: Connection refused (os error 111)), and from api.github.com after it: error sending request: client error (Connect): tunnel error: failed to create underlying connection: tcp connect error: Connection refused (os error 111)" >&2
+      exit 0
+    fi
     case "$2" in
       java@lts) echo '25.0.5.1+2.0.LTS' ;;
       java@kona-17) echo 'kona-17.0.21.1.b1' ;;
@@ -57,7 +62,7 @@ let server: http.Server;
 const saved: Record<string, string | undefined> = {};
 const VARIABLES = [
   'PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'GITHUB_TOKEN', 'GH_TOKEN',
-  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'FAKE_MISE_TUNNEL', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
   'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'PORTLER_POLICY_FILE', 'PORTLER_IMAGE_REPLACEMENTS', 'PORTLER_CA_CERTS',
 ];
 
@@ -256,6 +261,22 @@ describe('mise: entries', () => {
     assert.equal((await planVersion('mise:offline', '1.7', hostTarget())).version, '1.7.0');
     assert.equal(await fs.readFile(kept, 'utf8'), '1.7.0\n', 'the answer from earlier is kept');
     await assert.rejects(planVersion('mise:offline', '2', hostTarget()), (error: Error) => /cannot be fetched/.test(error.message) && !/deprecated/.test(error.message));
+  });
+
+  it('says in one line that mise could not connect to the proxy, and where the proxy was set', async () => {
+    await placeFakeMise();
+    process.env.FAKE_MISE_TUNNEL = '1';
+    const short = (where: string) => (error: Error): boolean => {
+      assert.match(error.message, new RegExp(`could not reach https://api\\.github\\.com/repos/koalaman/shellcheck/releases \\(through the proxy http://127\\.0\\.0\\.1:9 from ${where}\\): cannot connect to the proxy: Connection refused \\(os error 111\\)`));
+      assert.doesNotMatch(error.message, /mise WARN|retrying|tunnel error/);
+      return true;
+    };
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    await assert.rejects(planVersion('mise:tunnel', '1', hostTarget()), short('HTTPS_PROXY'));
+    delete process.env.HTTPS_PROXY;
+    await fs.writeFile(path.join(globalDir, 'config.yml'), 'proxy:\n  https: http://127.0.0.1:9\n');
+    resetNetworkSettings();
+    await assert.rejects(planVersion('mise:tunnel', '2', hostTarget()), short(`proxy\\.https in ${path.join(globalDir, 'config.yml').replace(/[.]/g, '\\.')}`));
   });
 
   it('never installs into a folder that holds another tool', async () => {
