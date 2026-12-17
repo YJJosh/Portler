@@ -36,6 +36,8 @@ class Root implements Component {
 // Keys that arrive this soon after the question were typed before it showed (they waited in the terminal while a
 // command ran); they are dropped, so a "y" typed early never answers a question the person has not read.
 const TYPED_AHEAD_MS = 150;
+// The same signal again within this time is the same event, delivered twice.
+const REPEAT_MS = 1000;
 
 /**
  * The first key typed after the question showed: Ctrl-C wins in a chunk of several keys, otherwise the first one
@@ -155,8 +157,9 @@ export function startApp(options: StartOptions): Promise<number> {
   };
 
   // A closed terminal (SIGHUP) or a kill (SIGTERM) restores the screen and passes the signal on to a running command.
-  // A running command gets the signal and the time to stop what it started; a second signal exits at once.
-  let signalled = false;
+  // A running command gets the signal and the time to stop what it started; a second signal exits at once. A closed
+  // terminal signals the whole group and "portler -i" forwards one more, so the same signal within a second is one.
+  let first: { signal: string; at: number } | undefined;
   for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
     process.on(signal, () => {
       const child = runningChild;
@@ -164,8 +167,12 @@ export function startApp(options: StartOptions): Promise<number> {
         hide();
         process.exit(code);
       };
-      if (signalled || !child || child.exitCode !== null || child.signalCode !== null) exit();
-      signalled = true;
+      if (first) {
+        if (first.signal !== signal || Date.now() - first.at >= REPEAT_MS) exit();
+        return;
+      }
+      first = { signal, at: Date.now() };
+      if (!child || child.exitCode !== null || child.signalCode !== null) exit();
       child!.once('exit', exit);
       child!.kill(signal);
     });

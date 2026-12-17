@@ -158,10 +158,10 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const prod = isProd(project);
   // An unknown current set counts as changed when services run on several; when none mounts a set volume, the set
   // only matters for the services still to start.
-  // `restart` replays a stopped service's recorded set and takes no flag for the base set, so base picked for a
+  // `restart` replays a dead service's recorded set (ps lists it as dead; a stopped one has no record) and takes no flag for the base set, so base picked for a
   // service recorded on a set needs `down` too.
   const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
-  const recordedSet = target === null && project.services.some((service) => wanted.includes(service.name) && service.status === 'stopped' && service.volumeSet);
+  const recordedSet = target === null && project.services.some((service) => wanted.includes(service.name) && service.status === 'dead' && service.volumeSet);
   const setChanged = recordedSet || (choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets));
   // `now.share` undefined: services run with different shares, so any picked share changes some of them.
   const shareChanged = choice.share !== undefined && choice.share !== now.share;

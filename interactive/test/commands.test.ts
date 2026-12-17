@@ -189,15 +189,20 @@ describe('what the project records', () => {
     assert.deepEqual(args(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d']]);
   });
 
-  it('stops first when base is picked for a stopped service recorded on a set, as restart would replay it', () => {
-    const stack = project('blue', { status: 'running', services: [running('web'), service('db', { mode: 'docker', volumeSet: 'blue' })] });
+  it('stops first when base is picked for a dead service recorded on a set, as restart would replay it', () => {
+    const stack = project('blue', { status: 'running', services: [running('web'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
     const outcome = plan(planUp(stack, { services: [], volumeSet: null, share: undefined }, [], {}));
     assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d', 'web']]);
     assert.ok(outcome.confirm);
   });
 
-  it('stops first when a base stack starts a stopped service recorded on a set', () => {
-    const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), service('db', { mode: 'docker', volumeSet: 'blue' })] });
+  it('restarts a stopped service as ps --all prints it (no record, no set) without stopping the stack', () => {
+    const stack = project('plain2', { status: 'running', services: [running('web'), service('db', { mode: 'docker' })] });
+    assert.deepEqual(args(planUp(stack, { services: [], volumeSet: null, share: undefined }, [], {})), [['restart', 'db']]);
+  });
+
+  it('stops first when a base stack starts a dead service recorded on a set', () => {
+    const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
     const volumes = [volume('portler-blue2-x-web', 'web', { users: [{ container: 'b-web', state: 'running', project: stack.dir, service: 'web' }] })];
     assert.deepEqual(args(planUp(stack, keep, volumes, {})), [['down'], ['up', '-d', 'web']]);
   });
