@@ -11,7 +11,23 @@ portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--i
   [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 ```
 
-A production render of an app with a `postgres@18` database and an `api` built from `runtime:`, with the flags it needs:
+A production render of this app, with the flags it needs:
+
+```yaml
+name: todo
+runtime: node@24
+services:
+  db:
+    use: postgres@18
+  api:
+    command: node server.js
+    port: 3000
+    port_env: PORT
+    depends_on: [db]
+    env:
+      DATABASE_URL: ${db.database_url}
+```
+
 
 ```sh
 API_IMAGE=registry.example/todo-api@sha256:<64 hex digits>   # the digest CI pushed
