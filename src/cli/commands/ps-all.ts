@@ -327,13 +327,27 @@ function folderNote(project: ProjectView): string {
 const NAME_COLUMNS = 40;
 const FOLDER_COLUMNS = 80;
 
+// Escaped before it is measured and cut, with tabs and line breaks as spaces, so a cell is one line of known width.
+function cell(text: string): string {
+  return printable(text).replace(/[\t\r\n]/g, ' ');
+}
+
 function nameText(project: ProjectView): string {
-  const folderName = fitEnd(project.folderName, NAME_COLUMNS);
-  return project.name === project.folderName || project.name === path.basename(project.dir) ? folderName : `${folderName} (name: ${fitEnd(project.name, NAME_COLUMNS)})`;
+  const folderName = fitEnd(cell(project.folderName), NAME_COLUMNS);
+  return project.name === project.folderName || project.name === path.basename(project.dir) ? folderName : `${folderName} (name: ${fitEnd(cell(project.name), NAME_COLUMNS)})`;
 }
 
 function folderText(project: ProjectView): string {
-  return fitMiddle(printable(home(project.dir)), FOLDER_COLUMNS);
+  return fitMiddle(cell(home(project.dir)), FOLDER_COLUMNS);
+}
+
+/** folderText, but whole for folders that would look the same once cut. */
+function folderTexts(projects: readonly ProjectView[]): Map<ProjectView, string> {
+  const cut = new Map(projects.map((project) => [project, folderText(project)]));
+  const counts = new Map<string, number>();
+  for (const text of cut.values()) counts.set(text, (counts.get(text) ?? 0) + 1);
+  for (const [project, text] of cut) if ((counts.get(text) ?? 0) > 1) cut.set(project, cell(home(project.dir)));
+  return cut;
 }
 
 function printProjects(projects: ProjectView[]): void {
@@ -341,6 +355,7 @@ function printProjects(projects: ProjectView[]): void {
     process.stdout.write('[portler] no projects known on this machine yet. "portler up" in a project adds it.\n');
     return;
   }
+  const folders = folderTexts(projects);
   const active = projects.filter((project) => project.status !== 'stopped');
   for (const project of active) {
     // Only an entry whose container mounts "@" volumes records a set.
@@ -352,7 +367,7 @@ function printProjects(projects: ProjectView[]): void {
       ...(project.projectUrl ? [`url: ${project.projectUrl}`] : []),
       ...(folderNote(project) ? [folderNote(project)] : []),
     ];
-    process.stdout.write(`${printable(nameText(project))}  ${project.status}  ${folderText(project)}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
+    process.stdout.write(`${nameText(project)}  ${project.status}  ${folders.get(project)!}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
     const rows = project.services
       .filter((service) => service.status !== 'stopped')
       .map((service) => {
@@ -374,9 +389,9 @@ function printProjects(projects: ProjectView[]): void {
     printTable(
       ['STOPPED', 'LAST UP', 'FOLDER'],
       stopped.map((project) => [
-        printable(nameText(project)),
+        nameText(project),
         project.lastUpAt ? localMinute(project.lastUpAt) : '-',
-        `${folderText(project)}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
+        `${folders.get(project)!}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
     );
   }
@@ -395,9 +410,9 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
 
   for (const problem of problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   for (const project of projects) {
-    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(problem)}\n`);
+    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${nameText(project)} (${folderText(project)}): ${printable(problem)}\n`);
     if (project.config.error && project.folder === 'present') {
-      process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
+      process.stderr.write(`[portler] warning: ${nameText(project)} (${folderText(project)}): ${printable(project.config.error)}\n`);
     }
   }
 
