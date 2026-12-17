@@ -339,6 +339,16 @@ describe('runtime tools: Python, Java, Rust', () => {
     assert.equal(python.has(LINUX_ARM64), false);
   });
 
+  it('Python: a release without a build for this machine names that, and the newest of its line that has one', async () => {
+    const MUSL_ARM64: RuntimeTarget = { os: 'linux', arch: 'arm64', libc: 'musl' };
+    const list = (triple: string, versions: string[]) =>
+      gzipSync(versions.map((version) => `cpython-${version}+20250612-${triple}-install_only_stripped.tar.gz`).join('\n'));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-musl.gz', list('aarch64-unknown-linux-musl', ['3.12.9', '3.13.18']));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-gnu.gz', list('aarch64-unknown-linux-gnu', ['3.13.5', '3.13.18']));
+    await assert.rejects(planVersion('python', '3.13.5', MUSL_ARM64), /^Error: python 3\.13\.5 \(python@3\.13\.5\) has no download for linux-arm64-musl: the newest 3\.13 with one is 3\.13\.18 \(python@3\.13\)$/);
+    await assert.rejects(planVersion('python', '3.11.2', MUSL_ARM64), /^Error: no python release matches python@3\.11\.2/);
+  });
+
   it('Java: a vendor and version, Temurin without one, Java 8\'s 8u names, and builds compared by number', () => {
     const { matches, compare, isExact } = JAVA_VERSIONS;
     assert.equal(matches('temurin-21.0.9+10.0.LTS', '21'), true);

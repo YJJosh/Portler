@@ -9,7 +9,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { displayUrl, downloadVerified, fetchBytes, type Checksum } from './http.ts';
-import { targetName, type RuntimeTarget } from './platform.ts';
+import { ALL_TARGETS, targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
 import { keepFile } from './tool.ts';
 import { findTool, runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
@@ -234,12 +234,43 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   if (best && (tool.listVersions || !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0))) return plan(best.version, best);
 
   if (fallback !== undefined) return plan(fallback);
+  // A tool with a list per machine (Python) lists a release only where it has a build: another machine's list tells
+  // a release without one here from a version that does not exist.
+  if (matching.length === 0) matching = await matchingElsewhere(tool, target, (releases) => pick(releases).matching, signal);
   if (matching.length > 0) {
     const latest = newest(scheme, matching.map((release) => release.version))!;
-    const why = tool.noBuild?.(target);
+    const why = tool.noBuild?.(target) ?? newestInLineHere(tool, scheme, latest, index.releases, target);
     throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}${why ? `: ${why}` : ''}`);
   }
   throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}; ${tool.name} versions are ${tool.selectorHelp}`);
+}
+
+async function matchingElsewhere(tool: RuntimeTool, target: RuntimeTarget, match: (releases: readonly Release[]) => Release[], signal?: AbortSignal): Promise<Release[]> {
+  const read = new Set([tool.indexUrl(target)]);
+  // The same machine with the other C library first, the likeliest to have the build.
+  const others = [...ALL_TARGETS].sort((a, b) => Number(b.os === target.os && b.arch === target.arch) - Number(a.os === target.os && a.arch === target.arch));
+  for (const other of others) {
+    if (read.has(tool.indexUrl(other))) continue;
+    read.add(tool.indexUrl(other));
+    let releases: Release[];
+    try {
+      releases = (await releaseIndex(tool, other, signal)).releases;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      continue;
+    }
+    const found = match(releases);
+    if (found.length > 0) return found;
+  }
+  return [];
+}
+
+// `the newest 3.13 with one is 3.13.18 (python@3.13)`, for a numbered version whose line has a build for this machine.
+function newestInLineHere(tool: RuntimeTool, scheme: VersionScheme, version: string, releases: readonly Release[], target: RuntimeTarget): string | undefined {
+  const line = /^\d+\.\d+(?=\.)/.exec(version)?.[0];
+  if (line === undefined) return undefined;
+  const here = newest(scheme, releases.filter((release) => release.has(target) && scheme.isStable(release.version) && scheme.matches(release.version, line)).map((release) => release.version));
+  return here === undefined ? undefined : `the newest ${line} with one is ${here} (${tool.name}@${line})`;
 }
 
 // ----------------------------------------------------------------------------------------------------------- install
