@@ -52,6 +52,48 @@ function usage<T>(parse: () => T): T {
   }
 }
 
+/** The flags each command takes; `help.ts` lists them in its help. */
+export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+  up: new Set(['--detach', '--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image', '--share']),
+  setup: new Set(['--volume-set', '--file', '--prod']),
+  start: new Set(['--file', '--prod', '--drain-ms']),
+  down: new Set(['--force', '--volumes', '--file']),
+  restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
+  clean: new Set(['--global', '--ports', '--force', '--file']),
+  ps: new Set(['--file', '--json']),
+  logs: new Set(['--follow', '--tail', '--file']),
+  ports: new Set(['--file', '--json']),
+  env: new Set(['--file', '--prod', '--reveal', '--json']),
+  run: new Set(['--file', '--prod']),
+  exec: new Set(['--file', '--service']),
+  volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes']),
+  compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
+  k8s: new Set([
+    '--file',
+    '--prod',
+    '--release',
+    '--image',
+    '--volume-set',
+    '--namespace',
+    '--secret',
+    '--pvc-size',
+    '--ingress-host',
+    '--ingress-class',
+    '--tls-secret',
+    '--image-pull-secret',
+    '--network-policy',
+    '--requests',
+    '--limits',
+    '--run-as-user',
+    '--restricted',
+    '--no-restricted',
+  ]),
+  check: new Set(['--file', '--json']),
+  lock: new Set(['--file', '--check', '--upgrade']),
+  init: new Set(),
+  update: new Set(['--check', '--force', '--json']),
+};
+
 function validateCommandFlags(command: string, args: ParsedArgs): void {
   const used = [
     ...(args.prod ? ['--prod'] : []),
@@ -85,46 +127,7 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.reveal ? ['--reveal'] : []),
     ...(args.drainMs !== undefined ? ['--drain-ms'] : []),
   ];
-  const allowed: Record<string, ReadonlySet<string>> = {
-    up: new Set(['--detach', '--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image', '--share']),
-    setup: new Set(['--volume-set', '--file', '--prod']),
-    start: new Set(['--file', '--prod', '--drain-ms']),
-    down: new Set(['--force', '--volumes', '--file']),
-    restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
-    clean: new Set(['--global', '--ports', '--force', '--file']),
-    ps: new Set(['--file', '--json']),
-    logs: new Set(['--follow', '--tail', '--file']),
-    ports: new Set(['--file', '--json']),
-    env: new Set(['--file', '--prod', '--reveal', '--json']),
-    run: new Set(['--file', '--prod']),
-    exec: new Set(['--file', '--service']),
-    volumes: new Set(['--force', '--volume-set', '--file', '--prod', '--json', '--yes']),
-    compose: new Set(['--file', '--prod', '--release', '--image', '--volume-set']),
-    k8s: new Set([
-      '--file',
-      '--prod',
-      '--release',
-      '--image',
-      '--volume-set',
-      '--namespace',
-      '--secret',
-      '--pvc-size',
-      '--ingress-host',
-      '--ingress-class',
-      '--tls-secret',
-      '--image-pull-secret',
-      '--network-policy',
-      '--requests',
-      '--limits',
-      '--run-as-user',
-      '--restricted',
-      '--no-restricted',
-    ]),
-    check: new Set(['--file', '--json']),
-    lock: new Set(['--file', '--check', '--upgrade']),
-    init: new Set(),
-    update: new Set(['--check', '--force', '--json']),
-  };
+  const allowed = COMMAND_FLAGS;
   const commandAllowed = allowed[command];
   if (!commandAllowed) {
     // Before any check of the working folder, so a typo says so wherever it is typed.
@@ -161,7 +164,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   const args = usage(() => parseArgs(rawArgs.slice(1), command));
 
   if (command === '--help' || command === '-h' || args.help) {
-    printHelp();
+    // `portler up --help`, `portler compose render --help`; `portler --help up` too.
+    printHelp(command.startsWith('-') ? args.positionals : [command, ...args.positionals]);
     return 0;
   }
 
@@ -234,7 +238,7 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
     case 'update':
       return commandUpdate(args);
     case 'help':
-      printHelp();
+      printHelp(args.positionals);
       return 0;
     default:
       throw new UsageError(`unknown command "${command}"`);
