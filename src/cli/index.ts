@@ -9,6 +9,7 @@ import { commandLock } from './commands/lock.ts';
 import { commandClean } from './commands/clean.ts';
 import { commandCompose } from './commands/compose.ts';
 import { commandDown } from './commands/down.ts';
+import { commandDownAll } from './commands/down-all.ts';
 import { commandEnv } from './commands/env.ts';
 import { commandExec } from './commands/exec.ts';
 import { commandInit } from './commands/init.ts';
@@ -60,7 +61,7 @@ export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   up: new Set(['--detach', '--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image', '--share']),
   setup: new Set(['--volume-set', '--file', '--prod']),
   start: new Set(['--file', '--prod', '--drain-ms']),
-  down: new Set(['--force', '--volumes', '--file']),
+  down: new Set(['--force', '--volumes', '--file', '--all']),
   restart: new Set(['--volume-set', '--file', '--prod', '--setup', '--no-setup', '--image']),
   clean: new Set(['--global', '--ports', '--force', '--file']),
   ps: new Set(['--file', '--json', '--all']),
@@ -132,7 +133,8 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
     ...(args.drainMs !== undefined ? ['--drain-ms'] : []),
   ];
   const allowed = COMMAND_FLAGS;
-  const commandAllowed = allowed[command];
+  // `down --all` lists what it would stop, and stops it with --yes; plain `down` takes no --yes.
+  const commandAllowed = command === 'down' && args.all ? new Set([...allowed.down!, '--yes']) : allowed[command];
   if (!commandAllowed) {
     // Before any check of the working folder, so a typo says so wherever it is typed.
     if (command !== 'help') throw new UsageError(`unknown command "${command}"`);
@@ -184,10 +186,10 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   usage(() => validateCommandFlags(command, args));
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
-  // `--all` only reads: it unpauses nothing.
+  // `--all` works on other projects: it unpauses nothing here (`down --all --yes` does, before it stops anything).
   if (UNPAUSING_COMMANDS.has(command) && !args.all) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
-  // `--all` only reads: no background release check either.
+  // `--all` works on other projects: no background release check either.
   if (!args.all) await updateNotice(command, args.json, exitCode);
   return exitCode;
 }
@@ -214,7 +216,7 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
     case 'up':
       return commandUp(args);
     case 'down':
-      return commandDown(args);
+      return args.all ? commandDownAll(args) : commandDown(args);
     case 'restart':
       return commandRestart(args);
     case 'clean':

@@ -319,6 +319,10 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
   for (;;) {
     options.signal?.throwIfAborted();
+    // A folder the caller checked may be swapped for a link while it waits: then nothing in it is a lock of ours.
+    if (options.existingParent && (await fs.lstat(path.dirname(lockDir)).catch(() => null))?.isSymbolicLink()) {
+      throw new Error(`${path.dirname(lockDir)} is a symbolic link, not Portler's; its lock was not taken. Remove the link and run the command again.`);
+    }
     // Only this poll's takeover error: the lock it was about may have changed owner since.
     takeoverError = null;
     try {
@@ -358,6 +362,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
           const failed = await takeOverStaleLock(lockDir, async () => {
             const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
+            if (options.existingParent && (await fs.lstat(path.dirname(lockDir)).catch(() => null))?.isSymbolicLink()) return false;
             return (
               again !== 'changed' && again.dev === snapshot.dev && again.ino === snapshot.ino && again.mtimeMs === snapshot.mtimeMs &&
               isTakeoverAllowed(again.owner, Date.now() - again.mtimeMs, options.staleMs, host)

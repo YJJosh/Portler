@@ -71,6 +71,7 @@ Related commands:
 ```bash
 portler ports           # show this project's assigned ports, also while nothing runs
 portler ps -a           # what runs in every project on this machine
+portler down -a --yes   # stop it all, project by project, and release those ports
 portler clean --ports   # release this project's reservations
 portler clean --global  # stop what deleted projects left running, prune stale entries
 ```

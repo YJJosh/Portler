@@ -4,6 +4,7 @@ Stop services started by Portler.
 
 ```bash
 portler down [docker|k8s] [service...] [--volumes] [--force]
+portler down --all [--yes]
 ```
 
 ## Behavior
@@ -19,11 +20,46 @@ portler down [docker|k8s] [service...] [--volumes] [--force]
 - If `portler.yml` cannot be loaded (a syntax error, or the file is gone) but `.portler/` exists, a plain `portler down` warns and stops everything `.portler/pids.json` records. Service names, `down k8s` and `--volumes` still need the config; a Kubernetes deployment stays in the cluster until `portler down k8s` runs with a working `portler.yml`.
 - Exits non-zero when it did **not** finish the job — a service it refused to signal is still running, or a Docker resource could not be removed. It never reports success for work it did not do.
 
+## Every project: `down --all`
+
+`portler down --all` (`-a`), from any folder, lists what runs in every project Portler knows on this machine (the ones [`ps --all`](/reference/cli/ps#all-projects-ps-all) lists) and stops nothing. `portler down --all --yes` lists it again and then stops it, project by project. It never asks: without `--yes` it prints the list and the command to confirm.
+
+```text
+Would stop 3 projects:
+  PROJECT  FOLDER                  SERVICES
+  -------  ----------------------  ------------------------
+  api      /tmp/pa-down/code/api   web (local)
+  blog     /tmp/pa-down/code/blog  web (local)
+  shop     /tmp/pa-down/code/shop  web (local), db (docker)
+
+Nothing was stopped. Run "portler down --all --yes" to stop them.
+```
+
+```text
+Stopping 3 projects:
+  …the same table…
+
+[portler] api: stopped web
+[portler] blog: stopped web
+[portler] shop: stopped web, db
+[portler] stopped 3 of 3 projects
+```
+
+- **As `down` in that folder.** Each project is stopped by its own `.portler/pids.json`, as a plain `portler down` there stops it when its `portler.yml` cannot be read: everything it records, with the same [PID safety](#pid-safety) checks, and never with `--force`. Its ports are released, except those of a service still running. Its `portler.yml` is never loaded. A project whose service no longer runs but whose entry still names a Docker container or network (after a crash, a reboot or an unfinished `down`) is listed too, and `--yes` removes them, as `down` there would.
+- **What it leaves, and says so.** A service whose identity cannot be proven is listed with "may be left running" and is not signalled. A project whose `.portler/` holds a link, or whose `pids.json` cannot be read, is listed under "Not checked". Under "Left running": what an earlier run of a folder left (see `ps --all`), and what a deleted folder left, which [`clean --global`](/reference/cli/clean) stops. Also there: what [`up k8s`](/guide/kubernetes) deployed, which keeps running in the cluster; only its port-forwards stop (`portler down k8s` in that folder deletes it).
+- **Safe against a command running there.** It waits up to 10 s for an `up`, `down` or `restart` that runs in a project, and skips that project if it does not finish; a lock left by a command that died is taken over once it is stale (about 30 s). A project whose `pids.json` changed after it was listed is not touched. A folder or `.portler/` removed meanwhile is never made again. Each Docker command may take up to 30 s; once one does not answer, that project's other Docker commands are not asked, and what needed them is reported as not stopped. A `.portler/` that is removed or made again while it stops is not written to, and the new one keeps its ports.
+- **One bad project is not the end.** A project that cannot be checked (a damaged entry) is listed under "Not checked", and the others as usual.
+- **Keeps going.** A project that cannot be stopped (Docker is down, a service is not proven Portler's) is reported, and the next one is stopped.
+- **Exit code.** Without `--yes`: 0. With `--yes`: 0 when everything listed was stopped, 1 when anything was left running, could not be stopped or was not checked.
+- Takes no service names, no `docker`/`k8s`, and no `--file`, `--force`, `--volumes` or `--json` (exit 2). `portler ps --all --json` lists what runs, for a script.
+
 ## Options
 
 | Flag | Description |
 | ---- | ----------- |
 | `--volumes` | **`down k8s` only.** Also delete the namespace and its PersistentVolumeClaims — this destroys stored data. |
+| `-a, --all` | Every project on this machine, from any folder: list what runs; with `--yes`, stop it ([above](#every-project-down-all)). |
+| `--yes` | With `--all`: stop what it lists. |
 | `--force` | **Dangerous last resort.** Signal the process group of a pid whose identity Portler cannot verify (see [PID safety](#pid-safety)). If the OS recycled that pid, this kills an unrelated process tree. Never signals a pid proven to belong to another process. |
 
 ## Safety
@@ -117,4 +153,6 @@ portler down backend         # stop one service
 portler down proxy           # stop only the reverse proxy
 portler down k8s             # remove workloads + port-forwards, keep volumes
 portler down k8s --volumes   # also delete the namespace and its PVCs
+portler down --all           # list what runs in every project
+portler down --all --yes     # and stop it
 ```

@@ -73,23 +73,30 @@ was made from on its first "up" ("worktrees: { volumes: fork | empty | share }")
   },
   down: {
     group: 'Run',
-    summary: 'Stop services and release their ports',
-    usage: ['down [docker|k8s] [service...] [--volumes] [--force]'],
+    summary: 'Stop services and release their ports (-a: every project on this machine)',
+    usage: ['down [docker|k8s] [service...] [--volumes] [--force]', 'down --all [--yes]'],
     about: 'Stops the services Portler started for this project (all of them, or the ones named) and releases their ports.\nNamed volumes are never deleted.',
     flags: [
       ['--volumes', 'For "down k8s": ALSO delete PersistentVolumeClaims. Without it, stored data survives a down/up cycle'],
       ['--force', `DANGEROUS last resort: also signal process groups whose identity cannot be
 proven (legacy entries, unreadable tokens), never one that provably belongs to
 someone else`],
+      ['-a, --all', 'From any folder: list what runs in every project Portler knows; with --yes, stop it'],
+      ['--yes', 'With --all: stop what it lists. Without it, nothing is stopped'],
     ],
-    examples: ['portler down', 'portler down web', 'portler down k8s'],
+    examples: ['portler down', 'portler down web', 'portler down k8s', 'portler down --all', 'portler down --all --yes'],
     notes: `"down" only signals a process group whose leader's recorded start token still matches,
 so a recycled pid is never killed. Inspect a pid first with
 "ps -o pid,ppid,lstart,command -p <pid>".
 
 "down k8s" uses the kubectl context "up k8s" deployed to, even after a context switch; a
 full "down k8s" clears it. A recorded launch also requires the original KUBECONFIG; names
-can collide across files.`,
+can collide across files.
+
+"down --all" stops each project by its own .portler/pids.json, as "down" there would,
+never with --force, and never loads its portler.yml. It deletes nothing from a cluster,
+and leaves what an earlier run or a deleted folder left (see "ps -a"; "clean --global"
+stops the latter). It exits 1 when anything listed was left running or not checked.`,
   },
   restart: {
     group: 'Run',
