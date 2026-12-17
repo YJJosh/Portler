@@ -55,6 +55,21 @@ When a [proxy block](/guide/proxy) exists, `proxy` can be referenced like a serv
 
 `self` names the service itself, in its own env, setup steps, healthcheck and exports: `${self.port}`, `${self.container}`. A service can also publish named values of its own with [`exports`](#exports).
 
+### One value per checkout
+
+`${portler.checkout_id}` is a short id of this checkout, the same on every run and different in each other checkout, git worktree or clone of the project. Use it to keep what the checkouts share apart, such as database names on one server, a Redis key prefix or a temp folder:
+
+```yaml
+env:
+  DB_NAME: app_${portler.checkout_id}        # app_1wh9lq2 here, app_1u9qesw in a worktree
+tasks:
+  cache-keys: redis-cli --scan --pattern "${portler.checkout_id}:*"
+```
+
+It works wherever references do (env values, setup steps, healthchecks, tasks), and services, their setup steps and tasks also get it as `PORTLER_CHECKOUT_ID`, like the other [generated variables](/reference/environment). It holds only lowercase letters and digits, at most 7 of them.
+
+It is the hash Portler already puts into this folder's container and network names (`portler-<folder>-<id>-<service>`), so a container and its database name tell the same checkout. A checkout keeps it while it stays in the same folder; a moved folder gets a new one, as its containers do. Under `--prod` with [`name:`](/guide/setup-and-production), containers take the name instead of the hash, and the id is a hash of the name: every release folder gets the same one, and it differs from the development one. Without `name:` it stays the folder's. `compose render` and `k8s render` resolve it by the same rule. It is not the hash in volume names, which [`worktrees.volumes: share`](/guide/volumes#git-worktrees-and-clones) makes the same for worktrees.
+
 ::: tip Typos don't leak through
 A bare dotted value like `example.com` stays literal, but if either half looks like a reference (`backnd.port`, `backend.prot`), Portler raises an error with a did-you-mean suggestion instead of silently passing the typo to your app.
 :::

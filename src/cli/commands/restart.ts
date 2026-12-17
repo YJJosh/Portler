@@ -453,7 +453,7 @@ async function prepareRestart(
     // Every reference resolves too, as startPhase does after the stop, and the composed envs meet their requirements:
     // a typo such as ${missing.url} must not take the running service down.
     const assignments = provisionalAssignments(runConfig, (await readState(runConfig.projectDir))?.services ?? {});
-    const generatedEnv = buildGeneratedEnv(assignments);
+    const generatedEnv = buildGeneratedEnv(assignments, runConfig);
     const envs = new Map<string, EnvMap>();
     for (const name of names) {
       const service = runConfig.services[name]!;

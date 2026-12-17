@@ -255,7 +255,7 @@ async function startK8sPhase(
       throw error;
     },
   );
-  const generatedEnv = buildGeneratedEnv(assignments);
+  const generatedEnv = buildGeneratedEnv(assignments, config);
 
   const children = new Map<string, ChildProcess>();
   // Teardown deletes exactly these by label, even when every service was selected: the

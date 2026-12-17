@@ -82,7 +82,7 @@ export async function buildStartEnv(
   const suppliedPlatformEnv = Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined));
   const supplied = deploymentEnv(baseEnv, suppliedPlatformEnv);
   // Exports see start's precedence also without --prod, and the platformEnv a library caller passes.
-  const readExport = exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments, {
+  const readExport = exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments, config), assignments, {
     deploymentPrecedence: true,
     platformEnv: suppliedPlatformEnv,
   });
@@ -126,7 +126,7 @@ export async function buildStartEnv(
     const prefix = serviceEnvPrefix(entry.name);
     for (const suffix of GENERATED_SERVICE_ENV_SUFFIXES) delete env[`${prefix}${suffix}`];
   }
-  Object.assign(env, buildGeneratedEnv(assignments), { PORTLER_SERVICE_NAME: service.name });
+  Object.assign(env, buildGeneratedEnv(assignments, config), { PORTLER_SERVICE_NAME: service.name });
   if (port !== undefined) {
     for (const key of service.portEnv) env[key] = String(port);
   }

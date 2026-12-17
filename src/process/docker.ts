@@ -233,7 +233,7 @@ export function dockerShellEnv(config: PortlerConfig, service: ServiceConfig, as
   // Build args resolve as the image runs (`${db.address}` is the project-network alias). Exports
   // read the exporter's effective env, not the config alone (no shell, .env or mode overrides).
   const resolveOptions = { config, viewer: serviceViewer(config, service), self: service.name,
-    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments) };
+    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments, config), assignments) };
   return Object.fromEntries(
     Object.entries(build.args).map(([key, value]) => [buildArgCarrier(key), resolveEnvValue(value, assignments, resolveOptions)]),
   );

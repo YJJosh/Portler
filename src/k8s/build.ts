@@ -29,7 +29,7 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
 
   // Build args resolve as the image runs: in the cluster, with the same exports as its env.
   const resolveOptions = { config, viewer: serviceViewer(config, service), self: service.name,
-    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments), assignments) };
+    exportEnv: exportEnvReader(config, baseEnv, buildGeneratedEnv(assignments, config), assignments) };
   const env: EnvMap = {};
   for (const [key, value] of Object.entries(build.args)) {
     args.push('--build-arg', key);
