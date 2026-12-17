@@ -80,7 +80,8 @@ const noted = new Set<string>();
 async function noteChangedInstall(plan: Plan): Promise<void> {
   if (noted.has(plan.dir)) return;
   const changed = await changedBins(plan.tool, plan.dir);
-  if (changed.length === 0) return;
+  // Two lists resolved at once can both get here.
+  if (changed.length === 0 || noted.has(plan.dir)) return;
   noted.add(plan.dir);
   log(
     `warning: ${plan.tool.name} ${plan.version} in ${plan.dir} is not what Portler installed: ${changed.join(', ')} changed, maybe by a self-update. ` +
