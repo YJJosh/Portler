@@ -79,7 +79,8 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
     const installDir = wrong.get(entry);
     if (kept && installDir !== undefined) {
       // The lock and this machine's install disagree: the release lists decide, for the same version.
-      const fresh = await lockEntry(entry, undefined, undefined, kept.version);
+      const leftOut: string[] = [];
+      const fresh = await lockEntry(entry, undefined, (machine, reason) => leftOut.push(`    left out ${machine}: ${reason}\n`), kept.version);
       const here = targetName(hostTarget());
       if (JSON.stringify(fresh.downloads?.[here]) === JSON.stringify(kept.downloads?.[here])) {
         runtimes.set(entry, kept);
@@ -88,7 +89,8 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
         );
       } else {
         runtimes.set(entry, fresh);
-        process.stdout.write(printable(`  ${entry}  ${fresh.version}  ${machines(fresh)}\n    written again: ${name} named another download than the release has\n`));
+        process.stdout.write(printable(`  ${entry}  ${fresh.version}  ${machines(fresh)}\n    written again: ${name} named another download than the release has\n${leftOut.join('')}`));
+        warnMissingHere(entry, fresh);
       }
       continue;
     }
