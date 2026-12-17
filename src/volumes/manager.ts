@@ -436,9 +436,19 @@ export function scopedVolumesCommand(config: PortlerConfig, rest: string): strin
 
 /** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services
  * exists in the active set but is not labelled as this project's: the `docker run` script would refuse it and the
- * service would die at once, or when one holds part of a `volumes fork-set` copy. Volumes that do not exist yet pass. */
+ * service would die at once, or when one holds part of a `volumes fork-set` copy, and for a moved git worktree before
+ * `git worktree repair`. Volumes that do not exist yet pass. */
 export async function assertVolumesOwned(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   const dockerNames = serviceNames.filter((name) => config.services[name]?.docker !== undefined);
+  // A volume made now would never carry the source's label: after the repair its checkout lists it nowhere and
+  // `volumes prune` never deletes it.
+  if (config.movedWorktreeFrom !== undefined && !config.production && managedVolumesFor(config, dockerNames).length > 0) {
+    throw new Error(
+      `${config.projectDir} is a git worktree moved from ${config.movedWorktreeFrom}: git's entry still names that folder. ` +
+        `Run "git -C ${shellQuote(config.projectDir)} worktree repair" first, so its volumes count as the worktree's. ` +
+        `Its data from before the move stays in the volumes made for ${config.movedWorktreeFrom}.`,
+    );
+  }
   const { prefix, owner } = volumeScope(config);
   const foreign: Array<{ name: string; fullName: string; label: string | undefined }> = [];
   for (const name of managedVolumesFor(config, dockerNames)) {

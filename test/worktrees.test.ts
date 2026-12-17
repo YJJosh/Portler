@@ -9,7 +9,7 @@ import { applyProduction } from '../src/config/production.ts';
 import { normalizeVolumeSet, releaseVolumeRoot, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
 import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere, waitForContainerRunning } from '../src/volumes/in-use.ts';
-import { removeVolume } from '../src/volumes/manager.ts';
+import { assertVolumesOwned, removeVolume } from '../src/volumes/manager.ts';
 import { sleep } from '../src/util/sleep.ts';
 
 let dir: string;
@@ -73,6 +73,35 @@ describe('worktree detection', () => {
     const bareWorktree = path.join(dir, 'bare-wt');
     await linkedWorktree(bareWorktree, bare, 'bare-wt');
     assert.equal(await resolveVolumeRoot(bareWorktree), bare);
+  });
+
+  it('refuses to make volumes in a worktree moved before "git worktree repair", and not in a copy or after the repair', async () => {
+    const main = path.join(dir, 'main');
+    await fs.mkdir(path.join(main, '.git'), { recursive: true });
+    const old = path.join(dir, 'wt3');
+    await linkedWorktree(old, path.join(main, '.git'), 'wt3');
+    const yaml = 'services:\n  db: {image: example/db, volumes: ["@data:/data"]}\n  web: {command: x}\n';
+    await write(path.join(old, 'portler.yml'), yaml);
+    const moved = path.join(dir, 'wt3mv');
+    await fs.rename(old, moved);
+
+    const config = await loadConfig(moved);
+    assert.equal(config.movedWorktreeFrom, old);
+    await assert.rejects(
+      assertVolumesOwned(config, ['db', 'web']),
+      new RegExp(`^Error: ${moved} is a git worktree moved from ${old}: git's entry still names that folder\\. Run "git -C ${moved} worktree repair" first`),
+    );
+    await assertVolumesOwned(config, ['web']);
+
+    // A copy, while the worktree it was copied from is still there.
+    await fs.cp(moved, old, { recursive: true });
+    assert.equal((await loadConfig(moved)).movedWorktreeFrom, undefined);
+    await fs.rm(old, { recursive: true });
+
+    // What `git worktree repair` writes.
+    await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), `${path.join(moved, '.git')}\n`);
+    const repaired = await loadConfig(moved);
+    assert.deepEqual([repaired.movedWorktreeFrom, repaired.checkoutSource], [undefined, main]);
   });
 
   it('keeps its own directory outside git, in a submodule, and when git files cannot be read', async () => {

@@ -215,6 +215,9 @@ export interface PortlerConfig {
   /** For a linked checkout (git worktree or Workler clone) that owns its volumes, in development: the checkout it was
    * made from. `fork` copies `@` volumes from there on first use; volumes are labelled with it (SOURCE_LABEL). */
   checkoutSource?: string;
+  /** A git worktree moved before `git worktree repair`: the folder git's entry still names. Its volumes would not be
+   * labelled as its source's linked checkout's, so `up` refuses to make them (assertVolumesOwned). */
+  movedWorktreeFrom?: string;
   /** `worktrees.volumes`: what a linked checkout's `@` volumes start from. Default `fork`. */
   worktreeVolumes?: WorktreeVolumes;
   /** Keys generated secrets when it differs from volumeRoot: a worktree at its repository root shares the main checkout's. */

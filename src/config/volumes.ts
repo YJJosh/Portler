@@ -103,8 +103,12 @@ export interface LinkedCheckout {
 }
 
 /** Reads git's files, never runs git. Undefined for a main checkout, outside git, and when the files cannot be read.
- * `onUntrusted` gets one line when a link names another checkout that does not confirm it. */
-export async function resolveLinkedCheckout(projectDir: string, onUntrusted?: (message: string) => void): Promise<LinkedCheckout | undefined> {
+ * `onUntrusted` gets one line when a link names another checkout that does not confirm it, and for a git worktree
+ * whose entry names a folder that no longer exists (a moved worktree before `git worktree repair`), that folder. */
+export async function resolveLinkedCheckout(
+  projectDir: string,
+  onUntrusted?: (message: string, movedFrom?: string) => void,
+): Promise<LinkedCheckout | undefined> {
   try {
     let checkoutRoot = projectDir;
     for (;;) {
@@ -123,10 +127,12 @@ export async function resolveLinkedCheckout(projectDir: string, onUntrusted?: (m
     const gitDir = path.resolve(checkoutRoot, match[1]!);
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
     // The back-pointer counts only inside the common dir's own `worktrees/`: a folder could ship its own git dir.
-    if (!(await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'))) || !(await gitDirPointsBack(gitDir, checkoutRoot))) {
+    const inWorktrees = await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'));
+    if (!inWorktrees || !(await gitDirPointsBack(gitDir, checkoutRoot))) {
       onUntrusted?.(
         `${checkoutRoot} is not confirmed as a git worktree of ${commonDir} (git's entry there does not point back to it), so it ` +
           `gets its own volumes and secrets. If it is a worktree that was moved, run: git -C ${checkoutRoot} worktree repair`,
+        inWorktrees ? await movedFrom(gitDir) : undefined,
       );
       return undefined;
     }
@@ -153,6 +159,17 @@ async function gitDirPointsBack(gitDir: string, checkoutRoot: string): Promise<b
   // The folders, not the `.git` entries: a `.git` symlink to a real worktree's `.git` would resolve to that one.
   const named = path.resolve(gitDir, text.trim());
   return path.basename(named) === '.git' && (await samePath(path.dirname(named), checkoutRoot));
+}
+
+/** The worktree folder git's entry names, when it no longer exists; undefined while it exists or cannot be checked. */
+async function movedFrom(gitDir: string): Promise<string | undefined> {
+  const text = await fs.readFile(path.join(gitDir, 'gitdir'), 'utf8').catch(() => undefined);
+  if (text === undefined) return undefined;
+  const named = path.resolve(gitDir, text.trim());
+  if (path.basename(named) !== '.git') return undefined;
+  const folder = path.dirname(named);
+  const missing = await fs.stat(folder).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+  return missing ? folder : undefined;
 }
 
 async function samePath(left: string, right: string): Promise<boolean> {
@@ -183,7 +200,7 @@ function configValue(section: string, key: string): string | undefined {
 // Workler does: a clone sits in its `.workspaces/<name>` (`.worktrees/` up to Workler 0.4), a `--target` clone is
 // listed as `[workler-workspace "<name>"] path` in its config (Workler 0.5+), and a project group's member sits at
 // `<group>/.workspaces/<workspace>/<project>` with `<group>/<project>` as its source.
-async function worklerClone(checkoutRoot: string, projectDir: string, onUntrusted?: (message: string) => void): Promise<LinkedCheckout | undefined> {
+async function worklerClone(checkoutRoot: string, projectDir: string, onUntrusted?: (message: string, movedFrom?: string) => void): Promise<LinkedCheckout | undefined> {
   const gitConfig = await fs.readFile(path.join(checkoutRoot, '.git', 'config'), 'utf8').catch(() => '');
   const workler = configSection(gitConfig, /^\s*\[workler\]\s*$/i).join('');
   const root = configValue(workler, 'root');

@@ -246,8 +246,13 @@ function warnOnce(message: string): void {
 }
 
 async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolumes = 'fork'): Promise<Pick<PortlerConfig,
-  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource'>> {
-  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, warnOnce), releaseVolumeRoot(projectDir)]);
+  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource' | 'movedWorktreeFrom'>> {
+  let moved: string | undefined;
+  const untrusted = (message: string, from?: string): void => {
+    moved = from;
+    warnOnce(message);
+  };
+  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, untrusted), releaseVolumeRoot(projectDir)]);
   // A Workler clone never writes to its source, so it cannot share the source's volumes.
   const shares = linked?.kind === 'worktree' && worktreeVolumes === 'share';
   const volumeRoot = shares ? linked.source : projectDir;
@@ -261,6 +266,7 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
     // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
     ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
     ...(sourceSecrets !== undefined && release !== sourceSecrets ? { secretsSource: sourceSecrets } : {}),
+    ...(moved === undefined ? {} : { movedWorktreeFrom: moved }),
   };
 }
 
