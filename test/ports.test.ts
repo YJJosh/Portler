@@ -245,6 +245,23 @@ describe('allocateAssignments', () => {
     }
   });
 
+  // macOS lets an unprivileged program bind 0.0.0.0:80 but not 127.0.0.1:80 (EACCES): the extra probes must not refuse it.
+  it('calls a privileged port free exactly when the service itself could bind it', async (t) => {
+    const bindCode = (port: number, host: string) => new Promise<string>((resolve) => {
+      const server = net.createServer();
+      server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+      server.listen({ port, host, exclusive: true }, () => server.close(() => resolve('ok')));
+    });
+    for (const host of ['0.0.0.0', '::']) {
+      const code = await bindCode(81, host);
+      if (code === 'EADDRINUSE' || code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT') {
+        t.diagnostic(`skipped ${host}: ${code}`);
+        continue;
+      }
+      assert.equal(await isPortFree(81, host), code === 'ok', `${host} binds with ${code}`);
+    }
+  });
+
   it('avoids ports reserved by other projects even when they are free', async () => {
     const reservedPort = await findFreePort();
     await writeRegistry(registryOf(reservation('/other-project', 'their-api', reservedPort)));
