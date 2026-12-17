@@ -38,7 +38,7 @@ case "$1" in
       *) echo 1.7.1 ;;
     esac ;;
   install)
-    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool" >&2; exit 1; fi
+    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool via https://ci:s3cret@proxy.example:3128 for https://dl.example/file.tar.gz?sig=k3y" >&2; exit 1; fi
     if [ "$2" = "slow@1.7.1" ]; then sleep 60 & echo $! > "$(dirname "$0")/../helper.pid"; mkdir -p "$MISE_DATA_DIR/partial"; wait; fi
     tool="\${2%@*}"; version="\${2##*@}"; dir="$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin"
     mkdir -p "$dir" && printf '#!/bin/sh\\necho %s\\n' "$version" > "$dir/$(echo "$tool" | tr ':/' '--')-tool" && chmod 755 "$dir"/*
@@ -244,7 +244,11 @@ describe('mise: entries', () => {
     await placeFakeMise();
     process.env.FAKE_MISE_FAIL = '1';
     try {
-      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), /no such tool/);
+      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), (error: Error) => {
+        assert.match(error.message, /no such tool via https:\/\/ci:\*\*\*@proxy\.example:3128 for https:\/\/dl\.example\/file\.tar\.gz\?…$/);
+        assert.doesNotMatch(error.message, /s3cret|k3y/);
+        return true;
+      });
     } finally {
       delete process.env.FAKE_MISE_FAIL;
     }

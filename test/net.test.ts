@@ -422,6 +422,7 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
       return true;
     });
     setEnv({});
+    await assert.rejects(fetchText('https://portler-test.invalid'), /^Error: could not reach https:\/\/portler-test\.invalid\/ \(without a proxy\): /, 'no mirror is named where none was used');
     await assert.rejects(fetchText('https://portler-test.invalid/index.json'), /^Error: could not reach https:\/\/portler-test\.invalid\/index\.json \(without a proxy\): /);
   });
 

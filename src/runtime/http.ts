@@ -2,7 +2,7 @@
  * mirror), through the mirror rules and the proxy, with an idle timeout. */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import type { IncomingMessage } from 'node:http';
+import { STATUS_CODES, type IncomingMessage } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { authorizationHeader, loginFor, rewriteUrl } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyFor, proxyLabel } from '../net/proxy.ts';
@@ -54,7 +54,7 @@ interface Attempt {
 /** `target` for messages, with the URL a mirror rule turned into it and the proxy, or that it goes without one. */
 function requestLabel(target: URL, before: string, proxy: URL | undefined): string {
   const notes: string[] = [];
-  if (before !== target.href) notes.push(`mirror for ${displayUrl(before)}`);
+  if (new URL(before).href !== target.href) notes.push(`mirror for ${displayUrl(before)}`);
   if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)}`);
   else if (!isLoopbackHost(target.hostname)) notes.push('without a proxy');
   return notes.length > 0 ? `${displayUrl(target.href)} (${notes.join(', ')})` : displayUrl(target.href);
@@ -147,12 +147,13 @@ async function open(url: string, signal: AbortSignal, attempt: Attempt, sent?: P
         response.destroy();
         // GitHub's API allows 60 requests an hour without a login.
         const limit = target.hostname === 'api.github.com' && (status === 403 || status === 429) ? ' (GitHub\'s limit without a login? See logins: for api.github.com)' : '';
-        throw new UnreachableError(`${hopped.label} answered ${status} ${response.statusMessage ?? ''}`.trim() + limit);
+        // The standard text, not the server's own, which may quote the URL with its query.
+        throw new UnreachableError(`${hopped.label} answered ${status} ${STATUS_CODES[status] ?? ''}`.trim() + limit);
       }
       return { response, url: target.href };
     }
     response.destroy();
-    if (redirects >= MAX_REDIRECTS) throw new Error(`${displayUrl(url)}: more than ${MAX_REDIRECTS} redirects`);
+    if (redirects >= MAX_REDIRECTS) throw new Error(`${hopped.label}: more than ${MAX_REDIRECTS} redirects`);
     current = new URL(location, target).href;
     // As browsers do: only 307 and 308 repeat a POST.
     if (status !== 307 && status !== 308) post = false;

@@ -16,6 +16,7 @@ import { isPidAlive } from '../../process/pids.ts';
 import { fnv1aBase36 } from '../../util/hash.ts';
 import { stopChildOnAbort } from '../../util/exec.ts';
 import { userNetwork } from '../../net/settings.ts';
+import { maskUrlCredentials } from '../../util/url-credentials.ts';
 import { globalStatePath } from '../../ports/locations.ts';
 
 /** The mise Portler runs. A new version needs the SHA-256 of each file from its release's SHASUMS256.txt. */
@@ -224,7 +225,9 @@ function spawnMise(mise: string, args: string[], cwd: string, env: NodeJS.Proces
     child.stderr.on('data', (chunk: Buffer) => {
       stderr = (stderr + chunk.toString()).slice(-8192);
     });
-    const said = (): string[] => stderr.split('\n').map((line) => line.trim()).filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]/.test(line));
+    // mise may name a proxy with its login, or a signed download URL whose query holds a key.
+    const said = (): string[] => stderr.split('\n').map((line) => maskUrlCredentials(line.trim()).replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi, '$1?…'))
+      .filter((line) => line !== '' && !/deprecated \[setting\.\w+\.default_packages_file\]/.test(line));
     const finish = (error: Error | undefined): void => {
       void cleanup().then(() => {
         if (signal?.aborted) reject(signal.reason);

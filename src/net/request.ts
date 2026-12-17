@@ -3,7 +3,7 @@
  * caller names (an https target through a CONNECT tunnel), and trusting the CAs in ca.ts. Local readiness probes keep
  * using fetch and never go through a proxy.
  */
-import http from 'node:http';
+import http, { STATUS_CODES } from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -67,7 +67,7 @@ function tunnel(proxy: URL, target: URL, signal: AbortSignal): Promise<Duplex> {
     request.once('connect', (response, socket, head) => {
       if (response.statusCode !== 200) {
         socket.destroy();
-        reject(new ConnectionError(`the proxy answered ${response.statusCode} ${response.statusMessage ?? ''} to CONNECT ${authority}`.replace(/ +to CONNECT/, ' to CONNECT')));
+        reject(new ConnectionError(`the proxy answered ${response.statusCode} ${STATUS_CODES[response.statusCode ?? 0] ?? ''} to CONNECT ${authority}`.replace(/ +to CONNECT/, ' to CONNECT')));
         return;
       }
       if (head.length > 0) socket.unshift(head);
