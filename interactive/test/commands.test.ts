@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   describeStep,
+  planRetry,
   isBlocked,
   planDown,
   planLogs,
@@ -175,15 +176,6 @@ describe('what the project records', () => {
     assert.match(outcome.blocked, /they run already and mount no volume of a set, so the set changes nothing/);
   });
 
-  it('keeps --prod and --image pins for the retry when a relaunch fails', () => {
-    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@sha256:1' })] });
-    const volumes = [volume('portler-p-x-data', 'data', { users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
-    const again = plan(planUp(prod, { services: [], volumeSet: 'x', share: undefined }, volumes, {})).again!;
-    assert.deepEqual(again.pins, ['--prod', '--image', 'db=pg@sha256:1']);
-    const stopped = { ...prod, status: 'stopped' as const, services: [service('db', { mode: 'docker' })] };
-    assert.deepEqual(args(planUp(stopped, again, [], {})), [['up', '-d', '--prod', '--image', 'db=pg@sha256:1', '--volume-set', 'x']]);
-  });
-
   it('stops and starts again unshared when services run with different shares and off is picked', () => {
     const stack = project('sh', { status: 'running', services: [running('a', { share: 'tailscale' }), running('b', { share: 'tailscale-dns' })] });
     assert.deepEqual(args(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d']]);
@@ -192,7 +184,8 @@ describe('what the project records', () => {
   it('stops first when base is picked for a dead service recorded on a set, as restart would replay it', () => {
     const stack = project('blue', { status: 'running', services: [running('web'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
     const outcome = plan(planUp(stack, { services: [], volumeSet: null, share: undefined }, [], {}));
-    assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d', 'web']]);
+    // db, dead, starts again too: on the base volumes, which restart could not do.
+    assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d']]);
     assert.ok(outcome.confirm);
   });
 
@@ -204,14 +197,37 @@ describe('what the project records', () => {
   it('stops first when a base stack starts a dead service recorded on a set', () => {
     const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
     const volumes = [volume('portler-blue2-x-web', 'web', { users: [{ container: 'b-web', state: 'running', project: stack.dir, service: 'web' }] })];
-    assert.deepEqual(args(planUp(stack, keep, volumes, {})), [['down'], ['up', '-d', 'web']]);
+    assert.deepEqual(args(planUp(stack, keep, volumes, {})), [['down'], ['up', '-d']]);
   });
 
-  it('refuses a share for a stopped stack retried with --prod, and lets --prod go unshared', () => {
-    const stopped = project('p2', { services: [service('db')] });
-    assert.ok(isBlocked(planUp(stopped, { services: [], volumeSet: undefined, share: 'tailscale', pins: ['--prod'] }, [], {})));
-    const prod = project('p3', { status: 'running', services: [running('db', { prod: true, share: 'tailscale' })] });
-    assert.deepEqual(args(planUp(prod, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d', '--prod']]);
+  it('stops first when a picked service would bring back a dead dependency recorded on a set', () => {
+    const stack = project('dep', { status: 'running', services: [running('web'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' }), service('worker'), service('cron')] });
+    assert.deepEqual(args(planUp(stack, { services: ['worker'], volumeSet: null, share: undefined }, [], {})), [['down'], ['up', '-d', 'web', 'db', 'worker']]);
+  });
+
+  it('keeps the pins of what it starts, and only those', () => {
+    const stack = project('pin2', { status: 'running', services: [running('a', { image: 'a@1', share: 'tailscale' }), service('b', { status: 'dead', image: 'b@1' }), service('c')] });
+    const outcome = plan(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {}));
+    assert.deepEqual(outcome.steps[1]!.args, ['up', '-d', 'a', 'b', '--image', 'a=a@1', '--image', 'b=b@1']);
+    assert.deepEqual(outcome.again, { services: ['a', 'b'], volumeSet: undefined, share: null, pins: ['--image', 'a=a@1', '--image', 'b=b@1'] });
+  });
+
+  it('retries a failed relaunch with the same steps, whatever still runs, and lets the picks change it', () => {
+    const relaunch = { services: ['a', 'b'], volumeSet: 'x', share: null, pins: ['--prod', '--image', 'a=a@1', '--image', 'b=b@1'] };
+    const half = project('half', { status: 'running', services: [running('a', { prod: true }), service('b'), service('c')] });
+    const retry = plan(planRetry(half, relaunch, { services: ['a', 'b'], volumeSet: 'x', share: null }, {}));
+    assert.deepEqual(retry.steps.map((step) => step.args), [['down'], ['up', '-d', 'a', 'b', '--prod', '--image', 'a=a@1', '--image', 'b=b@1', '--volume-set', 'x']]);
+    assert.match(retry.confirm!, /last start of half failed/);
+    assert.deepEqual(args(planRetry(half, relaunch, { services: ['a'], volumeSet: 'y', share: null }, {}))[1], ['up', '-d', 'a', '--prod', '--image', 'a=a@1', '--volume-set', 'y']);
+    assert.match((planRetry(half, relaunch, { services: ['a', 'b'], volumeSet: 'x', share: 'tailscale' }, {}) as { blocked: string }).blocked, /--prod, which takes no --share/);
+  });
+
+  it('names --prod for r too, and refuses a stack that runs only partly with --prod', () => {
+    const stack = project('pr2', { status: 'running', services: [running('web', { prod: true }), service('worker')] });
+    assert.deepEqual(args(planRestart(stack, ['worker'], {})), [['restart', 'worker', '--prod']]);
+    const mixed = project('pr3', { status: 'running', services: [running('web', { prod: true }), running('api'), service('worker')] });
+    assert.match((planRestart(mixed, [], {}) as { blocked: string }).blocked, /some services with --prod/);
+    assert.ok(isBlocked(planUp(mixed, keep, [], {})));
   });
 
   it('names --prod when it starts a stopped service beside production ones', () => {
@@ -226,13 +242,6 @@ describe('what the project records', () => {
     assert.ok(isBlocked(planUp(stopped, { services: ['proxy'], volumeSet: undefined, share: undefined }, [], {})));
     const plain = project('plain', { status: 'running', services: [running('web'), running('proxy')] });
     assert.deepEqual(args(planRestart(plain, ['proxy'], {})), [['restart', 'proxy']]);
-  });
-
-  it('merges saved pins with what still runs after a partly failed down', () => {
-    const half = project('half', { status: 'running', services: [running('a', { image: 'a@1' }), service('b')] });
-    const choice = { services: [], volumeSet: 'x', share: undefined, pins: ['--image', 'a=a@0', '--image', 'b=b@1'] };
-    const volumes = [volume('portler-half-x-d--y', 'd', { users: [{ container: 'c', state: 'running', project: half.dir, service: 'a' }] })];
-    assert.deepEqual(args(planUp(half, choice, volumes, {}))[1], ['up', '-d', 'a', '--image', 'a=a@1', '--image', 'b=b@1', '--volume-set', 'x']);
   });
 
   it('takes a shared service beside an unshared one as a mix', () => {

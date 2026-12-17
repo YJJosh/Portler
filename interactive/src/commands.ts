@@ -20,8 +20,8 @@ export interface Plan {
   confirmAfterFirst?: string;
   /** The plan starts services (`portler up -i` quits after it). */
   up?: boolean;
-  /** For `down` then `up`: what the second step starts, kept as the screen's choice if a step fails. */
-  again?: UpChoice;
+  /** For `down` then `up`: what the second step starts, which `u` runs again if a step fails. */
+  again?: Relaunch;
 }
 
 /** A refused action: the reason is shown instead. */
@@ -42,8 +42,6 @@ export interface UpChoice {
   volumeSet: string | null | undefined;
   /** `null` for not shared, undefined to keep what runs (not shared for a stopped project). */
   share: string | null | undefined;
-  /** `--prod` and `--image` pins a failed relaunch had, for the next `up` of the stopped stack. */
-  pins?: string[];
 }
 
 // Portler's rules: services as in src/config/loader.ts, sets as a `name:` (1-40 characters, no "--").
@@ -101,10 +99,6 @@ function isK8s(project: Project): boolean {
   return project.services.some((service) => service.mode === 'k8s' && service.status !== 'stopped');
 }
 
-function isProd(project: Project): boolean {
-  return runningServices(project).some((service) => service.prod);
-}
-
 // The shell that opened the app may set these for one folder; the app's picks apply to every project instead, as
 // `ps --all` ignores them too.
 const FALLBACKS = ['PORTLER_VOLUME_SET', 'PORTLER_SHARE'];
@@ -115,23 +109,45 @@ function step(cwd: string, args: string[], env: NodeJS.ProcessEnv): Step {
   return Object.keys(cleared).length > 0 ? { cwd, args, env: cleared } : { cwd, args };
 }
 
-function settingArgs(choice: UpChoice, share: boolean): string[] {
+function settingArgs(choice: Pick<UpChoice, 'volumeSet' | 'share'>, share: boolean): string[] {
   return [...(choice.volumeSet ? ['--volume-set', choice.volumeSet] : []), ...(share && choice.share ? ['--share', choice.share] : [])];
 }
 
-/** `--prod` and `--image` pins of what runs, with the ones a failed relaunch left (`saved`) for what no longer runs. */
-function relaunchArgs(project: Project, saved: readonly string[] = []): string[] {
-  const images = new Map<string, string>();
-  for (let index = 0; index < saved.length; index += 1) {
-    if (saved[index] === '--image') images.set(saved[index + 1]!.split('=')[0]!, saved[index + 1]!);
-  }
-  for (const service of runningServices(project)) if (service.image) images.set(service.name, `${service.name}=${service.image}`);
-  const prod = isProd(project) || saved.includes('--prod');
-  return [...(prod ? ['--prod'] : []), ...[...images.values()].flatMap((pin) => ['--image', pin])];
+/** What a `down` then `up` starts again; kept, when a step fails, as the plan `u` runs again. */
+export interface Relaunch {
+  /** Empty: all services. */
+  services: string[];
+  volumeSet: string | null | undefined;
+  share: string | null | undefined;
+  /** The `--prod` and `--image` pins of the services it starts, read before the `down`. */
+  pins: string[];
 }
 
-function upStep(project: Project, services: readonly string[], choice: UpChoice, env: NodeJS.ProcessEnv): Step {
-  return step(project.dir, ['up', '-d', ...named(project, services), ...relaunchArgs(project, choice.pins), ...settingArgs(choice, true), ...fileArgs(project)], env);
+/** `--prod` when every running service runs with it; undefined when only some do. */
+function prodArgs(project: Project): string[] | undefined {
+  const running = runningServices(project);
+  const prod = running.filter((service) => service.prod).length;
+  if (prod === 0) return [];
+  return prod === running.length ? ['--prod'] : undefined;
+}
+
+function mixedProd(project: Project): Blocked {
+  return { blocked: `${project.name} runs some services with --prod and some without; use portler itself` };
+}
+
+/** `--image` pins recorded for the services an `up` starts (Portler refuses a pin for one it does not start). */
+function pinsFor(project: Project, services: readonly string[], prod: readonly string[]): string[] {
+  const pinned = project.services.filter(
+    (service) => (service.status === 'running' || service.status === 'dead') && service.image && (services.length === 0 || services.includes(service.name)),
+  );
+  return [...prod, ...pinned.flatMap((service) => ['--image', `${service.name}=${service.image}`])];
+}
+
+function relaunchSteps(project: Project, relaunch: Relaunch, env: NodeJS.ProcessEnv): Step[] {
+  return [
+    step(project.dir, ['down', ...fileArgs(project)], env),
+    step(project.dir, ['up', '-d', ...named(project, relaunch.services), ...relaunch.pins, ...settingArgs(relaunch, true), ...fileArgs(project)], env),
+  ];
 }
 
 /**
@@ -144,47 +160,45 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   if (refused) return refused;
   const maybeRunning = project.services.filter((service) => service.status === 'unknown').map((service) => service.name);
   if (maybeRunning.length > 0) return { blocked: `Portler cannot tell whether ${maybeRunning.join(', ')} still run${maybeRunning.length === 1 ? 's' : ''}; see portler ps` };
-  const running = runningServices(project).map((service) => service.name);
-  const wanted = choice.services.length > 0 ? choice.services : project.services.map((service) => service.name);
   const proxyOnly = onlyProxy(project, choice.services);
   if (proxyOnly) return proxyOnly;
+  const all = project.services.map((service) => service.name);
+  const running = runningServices(project).map((service) => service.name);
+  const wanted = choice.services.length > 0 ? choice.services : all;
   if (running.length === 0) {
-    if (choice.pins?.includes('--prod') && choice.share) return { blocked: `${project.name} ran with --prod, which takes no --share` };
-    return { up: true, steps: [upStep(project, choice.services, choice, env)] };
+    return { up: true, steps: [step(project.dir, ['up', '-d', ...named(project, choice.services), ...settingArgs(choice, true), ...fileArgs(project)], env)] };
   }
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
+  const prod = prodArgs(project);
+  if (!prod) return mixedProd(project);
 
   const now = currentSettings(project, volumes);
-  const prod = isProd(project);
+  const dead = project.services.filter((service) => service.status === 'dead');
+  const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
+  // `restart` replays a dead service's recorded set, for its dependencies too, and has no flag for the base set: on
+  // base, a dead service recorded on a set needs `down` first. (A stopped service has no record, so no set.)
+  const recordedSet = target === null && dead.some((service) => service.volumeSet);
   // An unknown current set counts as changed when services run on several; when none mounts a set volume, the set
   // only matters for the services still to start.
-  // `restart` replays a dead service's recorded set (ps lists it as dead; a stopped one has no record) and takes no flag for the base set, so base picked for a
-  // service recorded on a set needs `down` too.
-  const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
-  const recordedSet = target === null && project.services.some((service) => wanted.includes(service.name) && service.status === 'dead' && service.volumeSet);
   const setChanged = recordedSet || (choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets));
   // `now.share` undefined: services run with different shares, so any picked share changes some of them.
   const shareChanged = choice.share !== undefined && choice.share !== now.share;
   if (setChanged || shareChanged) {
-    if (prod && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };
+    if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };
     if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${project.name}'s services run on different volume sets; pick one first` };
-    if (now.share === undefined && choice.share === undefined && running.length > 0) return { blocked: `${project.name}'s services run with different shares; pick one first` };
-    const what = [setChanged ? `volume set ${choice.volumeSet ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
+    if (now.share === undefined && choice.share === undefined) return { blocked: `${project.name}'s services run with different shares; pick one first` };
+    const what = [setChanged ? `volume set ${target ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
       .filter(Boolean)
       .join(' and ');
-    // `down` forgets the stack's share and set, so the new `up` names the ones that stay.
-    const picked = choice.services.length > 0 ? [...new Set([...running, ...choice.services])] : running;
-    const again: UpChoice = {
-      services: picked.length < project.services.length ? picked : [],
-      volumeSet: choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet,
-      share: choice.share === undefined ? now.share : choice.share,
-      pins: relaunchArgs(project, choice.pins),
-    };
+    // `down` forgets the stack's flags, so the new `up` names what ran (dead services too) and what is picked.
+    const starts = [...new Set([...running, ...dead.map((service) => service.name), ...choice.services])];
+    const services = all.every((name) => starts.includes(name)) ? [] : starts;
+    const relaunch: Relaunch = { services, volumeSet: target, share: choice.share === undefined ? now.share : choice.share, pins: pinsFor(project, services, prod) };
     return {
       up: true,
-      again,
+      again: relaunch,
       confirm: `${project.name} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${project.name} and start it again with ${what}?`,
-      steps: [step(project.dir, ['down', ...fileArgs(project)], env), upStep(project, again.services, again, env)],
+      steps: relaunchSteps(project, relaunch, env),
     };
   }
   const toStart = named(project, wanted).filter((name) => !running.includes(name));
@@ -192,10 +206,41 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ` and ${wanted.length === 1 ? 'mounts' : 'mount'} no volume of a set, so the set changes nothing` : '';
     return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already${noSet}; r restarts` };
   }
-  // `restart` replays each service's recorded set; a service that never ran with one needs the set named.
-  const set = settingArgs({ ...choice, volumeSet: choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet }, false);
-  // `restart` replays --prod only for services it recorded; one never started beside them needs it named.
-  return { up: true, steps: [step(project.dir, ['restart', ...toStart, ...(prod ? ['--prod'] : []), ...set, ...fileArgs(project)], env)] };
+  // `restart` replays each service's recorded set and --prod; a service that never ran with them needs them named.
+  return { up: true, steps: [step(project.dir, ['restart', ...toStart, ...prod, ...settingArgs({ volumeSet: target, share: null }, false), ...fileArgs(project)], env)] };
+}
+
+/**
+ * `u` after a `down` then `up` failed: the same two steps again, as the stack may be half down and no longer show
+ * what ran. A volume set, share or services picked since replace the ones of the failed `up`.
+ */
+export function planRetry(project: Project, relaunch: Relaunch, choice: UpChoice, env: NodeJS.ProcessEnv = process.env): Outcome {
+  const refused = blockedByProject(project);
+  if (refused) return refused;
+  if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
+  const proxyOnly = onlyProxy(project, choice.services);
+  if (proxyOnly) return proxyOnly;
+  const services = choice.services;
+  const pins: string[] = [];
+  for (let index = 0; index < relaunch.pins.length; index += 1) {
+    const arg = relaunch.pins[index]!;
+    if (arg !== '--image') pins.push(arg);
+    else if (services.length === 0 || services.includes(relaunch.pins[index + 1]!.split('=')[0]!)) pins.push(arg, relaunch.pins[index + 1]!);
+    if (arg === '--image') index += 1;
+  }
+  const next: Relaunch = {
+    services,
+    volumeSet: choice.volumeSet === undefined ? relaunch.volumeSet : choice.volumeSet,
+    share: choice.share === undefined ? relaunch.share : choice.share,
+    pins,
+  };
+  if (pins.includes('--prod') && next.share) return { blocked: `${project.name} ran with --prod, which takes no --share` };
+  return {
+    up: true,
+    again: next,
+    confirm: `The last start of ${project.name} failed. Stop what still runs and start it again?`,
+    steps: relaunchSteps(project, next, env),
+  };
 }
 
 export function planDown(project: Project, services: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): Outcome {
@@ -219,7 +264,10 @@ export function planRestart(project: Project, services: readonly string[] = [], 
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const proxyOnly = onlyProxy(project, services);
   if (proxyOnly) return proxyOnly;
-  return { steps: [step(project.dir, ['restart', ...named(project, services), ...fileArgs(project)], env)] };
+  // As for `u`: a picked service that never ran beside the --prod ones would start without it.
+  const prod = prodArgs(project);
+  if (!prod) return mixedProd(project);
+  return { steps: [step(project.dir, ['restart', ...named(project, services), ...prod, ...fileArgs(project)], env)] };
 }
 
 export function planLogs(project: Project, service?: string, env: NodeJS.ProcessEnv = process.env): Outcome {

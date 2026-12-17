@@ -246,19 +246,20 @@ describe('after review', () => {
     // The stack is down now; the next u starts it on the set it ran with, unshared.
     const stopped = { ...TODO, status: 'stopped' as const, services: TODO.services.map((item) => ({ ...item, status: 'stopped' as const, share: null })) };
     app.setSnapshot({ ps: { ...PS, projects: PS.projects.map((item) => (item.dir === TODO.dir ? stopped : item)) }, volumes: VOLUMES, warnings: [] });
-    assert.deepEqual(screen.choice(app), { services: [], volumeSet: 'work-123', share: null, pins: [] });
-    assert.match(text(app), /u runs: portler up -d --volume-set work-123/);
+    assert.deepEqual(screen.choice(app), { services: [], volumeSet: 'work-123', share: null });
+    assert.match(text(app), /u runs: portler down && portler up -d --volume-set work-123/);
   });
 
-  it('keeps the pins after a second failed start too', async () => {
+  it('runs the failed relaunch again until one succeeds, with its --prod and --image pins', async () => {
     const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@1' })] });
     const screen = new ProjectScreen(prod.dir);
     const { app, host } = start(screen);
     const volumes = [volume('portler-p-x-data', 'data', { owner: prod.dir, ownerKind: 'folder', ownerFolder: 'present', users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
     app.setSnapshot({ ps: { projects: [prod], problems: [] }, volumes: { ...VOLUMES, volumes }, warnings: [] });
+    let code = 1;
     host.run = async (plan) => {
       host.runs.push(plan);
-      return 1;
+      return code;
     };
     type(app, DOWN, ENTER, DOWN, ENTER, 'n', 'e', 'w', '1', ENTER);
     assert.match(text(app), /base -> new1/);
@@ -268,7 +269,41 @@ describe('after review', () => {
       type(app, 'u', 'y');
       await new Promise((resolve) => setImmediate(resolve));
     }
-    assert.ok(host.runs.at(-1)!.steps.at(-1)!.args.includes('--prod'), JSON.stringify(host.runs.map((run) => run.steps.map((step) => step.args))));
+    const last = host.runs.map((run) => run.steps.map((step) => step.args));
+    assert.equal(last.length, 3);
+    for (const run of last) assert.deepEqual(run, [['down'], ['up', '-d', '--prod', '--image', 'db=pg@1', '--volume-set', 'new1']]);
+    code = 0;
+    type(app, 'u', 'y');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(host.runs.at(-1)!.steps.map((step) => step.args), [['down'], ['up', '-d', '--prod', '--image', 'db=pg@1', '--volume-set', 'new1']]);
+    // After a success, u plans from what runs again.
+    assert.doesNotMatch(text(app), /u runs: portler down/);
+  });
+
+  it('refuses an action when the selected project left the list, and acts after it is shown', () => {
+    const { app, host } = start();
+    type(app, 'G');
+    assert.match(text(app), /> old-app/);
+    app.setSnapshot({ ps: { projects: PS.projects.slice(1), problems: [] }, volumes: VOLUMES, warnings: [] });
+    type(app, 'd');
+    assert.match(text(app), /left the list/);
+    // The second press acts on the row now shown: blog, whose folder is gone.
+    type(app, 'd');
+    assert.match(text(app), /blog's folder is gone/);
+    assert.equal(host.runs.length, 0);
+  });
+
+  it('takes no y for a confirm whose question does not fit', () => {
+    const { app, host } = start(new VolumesScreen());
+    const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
+    app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
+    type(app, 'x');
+    assert.match(app.render(20, 5).at(-1)!, /too small/);
+    type(app, 'y');
+    assert.equal(host.runs.length, 0);
+    app.render(100, 24);
+    type(app, 'y');
+    assert.equal(host.runs.length, 1);
   });
 
   it('acts on the selected project after a reload sorted the list, before it is drawn again', () => {

@@ -157,8 +157,8 @@ export function startApp(options: StartOptions): Promise<number> {
   };
 
   // A closed terminal (SIGHUP) or a kill (SIGTERM) restores the screen and passes the signal on to a running command.
-  // A running command gets the signal and the time to stop what it started; a second signal exits at once. A closed
-  // terminal signals the whole group and "portler -i" forwards one more, so the same signal within a second is one.
+  // A running command gets the time to stop what it started; a second signal exits at once. A closed terminal
+  // signals the whole group and "portler -i" forwards one more, so the same signal within a second is one.
   let first: { signal: string; at: number } | undefined;
   for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
     process.on(signal, () => {
@@ -174,7 +174,9 @@ export function startApp(options: StartOptions): Promise<number> {
       first = { signal, at: Date.now() };
       if (!child || child.exitCode !== null || child.signalCode !== null) exit();
       child!.once('exit', exit);
-      child!.kill(signal);
+      // A closed terminal sends SIGHUP to the command itself (it runs in the terminal's foreground group); a second
+      // one would cut its clean-up short. SIGTERM is sent to the app alone, so it is passed on.
+      if (signal === 'SIGTERM') child!.kill(signal);
     });
   }
 

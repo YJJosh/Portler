@@ -8,7 +8,10 @@ import {
   setNameProblem,
   shareTargetProblem,
   shellQuote,
+  planRetry,
+  type Outcome,
   type Plan,
+  type Relaunch,
   type UpChoice,
 } from '../commands.ts';
 import {
@@ -30,6 +33,9 @@ import type { App, PickerOption, Screen } from './app.ts';
 import { fitColumns, tableLine, windowStart, type Column } from './table.ts';
 import { stateColor } from './theme.ts';
 
+/** Keys that act on the selected row. */
+const ACTION_KEYS = ['enter', 'right', 'u', 'd', 'r', 'x', 'delete'];
+
 /** Selection, filter and scrolling shared by the two lists. */
 class ListState {
   selected = 0;
@@ -39,12 +45,14 @@ class ListState {
   /** The selected row's key (a folder, a volume name): a reload re-sorts the list, and the selection follows the row. */
   private selectedKey: string | undefined;
 
-  /** Finds the selected row again by its key, then remembers the key of what is selected. */
-  follow(keys: readonly string[]): void {
+  /** Finds the selected row again by its key, then remembers the key of what is selected; false when it is gone. */
+  follow(keys: readonly string[]): boolean {
     const found = this.selectedKey === undefined ? -1 : keys.indexOf(this.selectedKey);
     if (found !== -1) this.selected = found;
     this.selected = Math.max(0, Math.min(this.selected, keys.length - 1));
+    const kept = this.selectedKey === undefined || found !== -1;
     this.selectedKey = keys[this.selected];
+    return kept;
   }
 
   select(index: number, keys: readonly string[]): void {
@@ -189,7 +197,11 @@ export class ProjectListScreen implements Screen {
 
   handleKey(app: App, key: string): void {
     // A reload may have sorted the list since the last frame: act on the row that is selected, not on its old place.
-    this.list.follow(this.projects(app).map((project) => project.dir));
+    const kept = this.list.follow(this.projects(app).map((project) => project.dir));
+    if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
+      app.say('The selected project left the list; check the selection and press again');
+      return;
+    }
     if (this.list.key(key, this.projects(app).length)) return;
     const project = this.selectedProject(app);
     if (key === 'q' || key === 'escape') app.host.quit(0);
@@ -248,7 +260,8 @@ export class ProjectScreen implements Screen {
   private readonly picked = new Set<string>();
   private volumeSet: string | null | undefined;
   private share: string | null | undefined;
-  private pins: string[] | undefined;
+  /** The `down` then `up` that failed last, which `u` runs again until a run succeeds. */
+  private retry: Relaunch | undefined;
   private rowLines: number[] = [];
 
   constructor(dir: string, options: { upOnly?: boolean } = {}) {
@@ -264,21 +277,26 @@ export class ProjectScreen implements Screen {
     return [...project.services.map((service) => ({ kind: 'service' as const, name: service.name })), { kind: 'set' }, { kind: 'share' }];
   }
 
-  /** After a failed `down` then `up`, the stack may be down: keep what the second step would have started. */
+  /** After a failed `down` then `up`, the stack may be half down: `u` runs the same steps again, as the screen shows. */
   private done(code: number, plan: Plan): void {
-    if (code === 0) this.pins = undefined;
+    if (code === 0) this.retry = undefined;
     if (code === 0 || !plan.again) return;
+    this.retry = plan.again;
     this.picked.clear();
     for (const name of plan.again.services) this.picked.add(name);
     this.volumeSet = plan.again.volumeSet;
     this.share = plan.again.share;
-    this.pins = plan.again.pins;
+  }
+
+  private planU(app: App): Outcome {
+    const project = this.project(app);
+    return this.retry ? planRetry(project, this.retry, this.choice(app)) : planUp(project, this.choice(app), app.snapshot?.volumes?.volumes);
   }
 
   choice(app: App): UpChoice {
     const project = this.project(app);
     const all = project.services.map((service) => service.name);
-    return { services: all.filter((name) => this.picked.has(name)), volumeSet: this.volumeSet, share: this.share, ...(this.pins ? { pins: this.pins } : {}) };
+    return { services: all.filter((name) => this.picked.has(name)), volumeSet: this.volumeSet, share: this.share };
   }
 
   render(app: App, width: number, height: number): string[] {
@@ -334,7 +352,7 @@ export class ProjectScreen implements Screen {
     setting(rows.length - 2, 'Volume set', change(this.volumeSet, now.volumeSet, setLabel));
     setting(rows.length - 1, 'Share', change(this.share, now.share, shareLabel));
     lines.push('');
-    const preview = planUp(project, this.choice(app), volumes);
+    const preview = this.planU(app);
     if (!('blocked' in preview)) {
       const shown = preview.steps.map((step) => 'portler ' + step.args.map(shellQuote).join(' ')).join(' && ');
       lines.push(theme.dim('u runs: ') + shown);
@@ -374,9 +392,9 @@ export class ProjectScreen implements Screen {
         else this.picked.add(service);
       }
     } else if (key === 'enter') this.change(app, rows[this.cursor]!);
-    else if (key === 'u') app.act(planUp(project, this.choice(app), app.snapshot?.volumes?.volumes), (code, plan) => this.done(code, plan));
-    else if (key === 'd') app.act(planDown(project, picked));
-    else if (key === 'r') app.act(planRestart(project, picked));
+    else if (key === 'u') app.act(this.planU(app), (code, plan) => this.done(code, plan));
+    else if (key === 'd') app.act(planDown(project, picked), (code, plan) => this.done(code, plan));
+    else if (key === 'r') app.act(planRestart(project, picked), (code, plan) => this.done(code, plan));
     else if (key === 'l') app.act(planLogs(project, this.cursorService(app)));
     else if (key === 'v') app.push(new VolumesScreen());
     else if (key === 'R') void app.host.reload();
@@ -495,7 +513,11 @@ export class VolumesScreen implements Screen {
 
   handleKey(app: App, key: string): void {
     const volumes = this.volumes(app);
-    this.list.follow(volumes.map((volume) => volume.fullName));
+    const kept = this.list.follow(volumes.map((volume) => volume.fullName));
+    if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
+      app.say('The selected volume left the list; check the selection and press again');
+      return;
+    }
     if (this.list.key(key, volumes.length)) return;
     if (key === 'escape' || key === 'q' || key === 'left') app.back();
     else if (key === 'R') void app.host.reload();

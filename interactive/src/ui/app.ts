@@ -91,6 +91,8 @@ export class App {
   /** The frame line of the first picker option shown, and how many are shown. */
   private optionsTop = 0;
   private optionsShown = 0;
+  /** Whether the whole confirm question is on screen: only then does y answer it. */
+  private confirmFits = true;
 
   constructor(host: Host, theme: Theme, first: Screen) {
     this.host = host;
@@ -212,7 +214,7 @@ export class App {
       return;
     }
     if (dialog.kind === 'confirm') {
-      if (key === 'y' || key === 'Y') {
+      if ((key === 'y' || key === 'Y') && this.confirmFits) {
         this.dialog = undefined;
         dialog.onYes();
       } else if (key === 'n' || key === 'N' || key === 'enter') this.dialog = undefined;
@@ -286,7 +288,9 @@ export class App {
     const wrap = (line: string): string[] => wrapTextWithAnsi(line, Math.max(10, width));
     if (dialog.kind === 'confirm') {
       // On a short screen the question stays and the command lines are cut, never the other way round.
-      const question = wrap(theme.bold(dialog.question)).slice(0, maxLines);
+      const whole = wrap(theme.bold(dialog.question));
+      const question = whole.slice(0, maxLines);
+      this.confirmFits = question.length === whole.length;
       const room = maxLines - question.length - 1;
       const detail = dialog.detail.flatMap((line) => wrap(theme.dim(line)));
       const shown = detail.length > room ? [...detail.slice(0, Math.max(0, room - 1)), theme.dim(theme.ellipsis)].slice(0, Math.max(0, room)) : detail;
@@ -311,7 +315,7 @@ export class App {
   }
 
   private dialogKeys(dialog: Dialog): string {
-    if (dialog.kind === 'confirm') return 'y yes   n no';
+    if (dialog.kind === 'confirm') return this.confirmFits ? 'y yes   n no' : 'too small to show the question: make the terminal larger, or n';
     if (dialog.kind === 'picker') return 'enter pick   esc cancel';
     return 'enter done   esc cancel';
   }
