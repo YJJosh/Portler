@@ -46,7 +46,8 @@ const LF = 0x0a;
  * Emits whole lines with a `[service]` prefix; `flush` emits a trailing partial line. A run of `\r` before `\n` is
  * part of that line end; a run without `\n` (a progress bar redrawing its line) also ends a line.
  */
-export function createLinePrinter(serviceName: string, output: NodeJS.WritableStream): LinePrinter {
+/** `rewrite` changes each whole line before it is printed (not a piece of a line too long to wait for). */
+export function createLinePrinter(serviceName: string, output: NodeJS.WritableStream, rewrite: (line: string) => string = (line) => line): LinePrinter {
   const prefix = `[${serviceName}]`;
   // A character split across two chunks (two polls of a log file) is decoded once both halves are in.
   let decoder = new StringDecoder('utf8');
@@ -78,7 +79,7 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
         const newline = text.charCodeAt(next) === LF;
         if (newline) next += 1;
         const line = partial.join('') + text.slice(start, match.index);
-        if (line.length > 0 || (newline && !continued)) ready = output.write(`${prefix} ${line}\n`);
+        if (line.length > 0 || (newline && !continued)) ready = output.write(`${prefix} ${continued ? line : rewrite(line)}\n`);
         partial = [];
         partialLength = 0;
         continued = false;
@@ -104,8 +105,9 @@ export function createLinePrinter(serviceName: string, output: NodeJS.WritableSt
       partial = [];
       partialLength = 0;
       pendingCr = false;
+      const wasContinued = continued;
       continued = false;
-      if (line.length > 0) output.write(`${prefix} ${line}\n`);
+      if (line.length > 0) output.write(`${prefix} ${wasContinued ? line : rewrite(line)}\n`);
     },
   };
 }
@@ -139,8 +141,8 @@ function pausedOn(output: NodeJS.WriteStream): Set<NodeJS.ReadableStream> {
  * Once the reader is gone, the rest of the stream is read and dropped. After `signal` aborts, it never waits: what
  * the stopped command still prints is dropped while the reader is behind, so the caller's wait for 'close' ends.
  */
-export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream, output: NodeJS.WriteStream, signal?: AbortSignal): void {
-  const printer = createLinePrinter(serviceName, output);
+export function prefixStream(serviceName: string, stream: NodeJS.ReadableStream, output: NodeJS.WriteStream, signal?: AbortSignal, rewrite?: (line: string) => string): void {
+  const printer = createLinePrinter(serviceName, output, rewrite);
   const paused = pausedOn(output);
   const open = (): boolean => !output.destroyed && !closedOutputs.has(output);
 

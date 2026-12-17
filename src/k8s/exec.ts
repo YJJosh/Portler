@@ -25,14 +25,16 @@ export function runStreaming(
   env?: NodeJS.ProcessEnv,
   /** Says from the end of the output why the command failed; undefined keeps the plain "command failed". */
   explain?: (output: string) => string | undefined,
+  /** Changes each printed line; `explain` still gets the output as the command wrote it. */
+  rewrite?: (line: string) => string,
 ): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] });
     const cleanup = stopChildOnAbort(child, signal);
 
-    if (child.stdout) prefixStream(prefix, child.stdout, process.stdout, signal);
-    if (child.stderr) prefixStream(prefix, child.stderr, process.stderr, signal);
+    if (child.stdout) prefixStream(prefix, child.stdout, process.stdout, signal, rewrite);
+    if (child.stderr) prefixStream(prefix, child.stderr, process.stderr, signal, rewrite);
     let output = '';
     if (explain) {
       const keep = (chunk: Buffer | string): void => {

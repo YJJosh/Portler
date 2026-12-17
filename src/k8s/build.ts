@@ -6,7 +6,7 @@ import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv, proxyVariableSource } from '../net/proxy.ts';
 import { currentPolicy } from '../net/settings.ts';
-import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
+import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, generatedDockerfilePath, INSTALL_END, INSTALL_START, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import { maskUrlCredentials } from '../util/url-credentials.ts';
@@ -132,6 +132,15 @@ export async function buildSecrets(network: ImageNetwork | undefined): Promise<B
 
 /** For a generated build that failed on a runtime download: which tool, and curl's last error line before that, so the
  * cause ends the output instead of hiding among docker's copies of the RUN script. The proxy hint comes again. */
+/** A line with an install script in it, as Docker prints a failed step several times (its line breaks as `\n`), with
+ * each script as one short note. A line without both markers is printed as it is. */
+export function installScriptNote(line: string, dockerfile: string): string {
+  if (!line.includes(INSTALL_START) || !line.includes(INSTALL_END)) return line;
+  const start = INSTALL_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const end = INSTALL_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return line.replace(new RegExp(`${start} (\\S+) (\\S+?)(?:\\\\n|\\n).*?${end}`, 'g'), (_, tool: string, version: string) => `[install script for ${tool} ${version}, see ${dockerfile}]`);
+}
+
 export function downloadFailure(output: string, serviceName: string, proxyHint: string | undefined): string | undefined {
   // BuildKit prefixes each line with its step and time ("#7 0.300 ").
   // Progress lines end in a bare \r.
@@ -141,7 +150,7 @@ export function downloadFailure(output: string, serviceName: string, proxyHint: 
   const what = lines[at]!.slice(DOWNLOAD_FAILED.length + 1);
   const cause = lines.slice(0, at).findLast((line) => /^curl: \(\d+\)/.test(line));
   // curl names the proxy it could not use, login and all.
-  return `the image build for ${serviceName} could not download ${what}${cause ? `: ${maskUrlCredentials(cause)}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
+  return `the image build for ${serviceName} could not download ${maskUrlCredentials(what)}${cause ? `: ${maskUrlCredentials(cause)}` : ''}${proxyHint ? `. ${proxyHint}` : ''}`;
 }
 
 export async function buildServiceImages(
@@ -184,7 +193,9 @@ export async function buildServiceImages(
         args.splice(args.length - 1, 0, ...proxyBuildArgs(env, currentPolicy()?.locked.has('proxy') === true), ...secrets.args);
       }
       const explain = generated ? (output: string) => downloadFailure(output, serviceName, proxyHint) : undefined;
-      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain);
+      const dockerfile = path.relative(config.projectDir, generatedDockerfilePath(config.projectDir, serviceName));
+      const rewrite = generated ? (line: string) => installScriptNote(line, dockerfile) : undefined;
+      await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env, explain, rewrite);
     } finally {
       await secrets.cleanup();
     }
