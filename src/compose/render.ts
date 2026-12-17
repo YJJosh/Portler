@@ -16,19 +16,29 @@ const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
 const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
 // deploy.json is untrusted: without ":" no URL credentials fit, without "$" Compose interpolates nothing, and no line breaks or controls.
 const RELEASE_LABEL_FIELDS = [
-  { label: 'portler.release.name', field: 'name', pattern: /^[0-9A-Za-z][0-9A-Za-z ._@\/+-]{0,127}$/, shape: 'up to 128 letters, digits, spaces and "._@/+-"' },
-  { label: 'portler.release.version', field: 'version', pattern: /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/, shape: 'up to 128 letters, digits and "._+-"' },
+  {
+    label: 'portler.release.name',
+    field: 'name',
+    pattern: /^[0-9A-Za-z@](?:[0-9A-Za-z ._@\/+-]{0,126}[0-9A-Za-z])?$/,
+    shape: 'up to 128 letters, digits, spaces and "._@/+-", starting with a letter, digit or "@" and ending with a letter or digit',
+  },
+  {
+    label: 'portler.release.version',
+    field: 'version',
+    pattern: /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/,
+    shape: 'up to 128 letters, digits and "._+-", starting with a letter or digit',
+  },
   { label: 'portler.release.commit', field: 'source.commit', pattern: /^[0-9A-Fa-f]{7,64}$/, shape: '7 to 64 hex digits' },
 ] as const;
 
 export interface RenderComposeOptions {
-  /** Fallback project name from `deploy.json`, used for managed volumes when `portler.yml` sets no `name:`. */
+  /** Fallback project name from `deploy.json`, used for managed volumes when `portler.yml` sets no `name:`. Defaults to `release.name`. */
   releaseName?: string;
   /** True when the config came from an embedded `deploy.json` rather than a local checkout. */
   embeddedRelease?: boolean;
   /**
-   * The `deploy.json` being rendered: each service that still runs its pinned `images.<service>.ref` gets
-   * `portler.release.*` labels. A field that is missing, or not a plain identifier, gets no label (invalid ones warn).
+   * The `deploy.json` being rendered, which makes this a release render: each service that still runs its pinned
+   * `images.<service>.ref` gets `portler.release.*` labels. A field that is missing, or not a plain identifier, gets no label (invalid ones warn).
    */
   release?: Pick<ReleaseManifest, 'name' | 'version' | 'source' | 'images'>;
 }
@@ -103,12 +113,12 @@ function composeAssignments(config: PortlerConfig, selectedNames: readonly strin
   return assignments;
 }
 
-function composeVolumeScope(config: PortlerConfig, options: RenderComposeOptions): { prefix: string; owner: string } {
-  if (config.name !== undefined && (config.production || options.releaseName !== undefined)) {
+function composeVolumeScope(config: PortlerConfig, releaseName: string | undefined): { prefix: string; owner: string } {
+  if (config.name !== undefined && (config.production || releaseName !== undefined)) {
     return { prefix: `portler-${config.name}${PROJECT_NAME_BOUNDARY}`, owner: config.name };
   }
-  if (options.releaseName !== undefined) {
-    const name = releaseProjectName(options.releaseName);
+  if (releaseName !== undefined) {
+    const name = releaseProjectName(releaseName);
     return { prefix: `portler-${name}${PROJECT_NAME_BOUNDARY}`, owner: name };
   }
   return volumeScope(config);
@@ -512,13 +522,15 @@ function releaseLabelValues(release: NonNullable<RenderComposeOptions['release']
       warnings.push(`release manifest ${field} is not ${shape}; the ${label} label is omitted.`);
       continue;
     }
-    labels[label] = escapeComposeInterpolation(value);
+    // Git and most tools print commits in lowercase, which is what a label filter is compared against.
+    labels[label] = escapeComposeInterpolation(field === 'source.commit' ? value.toLowerCase() : value);
   }
   return labels;
 }
 
 function runsReleaseImage(release: NonNullable<RenderComposeOptions['release']>, service: ServiceConfig): boolean {
-  return Object.hasOwn(release.images, service.name) && service.docker?.image === release.images[service.name]!.ref;
+  const docker = service.docker;
+  return docker !== undefined && docker.build === undefined && Object.hasOwn(release.images, service.name) && docker.image === release.images[service.name]!.ref;
 }
 
 function renderExpose(service: ServiceConfig): string[] | undefined {
@@ -538,7 +550,8 @@ export function renderCompose(
   options: RenderComposeOptions = {},
 ): RenderedCompose {
   const warnings: string[] = [];
-  const withhold = config.production === true || options.releaseName !== undefined;
+  const releaseName = options.releaseName ?? options.release?.name;
+  const withhold = config.production === true || releaseName !== undefined;
 
   if ((config.setup?.length ?? 0) > 0) {
     const count = config.setup!.length;
@@ -548,7 +561,7 @@ export function renderCompose(
   }
 
   const assignments = composeAssignments(config, selectedNames);
-  const scope = composeVolumeScope(config, options);
+  const scope = composeVolumeScope(config, releaseName);
   const topLevelVolumes = new Map<string, ComposeVolumeEntry>();
 
   const healthchecks = new Map<string, UnknownMap | undefined>();
@@ -562,9 +575,9 @@ export function renderCompose(
 
   const selectedSet = new Set(selectedNames);
   const services: UnknownMap = {};
-  const pinnedServices = options.release ? selectedNames.filter((name) => runsReleaseImage(options.release!, config.services[name]!)) : [];
+  const pinnedServices = new Set(options.release ? selectedNames.filter((name) => runsReleaseImage(options.release!, config.services[name]!)) : []);
   // Compose hashes labels into each service's config, so only services whose image comes from this release get them.
-  const releaseLabels = pinnedServices.length > 0 ? releaseLabelValues(options.release!, warnings) : {};
+  const releaseLabels = pinnedServices.size > 0 ? releaseLabelValues(options.release!, warnings) : {};
 
   for (const name of selectedNames) {
     const service = config.services[name]!;
@@ -618,7 +631,7 @@ export function renderCompose(
 
     const labels = {
       ...renderProxyLabels(config, service),
-      ...(pinnedServices.includes(name) ? releaseLabels : {}),
+      ...(pinnedServices.has(name) ? releaseLabels : {}),
     };
     if (Object.keys(labels).length > 0) composeService.labels = labels;
 
@@ -627,7 +640,7 @@ export function renderCompose(
 
   const document: UnknownMap = { services };
 
-  if (config.production && config.name === undefined && options.releaseName === undefined && [...topLevelVolumes.values()].some((volume) => volume.kind === 'managed')) {
+  if (config.production && config.name === undefined && releaseName === undefined && [...topLevelVolumes.values()].some((volume) => volume.kind === 'managed')) {
     warnings.push(
       `no top-level "name" in portler.yml; the managed volumes are named and labelled after this folder's path ("${scope.prefix}..." for ${scope.owner}). ` +
         'Rendered from another folder, the file names other volumes, which start empty. Set "name:" in portler.yml to keep them stable across checkouts; ' +

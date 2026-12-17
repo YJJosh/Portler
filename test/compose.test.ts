@@ -640,10 +640,10 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.equal(v1.parsed.networks, undefined);
     assert.equal(v1.stderr.includes('portler.release'), false, v1.stderr);
 
-    const v2 = await render({ version: 'v1.1.0+build.7', source: { commit: 'ABCDEF1' } });
+    const v2 = await render({ name: '@acme/shop 2', version: '1.10', source: { commit: '1234E56' } });
     const next = v2.parsed.services as Record<string, UnknownMap>;
-    assert.equal((next.api!.labels as Record<string, string>)['portler.release.version'], 'v1.1.0+build.7');
-    assert.equal((next.api!.labels as Record<string, string>)['portler.release.commit'], 'ABCDEF1');
+    assert.deepEqual(next.api!.labels, { 'portler.release.name': '@acme/shop 2', 'portler.release.version': '1.10', 'portler.release.commit': '1234e56' });
+    assert.match(v2.stdout, /portler\.release\.version: '1\.10'/, 'a version that looks like a number stays a string');
     assert.deepEqual(next.db, services.db, 'a new release leaves an unpinned service as it was');
     assert.deepEqual(v2.parsed.volumes, v1.parsed.volumes);
 
@@ -654,8 +654,35 @@ describe('portler compose render --release round trip & determinism', () => {
     const overridden = await render({}, ['--image', 'api=example/api:dev']);
     assert.equal((overridden.parsed.services as Record<string, UnknownMap>).api!.labels, undefined, '--image replaces the release image, so the labels would be wrong');
 
-    const nothingPinned = await render({ images: {} }, ['--image', 'api=example/api:dev']);
+    const nothingPinned = await render({ images: {}, version: 'bad ${X}' }, ['--image', 'api=example/api:dev']);
     assert.equal(nothingPinned.stdout.includes('portler.release'), false);
+    assert.equal(nothingPinned.stderr.includes('release manifest version'), false, 'no warning for a label no service would get');
+  });
+
+  it('treats a renderCompose call with only release as a release render, and gives a service that still builds no release labels', async () => {
+    const config =
+      'services:\n  api:\n    image: docker.io/traefik/whoami:v1.11.0\n    env:\n      DB_PASSWORD: demo123\n    volumes:\n      - "@data:/data"\n' +
+      '  web:\n    image: docker.io/library/nginx:1.29-alpine\n    build: .\n';
+    const loaded = configForRunMode(await loadConfigFromText(config, path.join(tempDir, 'portler.yml'), tempDir), 'docker');
+    const manifest = helloManifest();
+    const images = manifest.images as Record<string, { ref: string }>;
+    const pinned = {
+      ...loaded,
+      services: {
+        ...loaded.services,
+        api: { ...loaded.services.api!, docker: { ...loaded.services.api!.docker!, image: images.api!.ref } },
+        web: { ...loaded.services.web!, docker: { ...loaded.services.web!.docker!, image: images.web!.ref } },
+      },
+    };
+    const release = parseReleaseManifest(manifest);
+    const rendered = renderCompose(pinned, ['api', 'web'], { release });
+    const services = rendered.document.services as Record<string, UnknownMap>;
+    assert.equal((services.api!.environment as Record<string, string>).DB_PASSWORD, '${DB_PASSWORD:?required}');
+    assert.deepEqual(rendered.document.volumes, {
+      data: { name: 'portler-hello-cloudler--data', labels: { 'portler.project': 'hello-cloudler', 'portler.volume': 'data' } },
+    });
+    assert.equal((services.api!.labels as Record<string, string>)['portler.release.name'], 'hello-cloudler');
+    assert.equal(services.web!.labels, undefined, 'Compose builds web, so it does not run the release image');
   });
 
   it('omits a release label whose value is not a plain identifier, with a warning that never prints the value', async () => {
@@ -670,6 +697,7 @@ describe('portler compose render --release round trip & determinism', () => {
       [{ version: 'ghp_token with space' }, 'version', 'ghp_token'],
       [{ source: { commit: 'main; rm -rf /' } }, 'source.commit', 'rm -rf'],
       [{ source: { commit: 'f00d' } }, 'source.commit', 'f00d'],
+      [{ name: 'shop ' }, 'name', 'shop '],
     ];
     for (const [overrides, field, sentinel] of cases) {
       const result = await captureMain(['compose', 'render', '--release', await writeManifest({ images, ...overrides }, config)]);
