@@ -43,6 +43,14 @@ const commands = [
   ['>/tmp/w.log exec node w.js', '>/tmp/w.log exec node w.js'],
   ['2>/tmp/err.log NODE_ENV=production node w.js', '2>/tmp/err.log NODE_ENV=production node w.js'],
   ['node w.js >/tmp/w.log', 'exec node w.js >/tmp/w.log'],
+  ['node w.js 2>&1', 'exec node w.js 2>&1'],
+  ['node w.js --url "a&b" --sep \'x;y\'', 'exec node w.js --url "a&b" --sep \'x;y\''],
+  ['node w.js --args $(cat args; echo)', 'exec node w.js --args $$(cat args; echo)'], // Compose and Kubernetes both write $ as $$
+  ['"exec" /bin/true', '"exec" /bin/true'],
+  ['$(printf exit) 0', '$$(printf exit) 0'],
+  ['declare -x A=1', 'declare -x A=1'],
+  ['exec>/tmp/w.log', 'exec>/tmp/w.log'],
+  ['node w.js & node v.js', 'node w.js & node v.js'],
 ] as const;
 
 describe('a container command', () => {
