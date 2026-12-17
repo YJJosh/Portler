@@ -783,8 +783,12 @@ export async function startPhase(
         // container can exit at once, and a readiness check such as `true` must not pass before that.
         const untilContainerRuns = async (): Promise<void> => {
           if (containerRunning === undefined) return;
+          const build = service.docker!.build;
+          // A generated image is built before this; only a pull or a `build:` runs in the `docker run` script.
+          const slowStep = build?.generated ? undefined : `${build ? 'an image build' : 'an image pull'} can take a while`;
           const notice = setTimeout(() => {
-            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (an image pull can take a while)\n`);
+            const why = [slowStep, options.signal ? 'Ctrl-C stops and rolls back' : undefined].filter(Boolean).join('; ');
+            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run${why ? ` (${why})` : ''}\n`);
           }, CONTAINER_WAIT_NOTICE_MS);
           let running: boolean;
           try {
@@ -904,7 +908,8 @@ export async function startPhase(
     process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);
   }
 
-  if (options.detach) {
+  // With a signal, startServices says it once a late signal can no longer roll the start back.
+  if (options.detach && !options.signal) {
     process.stdout.write('[portler] services started in background\n');
   }
 
@@ -913,7 +918,7 @@ export async function startPhase(
 
 /** Foreground startup cancellation, as `up` and `up k8s` install it. */
 export interface StartupCancellation {
-  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none for detached startup. */
+  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none with `detach`. */
   signal: AbortSignal | undefined;
   /** 130, 143 or 129 once a signal arrived. */
   exitCode: () => number | undefined;
@@ -924,7 +929,7 @@ export interface StartupCancellation {
   handOff: <T>(supervise: () => Promise<T>) => Promise<T>;
 }
 
-/** Detached startup installs no handlers; foreground ones exist before startup can spawn anything. */
+/** `detach` installs no handlers (`up k8s -d`); otherwise they exist before startup can spawn anything. */
 export function listenForStartupCancellation(detach: boolean): StartupCancellation {
   if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {}, handOff: (supervise) => supervise() };
   const cancellation = new AbortController();
@@ -970,7 +975,8 @@ export async function startServices(
   requestedRootNames: string[],
   options: StartOptions,
 ): Promise<number> {
-  const cancellation = listenForStartupCancellation(options.detach);
+  // `up -d` too: a Ctrl-C while it waits for a service rolls back what it started, like a foreground start.
+  const cancellation = listenForStartupCancellation(false);
   const { signal } = cancellation;
   // A foreground run's services outlive it in their own sessions: its watcher stops them if this process dies first.
   const watcher = options.detach ? undefined : startWatcher(rawConfig.projectDir);
@@ -984,13 +990,16 @@ export async function startServices(
       });
       // A signal that arrived after the last startup check still rolls back under this lock.
       if (signal?.aborted) {
-        await stack.teardown({ keepAdopted: false });
+        try {
+          await stack.teardown({ keepAdopted: false });
+        } catch (error) {
+          process.stderr.write(`[portler] warning: rollback was incomplete: ${(error as Error).message}. Run "portler down" to stop what is left.\n`);
+        }
         signal.throwIfAborted();
       }
       return stack;
-    }, { signal });
+    }, { signal, purpose: 'portler up is starting services' });
 
-    if (stack.detached) return 0;
     // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is
     // listed then, so the teardown stops the children this process holds directly.
     const foregroundTeardown = async (teardownOptions?: ForegroundTeardownOptions): Promise<string[]> =>
@@ -998,9 +1007,20 @@ export async function startServices(
         ? stack.teardown(teardownOptions)
         : withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown(teardownOptions));
     if (signal?.aborted) {
-      // A signal during the lock's release still belongs to startup; tear down under the lock.
-      await foregroundTeardown({ keepAdopted: false });
+      // A signal during the lock's release still belongs to startup; tear down under the lock. With -d nothing supervises
+      // what it keeps, so it keeps what another run adopted while the lock was free.
+      try {
+        await foregroundTeardown({ keepAdopted: stack.detached });
+      } catch (error) {
+        // The exit code says a signal ended the start; this says what it left.
+        process.stderr.write(`[portler] warning: rollback was incomplete: ${(error as Error).message}. Run "portler down" to stop what is left.\n`);
+      }
       return cancellation.exitCode()!;
+    }
+    if (stack.detached) {
+      cancellation.unlisten();
+      process.stdout.write('[portler] services started in background\n');
+      return 0;
     }
 
     return await cancellation.handOff(() => waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive }));
