@@ -76,10 +76,10 @@ The environment wins per protocol, and the user config's `proxy:` fills in what 
 
 ### When a download fails
 
-The message names the URL Portler really asked, after the mirror rules, the upstream URL a rule replaced, and the proxy, or that there was none:
+The message names the URL Portler really asked, after the mirror rules, the upstream URL a rule replaced, and the proxy with where it was set (the variable, such as `HTTPS_PROXY`, or `proxy.https in` the user config file), or that there was none. An error about the proxy itself (not a URL, a `socks5://` one) names where it was set the same way:
 
 ```text
-https://mirror.corp.example/node/v24.2.0/node-v24.2.0-linux-x64.tar.xz (mirror for https://nodejs.org/dist/v24.2.0/node-v24.2.0-linux-x64.tar.xz, through the proxy http://proxy.corp.example:3128) answered 404 Not Found
+https://mirror.corp.example/node/v24.2.0/node-v24.2.0-linux-x64.tar.xz (mirror for https://nodejs.org/dist/v24.2.0/node-v24.2.0-linux-x64.tar.xz, through the proxy http://proxy.corp.example:3128 from HTTPS_PROXY) answered 404 Not Found
 https://nodejs.org/dist/index.json (without a proxy): no data for 30 s
 ```
 

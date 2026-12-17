@@ -7,6 +7,21 @@ function variable(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return env[name.toLowerCase()]?.trim() || env[name.toUpperCase()]?.trim() || undefined;
 }
 
+/** The spelling `variable` reads its value from, for messages. */
+function spelling(name: string, env: NodeJS.ProcessEnv): string {
+  return env[name.toLowerCase()]?.trim() ? name.toLowerCase() : name.toUpperCase();
+}
+
+/** For each env proxyEnv made, the variables it took from the user config, with where they are written there. */
+const configSources = new WeakMap<NodeJS.ProcessEnv, Record<string, string>>();
+/** Where each proxy proxyFor returned was set, so a message about it can say so. */
+const proxySources = new WeakMap<URL, string>();
+
+/** Where a proxy was set: `proxy.https in ~/.portler/config.yml`, or the variable (`HTTPS_PROXY`). */
+export function proxySource(proxy: URL): string {
+  return proxySources.get(proxy) ?? 'HTTPS_PROXY / HTTP_PROXY';
+}
+
 /** `host` with IPv6 brackets removed and lowercased. */
 function bareHost(host: string): string {
   return host.replace(/^\[(.*)\]$/, '$1').toLowerCase();
@@ -59,8 +74,11 @@ const DEFAULT_PORTS: Record<string, string> = { 'http:': '80', 'https:': '443' }
 export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | undefined {
   const host = bareHost(url.hostname);
   if (isLoopbackHost(host)) return undefined;
-  const value = url.protocol === 'https:' ? (variable('https_proxy', env) ?? variable('all_proxy', env)) : (variable('http_proxy', env) ?? variable('all_proxy', env));
+  const own = url.protocol === 'https:' ? 'https_proxy' : 'http_proxy';
+  const name = variable(own, env) !== undefined ? own : 'all_proxy';
+  const value = variable(name, env);
   if (value === undefined) return undefined;
+  const source = configSources.get(env)?.[name] ?? spelling(name, env);
   const port = url.port || DEFAULT_PORTS[url.protocol] || '';
   const noProxy = variable('no_proxy', env);
   if (noProxy !== undefined && noProxy.split(/[,\s]+/).some((entry) => bypassedBy(entry, host, port))) return undefined;
@@ -69,11 +87,12 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
     // A bare `host:port` is an http proxy, as curl reads it.
     proxy = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
   } catch {
-    throw new Error('the proxy in HTTPS_PROXY / HTTP_PROXY is not a URL');
+    throw new Error(`the proxy from ${source} is not a URL`);
   }
   if (proxy.protocol !== 'http:' && proxy.protocol !== 'https:') {
-    throw new Error(`Portler connects through http and https proxies, not ${proxy.protocol.slice(0, -1)} ones (HTTPS_PROXY / HTTP_PROXY / ALL_PROXY)`);
+    throw new Error(`Portler connects through http and https proxies, not ${proxy.protocol.slice(0, -1)} ones (the proxy from ${source})`);
   }
+  proxySources.set(proxy, source);
   return proxy;
 }
 
@@ -81,12 +100,16 @@ export function proxyFor(url: URL, env: NodeJS.ProcessEnv = proxyEnv()): URL | u
  * environment wins per protocol. ALL_PROXY in the environment names a proxy for both protocols: the config's https and
  * http then count for neither, so the config never overrides a proxy the environment picked. */
 export function proxyEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const configured = userNetwork(env).proxy;
+  const network = userNetwork(env);
+  const configured = network.proxy;
   const merged: NodeJS.ProcessEnv = { ...env };
+  const sources: Record<string, string> = {};
+  configSources.set(merged, sources);
   const envHasAll = variable('all_proxy', env) !== undefined;
   for (const [name, value] of Object.entries(configured)) {
     if (variable(name, env) !== undefined || (name !== 'no_proxy' && envHasAll)) continue;
     merged[name] = value;
+    sources[name] = `proxy.${name === 'no_proxy' ? 'no_proxy' : name.replace(/_proxy$/, '')} in ${network.file ?? 'the user config'}`;
     // An empty uppercase one counts as not set here, but a program that reads it first (mise) may not skip it.
     delete merged[name.toUpperCase()];
   }
@@ -105,7 +128,7 @@ export function proxyAuthorization(proxy: URL): string | undefined {
   try {
     credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
   } catch {
-    throw new Error('the proxy login in HTTPS_PROXY / HTTP_PROXY is not URL-encoded; write a "%" in it as %25');
+    throw new Error(`the proxy login from ${proxySource(proxy)} is not URL-encoded; write a "%" in it as %25`);
   }
   return `Basic ${Buffer.from(credentials).toString('base64')}`;
 }
