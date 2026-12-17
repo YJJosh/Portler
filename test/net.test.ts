@@ -14,7 +14,7 @@ import { authorizationHeader, loginFor, mirrorHosts, mirrorRules, parseNetrc, re
 import { parseUserNetwork, resetNetworkSettings } from '../src/net/settings.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { proxyEnv, proxyFor } from '../src/net/proxy.ts';
-import { downloadVerified, fetchText } from '../src/runtime/http.ts';
+import { downloadVerified, fetchText, RequestTimeoutError } from '../src/runtime/http.ts';
 import { describeNetworkError, request } from '../src/net/request.ts';
 
 const TLS = path.resolve(import.meta.dirname, 'fixtures/tls');
@@ -320,6 +320,11 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
       seen.push({ path: request.url!, host: request.headers.host!, ...(request.headers.authorization ? { authorization: request.headers.authorization } : {}) });
       if (request.url === '/index.json') return void response.end('{"ok":true}');
       if (request.url === '/archive.tar.gz') return void response.end(payload);
+      if (request.url === '/hang') return;
+      if (request.url === '/to-gone') {
+        response.writeHead(302, { location: `https://other.test:${mirrorPort}/gone` });
+        return void response.end();
+      }
       if (request.url === '/to-other') {
         response.writeHead(302, { location: `https://other.test:${mirrorPort}/index.json` });
         return void response.end();
@@ -419,6 +424,17 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     proxyLogin = 'ci:s3cret';
     await assert.rejects(fetchText('https://upstream.test/dist/gone.json'), (error: Error) => {
       assert.equal(error.message, `https://mirror.test:${mirrorPort}/gone.json (mirror for https://upstream.test/dist/gone.json, through the proxy http://127.0.0.1:${proxyPort}) answered 404 Not Found`);
+      return true;
+    });
+    const via = `mirror for https://upstream.test/dist/to-gone, through the proxy http://127.0.0.1:${proxyPort}`;
+    await assert.rejects(fetchText('https://upstream.test/dist/to-gone'), (error: Error) => {
+      assert.equal(error.message, `https://other.test:${mirrorPort}/gone (redirected from https://mirror.test:${mirrorPort}/to-gone, ${via}) answered 404 Not Found`);
+      return true;
+    });
+    await assert.rejects(fetchText('https://upstream.test/dist/hang', AbortSignal.timeout(200)), (error: Error) => {
+      assert.ok(error instanceof RequestTimeoutError);
+      assert.equal(error.name, 'TimeoutError', 'callers that look for a timeout by name still find it');
+      assert.equal(error.message, `https://mirror.test:${mirrorPort}/hang (mirror for https://upstream.test/dist/hang, through the proxy http://127.0.0.1:${proxyPort})`);
       return true;
     });
     setEnv({});

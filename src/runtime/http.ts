@@ -51,10 +51,28 @@ interface Attempt {
   label: string;
 }
 
-/** `target` for messages, with the URL a mirror rule turned into it and the proxy, or that it goes without one. */
-function requestLabel(target: URL, before: string, proxy: URL | undefined): string {
+/** The caller's AbortSignal.timeout fired during a request, which the message names. */
+export class RequestTimeoutError extends Error {
+  name = 'TimeoutError';
+}
+
+function labelled(reason: unknown, attempt: Attempt): unknown {
+  return (reason as Error | undefined)?.name === 'TimeoutError' ? new RequestTimeoutError(attempt.label, { cause: reason }) : reason;
+}
+
+/** The first request of a download, before any redirect. */
+interface FirstHop {
+  target: URL;
+  before: string;
+}
+
+/** `target` for messages, with the URL a mirror rule turned into it, the request that redirected to it, and the proxy,
+ * or that it goes without one. */
+function requestLabel(target: URL, before: string, proxy: URL | undefined, first?: FirstHop): string {
   const notes: string[] = [];
-  if (new URL(before).href !== target.href) notes.push(`mirror for ${displayUrl(before)}`);
+  if (first) notes.push(`redirected from ${displayUrl(first.target.href)}`);
+  const source = first ?? { target, before };
+  if (new URL(source.before).href !== source.target.href) notes.push(`mirror for ${displayUrl(source.before)}`);
   if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)}`);
   else if (!isLoopbackHost(target.hostname)) notes.push('without a proxy');
   return notes.length > 0 ? `${displayUrl(target.href)} (${notes.join(', ')})` : displayUrl(target.href);
@@ -91,11 +109,11 @@ interface Opened {
 }
 
 /** `url` as Portler requests it: after the mirror rules, checked, with the proxy and the login for its own host. */
-function hop(url: string, secure: boolean): { target: URL; proxy: URL | undefined; label: string; authorization?: string } {
+function hop(url: string, secure: boolean, first?: FirstHop): { target: URL; proxy: URL | undefined; label: string; authorization?: string } {
   checkUrl(url, secure);
   const target = checkUrl(rewriteUrl(url), secure);
   const proxy = proxyFor(target);
-  const label = requestLabel(target, url, proxy);
+  const label = requestLabel(target, url, proxy, first);
   const login = loginFor(target.hostname);
   return login ? { target, proxy, label, authorization: authorizationHeader(login, target.hostname) } : { target, proxy, label };
 }
@@ -125,9 +143,11 @@ async function open(url: string, signal: AbortSignal, attempt: Attempt, sent?: P
   let current = url;
   // Once any hop was https, every later one must be too.
   let secure = false;
+  let first: FirstHop | undefined;
   for (let redirects = 0; ; redirects += 1) {
-    const hopped = hop(current, secure);
+    const hopped = hop(current, secure, first);
     const { target, authorization } = hopped;
+    first ??= { target, before: current };
     attempt.label = hopped.label;
     secure ||= target.protocol === 'https:';
     const response = await send(hopped, {
@@ -164,7 +184,12 @@ async function open(url: string, signal: AbortSignal, attempt: Attempt, sent?: P
 export async function redirectTarget(url: string, signal: AbortSignal): Promise<string> {
   const hopped = hop(url, false);
   const { target, authorization } = hopped;
-  const response = await send(hopped, { headers: { 'user-agent': 'portler', ...(authorization ? { authorization } : {}) }, signal });
+  let response: IncomingMessage;
+  try {
+    response = await send(hopped, { headers: { 'user-agent': 'portler', ...(authorization ? { authorization } : {}) }, signal });
+  } catch (error) {
+    throw labelled(error, hopped);
+  }
   response.destroy();
   const status = response.statusCode ?? 0;
   const location = status >= 300 && status < 400 ? response.headers.location : undefined;
@@ -205,7 +230,7 @@ export async function fetchBytes(url: string, signal?: AbortSignal, post?: PostB
     const body = Buffer.concat(chunks);
     return new URL(url).pathname.endsWith('.gz') ? gunzipSync(body, { maxOutputLength: MAX_TEXT_BYTES }) : body;
   } catch (error) {
-    if (idle.signal.aborted) throw idle.signal.reason;
+    if (idle.signal.aborted) throw labelled(idle.signal.reason, attempt);
     throw bodyError(error, attempt);
   } finally {
     idle.done();
@@ -250,7 +275,7 @@ export async function downloadVerified(
       await writeAll(handle, bytes);
     }
   } catch (error) {
-    if (idle.signal.aborted) throw idle.signal.reason;
+    if (idle.signal.aborted) throw labelled(idle.signal.reason, attempt);
     throw bodyError(error, attempt);
   } finally {
     idle.done();

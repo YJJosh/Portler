@@ -83,7 +83,7 @@ https://mirror.corp.example/node/v24.2.0/node-v24.2.0-linux-x64.tar.xz (mirror f
 https://nodejs.org/dist/index.json (without a proxy): no data for 30 s
 ```
 
-A URL in a message never carries a login or a query.
+After a redirect, the message names the URL that failed and the request that redirected to it (`redirected from …`). A URL in a message never carries a login or a query.
 
 ## Company CA
 
