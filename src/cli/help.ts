@@ -69,7 +69,8 @@ it for a service without Docker config; its setup steps then run in that build. 
 downloads reach a mirror: "portler help lock".
 
 A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
-was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").
+was made from on its first "up" ("worktrees: { volumes: fork | empty | share }"). A worktree
+moved without "git worktree repair" is refused until it is repaired.
 
 Before anything starts, "up" refuses an existing "@" volume not labelled as this
 project's (portler.project), naming the label and the owner it expects; --volume-set
