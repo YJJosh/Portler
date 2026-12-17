@@ -461,3 +461,35 @@ describe('min_portler_version', () => {
     }
   });
 });
+
+describe('Docker names and URL schemes', () => {
+  it('refuses an image, docker: string or container_name Docker would not take, and a protocol that is no URL scheme', async () => {
+    const bad: Array<[string, RegExp]> = [
+      ['image: "x:::"', /^services\.web\.image "x:::" is not a Docker image name/],
+      ['image: ""', /^services\.web\.image "" is not a Docker image name/],
+      ['image: Example/Web', /^services\.web\.image "Example\/Web" is not a Docker image name/],
+      ['docker: "x:::"', /^services\.web\.docker "x:::" is not a Docker image name/],
+      ['docker: {image: "a b"}', /^services\.web\.docker\.image "a b" is not a Docker image name/],
+      ['image: redis:8\n    container_name: "Bad Name!"', /^services\.web\.container_name "Bad Name!" is not a Docker container name/],
+      ['protocol: "http://"', /^services\.web\.protocol "http:\/\/" is not a URL scheme: .*\("http", without ":\/\/"\)$/],
+      ['protocol: "ht tp"', /^services\.web\.protocol "ht tp" is not a URL scheme/],
+    ];
+    for (const [keys, message] of bad) {
+      const dir = await makeProject({ 'portler.yml': `services:\n  web:\n    command: x\n    ${keys}\n` });
+      await assert.rejects(loadConfig(dir), (error: Error) => message.test(error.message), keys);
+    }
+    for (const keys of [
+      'image: redis:8-alpine',
+      'image: ghcr.io/org/app:1.2',
+      'image: localhost:5000/team/app@sha256:' + 'a'.repeat(64),
+      'image: "[::1]:5000/app"',
+      'docker: example/web',
+      'image: redis:8\n    container_name: my_db.1',
+      'protocol: postgres',
+      'protocol: git+ssh',
+    ]) {
+      const dir = await makeProject({ 'portler.yml': `services:\n  web:\n    command: x\n    ${keys}\n` });
+      await loadConfig(dir);
+    }
+  });
+});

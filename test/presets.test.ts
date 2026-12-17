@@ -215,8 +215,11 @@ versions:
     const files = { 'p.yml': 'image: acme/db:${version}\nversions: {8.0: {}, "2$&": {}}\n' };
     const cfg = await loadConfig(await project({ ...files, 'portler.yml': 'services: {db: {use: ./p.yml@8.0}}' }));
     assert.equal(cfg.services.db!.docker?.image, 'acme/db:8.0');
-    const odd = await loadConfig(await project({ ...files, 'portler.yml': 'services:\n  db:\n    use: "./p.yml@2$&"\n' }));
-    assert.equal(odd.services.db!.docker?.image, 'acme/db:2$&');
+    // `$&` is no tag Docker takes, and the error shows it was inserted as written.
+    await assert.rejects(
+      loadConfig(await project({ ...files, 'portler.yml': 'services:\n  db:\n    use: "./p.yml@2$&"\n' })),
+      { message: /^services\.db\.image "acme\/db:2\$&" is not a Docker image name/ },
+    );
   });
 
   it('names what is wrong with a preset', async () => {

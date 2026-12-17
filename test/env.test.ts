@@ -64,6 +64,15 @@ describe('resolveEnvValue', () => {
     for (const [value, expected] of cases) assert.equal(resolveEnvValue(value, assignments), expected, String(value));
   });
 
+  it('rejects ${} and an unclosed ${a.b}, keeps them as text escaped with $$, and leaves ${a.b + 1} and ${a.b.c} alone', () => {
+    assert.throws(() => resolveEnvValue('${}', assignments), { message: '"${}" names no reference; write a service and property, like ${web.port}. If you mean the text "${}" itself, write "$${}".' });
+    assert.throws(() => resolveEnvValue('x ${api.port', assignments), { message: '"${api.port" has no closing "}"; write ${api.port}. If you mean the text "${api.port" itself, write "$${api.port".' });
+    assert.throws(() => resolveEnvValue('${api.', assignments), /"\$\{api\." has no closing "\}"/);
+    assert.equal(resolveEnvValue('$${} $${api.port', assignments), '${} ${api.port');
+    assert.equal(resolveEnvValue('$${api.port}', assignments), '${api.port}');
+    assert.equal(resolveEnvValue('node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" ${api.port}', assignments), 'node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" 52001');
+  });
+
   it('rejects unknown properties and services without assignments, whole or interpolated', () => {
     assert.throws(() => resolveEnvValue('api.prot', assignments), /unknown property "prot" in service reference/);
     assert.throws(() => resolveEnvValue('backnd.port', assignments), /service "backnd" has no assigned port/);

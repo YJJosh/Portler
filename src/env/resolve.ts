@@ -300,11 +300,27 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
     }
   }
 
-  return value.replaceAll(/(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+)\}/g, (full, escape: string, reference: string) => {
-    // `$${a.b}` is the text `${a.b}`.
+  assertNoBrokenReference(value);
+  return value.replaceAll(/(\$?)\$\{(\}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]*(?![A-Za-z0-9_.}])(?![^}]*\})|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})/g, (full, escape: string, body: string) => {
+    // `$${a.b}` is the text `${a.b}`, and so on for the broken forms assertNoBrokenReference allows escaped.
     if (escape) return full.slice(1);
+    const reference = body.slice(0, -1);
     return orSayHowToKeepText(() => resolveReference(reference, assignments, options), ` If you mean the text "\${${reference}}" itself, write "$\${${reference}}".`);
   });
+}
+
+/** `${}`, and `${web.port` with no `}` after it, look like references but name none: say so instead of passing them
+ * on as text. `$${…}` keeps them as text. A `}` later on keeps `${a.b + 1}` (JavaScript in a command) alone. */
+function assertNoBrokenReference(value: string): void {
+  for (const match of value.matchAll(/(\$?)\$\{(\}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]*(?![A-Za-z0-9_.}])(?![^}]*\}))/g)) {
+    if (match[1]) continue;
+    const text = `\${${match[2]}`;
+    throw new Error(
+      match[2] === '}'
+        ? `"\${}" names no reference; write a service and property, like \${web.port}. If you mean the text "\${}" itself, write "$\${}".`
+        : `"${text}" has no closing "}"; write \${${match[2]}}. If you mean the text "${text}" itself, write "$${text}".`,
+    );
+  }
 }
 
 // Only where the error starts: an export's own text is resolved by a nested call, which gives its own hint.

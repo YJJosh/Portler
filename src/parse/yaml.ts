@@ -50,6 +50,10 @@ const DOUBLE_QUOTE_ESCAPES: Record<string, string> = {
 };
 
 // `start` is the opening quote; null when the string never closes.
+function unterminatedQuote(quote: string): string {
+  return `unterminated ${quote === '"' ? 'double' : 'single'}-quoted string: Portler's YAML reads a quoted string only within one line; for text over several lines use a block scalar (| or >)`;
+}
+
 function readQuotedString(text: string, start: number): QuotedString | null {
   const quote = text[start]!;
   let value = '';
@@ -293,7 +297,7 @@ class FlowParser {
 
     if (first === '"' || first === "'") {
       const quoted = readQuotedString(this.text, start);
-      if (!quoted) this.fail(`unterminated ${first === '"' ? 'double' : 'single'}-quoted string`);
+      if (!quoted) this.fail(unterminatedQuote(first));
       this.position = quoted.end;
       return quoted.value;
     }
@@ -493,7 +497,7 @@ class YamlParser {
 
     if (first === '"' || first === "'") {
       const quoted = readQuotedString(text, 0);
-      if (!quoted) this.fail(lineNumber, `unterminated ${first === '"' ? 'double' : 'single'}-quoted string`);
+      if (!quoted) this.fail(lineNumber, unterminatedQuote(first));
       const trailing = text.slice(quoted.end).trim();
       if (trailing !== '') this.fail(lineNumber, `unexpected content after the closing quote: "${trailing}"`);
       return quoted.value;
