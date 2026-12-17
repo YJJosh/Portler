@@ -8,7 +8,7 @@ import { createLinePrinter } from '../src/process/logs.ts';
 
 // What Docker 29.8.1 (BuildKit, --progress=plain) printed for a runtime: image whose download failed through a proxy
 // on this machine: the install script is in it 5 times, each time on one line.
-const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'docker', 'install-download-failed.log');
+const FIXTURE = path.join(import.meta.dirname, 'fixtures', 'docker', 'install-download-failed.txt');
 const DOCKERFILE = '.portler/build/app.Dockerfile';
 
 function printed(text: string, rewrite?: (line: string) => string, chunk = 7): string {
