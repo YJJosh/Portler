@@ -323,7 +323,7 @@ it('fails for a log folder it cannot read, instead of saying there are no logs',
     await fs.chmod(logsFolder, 0o700);
   }
   assert.equal(code, 1);
-  assert.match(errors, /could not read the log of "api": .*EACCES/);
+  assert.match(errors, /could not read the log of "api": cannot use the project state folder .*\(permission denied for logs\/api\.log\)/);
   process.exitCode = undefined;
 });
 
