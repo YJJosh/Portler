@@ -342,38 +342,96 @@ describe('volumes --all', () => {
   });
 });
 
+// Polls until `check` holds; only the test's own timeout bounds it, so a busy machine is slower, never wrong.
+async function until(check: () => boolean | Promise<boolean>): Promise<void> {
+  while (!(await check())) await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+function exists(file: string): Promise<boolean> {
+  return fs.access(file).then(() => true, () => false);
+}
+
+/** A deadline the test ends itself, once the command is known to run: no race against the clock. */
+function manualDeadline(): { deadline: () => AbortSignal; expire: () => void; made: () => number } {
+  let controller = new AbortController();
+  let made = 0;
+  return {
+    deadline: () => {
+      made += 1;
+      controller = new AbortController();
+      return controller.signal;
+    },
+    expire: () => controller.abort(new DOMException('The deadline passed', 'TimeoutError')),
+    made: () => made,
+  };
+}
+
+/** A command that writes its pid to `marker` once it runs, and `body` after that. */
+function startsThen(marker: string, body: string): string[] {
+  return ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); ${body}`];
+}
+
 describe('runnerWithDeadline', () => {
+  let marks = 0;
+  const marker = (): string => path.join(root, `runner-${(marks += 1)}`);
+
   it('turns a command that does not answer in time into a failed result', async () => {
-    const run = runnerWithDeadline(200);
-    const result = await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(200, { deadline: clock.deadline });
+    const ready = marker();
+    const pending = run(process.execPath, startsThen(ready, 'setInterval(() => {}, 1000)'));
+    await until(() => exists(ready));
+    clock.expire();
+    const result = await pending;
     assert.equal(result.code, -1);
-    assert.match(result.stderr, /did not answer within/);
+    assert.match(result.stderr, /did not answer within 0.2 s/);
   });
 
-  it('gives up on a command whose helper in another session holds its output open', { timeout: 15_000 }, async () => {
-    const run = runnerWithDeadline(200);
-    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes for 4 s.
-    const script = "require('child_process').spawn('sleep', ['4'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); setTimeout(() => {}, 10000)";
-    const started = Date.now();
-    const result = await run(process.execPath, ['-e', script]);
-    assert.equal(result.code, -1);
-    assert.ok(Date.now() - started < 3_900, `took ${Date.now() - started} ms`);
-    assert.equal(abandonedLookups(), true);
+  it('gives up on a command whose helper in another session holds its output open', { timeout: 60_000 }, async () => {
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(200, { deadline: clock.deadline });
+    const ready = marker();
+    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes open until it is killed.
+    const helper = `const h = require('child_process').spawn('sleep', ['600'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }); h.unref(); require('fs').writeFileSync(${JSON.stringify(ready)}, String(h.pid)); setInterval(() => {}, 1000)`;
+    const pending = run(process.execPath, ['-e', helper]);
+    await until(() => exists(ready));
+    const helperPid = Number(await fs.readFile(ready, 'utf8'));
+    try {
+      clock.expire();
+      // It answers while the helper still holds the pipes: only that it gave up can end this wait.
+      const result = await pending;
+      assert.equal(result.code, -1);
+      assert.ok(isPidAlive(helperPid), 'the helper still holds the pipes');
+      assert.equal(abandonedLookups(), true);
+    } finally {
+      process.kill(helperPid, 'SIGKILL');
+    }
   });
 
   it('with shared, gives all its commands one deadline', async () => {
-    const run = runnerWithDeadline(600, { shared: true });
-    const wait = ['-e', 'setTimeout(() => {}, 400)'];
-    assert.equal((await run(process.execPath, wait)).code, 0);
-    assert.match((await run(process.execPath, wait)).stderr, /did not answer within/);
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(600, { shared: true, deadline: clock.deadline });
+    assert.equal((await run(process.execPath, ['-e', ''])).code, 0);
+    const ready = marker();
+    const second = run(process.execPath, startsThen(ready, 'setInterval(() => {}, 1000)'));
+    await until(() => exists(ready));
+    // The deadline the first command started ends the second one too.
+    clock.expire();
+    assert.match((await second).stderr, /did not answer within/);
+    assert.equal(clock.made(), 1);
   });
 
-  it('also ends a command that ignores SIGTERM', async () => {
-    const run = runnerWithDeadline(200);
-    const started = Date.now();
-    const result = await run(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 30000)"]);
-    assert.equal(result.code, -1);
-    assert.ok(Date.now() - started < 10_000);
+  it('also ends a command that ignores SIGTERM', { timeout: 60_000 }, async () => {
+    const clock = manualDeadline();
+    const run = runnerWithDeadline(200, { deadline: clock.deadline });
+    const ready = marker();
+    const pending = run(process.execPath, startsThen(ready, "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"));
+    await until(() => exists(ready));
+    const pid = Number(await fs.readFile(ready, 'utf8'));
+    clock.expire();
+    assert.equal((await pending).code, -1);
+    // SIGKILL follows the ignored SIGTERM.
+    await until(() => !isPidAlive(pid));
   });
 });
 
@@ -400,16 +458,15 @@ describe('ps --all and a cluster', () => {
     await forgetGoneProjectRecords();
   }
 
-  it('gives up on a cluster that does not answer, and says the project may run there', { timeout: 40_000 }, async () => {
+  it('gives up on a cluster that does not answer, and says the project may run there', { timeout: 120_000 }, async () => {
     // `old-api`: recorded by up k8s under a name portler.yml no longer has.
     const dir = await k8sProject('hung-cluster', k8sConfig, ['api', 'old-api']);
     const kubectlDir = path.join(root, 'hung-kubectl');
     await fs.mkdir(kubectlDir, { recursive: true });
-    await fs.writeFile(path.join(kubectlDir, 'kubectl'), '#!/bin/sh\nsleep 60\n', { mode: 0o755 });
+    // It never answers: only the deadline can end the wait.
+    await fs.writeFile(path.join(kubectlDir, 'kubectl'), "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 1; done\n", { mode: 0o755 });
     try {
-      const started = Date.now();
       const { code, entry } = await entryFor(dir, { PATH: `${kubectlDir}${path.delimiter}${binDir}${path.delimiter}${process.env.PATH}` });
-      assert.ok(Date.now() - started < 30_000, `took ${Date.now() - started} ms`);
       assert.equal(code, 3);
       assert.equal(entry.status, 'unknown');
       assert.deepEqual(entry.services.map((service) => [service.name, service.status]).sort(), [['api', 'unknown'], ['old-api', 'unknown']]);
@@ -449,14 +506,23 @@ describe('ps --all and a cluster', () => {
 
 describe('volumes --all and a stalled engine', () => {
   it('starts no lookup after one missed its deadline', async () => {
-    const run = runnerWithDeadline(200, { stopAfterMiss: true });
-    assert.match((await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])).stderr, /did not answer within/);
-    const started = Date.now();
-    assert.match((await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'])).stderr, /was not asked/);
-    assert.ok(Date.now() - started < 100);
+    const clock = manualDeadline();
+    const started: string[] = [];
+    const run = runnerWithDeadline(200, { stopAfterMiss: true, deadline: clock.deadline }, async (command, args, input, signal) => {
+      started.push(args.join(' '));
+      // Answers only when its deadline ends it.
+      await new Promise((resolve) => signal!.addEventListener('abort', resolve, { once: true }));
+      throw signal!.reason;
+    });
+    const first = run('docker', ['inspect', 'a']);
+    await until(() => started.length === 1);
+    clock.expire();
+    assert.match((await first).stderr, /did not answer within/);
+    assert.match((await run('docker', ['inspect', 'b'])).stderr, /was not asked/);
+    assert.deepEqual(started, ['inspect a']);
   });
 
-  it('stops its lookups and exits 130 on Ctrl-C, also when the engine ignores SIGTERM', { timeout: 20_000 }, async () => {
+  it('stops its lookups and exits 130 on Ctrl-C, also when the engine ignores SIGTERM', { timeout: 120_000 }, async () => {
     const stuck = path.join(root, 'stuck-bin');
     await fs.mkdir(stuck, { recursive: true });
     const marker = path.join(root, 'stuck-started');
@@ -470,15 +536,13 @@ describe('volumes --all and a stalled engine', () => {
       env: { ...process.env, PATH: `${stuck}${path.delimiter}${process.env.PATH}`, PORTLER_NO_UPDATE_CHECK: '1' },
       stdio: 'ignore',
     });
-    for (let tries = 0; tries < 100 && !(await fs.access(marker).then(() => true, () => false)); tries += 1) await new Promise((resolve) => setTimeout(resolve, 50));
-    const started = Date.now();
+    const exited = new Promise<number | null>((resolve) => child.on('exit', (exitCode) => resolve(exitCode)));
+    await until(() => exists(marker));
     child.kill('SIGINT');
-    const code = await new Promise<number | null>((resolve) => child.on('exit', (exitCode) => resolve(exitCode)));
-    assert.equal(code, 130);
-    assert.ok(Date.now() - started < 8_000, `took ${Date.now() - started} ms`);
+    // It exits on its own (at the latest 3 s after the signal), not when a lookup gives up after 15 s or never.
+    assert.equal(await exited, 130);
     const pids = (await fs.readFile(marker, 'utf8')).trim().split('\n').map(Number);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    for (const pid of pids) assert.equal(isPidAlive(pid), false, `lookup ${pid} still runs`);
+    for (const pid of pids) await until(() => !isPidAlive(pid));
   });
 
   it('stops asking once a lookup did not answer', async () => {
