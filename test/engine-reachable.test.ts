@@ -70,6 +70,22 @@ describe('up when Docker cannot be reached', () => {
     assert.doesNotMatch(output, /already running/);
   });
 
+  it('refuses a restart of a Docker service before it stops anything', async () => {
+    const env = await unreachableDocker(refused);
+    const projectDir = path.join(dir, 'app');
+    await fs.mkdir(projectDir);
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  web:\n    image: alpine:3\n    command: sleep 30\n    healthcheck: none\n');
+    const startedAt = new Date().toISOString();
+    const pids = { version: 1 as const, project: projectDir, startedAt, services: { web: { pid: 4_194_303, command: 'web', cwd: projectDir, startedAt, dockerContainer: 'portler-app-web', runMode: 'docker' as const } } };
+    await writePids(projectDir, pids);
+    const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'restart', 'docker', 'web'], { cwd: projectDir, env, encoding: 'utf8', timeout: 30_000 });
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 1, output);
+    assert.match(output, /error: Docker is not reachable/);
+    assert.doesNotMatch(output, /stopped|warning/, output);
+    assert.deepEqual((await readPids(projectDir))?.services, pids.services, 'the entry is kept as it was');
+  });
+
   it('names the docker group when the socket refuses this user', async () => {
     const env = await unreachableDocker('permission denied while trying to connect to the docker API at unix:///var/run/docker.sock');
     const projectDir = path.join(dir, 'app');
