@@ -329,6 +329,10 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
         response.writeHead(302, { location: `https://other.test:${mirrorPort}/gone` });
         return void response.end();
       }
+      if (request.url === '/release.tar.gz') {
+        response.writeHead(302, { location: `https://other.test:${mirrorPort}/archive.tar.gz` });
+        return void response.end();
+      }
       if (request.url === '/to-other') {
         response.writeHead(302, { location: `https://other.test:${mirrorPort}/index.json` });
         return void response.end();
@@ -469,6 +473,9 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     assert.equal(from, `https://mirror.test:${mirrorPort}/archive.tar.gz`);
     const login = `Basic ${Buffer.from('ci:s3cret').toString('base64')}`;
     assert.deepEqual(seen.map((request) => [request.path, request.authorization]), [['/index.json', login], ['/archive.tar.gz', login]]);
+    // A release that redirects to a CDN is named by its own URL, not the CDN's.
+    await downloadVerified('https://upstream.test/dist/release.tar.gz', file, { algorithm: 'sha256', hex: payloadSum }, undefined, (_size, url) => (from = url));
+    assert.equal(from, `https://mirror.test:${mirrorPort}/release.tar.gz`);
 
     // A redirect to a host no rule names gets no login, though netrc has one for it.
     seen.length = 0;
