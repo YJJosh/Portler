@@ -245,7 +245,7 @@ The project's own `.dockerignore` applies (with Podman, its `.containerignore` w
 - A `mise:` or `swift` entry cannot be built into the image yet.
 - [`compose render`](/reference/cli/compose-render) refuses a service whose image Portler builds from `runtime:`, as Docker Compose cannot build it: pin its image with `--image` or `--release`.
 - The image has nothing the entries do not bring: a `maven` or `gradle` entry needs a `java` entry next to it, and `elixir` an `erlang` one, or Portler stops before the build and says so. Plain `k8s render`, which builds nothing, refuses the same entries.
-- The tools are on `PATH` in a login shell, which is how Portler runs the command. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
+- The tools are on `PATH` in a login shell, which is how Portler runs the command, and a `command` healthcheck in `compose render` and `k8s render --prod`. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
 - The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it.
 
 ## Checking versions

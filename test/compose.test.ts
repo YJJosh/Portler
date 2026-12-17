@@ -277,7 +277,7 @@ services:
     const api = services.api!;
     assert.equal(api.image, undefined, 'implicit default image is omitted when build: is present');
     assert.deepEqual(api.build, { context: './$$dir', dockerfile: 'apps/api/Dockerfile', target: 'prod', args: { APP_COST: '$$5' } });
-    assert.deepEqual(api.command, ['sh', '-lc', 'node server.js --port $$PORT']);
+    assert.deepEqual(api.command, ['sh', '-lc', 'exec node server.js --port $$PORT']);
     assert.deepEqual(api.expose, ['4000']);
     assert.deepEqual(api.environment, {
       PORT: '4000',
@@ -368,7 +368,7 @@ services:
     const services = parsed.services as Record<string, UnknownMap>;
     assert.deepEqual(Object.keys(services), ['api']);
     const api = services.api!;
-    assert.deepEqual(api.command, ['sh', '-lc', 'npm start']);
+    assert.deepEqual(api.command, ['sh', '-lc', 'exec npm start']);
     assert.equal(api.depends_on, undefined, 'dependency on excluded prod service is dropped');
 
     const apiEnv = api.environment as Record<string, string>;
