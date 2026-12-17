@@ -66,7 +66,7 @@ if $linux_tests; then
   step "tests on Linux (node:22)"
   # A copy of the checkout without node_modules or build output: npm ci installs Linux packages in the container.
   # Not root, as on a CI runner: some tests check file permissions.
-  COPYFILE_DISABLE=1 tar --exclude=./node_modules --exclude=./dist --exclude=./dist-bin --exclude=./docs/.vitepress/cache \
+  COPYFILE_DISABLE=1 tar --no-xattrs --exclude=./node_modules --exclude=./dist --exclude=./dist-bin --exclude=./docs/.vitepress/cache \
     --exclude=./docs/.vitepress/dist -cf - . |
     docker run --rm -i --init --user node node:22 bash -c 'set -e; mkdir ~/work; cd ~/work; tar -xf -; npm ci --no-audit --no-fund >/dev/null; npm run check; npm test'
 fi
