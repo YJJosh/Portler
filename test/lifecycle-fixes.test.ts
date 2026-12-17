@@ -459,8 +459,10 @@ describe('restart runs setup before it stops', () => {
     await fs.mkdir(bin);
     const calls = path.join(projectDir, 'docker-calls');
     // The build needs what setup writes, as a Dockerfile COPY would.
-    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\n[ "$1" = build ] && { [ -f ${JSON.stringify(path.join(projectDir, 'dist.txt'))} ] && [ ! -e ${JSON.stringify(path.join(projectDir, 'broken'))} ] || { echo "COMPILE ERROR" >&2; exit 1; }; }\nexit 0\n`, { mode: 0o755 });
-    await config('services:\n  web:\n    image: portler-test-web\n    build: {context: .}\n    command: sleep 30\n    healthcheck: none\n    setup: [{run: "echo built > dist.txt", always: true}]\n');
+    await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\n[ "$1" = build ] && echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> ${JSON.stringify(calls)}\n[ "$1" = build ] && { [ -f ${JSON.stringify(path.join(projectDir, 'dist.txt'))} ] && [ ! -e ${JSON.stringify(path.join(projectDir, 'broken'))} ] || { echo "COMPILE ERROR" >&2; exit 1; }; }\nexit 0\n`, { mode: 0o755 });
+    // A registry login in a use_env file, as the service shell would build with it.
+    await fs.writeFile(path.join(projectDir, '.env'), 'DOCKER_CONFIG=/from/env-file\n');
+    await config('use_env: [.env]\nservices:\n  web:\n    image: portler-test-web\n    build: {context: .}\n    command: sleep 30\n    healthcheck: none\n    setup: [{run: "echo built > dist.txt", always: true}]\n');
     const { loadConfig } = await import('../src/config/loader.ts');
     const { setupBeforeStop } = await import('../src/cli/commands/up.ts');
     const oldPath = process.env.PATH;
@@ -479,5 +481,6 @@ describe('restart runs setup before it stops', () => {
       process.env.PORTLER_GLOBAL_DIR = oldGlobal;
     }
     assert.equal((await fs.readFile(calls, 'utf8')).match(/^build -t portler-test-web /gm)?.length, 2);
+    assert.equal((await fs.readFile(calls, 'utf8')).match(/^DOCKER_CONFIG=\/from\/env-file$/gm)?.length, 2);
   });
 });

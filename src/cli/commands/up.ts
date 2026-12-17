@@ -7,7 +7,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, predictAssignments, releasePorts, servicesToAllocate } from '../../ports/index.ts';
-import { assertContainerEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
+import { assertContainerEnv, dockerHostEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { processGroupAlive } from '../../process/pids.ts';
 import {
@@ -596,7 +596,10 @@ export async function setupBeforeStop(
     }
     // After its setup steps, as the service shell builds it.
     if (service.docker?.build && !service.docker.build.generated) {
-      await buildServiceImages(config, [name], assignments, options.signal, baseEnv);
+      // With the environment the service shell would have built it with: DOCKER_CONFIG or a proxy from a use_env file.
+      const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
+      const hostEnv = dockerHostEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
+      await buildServiceImages(config, [name], assignments, options.signal, baseEnv, undefined, new Map([[name, hostEnv]]));
       plainBuilds.add(name);
     }
   }

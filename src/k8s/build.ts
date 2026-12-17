@@ -128,6 +128,8 @@ export async function buildServiceImages(
   loadedBaseEnv?: EnvMap,
   /** What writeGeneratedDockerfiles returned: each generated build's CA files and login hosts. */
   networks?: ReadonlyMap<string, ImageNetwork>,
+  /** A plain build's environment, as the service shell would build it with (dockerHostEnv); else this process's. */
+  hostEnvs?: ReadonlyMap<string, EnvMap>,
 ): Promise<string[]> {
   const builtImages: string[] = [];
   const baseEnv = loadedBaseEnv ?? (selectedNames.some((name) => config.services[name]?.docker?.build) ? await loadBaseEnv(config) : {});
@@ -147,7 +149,7 @@ export async function buildServiceImages(
     const proxied = generated ? proxyEnv() : undefined;
     const env = proxied
       ? { ...proxied, ...build.env, ...secrets.env, DOCKER_BUILDKIT: '1' }
-      : { ...process.env, ...build.env };
+      : { ...(hostEnvs?.get(serviceName) ?? process.env), ...build.env };
     const args = build.args;
     try {
       if (proxied) {
