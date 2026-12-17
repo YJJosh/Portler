@@ -71,8 +71,14 @@ function label(dir: string): string {
  * stops has a folder of the same name (two checkouts `~/a/app` and `~/b/app`). */
 function lineNames(targets: readonly Target[]): Map<string, string> {
   const count = new Map<string, number>();
-  for (const { dir } of targets) count.set(label(dir), (count.get(label(dir)) ?? 0) + 1);
-  return new Map(targets.map(({ dir }) => [dir, count.get(label(dir))! > 1 ? `${label(dir)} (${printable(home(dir))})` : label(dir)]));
+  for (const { dir } of targets) {
+    const name = label(dir);
+    count.set(name, (count.get(name) ?? 0) + 1);
+  }
+  return new Map(targets.map(({ dir }) => {
+    const name = label(dir);
+    return [dir, count.get(name)! > 1 ? `${name} (${printable(home(dir))})` : name];
+  }));
 }
 
 function modeText(info: PidServiceInfo): string {
