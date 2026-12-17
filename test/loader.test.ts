@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { assertMinPortlerVersion, findConfigFile, loadBaseEnv, loadConfig, resolveServiceCwd } from '../src/config/loader.ts';
+import { assertMinPortlerVersion, findConfigFile, loadBaseEnv, loadConfig, NoServicesError, resolveServiceCwd } from '../src/config/loader.ts';
 import { normalizeHealthcheck } from '../src/config/healthcheck.ts';
 import { DEFAULT_PORT_RANGE } from '../src/constants.ts';
 
@@ -32,6 +32,30 @@ describe('findConfigFile', () => {
     const yamlDir = await makeProject({ 'portler.yaml': 'services:\n  api:\n    port: 3000\n' });
     assert.equal(await findConfigFile(yamlDir), path.join(yamlDir, 'portler.yaml'));
     await assert.rejects(findConfigFile(await makeProject({})), /could not find portler\.yml/);
+  });
+});
+
+describe('a portler.yml without services', () => {
+  it('loads with tasks, a top-level runtime or setup for a command that allows it, and fails otherwise saying what the file has', async () => {
+    const tasksOnly = await makeProject({ 'portler.yml': 'tasks:\n  lint: echo lint\n' });
+    const config = await loadConfig(tasksOnly, undefined, { allowNoServices: true });
+    assert.deepEqual(Object.keys(config.services), []);
+    assert.deepEqual(Object.keys(config.tasks ?? {}), ['lint']);
+    await assert.rejects(loadConfig(tasksOnly), (error: Error) => {
+      assert.ok(error instanceof NoServicesError);
+      assert.equal(error.message, 'portler.yml has no services, which this command needs. It only has "tasks:"; use portler run <task>');
+      return true;
+    });
+    const runtimeAndSetup = await makeProject({ 'portler.yml': 'runtime: [node@24]\nsetup: [echo hi]\nservices: {}\n' });
+    assert.equal((await loadConfig(runtimeAndSetup, undefined, { allowNoServices: true })).runtime?.[0], 'node@24');
+    await assert.rejects(loadConfig(runtimeAndSetup), /It only has "runtime:" and "setup:"; use portler exec -- <command> or portler setup$/);
+  });
+
+  it('still refuses a file with nothing to do, or services that are not a mapping', async () => {
+    for (const text of ['env:\n  A: b\n', 'services: {}\ntasks: {}\n', 'services:\nruntime: []\n']) {
+      await assert.rejects(loadConfig(await makeProject({ 'portler.yml': text }), undefined, { allowNoServices: true }), /^Error: portler\.yml must contain a top-level "services:" mapping with at least one service, or "tasks:", a top-level "runtime:" or "setup:"$/, text);
+    }
+    await assert.rejects(loadConfig(await makeProject({ 'portler.yml': 'services: [api]\ntasks:\n  a: echo\n' }), undefined, { allowNoServices: true }), /must contain a top-level "services:" mapping/);
   });
 });
 

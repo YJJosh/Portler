@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
 import { isWithin, pathExists } from '../util/fs.ts';
-import { assertMinPortlerVersion, CONFIG_FILE_NAMES } from './loader.ts';
+import { assertMinPortlerVersion, CONFIG_FILE_NAMES, servicesOf } from './loader.ts';
 import { applyServicePreset } from './presets.ts';
 import { mergeRuntime, normalizeRuntime } from './runtime.ts';
 import { isObject, optionalString } from './scalars.ts';
@@ -67,7 +67,7 @@ export async function loadRuntimeConfig(filePath: string, projectDir: string, se
   const root = parseYaml(await fs.readFile(filePath, 'utf8'), path.basename(filePath));
   assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
   const runtime = normalizeRuntime(root.runtime, 'runtime');
-  if (!isObject(root.services)) throw new Error(`${path.basename(filePath)} must contain a top-level "services:" mapping with at least one service`);
+  const writtenServices = servicesOf(root, path.basename(filePath));
   const services: RuntimeProject['services'] = Object.create(null);
   const load = async (name: string, written: unknown): Promise<RuntimeProject['services'][string]> => {
     if (!isObject(written)) throw new Error(`services.${name} must be an object`);
@@ -77,9 +77,9 @@ export async function loadRuntimeConfig(filePath: string, projectDir: string, se
     const cwd = path.resolve(projectDir, optionalString(layered.cwd, `services.${name}.cwd`) ?? '.');
     return { ...(entries ? { runtime: entries } : {}), cwd };
   };
-  for (const [name, written] of Object.entries(root.services)) {
-    const loaded = name === service ? await load(name, written) : await load(name, written).catch(() => undefined);
+  for (const [name, entry] of Object.entries(writtenServices)) {
+    const loaded = name === service ? await load(name, entry) : await load(name, entry).catch(() => undefined);
     if (loaded) services[name] = loaded;
   }
-  return { filePath, projectDir, ...(runtime?.length ? { runtime } : {}), serviceNames: Object.keys(root.services), services };
+  return { filePath, projectDir, ...(runtime?.length ? { runtime } : {}), serviceNames: Object.keys(writtenServices), services };
 }

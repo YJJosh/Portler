@@ -1,6 +1,6 @@
 # portler.yml reference
 
-Portler looks for `portler.yml` (or `portler.yaml`) in the current directory; `-f/--file <path>` selects another file. The file must contain a top-level `services:` mapping with at least one service.
+Portler looks for `portler.yml` (or `portler.yaml`) in the current directory; `-f/--file <path>` selects another file. The file must contain a top-level `services:` mapping with at least one service, or, without services, `tasks:`, a top-level `runtime:` or `setup:` ([a file without services](#a-file-without-services)).
 
 ::: warning Still changing
 The `portler.yml` format is being improved and can change in breaking ways in upcoming releases. Check the [release notes](https://github.com/YJJosh/Portler/releases) when you upgrade.
@@ -237,6 +237,26 @@ tasks:
 | `description` | Shown by `portler run` with no name |
 
 Task names use letters, digits, `_`, `:`, `.` and `-`, and cannot be a service name, `docker` or `k8s`.
+
+### A file without services
+
+A project that runs nothing for long, only commands and tools, needs no `services:`:
+
+```yaml
+runtime: [java@21, mise:maven@3]
+tasks:
+  build: mvn -B package
+  test: mvn -B test
+```
+
+`portler run`, `portler exec`, `portler setup`, `portler env`, `portler lock` and `portler check` work with it. Commands that need a service say so and exit 1:
+
+```text
+$ portler up
+[portler] error: portler.yml has no services, which this command needs. It only has "tasks:" and "runtime:"; use portler run <task> or portler exec -- <command>
+```
+
+`portler ps` and `portler down` say the same as a warning and go by what `.portler/` records, so they still stop what an earlier version of the file started. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
 
 ## depends_on
 
