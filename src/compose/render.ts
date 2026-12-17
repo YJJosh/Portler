@@ -8,6 +8,7 @@ import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
 import { releaseProjectName, type ReleaseManifest } from './release.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
+import { containerShellCommand } from '../util/container-command.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Portler polls readiness every 500ms only during startup; Compose runs healthchecks for the container's lifetime.
@@ -383,7 +384,8 @@ function renderHealthcheck(
     withhold,
   );
   return {
-    test: ['CMD-SHELL', resolvedCommand],
+    // An image built from runtime: has its tools on PATH only in a login shell, as the service command runs.
+    test: service.docker?.fromRuntime ? ['CMD', 'sh', '-lc', resolvedCommand] : ['CMD-SHELL', resolvedCommand],
     interval: formatComposeDuration(intervalMs),
     timeout: formatComposeDuration(timeoutMs),
     retries,
@@ -602,7 +604,7 @@ export function renderCompose(
     if (build) composeService.build = build;
     if (docker.containerNameExplicit) composeService.container_name = escapeComposeInterpolation(docker.containerName);
     if (docker.command !== undefined) {
-      composeService.command = ['sh', '-lc', escapeComposeInterpolation(docker.command)];
+      composeService.command = ['sh', '-lc', escapeComposeInterpolation(containerShellCommand(docker.command))];
     }
 
     const expose = renderExpose(service);

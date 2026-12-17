@@ -1040,7 +1040,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(calls[1], `build -t ${image} -f ${generatedDockerfilePath(dir, 'api')} ${dir}`, 'then the build comes before any other docker call');
     assert.equal(calls.filter((call) => call.startsWith('build ')).length, 1, 'the service shell does not build again');
     assert.equal(await fs.readFile(path.join(dir, 'buildkit.txt'), 'utf8'), '1\n', 'only BuildKit reads the Dockerfile\'s own ignore file');
-    assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc node server.js`)), calls.join('\n'));
+    assert.ok(calls.some((call) => call.startsWith('run ') && call.endsWith(`${image} sh -lc exec node server.js`)), calls.join('\n'));
     const dockerfile = await fs.readFile(generatedDockerfilePath(dir, 'api'), 'utf8');
     assert.match(dockerfile, /RUN \["sh","-lc","echo on-host > service-setup\.txt"\]/);
     assert.match(dockerfile, /node-v24\.2\.0-linux-x64\.tar\.gz/, 'the image gets the version this machine runs');

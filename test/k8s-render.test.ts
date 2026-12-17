@@ -256,7 +256,7 @@ services:
     assert.deepEqual(podSpec(apiDeploy).volumes, [{ name: 'ext-shared-cache', persistentVolumeClaim: { claimName: 'shared-cache' } }]);
     const apiContainer = containerOf(docs, 'api');
     assert.equal(apiContainer.command, undefined);
-    assert.deepEqual(apiContainer.args, ['sh', '-lc', 'node server.js $$(ARG)']);
+    assert.deepEqual(apiContainer.args, ['sh', '-lc', 'exec node server.js $$(ARG)']);
     assert.deepEqual((apiContainer.readinessProbe as UnknownMap).httpGet, { path: '/healthz', port: 4000 });
 
     const env = envOf(apiContainer);

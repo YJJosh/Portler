@@ -203,7 +203,7 @@ describe('a foreground up k8s of a service without a port', () => {
       await foreground.waitFor('press Ctrl+C');
       await foreground.waitFor('[worker] pod says hello');
       assert.equal(foreground.child.exitCode, null, `foreground run exited without Ctrl-C:\n${foreground.output()}`);
-      assert.match(await fs.readFile(path.join(projectDir, '.portler', 'k8s', 'worker.yml'), 'utf8'), /args:\n\s+- sh\n\s+- '-lc'\n\s+- '\.\/work'/);
+      assert.match(await fs.readFile(path.join(projectDir, '.portler', 'k8s', 'worker.yml'), 'utf8'), /args:\n\s+- sh\n\s+- '-lc'\n\s+- 'exec \.\/work'/);
 
       const ps = portler(['ps']);
       assert.equal(ps.status, 0, ps.stderr);

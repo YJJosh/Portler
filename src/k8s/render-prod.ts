@@ -13,6 +13,7 @@ import { urlCredentials } from '../util/url-credentials.ts';
 import { escapeK8sExpansion, k8sServiceNames, type K8sManifest, managedPvcName } from './manifests.ts';
 import { applyPodSettings, type PodSettings } from './security.ts';
 import type { Assignments, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
+import { containerShellCommand } from '../util/container-command.ts';
 
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const K8S_DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -760,7 +761,8 @@ function renderReadinessProbe(
     );
   }
   return {
-    exec: { command: ['sh', '-c', escapeK8sExpansion(resolvedCommand)] },
+    // An image built from runtime: has its tools on PATH only in a login shell, as the service command runs.
+    exec: { command: ['sh', service.docker?.fromRuntime ? '-lc' : '-c', escapeK8sExpansion(resolvedCommand)] },
     ...timing,
   };
 }
@@ -996,7 +998,7 @@ export function renderK8sProd(
     };
     if (docker.command !== undefined) {
       // `args` replaces CMD while preserving the image's ENTRYPOINT (matching `docker run` and Compose `command:`).
-      container.args = ['sh', '-lc', escapeK8sExpansion(docker.command)];
+      container.args = ['sh', '-lc', escapeK8sExpansion(containerShellCommand(docker.command))];
     }
     if (service.port !== undefined) {
       const protocols = transportProtocols(serviceTransport(service));

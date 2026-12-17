@@ -8,6 +8,7 @@ import { containerEngine, containerEngineCommand, engineImage, selinuxRelabel } 
 import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL, SERVICE_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 import { mirroredImage, pinnedByDigest } from '../net/images.ts';
+import { containerShellCommand } from '../util/container-command.ts';
 
 export function shellQuote(value: string): string {
   if (value === '') return "''";
@@ -340,7 +341,7 @@ function dockerRunCommand(
   args.push(engineImage(!docker.build && pinnedByDigest(docker.image) ? mirroredImage(docker.image) : docker.image, docker.build !== undefined));
 
   if (docker.command) {
-    args.push('sh', '-lc', docker.command);
+    args.push('sh', '-lc', containerShellCommand(docker.command));
   }
 
   const command = args.map(shellQuote).join(' ');
