@@ -264,12 +264,14 @@ describe('the user config', () => {
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'config-proxy:3128', 'HTTP_PROXY names no proxy for https');
       assert.equal(proxyFor(new URL('http://a.example/'))?.host, 'env-http:1');
       assert.equal(proxyEnv().https_proxy, 'http://config-proxy:3128');
-      assert.equal(proxyEnv().http_proxy, undefined, 'the environment\'s HTTP_PROXY is kept as it is');
+      assert.equal(proxyEnv().http_proxy, 'http://env-http:1', 'the environment\'s HTTP_PROXY, in both spellings, so mise reads the same one');
+      assert.equal(proxyEnv().HTTP_PROXY, 'http://env-http:1');
+      assert.equal(proxyEnv().HTTPS_PROXY, 'http://config-proxy:3128', 'the config\'s, in both spellings');
       setEnv({ PORTLER_CONFIG: config, https_proxy: 'http://env-https:1' });
       assert.equal(proxyFor(new URL('http://a.example/'))?.host, 'config-http:8080');
       setEnv({ PORTLER_CONFIG: config, HTTPS_PROXY: '' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'config-proxy:3128', 'an empty variable counts as not set, as in curl');
-      assert.equal('HTTPS_PROXY' in proxyEnv(), false, 'the empty one does not stay next to the config\'s');
+      assert.equal(proxyEnv().HTTPS_PROXY, 'http://config-proxy:3128', 'the empty one does not stay next to the config\'s');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -302,7 +304,7 @@ describe('the user config', () => {
       assert.equal(proxyFor(new URL('https://internal.example/')), undefined);
       setEnv({ PORTLER_CONFIG: config, HTTPS_PROXY: 'http://env-proxy:1' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'env-proxy:1');
-      assert.equal(proxyEnv().https_proxy, undefined, 'the environment\'s variable wins in either case');
+      assert.equal(proxyEnv().https_proxy, 'http://env-proxy:1', 'the environment\'s variable wins in either case, in lowercase');
       setEnv({ PORTLER_CONFIG: config, ALL_PROXY: 'http://env-all:1' });
       assert.equal(proxyFor(new URL('https://a.example/'))?.host, 'env-all:1', 'any proxy from the environment replaces the config\'s');
       assert.equal(proxyFor(new URL('https://internal.example/')), undefined, 'the config\'s no_proxy still counts');

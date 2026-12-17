@@ -83,6 +83,24 @@ export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: st
   }
 }
 
+/** Before a launch makes volumes or pulls: a container whose config names no image, no build and no runtime would
+ * run an image name Portler made up. `fromBlock`: the run mode takes the container config from `docker:`;
+ * `imageFlag`: the command takes `--image`. */
+export function validateImages(config: PortlerConfig, selectedNames: readonly string[], options: { fromBlock: boolean; imageFlag: boolean }): void {
+  for (const serviceName of selectedNames) {
+    const service = config.services[serviceName]!;
+    if (!service.docker || service.docker.imageExplicit || service.docker.build) continue;
+    const pin = options.imageFlag ? ` Or pass --image ${serviceName}=<image>.` : '';
+    throw new Error(
+      options.fromBlock && service.dockerModeOverride !== undefined
+        ? `service "${serviceName}": its docker: block names no image. Give it image: or build: (or write "docker: <image>"), ` +
+            `or give services.${serviceName} a runtime: so Portler builds the image.${pin}`
+        : `service "${serviceName}" runs in a container (it has volumes: or type: docker) but names no image. ` +
+            `Add image: or build: to services.${serviceName}, or a runtime: so Portler builds the image.${pin}`,
+    );
+  }
+}
+
 /** Throws if a selected service runs. `alternative` is the command the user most likely
  * wanted (restart for local and Docker stacks), offered before `down`. */
 export function ensureNoOverlap(

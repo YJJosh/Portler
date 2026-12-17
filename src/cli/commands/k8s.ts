@@ -7,7 +7,7 @@ import { withLifecycleLock } from '../../state/lock.ts';
 import type { PortlerConfig, ServiceConfig } from '../../types/index.ts';
 import { podSettingFlags, UsageError, type ParsedArgs } from '../args.ts';
 import { applyPinnedImages, loadRenderInput, validateRenderedContainerServices, validateRenderImageFlags } from '../release.ts';
-import { endOfLifeWarnings, expandAndOrderServices, selectServiceNames } from '../services.ts';
+import { endOfLifeWarnings, expandAndOrderServices, selectServiceNames, validateImages } from '../services.ts';
 import { ensureAssignments } from './env.ts';
 import { validateK8sMode } from './up-k8s.ts';
 
@@ -119,6 +119,7 @@ export async function commandK8s(args: ParsedArgs): Promise<number> {
   const config = configForRunMode(rawConfig, 'k8s');
 
   validateK8sMode(config, selectedNames);
+  validateImages(config, selectedNames, { fromBlock: true, imageFlag: false });
   // As `up k8s`: an image Portler would build from runtime: entries it cannot install is refused here, not at deploy.
   generatedEntries(config, selectedNames);
 
