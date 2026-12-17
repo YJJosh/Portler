@@ -2,6 +2,7 @@
 // lists what it would stop. Each project is stopped the way `down` stops it when its portler.yml cannot be read: by its
 // own pids.json alone, with the same identity checks (never --force). Another project's portler.yml is never loaded.
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { releasePorts } from '../../ports/index.ts';
 import { serviceLiveness, stopServices } from '../../process/index.ts';
@@ -200,6 +201,10 @@ type Outcome = 'stopped' | 'incomplete';
 function report(dir: string, result: StopResult): Outcome {
   const name = label(dir);
   if (result.stopped.length > 0) process.stdout.write(`[portler] ${name}: stopped ${result.stopped.map(printable).join(', ')}\n`);
+  // Nothing ran any more: what an earlier stop left in Docker was removed.
+  else if (result.completed.length > 0 && result.failures.length === 0 && result.unverified.length === 0) {
+    process.stdout.write(`[portler] ${name}: cleaned up ${result.completed.map(printable).join(', ')}\n`);
+  }
   if (result.unverified.length > 0) {
     process.stderr.write(`[portler] ${name}: did not stop ${result.unverified.map(printable).join(', ')} (identity not verified); their entries were kept\n`);
   }
@@ -219,7 +224,9 @@ function snapshotPidStore(dir: string, pids: PidsFile, unchanged: () => Promise<
   let emptied = false;
   const whileThere = async (write: () => Promise<void>): Promise<void> => {
     if (!(await unchanged())) return;
-    if (emptied || (await fs.lstat(pidsPath(dir)).catch(() => null))?.isFile()) await write();
+    // Only a plain pids.json, or none where this store removed it: never one put there through a link.
+    const file = await fs.lstat(pidsPath(dir)).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? 'absent' as const : null));
+    if (file === 'absent' ? emptied : file?.isFile()) await write();
   };
   return {
     read: async () => structuredClone(current),
@@ -246,6 +253,20 @@ async function folderId(target: string): Promise<FolderId> {
   return stat?.isDirectory() ? { dev: stat.dev, ino: stat.ino } : null;
 }
 
+/** This process still holds the lifecycle lock in `.portler/`: a folder made again in its place (which may even get
+ * the same inode) holds none, or another command's. */
+async function holdsLifecycleLock(dir: string): Promise<boolean> {
+  const lock = path.join(portlerDir(dir), 'lifecycle.lock');
+  const owner = path.join(lock, 'owner');
+  if (!(await fs.lstat(lock).catch(() => null))?.isDirectory() || !(await fs.lstat(owner).catch(() => null))?.isFile()) return false;
+  try {
+    const recorded = JSON.parse(await fs.readFile(owner, 'utf8')) as { pid?: unknown; host?: unknown };
+    return recorded.pid === process.pid && recorded.host === os.hostname();
+  } catch {
+    return false;
+  }
+}
+
 async function stopProject(target: Target): Promise<Outcome> {
   const { dir } = target;
   const name = label(dir);
@@ -267,13 +288,13 @@ async function stopProject(target: Target): Promise<Outcome> {
         const problems: string[] = [];
         const state = await readProjectState(dir, problems);
         if (state.pids === undefined) throw new Error(problems.join('; ') || 'its pids.json could not be read');
-        // Another command (an `up`, a `restart`) ran meanwhile: what runs now is not what was listed.
         // The `.portler/` this stop works in: another one in its place later is another run's.
         const own = await folderId(portlerDir(dir));
         const unchanged = async (): Promise<boolean> => {
           const now = await folderId(portlerDir(dir));
-          return own !== null && now !== null && now.dev === own.dev && now.ino === own.ino;
+          return own !== null && now !== null && now.dev === own.dev && now.ino === own.ino && (await holdsLifecycleLock(dir));
         };
+        // Another command (an `up`, a `restart`) ran meanwhile: what runs now is not what was listed.
         if (state.pids === null || JSON.stringify(state.pids.services) !== target.services) {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';

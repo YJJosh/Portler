@@ -297,3 +297,26 @@ describe('down --all, an unfinished Docker teardown', () => {
     await fs.rm(pair, { recursive: true });
   });
 });
+
+describe('down --all, a .portler made again while it stops', () => {
+  it('leaves the new run its entries and ports, also when the folder gets the same inode', async () => {
+    const remade = await project('remade-run');
+    const portlerDirPath = path.join(remade, '.portler');
+    const newRun = JSON.stringify({ version: 1, project: remade, startedAt: new Date().toISOString(), services: { api: { pid: 2147483643, command: 'node', cwd: remade, port: 27912, startedAt: new Date().toISOString() } } });
+    // A service that, when told to stop, empties .portler/ (the lock in it too) and leaves a new run's pids.json there:
+    // the same folder, as one made again with the same inode would be.
+    const script = `process.on('SIGTERM', () => { const fs = require('fs'); for (const entry of fs.readdirSync(${JSON.stringify(portlerDirPath)})) fs.rmSync(require('path').join(${JSON.stringify(portlerDirPath)}, entry), { recursive: true, force: true }); fs.writeFileSync(${JSON.stringify(path.join(portlerDirPath, 'pids.json'))}, ${JSON.stringify(newRun)}); process.exit(0); }); setInterval(() => {}, 1000);`;
+    const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
+    children.push(child);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const info: PidServiceInfo = { pid: child.pid!, command: 'node', cwd: remade, port: 27911, url: 'http://localhost:27911', startedAt: new Date().toISOString(), ...(await startIdentity(child.pid!)) };
+    await updatePids(remade, (pids) => Object.assign(pids.services, { web: info }));
+    await reserve(remade, 'api', 27912);
+    const { stderr } = await portler(['down', '--all', '--yes']);
+    assert.match(stderr, /remade-run: its \.portler\/ was replaced while it stopped, so its ports were kept/);
+    const kept = JSON.parse(await fs.readFile(path.join(portlerDirPath, 'pids.json'), 'utf8')) as { services: Record<string, unknown> };
+    assert.deepEqual(Object.keys(kept.services), ['api']);
+    assert.ok(Object.values((await readRegistry()).ports).some((entry) => entry.project === remade && entry.service === 'api'));
+    await fs.rm(remade, { recursive: true });
+  });
+});
