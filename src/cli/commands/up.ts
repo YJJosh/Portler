@@ -301,8 +301,8 @@ export interface ForegroundRun {
   reserve: readonly string[];
   /** The entries it recorded, by service. */
   started: ReadonlyMap<string, PidServiceInfo>;
-  /** The entries whose groups this process started and watched in the startup now rolled back (StopOptions.startedHere). */
-  startedHere?: ReadonlyMap<string, PidServiceInfo>;
+  /** Whether this process started and watched the entry's group in the startup now rolled back (StopOptions.startedHere). */
+  startedHere?: (name: string, info: PidServiceInfo) => boolean;
   /** The dependencies of another run's entry that recorded none. */
   unrecordedDependencies: (serviceName: string) => Promise<string[]>;
 }
@@ -327,7 +327,7 @@ export async function teardownRun(
   // while this foreground run was waiting. Names alone do not prove ownership.
   const current = await readPids(run.projectDir);
   const stopNames: string[] = [];
-  const own = new Map<string, PidServiceInfo>();
+  const own = new Set<string>();
   const replaced = new Set<string>();
   // Every selected service is examined, port or not: a stale portless entry is this run's to prune too.
   // A Docker entry is alive while its labelled container runs, even with the shell's pid gone, since
@@ -347,8 +347,7 @@ export async function teardownRun(
     const started = run.started.get(serviceName);
     if (started && sameEntry(info, started)) {
       stopNames.push(serviceName);
-      const watched = run.startedHere?.get(serviceName);
-      if (watched && sameEntry(info, watched)) own.set(serviceName, watched);
+      own.add(serviceName);
       continue;
     }
     const alive = await livenessOf(serviceName, info);
@@ -387,7 +386,8 @@ export async function teardownRun(
       process.stderr.write(`[portler] leaving service "${serviceName}" alone: a service another run started depends on it.\n`);
     }
   }
-  const result = await stopServices(run.projectDir, toStop, { startedHere: own });
+  const startedHere = run.startedHere;
+  const result = await stopServices(run.projectDir, toStop, startedHere ? { startedHere: (name, info) => own.has(name) && startedHere(name, info) } : {});
   const incomplete = reportIncompleteTeardown(result);
   // Also release what was stopped or pruned: a restart can give a portless service of this
   // run a port, and a dead replacement's reservation would block it until the next prune.
@@ -581,7 +581,11 @@ export async function startPhase(
       selected: selectedNames,
       reserve: reserveNames,
       started: startedEntries,
-      ...(startedHere ? { startedHere: new Map([...startedEntries].filter(([name, info]) => groups.get(name)?.pid === info.pid && !groups.get(name)!.lost)) } : {}),
+      ...(startedHere ? { startedHere: (name: string, info: PidServiceInfo) => {
+        const group = groups.get(name);
+        const started = startedEntries.get(name);
+        return group !== undefined && !group.lost && group.pid === info.pid && started !== undefined && sameEntry(info, started);
+      } } : {}),
       // Read again on each pass, as portler.yml may have changed in between.
       unrecordedDependencies: configDependencies(config),
     };

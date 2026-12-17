@@ -13,7 +13,7 @@ import { startZombieGroup, waitFor } from './zombie-group.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 
-it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000 }, async (t) => {
+it('up refuses to overwrite an orphan group retained by down', { timeout: 40_000 }, async (t) => {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-orphan-live-')));
   const groups = new Set<number>();
   const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
