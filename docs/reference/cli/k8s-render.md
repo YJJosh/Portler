@@ -14,8 +14,9 @@ portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--i
 A production render of an app with a `postgres@18` database and an `api` built from `runtime:`, with the flags it needs:
 
 ```sh
+API_IMAGE=registry.example/todo-api@sha256:<64 hex digits>   # the digest CI pushed
 portler k8s render --prod \
-  --image api=registry.example/todo-api@sha256:3dc17e… \
+  --image "api=$API_IMAGE" \
   --pvc-size db-data=5Gi \
   --secret todo-secrets \
   --namespace todo > todo.yaml
