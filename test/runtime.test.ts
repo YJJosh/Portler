@@ -1012,6 +1012,42 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.ok(order.findIndex((line) => line.includes('building image')) < order.findIndex((line) => line.includes('setup project')), up.stdout);
   });
 
+  it('shows on the terminal of "up -d" the owner notice its docker run script wrote to the log, and nothing the app printed', { timeout: 30_000 }, async () => {
+    const dir = await project(['runtime: node@24', 'services:', '  api:', '    command: node server.js', '    volumes: ["@data:/data"]']);
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    // The owner check container prints the notice it gets as its next-to-last argument, as the real one does for a
+    // root-owned volume; the service container prints a look-alike for another volume.
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      [
+        '#!/bin/sh',
+        'case "$1" in',
+        '  build) exit 0 ;;',
+        `  network) echo '${dir}' ;;`,
+        '  run) case "$*" in',
+        '    *--entrypoint*) eval "notice=\\${$(($# - 1))}"; printf \'%s\\n\' "$notice" >&2 ;;',
+        `    *) echo '[portler] volume "other" belongs to root; giving it to user 10001, which the image built from runtime: runs as'; touch '${dir}/running'; exec sleep 30 ;;`,
+        '  esac ;;',
+        `  inspect) [ -e '${dir}/running' ] || { echo "Error: No such object" >&2; exit 1; }; printf '{"id":"c1","labels":{"portler.project":"%s","portler.service":"api"},"running":true}\\n' '${dir}' ;;`,
+        `  volume) case "$*" in *'index .Labels'*) echo '${dir}' ;; *) echo 'Error: No such volume' >&2; exit 1 ;; esac ;;`,
+        '  ps) ;;',
+        `  stop|rm) rm -f '${dir}/running' ;;`,
+        '  *) echo "Error: No such object" >&2; exit 1 ;;',
+        'esac',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    cleanup.unshift(async () => void (await portler(dir, ['down'], { pathDirs: [bin] })));
+
+    const up = await portler(dir, ['up', 'docker', '-d'], { pathDirs: [bin] });
+    assert.equal(up.status, 0, up.stdout + up.stderr);
+    const notices = up.stdout.split('\n').filter((line) => line.includes('belongs to root'));
+    assert.equal(notices.length, 1, up.stdout);
+    assert.match(notices[0]!, /^\[portler\] volume "portler-[\w-]+-data" belongs to root; giving it to user 10001/);
+  });
+
   it('hands the build the proxy by name, the company CA and only the mirror logins it needs, as secrets it removes after', { timeout: 30_000 }, async () => {
     const dir = await project(['services:', '  api:', '    runtime: node@24', '    command: node server.js']);
     const bin = path.join(dir, 'bin');
