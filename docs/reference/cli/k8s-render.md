@@ -46,6 +46,7 @@ Without `--prod` or `--release`, `portler k8s render` generates the same manifes
 
 - Nothing is applied to the cluster and no images are built or loaded. Still, an image `up k8s` would build from [`runtime:`](/guide/runtimes#limits) entries it cannot install (`swift`, `mise:`, `maven` without `java`) is refused, as `up k8s` refuses it.
 - With service names, renders only those services (plus their dependencies).
+- No healthcheck becomes a `readinessProbe` here: `up k8s` runs `http` and `tcp` healthchecks itself through the port-forward, and ignores `command` ones (see [Ports and readiness](/guide/kubernetes#ports-and-readiness)). `--prod` and `--release` render all three as a `readinessProbe`.
 - `transport: udp` renders UDP container and Service ports; `tcp+udp` renders both protocols with named ports. Unlike `up k8s`, rendering permits UDP-only services because it starts no TCP-only port-forwards.
 - Env values are written into the Deployments as plain values. Secret ones (`secret: true`, [generated values](/reference/configuration#generated-values), secret-looking names, URLs with a password) go into a `Secret` named `<service>-env`, which the Deployment reads with `secretKeyRef`. The files in `.portler/k8s/` hold the real values, so a local-dev manifest is for this machine only; the printed copy shows `***` for them.
 

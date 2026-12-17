@@ -178,7 +178,7 @@ A service with `transport: udp` renders its container port and Service port as U
 
 `docker.command` becomes the container's `args`, so it replaces the image's `CMD` and keeps its `ENTRYPOINT`, as in Docker mode and `k8s render --prod`.
 
-`command` healthchecks are **ignored** in local Kubernetes mode (they usually shell into Docker containers); readiness uses the Deployment rollout plus a TCP check through the port-forward.
+Local Kubernetes mode (`up k8s`, and `portler k8s render` without `--prod` or `--release`) writes **no `readinessProbe`**, for any kind of healthcheck. `up k8s` waits for the Deployment rollout instead, then runs `http` and `tcp` healthchecks itself from this machine through the port-forward, as in local mode, plus a TCP check of each forward. `command` healthchecks are **ignored** there (they usually shell into Docker containers). [`k8s render --prod` and `--release`](#rendering-production-release-manifests) turn `http`, `tcp` and `command` healthchecks into a `readinessProbe`.
 
 ## Rendering production & release manifests
 
