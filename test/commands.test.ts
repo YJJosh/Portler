@@ -13,7 +13,7 @@ import { configForRunMode, loadConfig } from '../src/config/index.ts';
 import { commandDown } from '../src/cli/commands/down.ts';
 import { commandUp } from '../src/cli/commands/up.ts';
 import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
-import { pidInfoFor, readPids, writePids } from '../src/process/pids.ts';
+import { pidInfoFor, readPids, runCopyPath, writePids } from '../src/process/pids.ts';
 import { pathExists } from '../src/util/fs.ts';
 import { CorruptStateFileError } from '../src/util/json-file.ts';
 import type { PidServiceInfo, ServiceConfig } from '../src/types/index.ts';
@@ -535,16 +535,23 @@ describe('a moved or copied project folder', () => {
     const startedAt = new Date().toISOString();
     const listing = (pid: number) => ({ version: 1 as const, project: original, startedAt, services: { api: { pid, command: 'x', cwd: original, startedAt } } });
     try {
-      // The old path is there again, but records nothing: only this file names a pid that still runs.
+      // The folder was moved while it ran and its old path made again: the run copy in the global folder still
+      // records that run, the old path's pids.json does not.
+      await writePids(original, listing(process.pid));
+      await fs.rm(path.join(original, '.portler', 'pids.json'));
       await writePids(projectDir, listing(process.pid));
-      await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run/);
-      // Nothing it lists runs any more: a copy made after the original stopped.
+      await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run, and that folder no longer tracks them\. Check with "ps -o pid,args -p <pid>"/);
+      // Nothing it lists runs any more.
       await writePids(projectDir, listing(424242));
       assert.equal(await readPids(projectDir), null);
       // The original records its own run: a copy made while it ran.
-      await fs.mkdir(path.join(original, '.portler'));
       await fs.writeFile(path.join(original, '.portler', 'pids.json'), JSON.stringify(listing(process.pid)));
       await writePids(projectDir, listing(process.pid));
+      assert.equal(await readPids(projectDir), null);
+      // The original stopped since (down removes its pids.json and run copy): a container entry is no moved run either.
+      await fs.rm(path.join(original, '.portler', 'pids.json'));
+      await fs.rm(runCopyPath(original));
+      await writePids(projectDir, { ...listing(process.pid), services: { api: { ...listing(process.pid).services.api, dockerContainer: 'portler-x-api' } } });
       assert.equal(await readPids(projectDir), null);
 
       // A link left at the old path leads back to this folder: moved, not copied, even with a pids.json there.

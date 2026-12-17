@@ -84,8 +84,12 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
   // leads back to this folder, which is no copy.
   const originalExists = existsSync(pids.project);
   const sameFolder = originalExists && sameRealPath(pids.project, projectDir);
-  if (originalExists && !sameFolder && (!running || existsSync(pidsPath(pids.project)))) {
-    if (running && !notedCopies.has(projectDir)) {
+  // The original tracks its run in its pids.json; once it stopped (down removes the copy in runs/ too), or never
+  // recorded one, nothing of what this file lists is anyone's. A run copy without a pids.json there is a moved run.
+  const originalTracks = originalExists && existsSync(pidsPath(pids.project));
+  const movedRun = originalExists && !originalTracks && existsSync(runCopyPath(pids.project));
+  if (originalExists && !sameFolder && (!movedRun || !running)) {
+    if (originalTracks && !notedCopies.has(projectDir)) {
       notedCopies.add(projectDir);
       process.stderr.write(
         printable(
@@ -96,7 +100,8 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
     }
     return null;
   }
-  const stopYourself = 'Stop them yourself ("kill -TERM -- -<pid>"), then "portler clean --force" here resets this state';
+  // A pid may have been reused since: never a kill to copy blindly.
+  const stopYourself = 'Check with "ps -o pid,args -p <pid>" that they still run, stop them yourself, then "portler clean --force" here resets this state';
   throw new CorruptStateFileError(
     pidsPath(projectDir),
     'Portler PID file',
@@ -109,7 +114,7 @@ function foreignEntries(pids: PidsFile, projectDir: string): null {
             `may still run. ${stopYourself}`
         : originalExists
           ? `it was written for ${pids.project}, which no longer records them, so this folder was moved and that path ` +
-              `made again: ${listed} may still run, and only this file names them. ${stopYourself}`
+              `made again: ${listed} may still run, and that folder no longer tracks them. ${stopYourself}`
           : `it was written for ${pids.project}, which no longer exists, so this folder was moved: ${listed} may still ` +
               `run. Move the folder back to ${pids.project} and run "portler down" there`,
     '',
