@@ -12,7 +12,6 @@ import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
-import { recordKnownProject } from '../known-projects.ts';
 import { sameShare } from '../../share/settings.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { assertImageTargets, expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
@@ -535,8 +534,6 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
   // One lock for stop and start: in between, another `up` could start the services and this
   // restart start them again. restart always detaches, so the lock ends with startup.
   return withLifecycleLock(loadedConfig.projectDir, async () => {
-    // Once the lock is held, as up does.
-    await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
     const before = await readPids(loadedConfig.projectDir);
     // Running as startPhase will see it (liveServiceNames): a dependency whose container runs
     // on after its `docker run` shell is gone is running and left alone, not started again.

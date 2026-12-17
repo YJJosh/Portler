@@ -7,7 +7,7 @@ import { after, before, describe, it } from 'node:test';
 import { describeStateError } from '../src/util/state-errors.ts';
 
 const cli = path.resolve(import.meta.dirname, '../bin/portler.ts');
-const fsError = (code: string, file: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: x, mkdir '${file}'`), { code, path: file });
+const fsError = (code: string, file: string, syscall = 'mkdir'): NodeJS.ErrnoException => Object.assign(new Error(`${code}: x, ${syscall} '${file}'`), { code, path: file, syscall });
 const root = process.getuid?.() === 0;
 
 describe('errors on the folders Portler keeps its state in', () => {
@@ -38,18 +38,26 @@ describe('errors on the folders Portler keeps its state in', () => {
       describeStateError(fsError('EACCES', path.join(global, 'ports.lock'))),
       `cannot write Portler's global folder ${global} (PORTLER_GLOBAL_DIR) (permission denied for ports.lock): Portler keeps its port registry and locks there, so it must be writable; make it writable or set PORTLER_GLOBAL_DIR to a folder you can write`,
     );
+    assert.equal(
+      describeStateError(fsError('EACCES', '/srv/app/.portler/pids.json', 'open')),
+      'cannot use the project state folder /srv/app/.portler (permission denied for pids.json): Portler reads and writes its files there; check who owns them and their permissions',
+      'an open may only have read',
+    );
+    assert.equal(describeStateError(fsError('EACCES', path.join(global, 'runtimes', 'x', 'bin', 'tool'), 'spawn')), undefined, 'a program that could not start');
+    assert.match(describeStateError(fsError('EACCES', path.join(global, 'work', 'app', '.portler', 'pids.json'), 'rename'))!, /^cannot write the project state folder .*work\/app\/\.portler /, 'a project inside the global folder');
     assert.equal(describeStateError(fsError('EACCES', '/srv/app/data.txt')), undefined, 'not a folder Portler keeps state in');
     assert.equal(describeStateError(fsError('ENOENT', '/srv/app/.portler/state.json')), undefined);
     assert.equal(describeStateError(new Error('plain')), undefined);
   });
 
-  it('says that a path is too long, and by how much', () => {
+  it('says that a path is too long, and by how much, in bytes', () => {
+    assert.match(describeStateError(fsError('ENAMETOOLONG', `/srv/${'é'.repeat(150)}/.portler`))!, /a name in it has 300 bytes/);
     const long = `/srv${`/${'a'.repeat(203)}`.repeat(20)}`;
     assert.match(
       describeStateError(fsError('ENAMETOOLONG', `${long}/.portler/lifecycle.lock`))!,
-      /^the project path \/srv\/a+…a+ is too long: Portler's file \.portler\/lifecycle\.lock in it would have a path of 4108 characters, and (Linux allows 4096|macOS allows 1024); move the project to a shorter path$/,
+      /^the project path \/srv\/a+…a+ is too long: Portler's file \.portler\/lifecycle\.lock in it would have a path of 4108 bytes, and (Linux allows 4095|macOS allows 1023); move the project to a shorter path$/,
     );
-    assert.match(describeStateError(fsError('ENAMETOOLONG', `/srv/${'n'.repeat(300)}/.portler`))!, /a name in it has 300 characters, and \w+ allows 255/);
+    assert.match(describeStateError(fsError('ENAMETOOLONG', `/srv/${'n'.repeat(300)}/.portler`))!, /a name in it has 300 bytes, and \w+ allows 255/);
     assert.match(describeStateError(fsError('ENAMETOOLONG', path.join(global, 'runs', 'x')))!, /^the path of Portler's global folder .* \(PORTLER_GLOBAL_DIR\) is too long: .*; set PORTLER_GLOBAL_DIR to a shorter path$/);
   });
 
@@ -67,6 +75,17 @@ describe('errors on the folders Portler keeps its state in', () => {
       assert.match(run('ps', '--all').stdout + run('ps', '--all').stderr, /no projects known on this machine yet/);
     } finally {
       await fs.chmod(project, 0o755);
+    }
+    // The project folder is fine now, but the global folder takes no port lock; only its projects/ could be written.
+    await fs.mkdir(path.join(global, 'projects'), { recursive: true });
+    await fs.chmod(global, 0o555);
+    try {
+      const up = run('up', '-d');
+      assert.equal(up.status, 1, up.stderr);
+      assert.match(up.stderr, /^\[portler\] error: cannot write Portler's global folder .* \(permission denied for ports\.lock\)/);
+      assert.deepEqual(await fs.readdir(path.join(global, 'projects')), []);
+    } finally {
+      await fs.chmod(global, 0o755);
     }
   });
 });

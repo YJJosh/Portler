@@ -333,6 +333,8 @@ async function startK8sPhase(
   try {
     // Inside the rollback, so a failed write releases the ports and the launch record.
     await writeState(config.projectDir, assignments);
+    // As up does: once the ports and state are written.
+    await recordKnownProject(config.projectDir, config.filePath);
     await writeRuntimeEnv(config.projectDir, generatedEnv);
     printPortTable(assignments, config.proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
@@ -515,8 +517,6 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
     // The lock covers decisions, not the foreground wait; the teardown that ends the wait retakes it.
     // The failure path inside uses the raw teardown, so nothing nests. The signal also ends a lock wait.
     const stack = await withLifecycleLock(config.projectDir, async () => {
-      // Once the lock is held, as up does.
-      await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
       const stack = await startK8sPhase(args, config, cluster, selectedNames, signal);
       // A signal that arrived after the last startup check still rolls back under this lock.
       if (signal?.aborted) {

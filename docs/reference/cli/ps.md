@@ -54,7 +54,7 @@ backend   local (prod)   4322  running  51235  http://localhost:51235  -
 
 `portler ps --all` (or `-a`) lists every project Portler knows on this machine, from any folder, also the home folder. It reads only: it starts, stops, unpauses and deletes nothing. It takes no service names and no `--file`.
 
-A project is known once `up` or `restart` ran in it and got as far as taking its lock (one that could not even write its `.portler` folder is not listed): Portler keeps a small record of it in `~/.portler/projects/` (its folder and the `portler.yml` it read), which `down` keeps and [`clean --global`](/reference/cli/clean) drops once the folder is gone and nothing of it is recorded as running. Projects that run but have no record yet (started by Portler 0.7 or older) are found by the copy of their `pids.json` in `~/.portler/runs/` and by their ports in `~/.portler/ports.json`.
+A project is known once `up` or `restart` ran in it and wrote its ports and state (one that failed before that, for example on a folder it could not write, is not listed): Portler keeps a small record of it in `~/.portler/projects/` (its folder and the `portler.yml` it read), which `down` keeps and [`clean --global`](/reference/cli/clean) drops once the folder is gone and nothing of it is recorded as running. Projects that run but have no record yet (started by Portler 0.7 or older) are found by the copy of their `pids.json` in `~/.portler/runs/` and by their ports in `~/.portler/ports.json`.
 
 For each project it checks, as `ps` does, whether each recorded service still runs, and loads its `portler.yml` read-only. What it cannot check is a warning on stderr, and the list goes on:
 

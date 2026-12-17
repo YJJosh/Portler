@@ -543,6 +543,9 @@ export async function startPhase(
   try {
     await writeState(config.projectDir, assignments);
     await writeRuntimeEnv(config.projectDir, generatedEnv);
+    // Once its ports and state are written: a project whose start failed before that (a folder Portler cannot
+    // write, a path too long) is not listed by ps --all.
+    await recordKnownProject(config.projectDir, config.filePath);
 
     printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
@@ -1032,8 +1035,6 @@ export async function startServices(
   try {
     // The signal also ends a wait for a lock another command holds.
     const stack = await withLifecycleLock(rawConfig.projectDir, async () => {
-      // Once the lock is held, so the state folder can be written: a project whose up failed before that is not listed.
-      await recordKnownProject(rawConfig.projectDir, rawConfig.filePath);
       const stack = await startPhase(rawConfig, mode, requestedRootNames, {
         ...options,
         ...(signal ? { signal } : {}),
