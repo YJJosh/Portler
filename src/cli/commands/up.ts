@@ -56,6 +56,20 @@ import {
   validateImageOverrideTargets,
 } from '../services.ts';
 
+// The `docker run` script prints its notices before the container starts, so the start of the log holds them.
+const LOG_START_BYTES = 64 * 1024;
+
+async function readLogStart(logFilePath: string): Promise<string> {
+  const file = await fs.open(logFilePath, 'r').catch(() => undefined);
+  if (!file) return '';
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(LOG_START_BYTES), 0, LOG_START_BYTES, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await file.close();
+  }
+}
+
 // After this long without its container, a start says it still waits (an image pull, most often).
 const CONTAINER_WAIT_NOTICE_MS = 10_000;
 
@@ -435,7 +449,7 @@ export async function startPhase(
   const images = options.images ?? {};
   const pidsBefore = await readPids(rawConfig.projectDir);
   // Before the checks below, which read a failed inspect as "running" or blame a volume.
-  if (orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable();
+  if (orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable(options.signal);
   // Running as `ps` reports it: starting a Docker service whose container outlived its `docker run`
   // shell would remove that container. One that cannot be inspected counts as running too.
   const runningNames = new Set(
@@ -774,8 +788,10 @@ export async function startPhase(
           } finally {
             clearTimeout(notice);
             // The `docker run` script writes to the log with -d; a change of owners in the user's volume belongs on the terminal.
-            if (logFilePath && service.docker!.build?.generated) {
-              for (const line of volumeOwnerNotices(await fs.readFile(logFilePath, 'utf8').catch(() => ''))) process.stdout.write(`${line}\n`);
+            const notices = logFilePath ? volumeOwnerNotices(config, service.docker!) : [];
+            if (notices.length > 0) {
+              const printed = new Set((await readLogStart(logFilePath!)).split('\n'));
+              for (const notice of notices) if (printed.has(notice)) process.stdout.write(`${notice}\n`);
             }
           }
           options.signal?.throwIfAborted();

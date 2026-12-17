@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { loadConfig } from '../src/config/loader.ts';
+import { configForRunMode } from '../src/config/index.ts';
 import { volumeOwnerNotices } from '../src/process/docker.ts';
 import { readPids, writePids } from '../src/process/pids.ts';
 
@@ -75,14 +77,37 @@ describe('up when Docker cannot be reached', () => {
     await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  web:\n    image: alpine:3\n    healthcheck: none\n');
     const { status, output } = up(projectDir, env);
     assert.equal(status, 1, output);
-    assert.match(output, /Docker is not reachable: permission denied .*add your user to the "docker" group/);
+    assert.match(output, /Docker is not reachable: permission denied while trying to connect/);
+    if (process.platform === 'linux') assert.match(output, /add your user to the "docker" group/);
+    else assert.doesNotMatch(output, /"docker" group/);
+  });
+
+  it('says so for a docker context that does not exist', async () => {
+    const env = await unreachableDocker('Failed to initialize: unable to resolve docker endpoint: context "gone": context not found: open /home/u/.docker/contexts/meta/x/meta.json: no such file or directory');
+    const projectDir = path.join(dir, 'app');
+    await fs.mkdir(projectDir);
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  web:\n    image: alpine:3\n    healthcheck: none\n');
+    const { status, output } = up(projectDir, env);
+    assert.equal(status, 1, output);
+    assert.match(output, /Docker is not reachable: Failed to initialize: unable to resolve docker endpoint: context "gone"/);
+    assert.equal(await readPids(projectDir), null);
   });
 });
 
-describe('the volume owner notice of a detached service', () => {
-  it('is picked out of the log its docker run script wrote', () => {
-    const notice = '[portler] volume "portler-app-1ab-wdata" belongs to root; giving it to user 10001, which the image built from runtime: runs as';
-    assert.deepEqual(volumeOwnerNotices(`Unable to find image\n${notice}\nhello from the app\n`), [notice]);
-    assert.deepEqual(volumeOwnerNotices('hello\n'), []);
+describe('the volume owner notices of a service', () => {
+  it('are one per writable @ volume of an image built from runtime:, and none for a pinned image', async () => {
+    const projectDir = path.join(dir, 'app');
+    await fs.mkdir(projectDir);
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), [
+      'services:',
+      '  w: { runtime: node@24, command: node x, volumes: ["@wdata:/data", "@ro:/ro:ro", "plain:/plain"] }',
+      '  p: { image: example/p:1, volumes: ["@pdata:/data"] }',
+      '',
+    ].join('\n'));
+    const config = configForRunMode(await loadConfig(projectDir), 'docker');
+    const notices = volumeOwnerNotices(config, config.services.w!.docker!);
+    assert.equal(notices.length, 1, notices.join('\n'));
+    assert.match(notices[0]!, /^\[portler\] volume "portler-[\w-]+-wdata" belongs to root; giving it to user 10001, which the image built from runtime: runs as$/);
+    assert.deepEqual(volumeOwnerNotices(config, config.services.p!.docker!), []);
   });
 });

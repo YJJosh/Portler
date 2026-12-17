@@ -199,23 +199,25 @@ function ensureVolumeCommands(config: PortlerConfig, docker: DockerConfig): stri
  * on the same volume accepts.
  */
 function runtimeVolumeOwnerCommands(config: PortlerConfig, docker: DockerConfig): string[] {
-  // Not for a pinned --image, which may run as another user or lack sh, stat and find.
-  if (!docker.build?.generated) return [];
   const labels = dockerLabelArgs(config.projectDir).map(shellQuote).join(' ');
   const script = 'set -e; uid=$(stat -c %u "$1"); [ "$uid" != 0 ] || { printf \'%s\\n\' "$2" >&2; find "$1" -depth -xdev -uid 0 -exec chown -h "$3" {} +; }';
+  return ownerCheckedVolumes(config, docker).map(({ fullName, destination, nocopy }) => {
+    // nocopy as in the service's mount: the check must not copy the image's files into a new volume.
+    const volume = shellQuote(`${fullName}:${destination}${nocopy ? ':nocopy' : ''}`);
+    return `${cli()} run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
+      `-c ${shellQuote(script)} sh ${shellQuote(destination)} ${shellQuote(volumeOwnerNotice(fullName))} ${IMAGE_UID}:${IMAGE_UID}`;
+  });
+}
+
+function ownerCheckedVolumes(config: PortlerConfig, docker: DockerConfig): Array<{ fullName: string; destination: string; nocopy: boolean }> {
+  // Not for a pinned --image, which may run as another user or lack sh, stat and find.
+  if (!docker.build?.generated) return [];
   return docker.volumes.flatMap((volumeEntry) => {
     const mount = managedVolumeMount(volumeEntry);
     const options = volumeEntry.split(':').slice(2).join(',').split(',');
     // A read-only mount needs no write access.
     if (!mount || !mount.destination.startsWith('/') || options.includes('ro')) return [];
-    const fullNameValue = volumeFullName(volumeScope(config).prefix, mount.name, config.volumeSet);
-    // nocopy as in the service's mount: the check must not copy the image's files into a new volume.
-    const volume = shellQuote(`${fullNameValue}:${mount.destination}${options.includes('nocopy') ? ':nocopy' : ''}`);
-    const message = shellQuote(volumeOwnerNotice(fullNameValue));
-    return [
-      `${cli()} run --rm --init --network none --user 0 --entrypoint sh ${labels} -v ${volume} ${shellQuote(docker.image)} ` +
-        `-c ${shellQuote(script)} sh ${shellQuote(mount.destination)} ${message} ${IMAGE_UID}:${IMAGE_UID}`,
-    ];
+    return [{ fullName: volumeFullName(volumeScope(config).prefix, mount.name, config.volumeSet), destination: mount.destination, nocopy: options.includes('nocopy') }];
   });
 }
 
@@ -223,11 +225,9 @@ function volumeOwnerNotice(fullName: string): string {
   return `[portler] volume "${fullName}" belongs to root; giving it to user ${IMAGE_UID}, which the image built from runtime: runs as`;
 }
 
-const VOLUME_OWNER_NOTICE = /^\[portler\] volume "[^"]+" belongs to root; giving it to user \d+, which the image built from runtime: runs as$/;
-
-/** The notices runtimeVolumeOwnerCommands printed, found in a detached service's log. */
-export function volumeOwnerNotices(log: string): string[] {
-  return log.split('\n').filter((line) => VOLUME_OWNER_NOTICE.test(line));
+/** The owner notices the `docker run` script of `service` can print before its container starts, as printed. */
+export function volumeOwnerNotices(config: PortlerConfig, docker: DockerConfig): string[] {
+  return ownerCheckedVolumes(config, docker).map(({ fullName }) => volumeOwnerNotice(fullName));
 }
 
 function buildArgCarrier(key: string): string {
