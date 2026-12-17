@@ -13,7 +13,7 @@ function machines(locked: LockedRuntime): string {
  * stay unless `--upgrade`. `--check` writes nothing and returns 1 when the lock does not cover portler.yml.
  */
 export async function commandLock(args: ParsedArgs): Promise<number> {
-  const config = await loadConfig(process.cwd(), args.file);
+  const config = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
   const entries = [...new Set([...(config.runtime ?? []), ...Object.values(config.services).flatMap((service) => service.runtime ?? [])])].sort();
   const file = lockPath(config.filePath);
   const name = path.basename(file);

@@ -252,8 +252,11 @@
     }
   },
   "additionalProperties": false,
-  "required": [
-    "services"
+  "anyOf": [
+    { "required": ["services"], "properties": { "services": { "minProperties": 1 } } },
+    { "required": ["tasks"], "properties": { "tasks": { "minProperties": 1 } } },
+    { "required": ["runtime"], "properties": { "runtime": { "minLength": 1, "minItems": 1 } } },
+    { "required": ["setup"], "properties": { "setup": { "minLength": 1, "minItems": 1 } } }
   ],
   "patternProperties": {
     "^x-": {}

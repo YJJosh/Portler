@@ -80,6 +80,25 @@ describe('portler run', () => {
     }
   });
 
+  it('runs a task of a portler.yml without services, where up says the file has none', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'env:\n  GREETING: hello\ntasks:\n  hi: echo "$GREETING from a task"\n', 'utf8');
+    for (const command of ['ps', 'down']) {
+      const fresh = spawnSync(process.execPath, ['--experimental-strip-types', cli, command], { cwd: projectDir, env, encoding: 'utf8' });
+      assert.equal(fresh.status, 0, `${command} before anything ran: ${fresh.stderr}`);
+      assert.doesNotMatch(fresh.stderr, /warning|error/);
+    }
+    await fs.rm(path.join(projectDir, '.portler'), { recursive: true, force: true });
+    const result = run('hi');
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'hello from a task\n');
+    const up = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'up'], { cwd: projectDir, env, encoding: 'utf8' });
+    assert.equal(up.status, 1);
+    assert.equal(up.stderr, '[portler] error: portler.yml has no services, which this command needs. It only has "tasks:"; use portler run <task>\n');
+    const ps = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'ps'], { cwd: projectDir, env, encoding: 'utf8' });
+    assert.equal(ps.status, 0, ps.stderr);
+    assert.match(ps.stderr, /^\[portler\] warning: portler\.yml has no services; "ps" goes by \.portler\/ alone$/m);
+  });
+
   it('lists the tasks when no name is given', () => {
     const result = run();
     assert.equal(result.status, 0, result.stderr);

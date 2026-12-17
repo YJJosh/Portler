@@ -1,6 +1,6 @@
 # portler.yml reference
 
-Portler looks for `portler.yml` (or `portler.yaml`) in the current directory; `-f/--file <path>` selects another file. The file must contain a top-level `services:` mapping with at least one service.
+Portler looks for `portler.yml` (or `portler.yaml`) in the current directory; `-f/--file <path>` selects another file. The file must contain a top-level `services:` mapping with at least one service, or, without services, `tasks:`, a top-level `runtime:` or `setup:` ([a file without services](#a-file-without-services)).
 
 ::: warning Still changing
 The `portler.yml` format is being improved and can change in breaking ways in upcoming releases. Check the [release notes](https://github.com/YJJosh/Portler/releases) when you upgrade.
@@ -29,7 +29,7 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 | `runtime` | string \| list | — | Language versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`, `java@corretto-21`): node, go, python, java, maven, gradle, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, swift, release files of `github:owner/repo`, `gitlab:group/project` or `forgejo:owner/repo`, and any tool mise installs (`mise:jq@1.7`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
 | `prod` | object | — | Production `setup` replacement, `env` overrides, `require` (keys the deployment must supply) and `services` (which services run), used with `--prod` |
-| `services` | mapping | — (required) | The services to run; see [Service options](#service-options) |
+| `services` | mapping | — (required unless the file has `tasks`, `runtime` or `setup`) | The services to run; see [Service options](#service-options) and [a file without services](#a-file-without-services) |
 | `tasks` | mapping | — | Named commands for [`portler run`](/reference/cli/run); see [tasks](#tasks) |
 | `use_env` | string \| list | `[]` | `.env` file(s) loaded for all services, later files win. Alias: `env_file` |
 | `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
@@ -237,6 +237,26 @@ tasks:
 | `description` | Shown by `portler run` with no name |
 
 Task names use letters, digits, `_`, `:`, `.` and `-`, and cannot be a service name, `docker` or `k8s`.
+
+### A file without services
+
+A project that runs nothing for long, only commands and tools, needs no `services:`:
+
+```yaml
+runtime: [java@21, maven@3]
+tasks:
+  build: mvn -B package
+  test: mvn -B test
+```
+
+`portler run`, `portler exec`, `portler setup`, `portler env`, `portler lock` and `portler check` work with it. Commands that need a service say so and exit 1:
+
+```text
+$ portler up
+[portler] error: portler.yml has no services, which this command needs. It only has "tasks:" and "runtime:"; use portler run <task> or portler exec -- <command>
+```
+
+`portler ps`, `portler down` and `portler clean` find nothing running. Where `.portler/` exists, they warn that the file has no services and go by what it records, so they still stop what an earlier version of the file started. A file with none of `services:`, `tasks:`, `runtime:` or `setup:` is still an error.
 
 ## depends_on
 

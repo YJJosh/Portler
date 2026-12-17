@@ -251,6 +251,49 @@ export interface LoadConfigOptions {
   volumeSetEnv?: boolean;
   /** Set false to reject file-path `use:` presets, for self-contained embedded release manifests. */
   allowFilePresets?: boolean;
+  /** Load a portler.yml without services that has other work (servicesOf); by default it fails with NoServicesError. */
+  allowNoServices?: boolean;
+}
+
+/** portler.yml has no services, only tasks, a top-level runtime or setup, and the command needs a service. */
+export class NoServicesError extends Error {
+  override name = 'NoServicesError';
+  /** `<file> has no services`, without what the file has instead. */
+  fact = '';
+}
+
+/** Top-level keys that give portler.yml something to do without a service, with the command that does it. */
+const WORK_WITHOUT_SERVICES: ReadonlyArray<[key: string, command: string]> = [
+  ['tasks', 'portler run <task>'],
+  ['runtime', 'portler exec -- <command>'],
+  ['setup', 'portler setup'],
+];
+
+function isEmpty(value: unknown): boolean {
+  return value === undefined || value === null || value === '' || (Array.isArray(value) ? value.length === 0 : isObject(value) && Object.keys(value).length === 0);
+}
+
+/** The `services:` mapping, empty when portler.yml has none but has tasks, a top-level runtime or setup. Throws when
+ * it has neither, or `services:` is not a mapping. */
+export function servicesOf(root: UnknownMap, file: string): UnknownMap {
+  const services = root.services ?? {};
+  if (!isObject(services) || (Object.keys(services).length === 0 && !WORK_WITHOUT_SERVICES.some(([key]) => !isEmpty(root[key])))) {
+    throw new Error(`${file} must contain a top-level "services:" mapping with at least one service, or "tasks:", a top-level "runtime:" or "setup:"`);
+  }
+  return services;
+}
+
+function listOf(items: string[], type: 'conjunction' | 'disjunction'): string {
+  return new Intl.ListFormat('en', { style: 'long', type }).format(items).replace(/, (and|or) /, ' $1 ');
+}
+
+function noServices(root: UnknownMap, file: string): NoServicesError {
+  const work = WORK_WITHOUT_SERVICES.filter(([key]) => !isEmpty(root[key]));
+  const error = new NoServicesError(
+    `${file} has no services, which this command needs. It only has ${listOf(work.map(([key]) => `"${key}:"`), 'conjunction')}; use ${listOf(work.map(([, command]) => command), 'disjunction')}`,
+  );
+  error.fact = `${file} has no services`;
+  return error;
 }
 
 // `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
@@ -285,10 +328,8 @@ export async function loadConfigFromText(
   }
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
-  const servicesRoot = root.services;
-  if (!isObject(servicesRoot)) {
-    throw new Error(`${path.basename(filePath)} must contain a top-level "services:" mapping with at least one service`);
-  }
+  const servicesRoot = servicesOf(root, path.basename(filePath));
+  if (Object.keys(servicesRoot).length === 0 && !options.allowNoServices) throw noServices(root, path.basename(filePath));
 
   const host = optionalString(root.host, 'host') ?? '127.0.0.1';
   const urlHost = optionalString(root.url_host, 'url_host') ?? 'localhost';
@@ -415,7 +456,7 @@ export async function loadConfigFromText(
       if (!config.services[dependency.service]) {
         throw new Error(
           `service "${service.name}" depends on unknown service "${dependency.service}"` +
-            `${didYouMean(dependency.service, knownServices)}. Available services: ${knownServices.join(', ')}.`,
+            `${didYouMean(dependency.service, knownServices)}. Available services: ${knownServices.join(', ') || '(none)'}.`,
         );
       }
     }
@@ -428,11 +469,9 @@ export async function loadConfigFromText(
     );
   }
 
-  if (knownServices.length === 0) throw new Error(`${path.basename(filePath)} has no services`);
-
   for (const name of config.prod?.services ?? []) {
     if (!config.services[name]) {
-      throw new Error(`prod.services names unknown service "${name}"${didYouMean(name, knownServices)}. Available services: ${knownServices.join(', ')}.`);
+      throw new Error(`prod.services names unknown service "${name}"${didYouMean(name, knownServices)}. Available services: ${knownServices.join(', ') || '(none)'}.`);
     }
   }
 

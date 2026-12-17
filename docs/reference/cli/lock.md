@@ -6,7 +6,7 @@ Write `portler.lock`, which pins every `runtime` entry to one version and its ex
 portler lock [--upgrade | --check]
 ```
 
-`portler lock` resolves each `runtime` entry of `portler.yml` (top-level and per service) as `up` would, from release lists it reads again, not from the copies kept for a day. For every machine Portler supports (Linux x64 and arm64, with glibc and musl, and macOS x64 and arm64), it then records the release's download URLs and checksums. It downloads no runtime. Commit the file.
+`portler lock` resolves each `runtime` entry of `portler.yml` (top-level and per service) as `up` would, from release lists it reads again, not from the copies kept for a day. For every machine Portler supports (Linux x64 and arm64, with glibc and musl, and macOS x64 and arm64), it then records the release's download URLs and checksums. It downloads no runtime. Commit the file. A `portler.yml` with only a top-level `runtime:` and no services works ([a file without services](/reference/configuration#a-file-without-services)).
 
 ```text
   go@1.27  1.27.1  linux-x64, linux-arm64, linux-x64-musl, linux-arm64-musl, darwin-x64, darwin-arm64

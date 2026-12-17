@@ -214,6 +214,18 @@ describe('ps --all', () => {
     assert.deepEqual(entry.services.map((service) => [service.name, service.status, service.earlierRun]), [['web', 'running', true]]);
   });
 
+  it('lists what a project still records after its portler.yml lost its services', async () => {
+    const emptied = await project('emptied');
+    const web = await runningService(emptied);
+    await updatePids(emptied, (pids) => Object.assign(pids.services, { web }));
+    await fs.writeFile(path.join(emptied, 'portler.yml'), 'tasks:\n  lint: echo lint\n');
+    const { stdout } = await portler(['ps', '-a', '--json']);
+    const entry = (JSON.parse(stdout) as { projects: ProjectJson[] }).projects.find((candidate) => candidate.dir === emptied)!;
+    assert.equal(entry.status, 'running');
+    assert.deepEqual(entry.services.map((service) => [service.name, service.status]), [['web', 'running']]);
+    assert.equal(entry.config.error, null, 'a file without services is no broken config');
+  });
+
   it('shows the base volume set as null, and ignores this shell\'s PORTLER_VOLUME_SET', async () => {
     const based = await project('based');
     const web = { ...(await runningService(based)), volumeSet: '' };

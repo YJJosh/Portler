@@ -88,7 +88,7 @@ function runtimeJson(audit: RuntimeAudit, today: string): Record<string, unknown
  * the `end_of_life` dates of services. Returns 1 when it found something, else 3 when a lookup could not be made, so a
  * clean exit always means a finished check. */
 export async function commandCheck(args: ParsedArgs): Promise<number> {
-  const config = await loadConfig(process.cwd(), args.file);
+  const config = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
   const services = Object.values(config.services);
   const entries = [...new Set([...(config.runtime ?? []), ...services.flatMap((service) => service.runtime ?? [])])];
   const today = new Date().toISOString().slice(0, 10);
