@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { releasePorts } from '../../ports/index.ts';
 import { serviceLiveness, stopServices } from '../../process/index.ts';
-import { projectPidStore, type PidStore } from '../../process/pids.ts';
+import { pidsPath, projectPidStore, type PidStore } from '../../process/pids.ts';
+import { launchedServices } from '../../k8s/index.ts';
 import { identityVerdict, recordedIdentity } from '../../process/identity.ts';
 import type { ServiceLiveness, StopResult } from '../../process/index.ts';
 import { assertUsablePortlerDir, portlerDir } from '../../state/index.ts';
@@ -133,7 +134,9 @@ async function planProject(known: KnownProject, plan: Plan, run: CommandRunner):
     plan.left.push({ dir, services: leftOver, reason: 'an earlier run of this folder started them; Portler does not stop those (see "portler ps -a")' });
   }
   // What `up k8s` deployed is not deleted: only port-forwards stop.
-  if (state.k8s !== 'absent') {
+  // A record whose services were all deleted by `down k8s <service>` names nothing left in the cluster.
+  const deployed = state.k8s === 'file' ? await launchedServices(dir).then((names) => names === undefined || names.length > 0, () => true) : state.k8s !== 'absent';
+  if (deployed) {
     plan.left.push({ dir, services: ['what "portler up k8s" deployed'], reason: `the cluster is not touched; "portler down k8s" in ${home(dir)} deletes it` });
   }
   if (state.pids === null) return;
@@ -200,12 +203,13 @@ function report(dir: string, result: StopResult): Outcome {
 
 // The entries as read under the lock, kept in memory: a service that deletes its checkout when it stops takes pids.json
 // with it, and what it depends on must still be stopped. Writes reach pids.json only while its `.portler/` is still a
-// real folder: removed (or swapped for a link) during the stop, it is never made again.
-function snapshotPidStore(dir: string, pids: PidsFile): PidStore {
+// real folder, the one the stop began with, and pids.json is still in it: removed, swapped for a link or for another
+// run's `.portler/` during the stop, it is never written, made again, or emptied of that run's entries.
+function snapshotPidStore(dir: string, pids: PidsFile, unchanged: () => Promise<boolean>): PidStore {
   const own = projectPidStore(dir);
   const current = structuredClone(pids);
   const whileThere = async (write: () => Promise<void>): Promise<void> => {
-    if ((await fs.lstat(portlerDir(dir)).catch(() => null))?.isDirectory()) await write();
+    if ((await unchanged()) && (await fs.lstat(pidsPath(dir)).catch(() => null))?.isFile()) await write();
   };
   return {
     read: async () => structuredClone(current),
@@ -218,6 +222,13 @@ function snapshotPidStore(dir: string, pids: PidsFile): PidStore {
       await whileThere(() => own.remove(names));
     },
   };
+}
+
+type FolderId = { dev: number; ino: number } | null;
+
+async function folderId(target: string): Promise<FolderId> {
+  const stat = await fs.lstat(target).catch(() => null);
+  return stat?.isDirectory() ? { dev: stat.dev, ino: stat.ino } : null;
 }
 
 async function stopProject(target: Target): Promise<Outcome> {
@@ -243,6 +254,12 @@ async function stopProject(target: Target): Promise<Outcome> {
         const state = await readProjectState(dir, problems);
         if (state.pids === undefined) throw new Error(problems.join('; ') || 'its pids.json could not be read');
         // Another command (an `up`, a `restart`) ran meanwhile: what runs now is not what was listed.
+        // The `.portler/` this stop works in: another one in its place later is another run's.
+        const own = await folderId(portlerDir(dir));
+        const unchanged = async (): Promise<boolean> => {
+          const now = await folderId(portlerDir(dir));
+          return own !== null && now !== null && now.dev === own.dev && now.ino === own.ino;
+        };
         if (state.pids === null || JSON.stringify(state.pids.services) !== target.services) {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';
@@ -251,9 +268,13 @@ async function stopProject(target: Target): Promise<Outcome> {
           rerun: `portler down" in "${printable(home(dir))}`,
           // Once one Docker command of this project did not answer, the engine is stuck: the rest fail at once.
           run: runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true }),
-          store: snapshotPidStore(dir, state.pids),
+          store: snapshotPidStore(dir, state.pids, unchanged),
         });
         const outcome = report(dir, result);
+        if ((await folderId(portlerDir(dir))) !== null && !(await unchanged())) {
+          process.stderr.write(`[portler] ${name}: its .portler/ was replaced while it stopped, so its ports were kept; "portler down" there shows what runs\n`);
+          return 'incomplete';
+        }
         // As `down` does: only what still runs keeps its port, also what `env` or `ports` reserved.
         await releasePorts(dir, undefined, new Set(result.remaining)).catch((error: Error) => {
           process.stderr.write(`[portler] ${name}: could not release its ports: ${printable(error.message)}\n`);
@@ -266,7 +287,7 @@ async function stopProject(target: Target): Promise<Outcome> {
   } catch (error) {
     if ((error as { reported?: boolean }).reported) return 'incomplete';
     const reason = !started && error instanceof LockTimeoutError
-      ? `another Portler command has been running there for more than ${LOCK_WAIT_MS / 1000} s, so nothing was stopped`
+      ? `nothing was stopped: ${error.message}`
       : started
         ? `${(error as Error).message} (while stopping it: "portler down" there shows what is left)`
         : (error as Error).message;

@@ -250,10 +250,23 @@ describe('down --all, a folder removed while it stops', () => {
     await updatePids(doomed, (pids) => Object.assign(pids.services, { web: info, db }));
     const { code, stdout, stderr } = await portler(['down', '--all', '--yes']);
     assert.match(stdout, /doomed: stopped web, db/, stderr);
-    // Exit 1 is for what the other tests left; this project was stopped fully.
-    assert.equal(code, 1);
-    assert.doesNotMatch(stderr, /doomed/);
+    // This project was stopped fully; the exit code also counts what the other tests left.
+    assert.doesNotMatch(stderr, /doomed/, `exit ${code}`);
     assert.ok(await waitDead(db.pid));
     await assert.rejects(fs.lstat(doomed));
+  });
+});
+
+describe('down --all, what up k8s left', () => {
+  it('lists nothing in a cluster once down k8s deleted every service it recorded', async () => {
+    const emptied = await project('emptied');
+    await fs.mkdir(path.join(emptied, '.portler'));
+    await fs.writeFile(
+      path.join(emptied, '.portler', 'k8s-context.json'),
+      JSON.stringify({ version: 1, project: emptied, context: 'kind-test', namespace: 'emptied', kubeconfig: '/nowhere', recordedAt: new Date().toISOString(), services: [] }),
+    );
+    const { stdout } = await portler(['down', '--all']);
+    assert.doesNotMatch(stdout, /emptied/);
+    await fs.rm(emptied, { recursive: true });
   });
 });
