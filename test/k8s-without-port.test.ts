@@ -211,7 +211,7 @@ describe('a foreground up k8s of a service without a port', () => {
       const psJson = portler(['ps', '--json']);
       assert.equal(psJson.status, 0, psJson.stderr);
       assert.deepEqual(JSON.parse(psJson.stdout).services, [{
-        name: 'worker', mode: 'k8s', prod: false, pid: null, status: 'running', via: 'cluster',
+        name: 'worker', mode: 'k8s', prod: false, pid: null, status: 'running', via: 'cluster', starting: false,
         port: null, transport: null, url: null, shared: null, container: null, image: null,
       }]);
       const listCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast((call) => call.includes('deployment'))!;
