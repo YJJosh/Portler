@@ -80,6 +80,14 @@ async function checkEntry(target: string, problems: string[], kind: 'directory' 
   return 'file';
 }
 
+// In the machine's time zone, as `ls -l` shows times; `--json` keeps the ISO time in UTC.
+function localMinute(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '-';
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
 export interface ProjectState {
   /** undefined: pids.json exists but could not be read, so what runs there is not known. */
   pids: PidsFile | null | undefined;
@@ -332,7 +340,7 @@ function printProjects(projects: ProjectView[]): void {
       ['STOPPED', 'LAST UP', 'FOLDER'],
       stopped.map((project) => [
         printable(project.name),
-        project.lastUpAt ? project.lastUpAt.slice(0, 16).replace('T', ' ') : '-',
+        project.lastUpAt ? localMinute(project.lastUpAt) : '-',
         `${printable(home(project.dir))}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
     );

@@ -168,6 +168,14 @@ describe('ps --all', () => {
     assert.match(stdout, /^broken .*\(portler\.yml cannot be loaded\)$/m);
   });
 
+  it('prints LAST UP in the local time zone', async () => {
+    const projects = (JSON.parse((await portler(['ps', '--all', '--json'])).stdout) as { projects: Array<ProjectJson & { lastUpAt: string }> }).projects;
+    const lastUpAt = new Date(projects.find((entry) => entry.name === 'blog')!.lastUpAt);
+    const local = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short' }).format(lastUpAt);
+    const { stdout } = await portler(['ps', '-a'], { env: { TZ: 'Asia/Kolkata' } });
+    assert.match(stdout, new RegExp(`^blog +${local}  `, 'm'));
+  });
+
   it('works where the folder\'s .portler is the global one, and changes nothing', async () => {
     const before = await fs.readdir(globalDir, { recursive: true });
     const { code } = await portler(['ps', '-a'], { cwd: root, env: { PORTLER_GLOBAL_DIR: path.join(root, '.portler') } });
