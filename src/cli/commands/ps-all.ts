@@ -71,7 +71,7 @@ interface ProjectView {
 type EntryCheck = 'absent' | 'file' | 'unusable';
 
 /** A path in another project's `.portler/`, read only when it is no link (as the port registry reads them). */
-async function checkEntry(target: string, problems: string[]): Promise<EntryCheck> {
+async function checkEntry(target: string, problems: string[], kind: 'directory' | 'file' = 'file'): Promise<EntryCheck> {
   const stat = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : error));
   if (stat === null) return 'absent';
   if (stat instanceof Error) {
@@ -80,6 +80,11 @@ async function checkEntry(target: string, problems: string[]): Promise<EntryChec
   }
   if (stat.isSymbolicLink()) {
     problems.push(`${target} is a symbolic link, not Portler's; it was not read`);
+    return 'unusable';
+  }
+  // A FIFO or device in its place would block the read.
+  if (kind === 'directory' ? !stat.isDirectory() : !stat.isFile()) {
+    problems.push(`${target} is not a ${kind === 'directory' ? 'folder' : 'plain file'}; it was not read`);
     return 'unusable';
   }
   return 'file';
@@ -94,7 +99,7 @@ interface ProjectState {
 }
 
 async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
-  const root = await checkEntry(portlerDir(dir), problems);
+  const root = await checkEntry(portlerDir(dir), problems, 'directory');
   if (root === 'absent') return { pids: null, state: false, k8s: false };
   if (root === 'unusable') return { pids: undefined, state: false, k8s: false };
   const [pidsEntry, stateEntry, k8sEntry] = await Promise.all(
@@ -118,7 +123,8 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
     const config = await loadConfig(known.dir, file, { volumeSetEnv: false });
     return { config, file: config.filePath, error: null };
   } catch (error) {
-    return { config: null, file: file ?? null, error: (error as Error).message };
+    // loadConfig speaks of the current directory, which is not this project's.
+    return { config: null, file: file ?? null, error: (error as Error).message.replace('in the current directory', `in ${known.dir}`) };
   }
 }
 

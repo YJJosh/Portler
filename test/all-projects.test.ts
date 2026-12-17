@@ -1,6 +1,6 @@
 /** `ps --all` and `volumes --all`: every project and volume on this machine, read-only, from any folder. */
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +26,7 @@ const args = process.argv.slice(2);
 if (process.env.MOCK_DOCKER_DOWN) { console.error('Cannot connect to the Docker daemon'); process.exit(1); }
 if (args[0] === 'version') { console.log('29.0.0'); process.exit(0); }
 if (args[0] === 'volume' && args[1] === 'ls') { console.log(['other-volume', ...Object.keys(JSON.parse(process.env.MOCK_LABELS))].join('\\n')); process.exit(0); }
+if (args[0] === 'volume' && args[1] === 'inspect' && process.env.MOCK_INSPECT_FAIL) { console.error('inspect failed'); process.exit(1); }
 if (args[0] === 'volume' && args[1] === 'inspect') {
   const labels = JSON.parse(process.env.MOCK_LABELS);
   for (const name of args.slice(3)) console.log(name + '\\t' + JSON.stringify(labels[name]));
@@ -176,6 +177,17 @@ describe('ps --all', () => {
     await fs.rm(path.join(globalDir, 'projects', 'damaged.json'));
   });
 
+  it('does not block on a FIFO in another project\'s .portler', async () => {
+    const piped = await project('piped');
+    await recordKnownProject(piped, path.join(piped, 'portler.yml'));
+    await fs.mkdir(path.join(piped, '.portler'));
+    assert.equal(spawnSync('mkfifo', [path.join(piped, '.portler', 'state.json')]).status, 0);
+    const { code, stdout } = await portler(['ps', '-a', '--json']);
+    assert.equal(code, 0);
+    const entry = (JSON.parse(stdout) as { projects: ProjectJson[] }).projects.find((candidate) => candidate.dir === piped)!;
+    assert.match(entry.problems.join('\n'), /state\.json is not a plain file/);
+  });
+
   it('lists what a run left when the folder\'s pids.json is gone but the copy still records it', async () => {
     const remade = await project('remade');
     const web = await runningService(remade);
@@ -282,6 +294,14 @@ describe('volumes --all', () => {
     assert.equal((await portler(['volumes', '--all', '--prod'], { env })).code, 2);
     assert.equal((await portler(['volumes', '-a', '--yes'], { env })).code, 2);
     assert.equal((await portler(['volumes', '-a', '--force'], { env })).code, 2);
+  });
+
+  it('tells labels that could not be read from no label', async () => {
+    const { code, stdout } = await portler(['volumes', '-a', '--json'], { env: { ...env, MOCK_INSPECT_FAIL: '1' } });
+    assert.equal(code, 3);
+    const result = JSON.parse(stdout) as { volumes: Array<{ ownerKind: string | null }> };
+    assert.ok(result.volumes.every((volume) => volume.ownerKind === 'unknown'));
+    assert.match((await portler(['volumes', '-a'], { env: { ...env, MOCK_INSPECT_FAIL: '1' } })).stdout, /\(labels could not be read\)/);
   });
 
   it('keeps what it found and exits 3 when a lookup fails', async () => {

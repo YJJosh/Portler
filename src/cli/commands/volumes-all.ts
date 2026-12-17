@@ -32,8 +32,9 @@ interface VolumeView {
   name: string | null;
   volumeSet: string | null;
   owner: string | null;
-  /** 'folder': the owner is the folder whose volumes these are; 'name': a production `name:`. */
-  ownerKind: 'folder' | 'name' | null;
+  /** 'folder': the owner is the folder whose volumes these are; 'name': a production `name:`; 'unknown': its labels
+   * could not be read; null: it has no portler.project label. */
+  ownerKind: 'folder' | 'name' | 'unknown' | null;
   ownerFolder: FolderState | null;
   source: string | null;
   size: string | null;
@@ -57,12 +58,14 @@ async function labelsOf(names: string[], problems: string[]): Promise<Map<string
   for (let start = 0; start < names.length; start += INSPECT_CHUNK) {
     const args = ['volume', 'inspect', '--format', '{{.Name}}\t{{json .Labels}}', ...names.slice(start, start + INSPECT_CHUNK)];
     const result = await engine(args);
+    if (result.code !== 0) problems.push(failure(args, result));
+    // An engine that stopped answering would hold up every later chunk too.
+    if (result.stderr.includes(DEADLINE_TEXT)) break;
     // A volume removed meanwhile fails the call, but the others are still printed.
     for (const line of result.stdout.split('\n')) {
       const tab = line.indexOf('\t');
       if (tab > 0) labels.set(line.slice(0, tab), parseInspectLabels(line.slice(tab + 1)) ?? {});
     }
-    if (result.code !== 0) problems.push(failure(args, result));
   }
   return labels;
 }
@@ -107,6 +110,7 @@ function useOf(users: VolumeUser[] | string): VolumeView['use'] {
 
 
 function ownerLabel(volume: VolumeView): string {
+  if (volume.ownerKind === 'unknown') return '(labels could not be read)';
   if (volume.owner === null) return '(no portler.project label)';
   if (volume.ownerKind === 'name') return `${volume.owner} (production name)`;
   const folder = home(volume.owner);
@@ -157,7 +161,7 @@ export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
     names.map(async (fullName, index): Promise<VolumeView> => {
       const volumeLabels = labels.get(fullName) ?? {};
       const owner = volumeLabels[PROJECT_LABEL] || null;
-      const ownerKind = owner === null ? null : path.isAbsolute(owner) ? 'folder' : 'name';
+      const ownerKind = !labels.has(fullName) ? 'unknown' : owner === null ? null : path.isAbsolute(owner) ? 'folder' : 'name';
       let ownerFolder: FolderState | null = null;
       if (owner !== null && ownerKind === 'folder') {
         if (!folders.has(owner)) folders.set(owner, folderState(owner));

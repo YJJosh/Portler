@@ -88,7 +88,7 @@ broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 | `dir` | The project folder (where `up` ran) |
 | `folder` | `present`, `gone` (proven missing) or `unknown` (cannot be checked) |
 | `status` | `running` (a service runs), `unknown` (none runs, but one or the project's state could not be checked) or `stopped` |
-| `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded, or `null` |
+| `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded (`error` is `null` when it loaded) |
 | `projectUrl` | The [proxy](/guide/proxy)'s URL, or `null` |
 | `lastUpAt` | When `up` or `restart` last ran there, or `null` for a project without a record |
 | `services` | One object per service, below |
