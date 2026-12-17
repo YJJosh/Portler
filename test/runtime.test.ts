@@ -1,7 +1,7 @@
 /** `runtime:`, the image built from it, `end_of_life` and `portler check`. nodejs.org, go.dev, OSV.dev and endoflife.date
  * are a local HTTP server with archives built by the system `tar`. */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -770,7 +770,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     }
 
     const docker = configForRunMode(raw, 'docker');
-    assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/data' '\/cache' && chown 10001:10001 '\/data' '\/cache'\n/);
+    assert.ok(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').some((line) => line.startsWith('RUN ["sh","-c","own() {') && line.endsWith(`own '/data' && own '/cache'"]`)));
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     const ownerFix = /docker run --rm --init --network none --user 0 --entrypoint sh --label '?portler\.project=[^ ]+ -v portler-[\w-]+-app-data:\/data portler-[\w-]+-web -c 'set -e; uid=\$\(stat -c %u "\$1"\); .*find "\$1" -depth -xdev -uid 0 -exec chown -h "\$3" \{\} \+; }' sh \/data '[^']*' 10001:10001 \)/;
     assert.match(shell, ownerFix);
@@ -793,6 +793,24 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     });
   });
 
+  it('gives the image user the folders it creates above a volume, and keeps the owner of those that were there', async () => {
+    const dir = await project(['services:', '  web: { runtime: node@24, command: node x, volumes: ["@other:/home/app/.cache/other", "@t:/tmp", "@up:/home/x/../../tmp/../home/app/.cache/other/"] }']);
+    const docker = configForRunMode(await loadConfig(dir), 'docker');
+    const step = renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').find((line) => line.startsWith('RUN ["sh","-c","own() {'));
+    assert.ok(step, 'a step makes the folders');
+    const root = path.join(dir, 'root');
+    await fs.mkdir(path.join(root, 'home', 'app'), { recursive: true });
+    await fs.mkdir(path.join(root, 'tmp'));
+    const bin = path.join(dir, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'chown'), `#!/bin/sh\nshift\nfor f in "$@"; do echo "\${f#${root}}" >> ${JSON.stringify(path.join(dir, 'chowned'))}; done\n`, { mode: 0o755 });
+    const script = (JSON.parse(step!.slice('RUN '.length)) as string[])[2]!.replaceAll("own '/", `own '${root}/`);
+    const result = spawnSync('sh', ['-c', script], { env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok((await fs.stat(path.join(root, 'home', 'app', '.cache', 'other'))).isDirectory());
+    assert.deepEqual((await fs.readFile(path.join(dir, 'chowned'), 'utf8')).trim().split('\n').sort(), ['/home/app/.cache', '/home/app/.cache/other', '/tmp']);
+  });
+
   it('gives the image user only Docker volumes, keeps a top-level build and a docker: command, and checks a volume in one labelled container', async () => {
     const dir = await project([
       'services:',
@@ -810,7 +828,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     ]);
     const raw = await loadConfig(dir);
     const docker = configForRunMode(raw, 'docker');
-    assert.match(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES), /\nRUN mkdir -p '\/scratch' '\/app\/seed' '\/ro' && chown 10001:10001 '\/scratch' '\/app\/seed' '\/ro'\n/, 'no folder for a bind mount, whose target may be a file');
+    assert.ok(renderDockerfile(docker, docker.services.web!, IMAGE_RUNTIMES).split('\n').some((line) => line.endsWith(`own '/scratch' && own '/app/seed' && own '/ro'"]`)), 'no folder for a bind mount, whose target may be a file');
 
     const shell = dockerShellCommand(docker, docker.services.web!, {}, new Set(), undefined, {});
     assert.match(shell, / -v portler-[\w-]+-seed:\/app\/seed:nocopy /, 'the check copies no image files into a nocopy volume');
@@ -876,6 +894,7 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.deepEqual(lines.slice(7), [
       profile(`export PATH='/opt/portler/runtimes/node/24.2.0/bin':"$PATH"`),
       'ENV HOME=/home/app',
+      'ENV LANG=C.UTF-8',
       'WORKDIR /app',
       'COPY --chown=10001:10001 . .',
       'USER 10001:10001',

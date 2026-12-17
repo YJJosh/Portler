@@ -212,13 +212,13 @@ Portler resolves each entry on this machine first, so the image gets the same ve
 
 The service then behaves like any other [Docker service](/guide/docker): `port` is the port inside the container, references such as `${db.address}` resolve to the in-network address, and the app has to listen on `0.0.0.0`.
 
-The image runs as user 10001, not root, like your commands on this machine. The setup steps run as that user too, so they cannot `apt-get install`; `/app`, `HOME` (`/home/app`) and the runtimes belong to it, so `npm install -g` still works. In Kubernetes mode such a service runs with the [restricted](/reference/cli/k8s-render#security-settings) settings by default.
+The image runs as user 10001, not root, like your commands on this machine. The setup steps run as that user too, so they cannot `apt-get install`; `/app`, `HOME` (`/home/app`) and the runtimes belong to it, so `npm install -g` still works. `LANG` is `C.UTF-8`, so tools read and write file names and text as UTF-8, in the setup steps too; set `LANG` (or `LC_ALL`) in the service's `env` for another locale that the image has (the base image has only `C`, `POSIX` and `C.UTF-8`; others need an image of your own). In Kubernetes mode such a service runs with the [restricted](/reference/cli/k8s-render#security-settings) settings by default.
 
 A service with `image`, `build` or `dockerfile` (at the top or in a `docker:` block) is a Docker service of its own and uses that instead: nothing is generated for it. `volumes`, `env`, or a `docker:` block without an image or build (only volumes, env or a `command`) keep the generated image. A `docker:` block without an image or build of its own uses the top-level `build` or `dockerfile`, unless the service names its `image`. A service with top-level `volumes` runs in a container in plain `portler up` too, so Portler builds its image there as well.
 
 ### Volumes and the image user
 
-The image creates the folder of each volume (`/data` for `@app-data:/data`) owned by user 10001, so the service can write to its volumes:
+The image creates the folder of each volume (`/data` for `@app-data:/data`) owned by user 10001, so the service can write to its volumes. The folders it has to create above it belong to that user too: for `@cache:/home/app/.cache/other`, `/home/app/.cache` is the user's, so tools can still make their own cache folders next to the volume.
 
 - **A new Docker volume** takes the owner of the folder it is mounted on, so it starts out writable. This holds for `portler up` and for the volumes of [`compose render`](/reference/cli/compose-render).
 - **A managed `@name` volume that belongs to root** (filled by an earlier image of the service that ran as root, or a new `nocopy` volume): on `up`, Portler sees that and gives the volume's root-owned files to user 10001, with a notice. Files of another user (a database that shares the volume) keep their owner. It does that only for `@name` volumes labelled as this project's, and not for read-only (`:ro`) ones.
