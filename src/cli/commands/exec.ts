@@ -5,6 +5,7 @@ import { shellQuote } from '../../process/docker.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { didYouMean } from '../../util/suggest.ts';
+import { printable } from '../../util/terminal.ts';
 import type { EnvMap } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 
@@ -25,7 +26,7 @@ function serviceHints(project: RuntimeProject, cwd: string, program: string): st
     if (own.length === 0) continue;
     const inServiceFolder = service.cwd !== project.projectDir && inside(cwd, service.cwd);
     if (!inServiceFolder && !own.some((entry) => runtimeToolName(entry) === program)) continue;
-    hints.push(`service "${name}" has ${own.join(', ')} of its own: "portler exec --service ${name} -- ..." runs with it`);
+    hints.push(`service "${name}" has ${own.join(', ')} of its own: "portler exec --service ${shellQuote(name)} -- ..." runs with it`);
   }
   return hints;
 }
@@ -50,12 +51,13 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   }
   const entries = service ? service.runtime : project.runtime;
   const owner = args.service === undefined ? 'the project' : `service "${args.service}"`;
-  if (!entries?.length) process.stderr.write(`[portler] ${owner} has no "runtime:" entries in ${filePath}; the command runs with this shell's PATH\n`);
+  if (!entries?.length) process.stderr.write(`[portler] ${printable(owner)} has no "runtime:" entries in ${printable(filePath)}; the command runs with this shell's PATH\n`);
   if (!service) {
-    for (const hint of serviceHints(project, cwd, path.basename(command[0]!))) process.stderr.write(`[portler] ${hint}\n`);
+    for (const hint of serviceHints(project, cwd, path.basename(command[0]!))) process.stderr.write(`[portler] ${printable(hint)}\n`);
   }
   const env = await withOwnerRuntime(process.env as EnvMap, entries, owner, project);
-  const line = command.map(shellQuote).join(' ');
+  // `exec` makes the shell run the program from PATH, never a builtin or keyword of the same name (printf, if).
+  const line = `exec ${command.map(shellQuote).join(' ')}`;
   // As in `portler run`: with a TTY the command stays in Portler's process group to read the terminal (a signal to
   // Portler reaches only its shell); without one it gets its own group, so signals reach the tree.
   return process.stdin.isTTY ? runForeground(line, cwd, env) : runShell(line, cwd, env);

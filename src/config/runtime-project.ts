@@ -27,23 +27,29 @@ async function configIn(dir: string): Promise<string | undefined> {
   return undefined;
 }
 
-// The home folder and those above it hold no project, but may hold a dotfiles repository's `.git`.
-function atOrAboveHome(dir: string): boolean {
-  const relative = path.relative(dir, os.homedir());
-  return !relative.startsWith('..') && !path.isAbsolute(relative);
+// The home folder and those above it hold no project, but may hold a dotfiles repository's `.git`. The working
+// folder is a real path, so the home folder is compared as one too.
+async function homeBoundary(): Promise<(dir: string) => boolean> {
+  const home = await fs.realpath(os.homedir()).catch(() => path.resolve(os.homedir()));
+  return (dir) => {
+    const relative = path.relative(dir, home);
+    return !relative.startsWith('..') && !path.isAbsolute(relative);
+  };
 }
 
 /**
  * The portler.yml of the current folder, or of the nearest folder above it inside the same git checkout (whose root
  * has a `.git` folder or file). Outside a checkout only the current folder counts, so a portler.yml another user put
- * in /tmp is never picked up from a folder below it. Throws when there is none.
+ * in /tmp is never picked up from a folder below it; the home folder and those above it never count. Throws when
+ * there is none.
  */
 export async function findRuntimeProject(startDir: string): Promise<string> {
   const start = path.resolve(startDir);
-  const own = await configIn(start);
+  const atOrAboveHome = await homeBoundary();
+  const own = atOrAboveHome(start) ? undefined : await configIn(start);
   if (own) return own;
   let checkoutRoot: string | undefined;
-  for (let dir = start; dir !== path.dirname(dir) && (dir === start || !atOrAboveHome(dir)); dir = path.dirname(dir)) {
+  for (let dir = start; dir !== path.dirname(dir) && !atOrAboveHome(dir); dir = path.dirname(dir)) {
     if (await pathExists(path.join(dir, '.git'))) {
       checkoutRoot = dir;
       break;
@@ -58,6 +64,10 @@ export async function findRuntimeProject(startDir: string): Promise<string> {
   throw new Error(`could not find portler.yml in ${start}${searched}; name one with --file <path>`);
 }
 
+function pick(map: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> {
+  return Object.fromEntries(keys.filter((key) => Object.hasOwn(map, key)).map((key) => [key, map[key]]));
+}
+
 /** The `runtime:` entries of the portler.yml at `filePath`, with presets applied as `loadConfig` applies them. */
 export async function loadRuntimeConfig(filePath: string, projectDir: string): Promise<RuntimeProject> {
   const root = parseYaml(await fs.readFile(filePath, 'utf8'), path.basename(filePath));
@@ -67,7 +77,8 @@ export async function loadRuntimeConfig(filePath: string, projectDir: string): P
   const services: RuntimeProject['services'] = Object.create(null);
   for (const [name, written] of Object.entries(root.services)) {
     if (!isObject(written)) throw new Error(`services.${name} must be an object`);
-    const service = await applyServicePreset(written, name, projectDir);
+    // Only the keys exec reads, so a mistake in another key does not stop it, also when a preset layers it.
+    const service = await applyServicePreset(pick(written, ['use', 'runtime', 'cwd']), name, projectDir);
     const entries = mergeRuntime(runtime, normalizeRuntime(service.runtime, `services.${name}.runtime`));
     const cwd = path.resolve(projectDir, optionalString(service.cwd, `services.${name}.cwd`) ?? '.');
     services[name] = { ...(entries ? { runtime: entries } : {}), cwd };

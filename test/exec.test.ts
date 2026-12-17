@@ -52,6 +52,7 @@ describe('portler exec', () => {
     const dir = await write('repo/portler.yml', `env:\n  KEY: { generate: true }\n${SERVICES}`);
     await write('repo/.git/HEAD', 'ref: refs/heads/main\n');
     const sub = await folder('repo/web/src');
+    delete env.KEY;
     const result = exec(sub, 'exec', '--', 'sh', '-c', 'pwd; echo "[$KEY]"; exit 7');
     assert.equal(result.status, 7, result.stderr);
     assert.equal(result.stdout, `${sub}\n[]\n`, 'no project env is added');
@@ -62,8 +63,9 @@ describe('portler exec', () => {
   });
 
   it('reads only the runtime entries, so another part of portler.yml that is wrong does not stop it', async () => {
-    const dir = await write('portler.yml', `tasks: 5\nproxy: nonsense\n${SERVICES}`);
-    assert.equal(exec(dir, 'exec', '--', 'true').status, 0);
+    const dir = await write('p/portler.yml', `tasks: 5\nproxy: nonsense\n${SERVICES}  db:\n    use: postgres@18\n    env: 42\n`);
+    const result0 = exec(dir, 'exec', '--', 'true');
+    assert.equal(result0.status, 0, result0.stderr);
     const bad = await write('bad/portler.yml', `runtime: node\n${SERVICES}`);
     const result = exec(bad, 'exec', '--', 'true');
     assert.equal(result.status, 1);
@@ -97,10 +99,25 @@ describe('portler exec', () => {
     await write('home/portler.yml', SERVICES);
     const project = await folder('home/project/x');
     assert.match(exec(project, 'exec', '--', 'true').stderr, new RegExp(`could not find portler\\.yml in ${project}; name one`));
+    assert.match(exec(path.join(root, 'home'), 'exec', '--', 'true').stderr, /could not find portler\.yml in .*\/home; name one/, 'not in the home folder itself');
+    await fs.symlink(path.join(root, 'home'), path.join(root, 'home-link'));
+    env.HOME = path.join(root, 'home-link');
+    assert.match(exec(path.join(root, 'home'), 'exec', '--', 'true').stderr, /could not find portler\.yml/, 'also when HOME is a link to it');
+  });
+
+  it('runs the program from PATH, not a shell builtin or keyword of that name', async () => {
+    const dir = await write('p/portler.yml', SERVICES);
+    const bin = await write('bin/printf', '#!/bin/sh\necho "own printf $*"\n');
+    await write('bin/if', '#!/bin/sh\necho "own if $*"\n');
+    await fs.chmod(path.join(bin, 'printf'), 0o755);
+    await fs.chmod(path.join(bin, 'if'), 0o755);
+    env.PATH = `${bin}${path.delimiter}${env.PATH}`;
+    assert.equal(exec(dir, 'exec', '--', 'printf', 'x').stdout, 'own printf x\n');
+    assert.equal(exec(dir, 'exec', '--', 'if', 'y').stdout, 'own if y\n');
   });
 
   it('names what is wrong with the request', async () => {
-    const dir = await write('portler.yml', SERVICES);
+    const dir = await write('p/portler.yml', SERVICES);
     const named = exec(dir, 'exec', 'api', '--', 'true');
     assert.equal(named.status, 2);
     assert.match(named.stderr, /exec takes its command after "--"; for a service's runtime: portler exec --service api -- \.\.\./);
@@ -114,7 +131,7 @@ describe('portler exec', () => {
   });
 
   it('without a terminal, stops the whole command tree on SIGTERM, background children too', async () => {
-    const dir = await write('portler.yml', SERVICES);
+    const dir = await write('p/portler.yml', SERVICES);
     const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'exec', '--', 'sh', '-c', 'sleep 300 & echo $! > sleeper.pid; wait'], {
       cwd: dir, env, stdio: ['pipe', 'ignore', 'pipe'],
     });
