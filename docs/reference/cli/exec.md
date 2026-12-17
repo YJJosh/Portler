@@ -18,11 +18,11 @@ services:
 ```
 
 ```bash
-portler x -- node -v                        # v24.x, whatever node the shell has
+portler x -- node -v                   # v24, whatever the shell has
 portler x -- npm test
-portler x --service worker -- go build ./... # the worker's Go, with the top-level Node
-portler x -- sh -c 'node -v && npm -v'      # a shell line
-portler x -- bash                           # a shell with the tools first on PATH
+portler x --service worker -- go build # the worker's Go
+portler x -- sh -c 'node -v; npm -v'   # a shell line
+portler x -- bash                      # a shell with the tools
 ```
 
 ## Behavior
