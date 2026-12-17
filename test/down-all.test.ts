@@ -177,7 +177,7 @@ describe('down --all', () => {
     });
     const { code, stdout } = await portler(['down', '--all', '--yes']);
     assert.equal(code, 1);
-    assert.match(stdout, /no running projects found/);
+    assert.match(stdout, /\[portler\] nothing to stop/);
     assert.match(stdout, /Left running:/);
   });
 
@@ -206,5 +206,32 @@ describe('down --all', () => {
     assert.match(stderr, /busy: changed since it was listed, so nothing was stopped/);
     assert.ok(isPidAlive(web.pid));
     assert.ok(isPidAlive(api.pid));
+  });
+});
+
+describe('down --all, what it does not stop', () => {
+  it('lists a project up k8s deployed as left running, also without a port-forward, and exits 1 with --yes', async () => {
+    const kube = await project('kube');
+    await fs.mkdir(path.join(kube, '.portler'));
+    await fs.writeFile(path.join(kube, '.portler', 'k8s-context.json'), JSON.stringify({ context: 'kind-test', namespace: 'kube' }));
+    const plan = await portler(['down', '--all']);
+    assert.equal(plan.code, 0);
+    assert.match(plan.stdout, /Left running:[^]*kube .*what "portler up k8s" deployed: the cluster is not touched; "portler down k8s" in .*kube deletes it/);
+    const { code } = await portler(['down', '--all', '--yes']);
+    assert.equal(code, 1);
+    await fs.rm(kube, { recursive: true });
+  });
+
+  it('lists a project it cannot check as not checked, and the others as usual', async () => {
+    const damaged = await project('damaged');
+    // A dead pid with a container name no command can take.
+    await updatePids(damaged, (pids) => Object.assign(pids.services, { db: { pid: 2147483646, command: 'docker run', cwd: damaged, dockerContainer: 'bad\u0000name', startedAt: new Date().toISOString() } }));
+    const fine = await project('fine');
+    const web = await start(fine, 'web', 27908);
+    const { code, stdout } = await portler(['down', '--all']);
+    assert.equal(code, 0);
+    assert.match(stdout, /fine .*web \(local\)/);
+    assert.match(stdout, /Not checked:[^]*damaged /);
+    assert.ok(isPidAlive(web.pid));
   });
 });

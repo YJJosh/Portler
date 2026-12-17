@@ -6,7 +6,8 @@ import { releasePorts } from '../../ports/index.ts';
 import { serviceLiveness, stopServices } from '../../process/index.ts';
 import { identityVerdict, recordedIdentity } from '../../process/identity.ts';
 import type { ServiceLiveness, StopResult } from '../../process/index.ts';
-import { assertUsablePortlerDir } from '../../state/index.ts';
+import { assertUsablePortlerDir, portlerDir } from '../../state/index.ts';
+import { pathExists } from '../../util/fs.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
@@ -39,8 +40,6 @@ interface Target {
   /** The entries as read while listing: under the lock they must still be these. */
   services: string;
   entries: Entry[];
-  /** `up k8s` deployed it: what runs in the cluster is not deleted. */
-  cluster: boolean;
 }
 
 /** Something that runs, but that `down --all` does not stop, with why. */
@@ -130,16 +129,23 @@ async function planProject(known: KnownProject, plan: Plan): Promise<void> {
   if (leftOver.length > 0) {
     plan.left.push({ dir, services: leftOver, reason: 'an earlier run of this folder started them; Portler does not stop those (see "portler ps -a")' });
   }
+  // What `up k8s` deployed is not deleted: only port-forwards stop.
+  if (state.k8s !== 'absent') {
+    plan.left.push({ dir, services: ['what "portler up k8s" deployed'], reason: `the cluster is not touched; "portler down k8s" in ${home(dir)} deletes it` });
+  }
   if (state.pids === null) return;
   const entries = await liveEntries(dir, state.pids, run);
   if (entries.length === 0) return;
-  plan.targets.push({ dir, services: JSON.stringify(state.pids.services), entries, cluster: state.k8s !== 'absent' });
+  plan.targets.push({ dir, services: JSON.stringify(state.pids.services), entries });
 }
 
 async function makePlan(): Promise<Plan> {
   const plan: Plan = { targets: [], left: [], notChecked: [], problems: [] };
   const projects = await knownProjects(plan.problems);
-  for (const known of projects) await planProject(known, plan);
+  for (const known of projects) {
+    // One project that cannot be checked (a damaged entry) never keeps the others from the list.
+    await planProject(known, plan).catch((error: Error) => plan.notChecked.push({ dir: known.dir, reason: error.message }));
+  }
   const byName = (a: { dir: string }, b: { dir: string }): number => label(a.dir).localeCompare(label(b.dir)) || a.dir.localeCompare(b.dir);
   plan.targets.sort(byName);
   plan.left.sort(byName);
@@ -150,7 +156,8 @@ async function makePlan(): Promise<Plan> {
 function printPlan(plan: Plan, yes: boolean): void {
   for (const problem of plan.problems) process.stderr.write(`[portler] warning: ${problem}\n`);
   if (plan.targets.length === 0) {
-    process.stdout.write('[portler] no running projects found\n');
+    const other = plan.left.length > 0 || plan.notChecked.length > 0;
+    process.stdout.write(other ? '[portler] nothing to stop\n' : '[portler] no running projects found\n');
   } else {
     const count = `${plan.targets.length} ${plan.targets.length === 1 ? 'project' : 'projects'}`;
     process.stdout.write(`${yes ? 'Stopping' : 'Would stop'} ${count}:\n`);
@@ -163,19 +170,12 @@ function printPlan(plan: Plan, yes: boolean): void {
   if (plan.left.length > 0) {
     process.stdout.write('\nLeft running:\n');
     for (const left of plan.left) {
-      process.stdout.write(`  ${label(left.dir)}  ${printable(home(left.dir))}: ${left.services.map(printable).join(', ')}: ${left.reason}\n`);
+      process.stdout.write(`  ${label(left.dir)}  ${printable(home(left.dir))}: ${left.services.map(printable).join(', ')}: ${printable(left.reason)}\n`);
     }
   }
   if (plan.notChecked.length > 0) {
     process.stdout.write('\nNot checked:\n');
     for (const skipped of plan.notChecked) process.stdout.write(`  ${label(skipped.dir)}  ${printable(home(skipped.dir))}: ${printable(skipped.reason)}\n`);
-  }
-  const clusters = plan.targets.filter((target) => target.cluster);
-  if (clusters.length > 0) {
-    process.stdout.write('\nIn a cluster:\n');
-    for (const target of clusters) {
-      process.stdout.write(`  ${label(target.dir)}: only its port-forwards stop; what "portler up k8s" deployed keeps running. "portler down k8s" in ${printable(home(target.dir))} deletes it.\n`);
-    }
   }
 }
 
@@ -195,6 +195,12 @@ async function stopProject(target: Target): Promise<Outcome> {
   const { dir } = target;
   const name = label(dir);
   try {
+    // As `down` checks before it takes the lock: a link put there since the list is never followed.
+    await assertUsablePortlerDir(dir, { stopOnly: true });
+    if (!(await pathExists(portlerDir(dir)))) {
+      process.stderr.write(`[portler] ${name}: its .portler/ is gone since it was listed, so nothing was stopped\n`);
+      return 'incomplete';
+    }
     // Never made again: a folder removed since it was listed stays removed.
     return await withLifecycleLock(
       dir,
@@ -209,7 +215,7 @@ async function stopProject(target: Target): Promise<Outcome> {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';
         }
-        const result = await stopServices(dir, undefined, { force: false }, { rerun: `portler down" in "${home(dir)}`, run: runnerWithDeadline(STOP_DEADLINE_MS) });
+        const result = await stopServices(dir, undefined, { force: false }, { rerun: `portler down" in "${printable(home(dir))}`, run: runnerWithDeadline(STOP_DEADLINE_MS) });
         const outcome = report(dir, result);
         // As `down` does: only what still runs keeps its port, also what `env` or `ports` reserved.
         await releasePorts(dir, undefined, new Set(result.remaining)).catch((error: Error) => {
@@ -224,9 +230,7 @@ async function stopProject(target: Target): Promise<Outcome> {
     if ((error as { reported?: boolean }).reported) return 'incomplete';
     const reason = (error as Error).name === 'TimeoutError'
       ? `another Portler command has been running there for more than ${LOCK_WAIT_MS / 1000} s, so nothing was stopped`
-      : (error as NodeJS.ErrnoException).code === 'ENOENT'
-        ? 'its .portler/ is gone since it was listed, so nothing was stopped'
-        : (error as Error).message;
+      : (error as Error).message;
     process.stderr.write(`[portler] ${name}: ${printable(reason)}\n`);
     return 'incomplete';
   }
@@ -250,7 +254,7 @@ export async function commandDownAll(args: ParsedArgs): Promise<number> {
   if (plan.targets.length === 0) return unfinished ? 1 : 0;
   process.stdout.write('\n');
   // As `down` does: a paused container (an interrupted volume copy) would not stop cleanly.
-  await unpauseLeftovers();
+  await unpauseLeftovers(runnerWithDeadline(STOP_DEADLINE_MS));
   const incomplete: string[] = [];
   for (const target of plan.targets) {
     if ((await stopProject(target)) === 'incomplete') incomplete.push(target.dir);

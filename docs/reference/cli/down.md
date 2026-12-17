@@ -36,6 +36,9 @@ Nothing was stopped. Run "portler down --all --yes" to stop them.
 ```
 
 ```text
+Stopping 3 projects:
+  …the same table…
+
 [portler] api: stopped web
 [portler] blog: stopped web
 [portler] shop: stopped web, db
@@ -43,8 +46,9 @@ Nothing was stopped. Run "portler down --all --yes" to stop them.
 ```
 
 - **As `down` in that folder.** Each project is stopped by its own `.portler/pids.json`, as a plain `portler down` there stops it when its `portler.yml` cannot be read: everything it records, with the same [PID safety](#pid-safety) checks, and never with `--force`. Its ports are released, except those of a service still running. Its `portler.yml` is never loaded.
-- **What it leaves, and says so.** A service whose identity cannot be proven is listed with "may be left running" and is not signalled. A project whose `.portler/` holds a link, or whose `pids.json` cannot be read, is listed under "Not checked". Under "Left running": what an earlier run of a folder left (see `ps --all`), and what a deleted folder left, which [`clean --global`](/reference/cli/clean) stops. What [`up k8s`](/guide/kubernetes) deployed keeps running in the cluster; only its port-forwards stop (`portler down k8s` in that folder deletes it).
+- **What it leaves, and says so.** A service whose identity cannot be proven is listed with "may be left running" and is not signalled. A project whose `.portler/` holds a link, or whose `pids.json` cannot be read, is listed under "Not checked". Under "Left running": what an earlier run of a folder left (see `ps --all`), and what a deleted folder left, which [`clean --global`](/reference/cli/clean) stops. Also there: what [`up k8s`](/guide/kubernetes) deployed, which keeps running in the cluster; only its port-forwards stop (`portler down k8s` in that folder deletes it).
 - **Safe against a command running there.** It waits up to 10 s for an `up`, `down` or `restart` that runs in a project, and skips that project if it does not finish. A project whose `pids.json` changed after it was listed is not touched. A folder or `.portler/` removed meanwhile is never made again. Each Docker command may take up to 30 s.
+- **One bad project is not the end.** A project that cannot be checked (a damaged entry) is listed under "Not checked", and the others as usual.
 - **Keeps going.** A project that cannot be stopped (Docker is down, a service is not proven Portler's) is reported, and the next one is stopped.
 - **Exit code.** Without `--yes`: 0. With `--yes`: 0 when everything listed was stopped, 1 when anything was left running, could not be stopped or was not checked.
 - Takes no service names, no `docker`/`k8s`, and no `--file`, `--force`, `--volumes` or `--json` (exit 2). `portler ps --all --json` lists what runs, for a script.

@@ -5,10 +5,11 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { identityVerdict, recordedIdentity, startIdentity } from '../process/identity.ts';
-import { containerEngine, engineCommandHint, type ContainerEngine } from '../process/engine.ts';
+import { containerEngine, containerEngineCommand, engineCommandHint, type ContainerEngine } from '../process/engine.ts';
 import { isPidAlive } from '../process/pids.ts';
 import { globalStatePath } from '../ports/locations.ts';
-import { runDocker as runDockerAttached } from './docker.ts';
+import type { CommandRunner } from '../util/exec.ts';
+import { runDocker as runDockerAttached, type DockerCommandResult } from './docker.ts';
 
 // A Ctrl-C between `docker pause` and the record update must not leave a container paused unrecorded.
 const runDocker = (args: string[]) => runDockerAttached(args, { detached: true });
@@ -41,10 +42,12 @@ function recordPath(id: string): string {
 }
 
 /** True once the container runs unpaused or is gone; false when Docker cannot say. */
-async function unpause(id: string): Promise<boolean> {
-  const result = await runDocker(['unpause', id]).catch(() => undefined);
+type Docker = (args: string[]) => Promise<DockerCommandResult>;
+
+async function unpause(id: string, docker: Docker = runDocker): Promise<boolean> {
+  const result = await docker(['unpause', id]).catch(() => undefined);
   if (result?.code === 0) return true;
-  const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', id]).catch(() => undefined);
+  const state = await docker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', id]).catch(() => undefined);
   if (state === undefined) return false;
   if (state.code === 0) return state.stdout.trim() === 'false';
   return /no such container/i.test(state.stderr);
@@ -102,7 +105,9 @@ async function copierAlive(record: PauseRecord): Promise<boolean> {
 
 /** Unpauses containers a Portler process paused and did not unpause because it died. Never throws; returns their names.
  * A record stays until Docker confirms the container runs unpaused or is gone. */
-export async function unpauseLeftovers(): Promise<string[]> {
+export async function unpauseLeftovers(run?: CommandRunner): Promise<string[]> {
+  // `run`: a runner with a deadline (`down --all`), so a stuck engine cannot hold the command up.
+  const docker: Docker = run ? (args) => run(containerEngineCommand(), args) : runDocker;
   let names: string[];
   try {
     names = await fs.readdir(pausedDir());
@@ -118,9 +123,9 @@ export async function unpauseLeftovers(): Promise<string[]> {
       if (record.host !== os.hostname()) continue;
       if ((record.engine ?? 'docker') !== containerEngine()) continue;
       if (await copierAlive(record)) continue;
-      const state = await runDocker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', record.id]);
+      const state = await docker(['inspect', '--type', 'container', '--format', '{{.State.Paused}}', record.id]);
       const pausedNow = state.code === 0 && state.stdout.trim() === 'true';
-      if (pausedNow && !(await unpause(record.id))) continue;
+      if (pausedNow && !(await unpause(record.id, docker))) continue;
       if (!pausedNow && state.code === 0 && Date.now() - (record.at ?? 0) < PAUSE_SETTLE_MS) continue;
       if (state.code !== 0 && !/no such container/i.test(state.stderr)) continue;
       if (pausedNow) unpaused.push(record.container);
