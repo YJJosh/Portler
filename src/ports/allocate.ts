@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { proxyServiceConfig } from '../config/index.ts';
 import { fnv1a } from '../util/hash.ts';
 import { isPort } from '../util/guards.ts';
@@ -120,9 +121,10 @@ function noFreePortMessage(config: PortlerConfig, service: ServiceConfig, size: 
     return `${range} has ${size} ${size === 1 ? 'port' : 'ports'}, but ${needing.length} services need one (${needing.join(', ')}); make the range larger`;
   }
   const busy = size - reserved;
-  // Below 1024 (ip_unprivileged_port_start) Linux lets only root open a port, so every probe there fails.
-  if (process.platform === 'linux' && end < 1024 && process.getuid?.() !== 0 && reserved === 0) {
-    return `${range} lies below 1024, where on Linux only root may open a port, so no port in it could be used for ${service.name}; use a range from 1024 up`;
+  // Below ip_unprivileged_port_start (1024 unless lowered) Linux lets only root open a port, so every probe there fails.
+  const unprivileged = process.platform === 'linux' && process.getuid?.() !== 0 ? unprivilegedPortStart() : 0;
+  if (end < unprivileged && reserved === 0) {
+    return `${range} lies below ${unprivileged}, where on Linux only root may open a port, so no port in it could be used for ${service.name}; use a range from ${unprivileged} up`;
   }
   const why = [
     ...(reserved > 0 ? [`${reserved} reserved by Portler (other services of this project, or other projects)`] : []),
@@ -252,4 +254,13 @@ export async function releasePorts(projectDir: string, serviceNames?: string[], 
 
     await writeRegistry(registry);
   });
+}
+
+function unprivilegedPortStart(): number {
+  try {
+    const value = Number.parseInt(readFileSync('/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8'), 10);
+    return Number.isInteger(value) ? value : 1024;
+  } catch {
+    return 1024;
+  }
 }

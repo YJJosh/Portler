@@ -204,9 +204,10 @@ describe('allocateAssignments', () => {
       allocateAssignments(tooSmall, null, ['a', 'b'], NO_RUNNING),
       new RegExp(`^Error: port_range ${freePort}-${freePort} has 1 port, but 2 services need one \\(a, b\\); make the range larger$`),
     );
-    if (process.platform === 'linux' && process.getuid?.() !== 0) {
+    const unprivileged = await fs.readFile('/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8').then(Number, () => 0);
+    if (process.platform === 'linux' && process.getuid?.() !== 0 && unprivileged > 81) {
       const low = { ...makeConfig('/project-a', [makeService('a')]), portRange: { start: 80, end: 81 } };
-      await assert.rejects(allocateAssignments(low, null, ['a'], NO_RUNNING), /port_range 80-81 lies below 1024, where on Linux only root may open a port/);
+      await assert.rejects(allocateAssignments(low, null, ['a'], NO_RUNNING), /port_range 80-81 lies below \d+, where on Linux only root may open a port/);
     }
   });
 
