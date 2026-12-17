@@ -137,7 +137,7 @@ describe('--json', () => {
     assert.deepEqual(JSON.parse(result.stdout), {
       services: [
         {
-          name: 'api', mode: 'local', prod: false, pid: process.pid, status: 'running', via: 'pid', port: 51234, transport: 'tcp',
+          name: 'api', mode: 'local', prod: false, pid: process.pid, status: 'running', via: 'pid', starting: false, port: 51234, transport: 'tcp',
           url: 'http://localhost:51234', shared: null, container: null, image: null,
         },
       ],

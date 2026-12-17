@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { withDirLock } from '../util/lock.ts';
+import { liveLockHolder, type LockOwner, withDirLock } from '../util/lock.ts';
 import { projectStatePath, preparePortlerDir } from './index.ts';
 
 // These bound how long a crashed holder blocks the next run; a live holder is never taken
@@ -27,12 +27,12 @@ function lifecycleLockDir(projectDir: string): string {
 export async function withProjectLock<T>(
   projectDir: string,
   fn: () => Promise<T>,
-  options: { /** Never create `.portler`: a missing one is an error. */ existing?: boolean } = {},
+  options: { /** Never create `.portler`: a missing one is an error. */ existing?: boolean; waitMs?: number } = {},
 ): Promise<T> {
   if (!options.existing) await preparePortlerDir(projectDir);
   return withDirLock(
     projectLockDir(projectDir),
-    { staleMs: LOCK_STALE_MS, waitMs: LOCK_WAIT_MS, description: 'project state', existingParent: options.existing },
+    { staleMs: LOCK_STALE_MS, waitMs: options.waitMs ?? LOCK_WAIT_MS, description: 'project state', existingParent: options.existing },
     fn,
   );
 }
@@ -64,6 +64,7 @@ export async function withLifecycleLock<T>(
       description: 'project lifecycle (up/down/restart)',
       signal: options.signal,
       existingParent: options.existing,
+      announce: true,
       ...(options.purpose !== undefined ? { purpose: options.purpose } : {}),
     },
     // Again inside: a `clean` this command waited for removed `.gitignore`, which keeps runtime.env out of git.
@@ -72,6 +73,17 @@ export async function withLifecycleLock<T>(
       return fn();
     },
   );
+}
+
+/** Lock purposes of the commands that start services: `ps` says "not running yet" while one holds the lock. */
+export const UP_PURPOSE = 'portler up is starting services';
+export const RESTART_PURPOSE = 'portler restart is restarting services';
+export const UP_K8S_PURPOSE = 'portler up k8s is starting services';
+export const STARTING_PURPOSES: readonly string[] = [UP_PURPOSE, RESTART_PURPOSE, UP_K8S_PURPOSE];
+
+/** The process on this host proven to hold the project's lifecycle lock (an `up` still starting services), if any. */
+export function lifecycleLockHolder(projectDir: string): Promise<LockOwner | null> {
+  return liveLockHolder(lifecycleLockDir(projectDir));
 }
 
 /**
