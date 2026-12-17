@@ -23,7 +23,6 @@ function documentedFirst(keys: readonly string[]): string[] {
  * Throws for the first key of `value` not in `allowed`, naming it as `${field}${key}`. `x-` keys pass unless
  * `notes` is false; `source` follows the key's name, e.g. " in preset ./db.yml".
  */
-
 export function assertKnownKeys(
   value: UnknownMap,
   allowed: readonly string[],
