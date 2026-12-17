@@ -26,7 +26,7 @@ When a [proxy](/guide/proxy) is configured, it appears as a service named `proxy
 | --- | --- |
 | `PORTLER_SERVICE_NAMES` | Comma-separated, sorted names of all services with an assigned port |
 | `PORTLER_SERVICE_NAME` | The name of the service receiving this environment |
-| `PORTLER_CHECKOUT_ID` | An id of this checkout, different in each git worktree or clone, as `${portler.checkout_id}` gives it; see [one value per checkout](/guide/services#one-value-per-checkout). Also in the env of setup steps and tasks |
+| `PORTLER_CHECKOUT_ID` | An id of this checkout, different in each git worktree or clone, as `${portler.checkout_id}` gives it; see [one value per checkout](/guide/services#one-value-per-checkout). Also in the env of setup steps and tasks; not in `compose render` or `k8s render` output, where an `env:` entry with `${portler.checkout_id}` carries it |
 
 ## port_env
 
