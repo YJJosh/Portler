@@ -49,6 +49,8 @@ describe('a portler.yml without services', () => {
     const runtimeAndSetup = await makeProject({ 'portler.yml': 'runtime: [node@24]\nsetup: [echo hi]\nservices: {}\n' });
     assert.equal((await loadConfig(runtimeAndSetup, undefined, { allowNoServices: true })).runtime?.[0], 'node@24');
     await assert.rejects(loadConfig(runtimeAndSetup), /It only has "runtime:" and "setup:"; use portler exec -- <command> or portler setup$/);
+    const all = await makeProject({ 'portler.yml': 'tasks: {a: echo}\nruntime: node@24\nsetup: echo hi\n' });
+    await assert.rejects(loadConfig(all), /It only has "tasks:", "runtime:" and "setup:"; use portler run <task>, portler exec -- <command> or portler setup$/);
   });
 
   it('still refuses a file with nothing to do, or services that are not a mapping', async () => {

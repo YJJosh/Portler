@@ -283,10 +283,14 @@ export function servicesOf(root: UnknownMap, file: string): UnknownMap {
   return services;
 }
 
+function listOf(items: string[], type: 'conjunction' | 'disjunction'): string {
+  return new Intl.ListFormat('en', { style: 'long', type }).format(items).replace(/, (and|or) /, ' $1 ');
+}
+
 function noServices(root: UnknownMap, file: string): NoServicesError {
   const work = WORK_WITHOUT_SERVICES.filter(([key]) => !isEmpty(root[key]));
   const error = new NoServicesError(
-    `${file} has no services, which this command needs. It only has ${work.map(([key]) => `"${key}:"`).join(' and ')}; use ${work.map(([, command]) => command).join(' or ')}`,
+    `${file} has no services, which this command needs. It only has ${listOf(work.map(([key]) => `"${key}:"`), 'conjunction')}; use ${listOf(work.map(([, command]) => command), 'disjunction')}`,
   );
   error.fact = `${file} has no services`;
   return error;
@@ -452,7 +456,7 @@ export async function loadConfigFromText(
       if (!config.services[dependency.service]) {
         throw new Error(
           `service "${service.name}" depends on unknown service "${dependency.service}"` +
-            `${didYouMean(dependency.service, knownServices)}. Available services: ${knownServices.join(', ')}.`,
+            `${didYouMean(dependency.service, knownServices)}. Available services: ${knownServices.join(', ') || '(none)'}.`,
         );
       }
     }
@@ -467,7 +471,7 @@ export async function loadConfigFromText(
 
   for (const name of config.prod?.services ?? []) {
     if (!config.services[name]) {
-      throw new Error(`prod.services names unknown service "${name}"${didYouMean(name, knownServices)}. Available services: ${knownServices.join(', ')}.`);
+      throw new Error(`prod.services names unknown service "${name}"${didYouMean(name, knownServices)}. Available services: ${knownServices.join(', ') || '(none)'}.`);
     }
   }
 
