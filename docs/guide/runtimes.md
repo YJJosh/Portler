@@ -251,7 +251,7 @@ The project's own `.dockerignore` applies (with Podman, its `.containerignore` w
 - [`compose render`](/reference/cli/compose-render) refuses a service whose image Portler builds from `runtime:`, as Docker Compose cannot build it: pin its image with `--image` or `--release`.
 - The image has nothing the entries do not bring: a `maven` or `gradle` entry needs a `java` entry next to it, and `elixir` an `erlang` one, or Portler stops before the build and says so. Plain `k8s render`, which builds nothing, refuses the same entries.
 - The tools are on `PATH` in a login shell, which is how Portler runs the command, and a `command` healthcheck in `compose render` and `k8s render --prod`. For `docker exec`, use `docker exec <container> sh -lc '<command>'`.
-- The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it. Each install step runs a script the build gets as a BuildKit secret, so a failed download prints a short step, not the whole script, and the script does not end up in the image; a copy of each is in `.portler/build/<service>.install/` to read.
+- The Dockerfile is written to `.portler/build/<service>.Dockerfile` on every build, so read it there but do not edit it. Each install step runs a script the build gets as a BuildKit secret, so a failed download prints a short step, not the whole script, and the script does not end up in the image; a copy of each is in `.portler/build/<service>.install/` to read (to build the Dockerfile by hand, pass each as `--secret id=portler-install-<hash>,src=<that file>`).
 
 ## Checking versions
 

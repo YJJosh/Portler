@@ -1082,6 +1082,11 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
       assert.match(await fs.readFile(dockerfileIgnorePath(dir, 'api'), 'utf8'), /\n\npodman-only\n\n# Added by Portler/, 'Podman reads .containerignore first');
       delete process.env.PORTLER_CONTAINER_ENGINE;
       await writeGeneratedDockerfiles(config, ['api', 'web', 'db']);
+      // A copy from an older build goes on the next write: only this build's scripts stay.
+      const stale = path.join(dir, '.portler', 'build', 'api.install', 'node-24.1.0-000000000000.sh');
+      await fs.writeFile(stale, 'old\n');
+      await writeGeneratedDockerfiles(config, ['api', 'web', 'db']);
+      await assert.rejects(fs.access(stale), 'an old copy is removed');
     } finally {
       for (const key of [...Object.keys(upstream.env), 'PORTLER_GLOBAL_DIR', 'PORTLER_CONTAINER_ENGINE']) {
         if (saved[key] === undefined) delete process.env[key];

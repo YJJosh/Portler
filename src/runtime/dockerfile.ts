@@ -413,16 +413,6 @@ export function renderDockerBuild(
   return { dockerfile: `${lines.join('\n')}\n`, scripts: steps.map((step) => step.script) };
 }
 
-/** renderDockerBuild's Dockerfile alone. */
-export function renderDockerfile(
-  config: PortlerConfig,
-  service: ServiceConfig,
-  runtimes: ReadonlyMap<string, ImageRuntime>,
-  network: ImageNetwork = NO_IMAGE_NETWORK,
-): string {
-  return renderDockerBuild(config, service, runtimes, network).dockerfile;
-}
-
 /** Resolves each entry as this machine does (so the image gets the same version), or as `lock` names it, and reads
  * its Linux downloads. */
 export async function resolveImageRuntimes(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {

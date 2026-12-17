@@ -177,6 +177,8 @@ export async function buildServiceImages(
     // BuildKit the build fails instead of copying them in.
     // The proxy the downloads use (policy, environment, user config) replaces the environment's, in both spellings
     // (apt reads only `http_proxy`, curl never `HTTP_PROXY`), so `--build-arg HTTPS_PROXY` passes it by name.
+    // Its install steps need the scripts writeGeneratedDockerfiles wrote with it.
+    if (generated && !networks?.has(serviceName)) throw new Error(`internal: the image build for ${serviceName} has no Dockerfile written in this run`);
     const secrets = generated ? await buildSecrets(networks?.get(serviceName)) : NO_SECRETS;
     const proxied = generated ? proxyEnv() : undefined;
     const env = proxied

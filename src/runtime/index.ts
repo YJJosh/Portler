@@ -18,7 +18,7 @@ import { UserConfigError } from '../net/settings.ts';
 import type { EnvMap } from '../types/index.ts';
 import { printable } from '../util/terminal.ts';
 
-export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerBuild, renderDockerfile, renderDockerignore, resolveGeneratedRuntimes, writeGeneratedDockerfiles } from './dockerfile.ts';
+export { dockerfileIgnorePath, generatedDockerfilePath, renderDockerBuild, renderDockerignore, resolveGeneratedRuntimes, writeGeneratedDockerfiles } from './dockerfile.ts';
 export { auditRuntime, type RuntimeAdvisory, type RuntimeAudit } from './audit.ts';
 export { projectLock, type RuntimeLock } from './lock.ts';
 
