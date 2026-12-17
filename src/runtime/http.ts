@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import { STATUS_CODES, type IncomingMessage } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { authorizationHeader, loginFor, rewriteUrl } from '../net/mirrors.ts';
-import { isLoopbackHost, proxyFor, proxyLabel } from '../net/proxy.ts';
+import { isLoopbackHost, proxyFor, proxyLabel, proxySource } from '../net/proxy.ts';
 import { ConnectionError, request, type RequestOptions } from '../net/request.ts';
 import { writeAll } from '../util/write-all.ts';
 
@@ -73,7 +73,7 @@ function requestLabel(target: URL, before: string, proxy: URL | undefined, first
   if (first) notes.push(`redirected from ${displayUrl(first.target.href)}`);
   const source = first ?? { target, before };
   if (new URL(source.before).href !== source.target.href) notes.push(`mirror for ${displayUrl(source.before)}`);
-  if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)}`);
+  if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)}${proxySource(proxy) ? ` from ${proxySource(proxy)}` : ''}`);
   else if (!isLoopbackHost(target.hostname)) notes.push('without a proxy');
   return notes.length > 0 ? `${displayUrl(target.href)} (${notes.join(', ')})` : displayUrl(target.href);
 }

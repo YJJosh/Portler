@@ -275,6 +275,23 @@ describe('the user config', () => {
     }
   });
 
+  it('says where a proxy it cannot use came from: the user config or the variable', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-config-'));
+    try {
+      const config = path.join(dir, 'config.yml');
+      await fs.writeFile(config, 'proxy:\n  https: "not a url"\n  http: socks5://config-http:1080\n');
+      setEnv({ PORTLER_CONFIG: config });
+      assert.throws(() => proxyFor(new URL('https://a.example/')), (error: Error) => error.message === `the proxy from proxy.https in ${config} is not a URL`);
+      assert.throws(() => proxyFor(new URL('http://a.example/')), /not socks5 ones \(the proxy from proxy\.http in .*config\.yml\)$/);
+      setEnv({ PORTLER_CONFIG: config, https_proxy: 'not a url' });
+      assert.throws(() => proxyFor(new URL('https://a.example/')), /^Error: the proxy from https_proxy is not a URL$/);
+      setEnv({ PORTLER_CONFIG: config, ALL_PROXY: 'socks5://all:1080' });
+      assert.throws(() => proxyFor(new URL('https://a.example/')), /\(the proxy from ALL_PROXY\)$/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('takes the proxy from the user config unless the environment sets one', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-config-'));
     try {
@@ -397,7 +414,7 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
 
   it('names HTTPS_PROXY when its login is not URL-encoded', async () => {
     setEnv({ HTTPS_PROXY: `http://ci:50%off@127.0.0.1:${proxyPort}`, PORTLER_CA_CERTS: path.join(TLS, 'ca.pem') });
-    await assert.rejects(fetchText(`https://mirror.test:${mirrorPort}/index.json`), /proxy login in HTTPS_PROXY \/ HTTP_PROXY is not URL-encoded; write a "%" in it as %25/);
+    await assert.rejects(fetchText(`https://mirror.test:${mirrorPort}/index.json`), /proxy login from HTTPS_PROXY is not URL-encoded; write a "%" in it as %25/);
   });
 
   it('tunnels https through HTTPS_PROXY with the proxy login, and checks the certificate of the host it asked for', async () => {
@@ -413,7 +430,7 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     setEnv({ HTTPS_PROXY: `http://ci:wrong@127.0.0.1:${proxyPort}`, PORTLER_CA_CERTS: path.join(TLS, 'ca.pem') });
     proxyLogin = 'ci:right';
     await assert.rejects(fetchText(`https://mirror.test:${mirrorPort}/index.json`), (error: Error) => {
-      assert.match(error.message, new RegExp(`^could not reach https://mirror\\.test:\\d+/index\\.json \\(through the proxy http://127\\.0\\.0\\.1:${proxyPort}\\): the proxy answered 407 Proxy Authentication Required to CONNECT mirror\\.test:\\d+$`));
+      assert.match(error.message, new RegExp(`^could not reach https://mirror\\.test:\\d+/index\\.json \\(through the proxy http://127\\.0\\.0\\.1:${proxyPort} from HTTPS_PROXY\\): the proxy answered 407 Proxy Authentication Required to CONNECT mirror\\.test:\\d+$`));
       assert.doesNotMatch(error.message, /wrong/);
       return true;
     });
@@ -427,10 +444,10 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     });
     proxyLogin = 'ci:s3cret';
     await assert.rejects(fetchText('https://upstream.test/dist/gone.json'), (error: Error) => {
-      assert.equal(error.message, `https://mirror.test:${mirrorPort}/gone.json (mirror for https://upstream.test/dist/gone.json, through the proxy http://127.0.0.1:${proxyPort}) answered 404 Not Found`);
+      assert.equal(error.message, `https://mirror.test:${mirrorPort}/gone.json (mirror for https://upstream.test/dist/gone.json, through the proxy http://127.0.0.1:${proxyPort} from HTTPS_PROXY) answered 404 Not Found`);
       return true;
     });
-    const via = `mirror for https://upstream.test/dist/to-gone, through the proxy http://127.0.0.1:${proxyPort}`;
+    const via = `mirror for https://upstream.test/dist/to-gone, through the proxy http://127.0.0.1:${proxyPort} from HTTPS_PROXY`;
     await assert.rejects(fetchText('https://upstream.test/dist/to-gone'), (error: Error) => {
       assert.equal(error.message, `https://other.test:${mirrorPort}/gone (redirected from https://mirror.test:${mirrorPort}/to-gone, ${via}) answered 404 Not Found`);
       return true;
@@ -438,7 +455,7 @@ describe('downloads through a proxy and a mirror with its own CA', () => {
     await assert.rejects(fetchText('https://upstream.test/dist/hang', AbortSignal.timeout(200)), (error: Error) => {
       assert.ok(error instanceof RequestTimeoutError);
       assert.equal(error.name, 'TimeoutError', 'callers that look for a timeout by name still find it');
-      assert.equal(error.message, `https://mirror.test:${mirrorPort}/hang (mirror for https://upstream.test/dist/hang, through the proxy http://127.0.0.1:${proxyPort})`);
+      assert.equal(error.message, `https://mirror.test:${mirrorPort}/hang (mirror for https://upstream.test/dist/hang, through the proxy http://127.0.0.1:${proxyPort} from HTTPS_PROXY)`);
       return true;
     });
     setEnv({});
