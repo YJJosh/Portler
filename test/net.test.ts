@@ -281,7 +281,7 @@ describe('the user config', () => {
       const config = path.join(dir, 'config.yml');
       await fs.writeFile(config, 'proxy:\n  https: "not a url"\n  http: socks5://config-http:1080\n');
       setEnv({ PORTLER_CONFIG: config });
-      assert.throws(() => proxyFor(new URL('https://a.example/')), new RegExp(`^Error: the proxy from proxy\\.https in ${config.replaceAll('.', '\\.')} is not a URL$`));
+      assert.throws(() => proxyFor(new URL('https://a.example/')), (error: Error) => error.message === `the proxy from proxy.https in ${config} is not a URL`);
       assert.throws(() => proxyFor(new URL('http://a.example/')), /not socks5 ones \(the proxy from proxy\.http in .*config\.yml\)$/);
       setEnv({ PORTLER_CONFIG: config, https_proxy: 'not a url' });
       assert.throws(() => proxyFor(new URL('https://a.example/')), /^Error: the proxy from https_proxy is not a URL$/);

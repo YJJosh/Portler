@@ -73,7 +73,7 @@ function requestLabel(target: URL, before: string, proxy: URL | undefined, first
   if (first) notes.push(`redirected from ${displayUrl(first.target.href)}`);
   const source = first ?? { target, before };
   if (new URL(source.before).href !== source.target.href) notes.push(`mirror for ${displayUrl(source.before)}`);
-  if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)} from ${proxySource(proxy)}`);
+  if (proxy) notes.push(`through the proxy ${proxyLabel(proxy)}${proxySource(proxy) ? ` from ${proxySource(proxy)}` : ''}`);
   else if (!isLoopbackHost(target.hostname)) notes.push('without a proxy');
   return notes.length > 0 ? `${displayUrl(target.href)} (${notes.join(', ')})` : displayUrl(target.href);
 }

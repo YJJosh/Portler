@@ -18,8 +18,8 @@ const configSources = new WeakMap<NodeJS.ProcessEnv, Record<string, string>>();
 const proxySources = new WeakMap<URL, string>();
 
 /** Where a proxy was set: `proxy.https in ~/.portler/config.yml`, or the variable (`HTTPS_PROXY`). */
-export function proxySource(proxy: URL): string {
-  return proxySources.get(proxy) ?? 'HTTPS_PROXY / HTTP_PROXY';
+export function proxySource(proxy: URL): string | undefined {
+  return proxySources.get(proxy);
 }
 
 /** `host` with IPv6 brackets removed and lowercased. */
@@ -128,7 +128,7 @@ export function proxyAuthorization(proxy: URL): string | undefined {
   try {
     credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
   } catch {
-    throw new Error(`the proxy login from ${proxySource(proxy)} is not URL-encoded; write a "%" in it as %25`);
+    throw new Error(`the proxy login${proxySource(proxy) ? ` from ${proxySource(proxy)}` : ''} is not URL-encoded; write a "%" in it as %25`);
   }
   return `Basic ${Buffer.from(credentials).toString('base64')}`;
 }
