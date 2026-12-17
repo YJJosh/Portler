@@ -62,6 +62,8 @@ port_range:
 
 `port_start` / `port_end` at the top level are accepted as a flat alternative. The default range is `51000`–`59999`.
 
+Every port Portler picks comes from this range. After you narrow it, a stopped service moves to a port inside it at the next `up`, and a range with no free port is an error. A declared port with `prefer_declared_port` is your own choice, so it may lie outside the range. A service that is running keeps its port until it stops.
+
 ## The global registry
 
 Assignments are recorded in `~/.portler/ports.json`, shared by all projects on the machine, so two Portler projects never hand out the same port even when started concurrently (a lock file serializes allocation). Entries are pruned automatically when their port is free again, the reservation is more than five minutes old, and the service is not running (a dev server restarting its listener keeps its port).

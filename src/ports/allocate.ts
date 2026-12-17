@@ -62,11 +62,15 @@ async function choosePort(
   reservedPorts: Set<number>,
   ownRegisteredPort?: number,
 ): Promise<number> {
+  const { start, end } = config.portRange;
+  // An earlier port outside a since narrowed port_range is not reused; a declared port is the user's own choice.
+  const inRange = (port: number) => port >= start && port <= end;
   // reservedPorts includes ports handed out earlier in this loop. Nothing is bound
   // yet, so without it two services restarting together could get the same port.
   if (
     ownRegisteredPort !== undefined &&
     isPort(ownRegisteredPort) &&
+    inRange(ownRegisteredPort) &&
     !reservedPorts.has(ownRegisteredPort) &&
     (await isFreeFor(config, service, ownRegisteredPort))
   ) {
@@ -78,7 +82,7 @@ async function choosePort(
 
   // A preferred declared port beats the previous one, so a drifted service returns home once it frees up.
   if (service.preferDeclaredPort && service.port !== undefined) candidates.push(service.port);
-  if (previous !== undefined) candidates.push(previous);
+  if (previous !== undefined && inRange(previous)) candidates.push(previous);
 
   for (const candidate of candidates) {
     if (!isPort(candidate)) continue;
@@ -86,7 +90,6 @@ async function choosePort(
     if (await isFreeFor(config, service, candidate)) return candidate;
   }
 
-  const { start, end } = config.portRange;
   const size = end - start + 1;
   // A stable per-service offset, so projects spread out instead of contending for the start of the range.
   const offset = fnv1a(`${config.projectDir}:${service.name}`) % size;

@@ -148,6 +148,26 @@ describe('allocateAssignments', () => {
     const reservedPort = await findFreePort(statePort);
     const declaredPort = await findFreePort(statePort, reservedPort);
     await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
+    const config = {
+      ...makeConfig('/project-a', [
+        makeService('api'),
+        makeService('web', { port: 3000 }),
+        makeService('db', { port: declaredPort, preferDeclaredPort: true }),
+      ]),
+      portRange: { start: 1024, end: 65_535 },
+    };
+
+    const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
+    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
+    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
+    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
+  });
+
+  it('does not reuse a state port or a reservation outside a narrowed port_range, but keeps a preferred declared port', async () => {
+    const statePort = await findFreePort();
+    const reservedPort = await findFreePort(statePort);
+    const declaredPort = await findFreePort(statePort, reservedPort);
+    await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
     const config = makeConfig('/project-a', [
       makeService('api'),
       makeService('web', { port: 3000 }),
@@ -155,9 +175,25 @@ describe('allocateAssignments', () => {
     ]);
 
     const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
-    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
-    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
-    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
+    for (const name of ['api', 'web']) {
+      const port = assignments[name]!.port;
+      assert.ok(port >= 23600 && port <= 24299, `${name} got ${port}, outside 23600-24299`);
+    }
+    assert.equal(assignments.db!.port, declaredPort, 'a declared port is the user\'s own choice');
+  });
+
+  it('says the range is full instead of falling back to an old port outside it', async () => {
+    const { port: busyPort, close } = await occupyPort();
+    try {
+      const statePort = await findFreePort(busyPort);
+      const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
+      await assert.rejects(
+        allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort}`),
+      );
+    } finally {
+      await close();
+    }
   });
 
   it('moves to a new port when the previous state port is occupied', async () => {
@@ -420,7 +456,10 @@ describe('own-port reclaim respects in-flight reservations', () => {
     const port = await findFreePort();
     const projectDir = '/project-reclaim';
     await writeRegistry(registryOf(reservation(projectDir, 'web', port)));
-    const config = makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]);
+    const config = {
+      ...makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]),
+      portRange: { start: 1024, end: 65_535 },
+    };
 
     const assignments = await allocateAssignments(config, makeState(projectDir, { api: port }), ['api', 'web'], NO_RUNNING);
 
