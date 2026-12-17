@@ -400,6 +400,13 @@ describe('restart runs setup before it stops', () => {
       assert.ok('done' in early && early.done.plainBuilds.has('web'), JSON.stringify(early));
       await fs.writeFile(path.join(projectDir, 'broken'), '');
       await assert.rejects(setupBeforeStop(loaded, 'local', ['api', 'web'], new Set(['api', 'web']), running, [], {}), /exit 1/);
+      await fs.rm(path.join(projectDir, 'broken'));
+      // A dependency whose setup waits for the stop (its own dependency restarts) may write what the build copies.
+      await config('services:\n  db:\n    command: exec sleep 300\n    healthcheck: none\n  api:\n    command: exec sleep 300\n    depends_on: [db]\n    healthcheck: none\n    setup: [{run: "echo out > artifact", always: true}]\n  web:\n    image: portler-test-web\n    build: {context: .}\n    command: sleep 30\n    depends_on: [api]\n    healthcheck: none\n');
+      const chained = await loadConfig(projectDir);
+      const all = new Map([['db', entry], ['api', entry], ['web', entry]]);
+      const waiting = await setupBeforeStop(chained, 'local', ['db', 'api', 'web'], new Set(['db', 'api', 'web']), all, [], {});
+      assert.ok('done' in waiting && !waiting.done.services.has('api') && !waiting.done.plainBuilds.has('web'), JSON.stringify(waiting));
     } finally {
       process.env.PATH = oldPath;
       process.env.PORTLER_GLOBAL_DIR = oldGlobal;

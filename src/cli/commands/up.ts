@@ -581,12 +581,19 @@ export async function setupBeforeStop(
   }
   const services = new Set<string>();
   const plainBuilds = new Set<string>();
+  // Services whose setup waits for the stop: a build that may use what it writes waits too.
+  const deferredSetup = new Set<string>();
   for (const name of names) {
     const service = config.services[name]!;
+    const dependencies = expandAndOrderServices(config, [name]).filter((other) => other !== name);
     // Its setup may need them (a migration needs its database): it waits for the start, as before, and so does a build
-    // that may use what that setup writes. A build alone needs no dependency.
-    const waits = expandAndOrderServices(config, [name]).some((other) => other !== name && !kept(other));
-    if (waits && stepsFor(service)) continue;
+    // that may use what that setup writes. A build alone needs no running dependency, only their setup's output.
+    const waits = dependencies.some((other) => !kept(other));
+    if (waits && stepsFor(service)) {
+      deferredSetup.add(name);
+      continue;
+    }
+    if (dependencies.some((other) => deferredSetup.has(other))) continue;
     if (stepsFor(service)) {
       const hostEnv = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env;
       const env = usesHostRuntime(service, options.setup)
