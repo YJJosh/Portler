@@ -220,9 +220,11 @@ describe('loadConfig', () => {
       });
       await assert.rejects(
         loadConfig(dir),
-        new RegExp(`services\\.web\\.healthcheck\\.url "${url}" is only a path; give a full URL such as "http://localhost:\\$\\{self\\.port\\}${url}"`),
+        new RegExp(`services\\.web\\.healthcheck\\.url "${url}" is only a path; give a full URL such as "http://localhost:\\$\\{self\\.port\\}${url}", or leave out url`),
       );
     }
+    const portless = await makeProject({ 'portler.yml': 'services:\n  web:\n    command: x\n    healthcheck: {url: /health}\n' });
+    await assert.rejects(loadConfig(portless), /url "\/health" is only a path; give a full URL such as "http:\/\/localhost:8080\/health"$/, 'no self.port to suggest without a port');
   });
 
   it('rejects managed volume names that normalize ambiguously', async () => {

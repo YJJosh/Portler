@@ -14,14 +14,15 @@ export const SERVICE_KEYS = [
   'volumes',
 ] as const;
 
-/**
- * Throws for the first key of `value` not in `allowed`, naming it as `${field}${key}`. `x-` keys pass unless
- * `notes` is false; `source` follows the key's name, e.g. " in preset ./db.yml".
- */
 // A typo as close to `depends_on` as to its camelCase alias `dependsOn` is told the name the docs use.
 function documentedFirst(keys: readonly string[]): string[] {
   return [...keys].sort((left, right) => Number(/[A-Z]/.test(left)) - Number(/[A-Z]/.test(right)));
 }
+
+/**
+ * Throws for the first key of `value` not in `allowed`, naming it as `${field}${key}`. `x-` keys pass unless
+ * `notes` is false; `source` follows the key's name, e.g. " in preset ./db.yml".
+ */
 
 export function assertKnownKeys(
   value: UnknownMap,

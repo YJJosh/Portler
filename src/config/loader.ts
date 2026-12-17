@@ -99,7 +99,9 @@ function validateHealthcheckShape(service: ServiceConfig): void {
   if (healthcheck.type === 'http' && healthcheck.url?.startsWith('/')) {
     throw new Error(
       `services.${service.name}.healthcheck.url "${healthcheck.url}" is only a path; give a full URL such as ` +
-        `"http://localhost:\${self.port}${healthcheck.url}", or leave out url to check the port`,
+        (service.port === undefined
+          ? `"http://localhost:8080${healthcheck.url}"`
+          : `"http://localhost:\${self.port}${healthcheck.url}", or leave out url to check the port`),
     );
   }
   if (healthcheck.type === 'http' && !healthcheck.url && service.port === undefined) {
