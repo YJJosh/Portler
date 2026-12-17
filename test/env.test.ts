@@ -142,6 +142,7 @@ describe('the checkout id', () => {
     assert.throws(() => resolveEnvValue('portler.checkot_id', {}, { config: main }), /unknown property "checkot_id" in "portler\.checkot_id" \(did you mean "checkout_id"\?\)/, 'a typo is no text');
     assert.throws(() => resolveEnvValue('portler.port', {}, { config: main }), /unknown property "port" in "portler\.port"/);
     assert.throws(() => resolveEnvValue('portlr.checkout_id', {}, { config: main }), /unknown property "checkout_id" in service reference "portlr\.checkout_id"/);
+    assert.equal(resolveEnvValue('stripe.checkout_id', {}, { config: main }), 'stripe.checkout_id', 'another name with that property stays text');
   });
 });
 
