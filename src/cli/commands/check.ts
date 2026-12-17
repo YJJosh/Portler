@@ -1,5 +1,6 @@
 import { loadConfig } from '../../config/index.ts';
 import { auditRuntime, projectLock, type RuntimeAdvisory, type RuntimeAudit } from '../../runtime/index.ts';
+import { splitEntry } from '../../runtime/tools.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printJson } from '../table.ts';
 import { printable } from '../../util/terminal.ts';
@@ -133,9 +134,10 @@ export async function commandCheck(args: ParsedArgs): Promise<number> {
     process.stdout.write(`  ${service.name}  ${use ?? 'end_of_life'}  ${date < today ? `no more fixes since ${date}` : `gets fixes until ${date}`}\n`);
   }
 
+  const checkedNode = entries.some((entry) => splitEntry(entry)[0] === 'node');
   process.stdout.write(
     '\nNot checked: Docker images (docker scout, trivy), your app\'s dependencies (npm audit and the like), ' +
-      'and presets without a date. OSV.dev lists most, not all, advisories for Node.js.\n',
+      `and presets without a date.${checkedNode ? ' OSV.dev lists most, not all, advisories for Node.js.' : ''}\n`,
   );
   return exitCode;
 }
