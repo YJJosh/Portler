@@ -250,6 +250,56 @@ describe('after review', () => {
     assert.match(text(app), /u runs: portler up -d --volume-set work-123/);
   });
 
+  it('keeps the pins after a second failed start too', async () => {
+    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@1' })] });
+    const screen = new ProjectScreen(prod.dir);
+    const { app, host } = start(screen);
+    const volumes = [volume('portler-p-x-data', 'data', { owner: prod.dir, ownerKind: 'folder', ownerFolder: 'present', users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
+    app.setSnapshot({ ps: { projects: [prod], problems: [] }, volumes: { ...VOLUMES, volumes }, warnings: [] });
+    host.run = async (plan) => {
+      host.runs.push(plan);
+      return 1;
+    };
+    type(app, DOWN, ENTER, DOWN, ENTER, 'n', 'e', 'w', '1', ENTER);
+    assert.match(text(app), /base -> new1/);
+    const stopped = { ...prod, status: 'stopped' as const, services: [service('db', { mode: 'docker' })] };
+    for (const snapshot of [prod, stopped, stopped]) {
+      app.setSnapshot({ ps: { projects: [snapshot], problems: [] }, volumes: { ...VOLUMES, volumes }, warnings: [] });
+      type(app, 'u', 'y');
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.ok(host.runs.at(-1)!.steps.at(-1)!.args.includes('--prod'), JSON.stringify(host.runs.map((run) => run.steps.map((step) => step.args))));
+  });
+
+  it('acts on the selected project after a reload sorted the list, before it is drawn again', () => {
+    const { app, host } = start();
+    type(app, 'G');
+    assert.match(text(app), /> old-app/);
+    const started = { ...PS.projects[0]!, status: 'running' as const, services: [running('app')] };
+    app.setSnapshot({ ps: { projects: [started, ...PS.projects.slice(1)], problems: [] }, volumes: VOLUMES, warnings: [] });
+    type(app, 'r');
+    assert.equal(host.runs.at(-1)!.steps[0]!.cwd, started.dir);
+  });
+
+  it('runs nothing after a reload failed, as the lists may be old', () => {
+    const { app, host } = start();
+    app.setSnapshot(undefined, 'docker did not answer');
+    type(app, 'r');
+    assert.equal(host.runs.length, 0);
+    assert.match(text(app), /could not be read again/);
+  });
+
+  it('keeps the question of a long confirm on a short screen', () => {
+    const { app } = start(new VolumesScreen());
+    const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
+    app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
+    type(app, 'x');
+    const lines = app.render(30, 8);
+    assert.equal(lines.length, 8);
+    assert.match(lines.join('\n'), /Delete volume/);
+    assert.match(lines.at(-1)!, /y yes/);
+  });
+
   it('takes a pasted name in the input dialog', () => {
     const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
     type(app, DOWN, DOWN, ENTER);

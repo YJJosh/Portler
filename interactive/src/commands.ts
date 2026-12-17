@@ -52,6 +52,17 @@ const SET_NAME = /^[a-z0-9](?:[a-z0-9_.-]{0,38}[a-z0-9])?$/;
 const VOLUME_NAME = /^portler-[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 // `proxy` in `ps --all` is the reverse proxy of a `proxy:` block, which `up` and `restart` start with the stack.
 const PROXY = 'proxy';
+const MODE_WORDS = ['docker', 'k8s'];
+
+/** The services to name on the command line: without the proxy of a `proxy:` block (a service may be named proxy too). */
+function named(project: Project, services: readonly string[]): string[] {
+  return project.projectUrl ? services.filter((name) => name !== PROXY) : [...services];
+}
+
+/** Picked services that all drop out (only the proxy) would leave a command for the whole stack. */
+function onlyProxy(project: Project, services: readonly string[]): Blocked | undefined {
+  return services.length > 0 && named(project, services).length === 0 ? { blocked: 'the proxy starts and stops with the stack; pick a service' } : undefined;
+}
 
 /** Undefined when Portler takes the name as a volume set. */
 export function setNameProblem(name: string): string | undefined {
@@ -73,13 +84,16 @@ function blockedByProject(project: Project): Blocked | undefined {
   const odd = project.services.find((service) => !SERVICE_NAME.test(service.name));
   // A name from .portler/pids.json that portler.yml could not have given; as an argument it could be a flag.
   if (odd) return { blocked: `${project.name} records a service named "${odd.name}" that Portler does not accept; use portler itself` };
+  // As the first argument, `docker` and `k8s` name a mode, so `down k8s` would stop the whole stack.
+  const mode = project.services.find((service) => MODE_WORDS.includes(service.name));
+  if (mode) return { blocked: `${project.name} has a service named "${mode.name}", which Portler reads as a mode; use portler itself` };
   return undefined;
 }
 
-/** `--file` when `up` last read another file than the folder's portler.yml. */
+/** `--file` when `up` last read another file than the folder's portler.yml (Portler prefers it to portler.yaml). */
 function fileArgs(project: Project): string[] {
   const file = project.config.file;
-  if (!file || ['portler.yml', 'portler.yaml'].some((name) => file === path.join(project.dir, name))) return [];
+  if (!file || file === path.join(project.dir, 'portler.yml')) return [];
   return ['--file', file];
 }
 
@@ -105,18 +119,19 @@ function settingArgs(choice: UpChoice, share: boolean): string[] {
   return [...(choice.volumeSet ? ['--volume-set', choice.volumeSet] : []), ...(share && choice.share ? ['--share', choice.share] : [])];
 }
 
-/** `--image <service>=<image>` for the pins the running services were started with. */
-function imageArgs(project: Project): string[] {
-  return runningServices(project).flatMap((service) => (service.image ? ['--image', `${service.name}=${service.image}`] : []));
+/** `--prod` and `--image` pins of what runs, with the ones a failed relaunch left (`saved`) for what no longer runs. */
+function relaunchArgs(project: Project, saved: readonly string[] = []): string[] {
+  const images = new Map<string, string>();
+  for (let index = 0; index < saved.length; index += 1) {
+    if (saved[index] === '--image') images.set(saved[index + 1]!.split('=')[0]!, saved[index + 1]!);
+  }
+  for (const service of runningServices(project)) if (service.image) images.set(service.name, `${service.name}=${service.image}`);
+  const prod = isProd(project) || saved.includes('--prod');
+  return [...(prod ? ['--prod'] : []), ...[...images.values()].flatMap((pin) => ['--image', pin])];
 }
 
-function relaunchArgs(project: Project): string[] {
-  return [...(isProd(project) ? ['--prod'] : []), ...imageArgs(project)];
-}
-
-function upStep(project: Project, services: readonly string[], choice: UpChoice, env: NodeJS.ProcessEnv, again: boolean): Step {
-  const relaunch = again ? relaunchArgs(project) : (choice.pins ?? []);
-  return step(project.dir, ['up', '-d', ...services.filter((name) => name !== PROXY), ...relaunch, ...settingArgs(choice, true), ...fileArgs(project)], env);
+function upStep(project: Project, services: readonly string[], choice: UpChoice, env: NodeJS.ProcessEnv): Step {
+  return step(project.dir, ['up', '-d', ...named(project, services), ...relaunchArgs(project, choice.pins), ...settingArgs(choice, true), ...fileArgs(project)], env);
 }
 
 /**
@@ -131,14 +146,19 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   if (maybeRunning.length > 0) return { blocked: `Portler cannot tell whether ${maybeRunning.join(', ')} still run${maybeRunning.length === 1 ? 's' : ''}; see portler ps` };
   const running = runningServices(project).map((service) => service.name);
   const wanted = choice.services.length > 0 ? choice.services : project.services.map((service) => service.name);
-  if (running.length === 0) return { up: true, steps: [upStep(project, choice.services, choice, env, false)] };
+  const proxyOnly = onlyProxy(project, choice.services);
+  if (proxyOnly) return proxyOnly;
+  if (running.length === 0) return { up: true, steps: [upStep(project, choice.services, choice, env)] };
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
 
   const now = currentSettings(project, volumes);
   const prod = isProd(project);
   // An unknown current set counts as changed when services run on several; when none mounts a set volume, the set
   // only matters for the services still to start.
-  const setChanged = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets);
+  // `restart` replays a stopped service's recorded set and takes no flag for the base set, so base picked for a
+  // service recorded on a set needs `down` too.
+  const recordedSet = choice.volumeSet === null && project.services.some((service) => wanted.includes(service.name) && service.status === 'stopped' && service.volumeSet);
+  const setChanged = recordedSet || (choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets));
   // `now.share` undefined: services run with different shares, so any picked share changes some of them.
   const shareChanged = choice.share !== undefined && choice.share !== now.share;
   if (setChanged || shareChanged) {
@@ -154,23 +174,24 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
       services: picked.length < project.services.length ? picked : [],
       volumeSet: choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet,
       share: choice.share === undefined ? now.share : choice.share,
-      pins: relaunchArgs(project),
+      pins: relaunchArgs(project, choice.pins),
     };
     return {
       up: true,
       again,
       confirm: `${project.name} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${project.name} and start it again with ${what}?`,
-      steps: [step(project.dir, ['down', ...fileArgs(project)], env), upStep(project, again.services, again, env, true)],
+      steps: [step(project.dir, ['down', ...fileArgs(project)], env), upStep(project, again.services, again, env)],
     };
   }
-  const toStart = wanted.filter((name) => name !== PROXY && !running.includes(name));
+  const toStart = named(project, wanted).filter((name) => !running.includes(name));
   if (toStart.length === 0) {
     const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ' and mount no volume of a set, so the set changes nothing for them' : '';
     return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already${noSet}; r restarts` };
   }
   // `restart` replays each service's recorded set; a service that never ran with one needs the set named.
   const set = settingArgs({ ...choice, volumeSet: choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet }, false);
-  return { up: true, steps: [step(project.dir, ['restart', ...toStart, ...set, ...fileArgs(project)], env)] };
+  // `restart` replays --prod only for services it recorded; one never started beside them needs it named.
+  return { up: true, steps: [step(project.dir, ['restart', ...toStart, ...(prod ? ['--prod'] : []), ...set, ...fileArgs(project)], env)] };
 }
 
 export function planDown(project: Project, services: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): Outcome {
@@ -192,7 +213,9 @@ export function planRestart(project: Project, services: readonly string[] = [], 
   if (refused) return refused;
   if (runningServices(project).length === 0) return { blocked: `${project.name} is not running; u starts it` };
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
-  return { steps: [step(project.dir, ['restart', ...services.filter((name) => name !== PROXY), ...fileArgs(project)], env)] };
+  const proxyOnly = onlyProxy(project, services);
+  if (proxyOnly) return proxyOnly;
+  return { steps: [step(project.dir, ['restart', ...named(project, services), ...fileArgs(project)], env)] };
 }
 
 export function planLogs(project: Project, service?: string, env: NodeJS.ProcessEnv = process.env): Outcome {
@@ -205,7 +228,7 @@ export function planLogs(project: Project, service?: string, env: NodeJS.Process
  * What removing a volume runs, if anything. Only a volume nothing uses, and only through `volumes remove` in its
  * project's folder, or `volumes prune` in the checkout a gone linked checkout was made from; Portler checks again.
  */
-export function planRemoveVolume(volume: Volume, home: string, exists: (dir: string) => boolean = existsSync): Outcome {
+export function planRemoveVolume(volume: Volume, home: string, exists: (dir: string) => boolean = existsSync, env: NodeJS.ProcessEnv = process.env): Outcome {
   const name = volume.name ?? volume.fullName;
   if (volume.use === 'running' || volume.use === 'stopped') {
     const by = volume.users.map((user) => user.container).join(', ');
@@ -220,15 +243,15 @@ export function planRemoveVolume(volume: Volume, home: string, exists: (dir: str
   if (volume.ownerFolder === 'present') {
     return {
       confirm: `Delete volume ${volume.fullName} and all its data? This cannot be undone.`,
-      steps: [{ cwd: volume.owner, args: ['volumes', 'remove', volume.fullName] }],
+      steps: [step(volume.owner, ['volumes', 'remove', volume.fullName], env)],
     };
   }
   if (volume.ownerFolder === 'gone' && volume.source) {
     if (!exists(volume.source)) return { blocked: `${shortPath(volume.source, home)}, the checkout ${name} was copied from, is gone too` };
     return {
       steps: [
-        { cwd: volume.source, args: ['volumes', 'prune'] },
-        { cwd: volume.source, args: ['volumes', 'prune', '--yes'] },
+        step(volume.source, ['volumes', 'prune'], env),
+        step(volume.source, ['volumes', 'prune', '--yes'], env),
       ],
       confirmAfterFirst: `Delete every volume listed above (all of ${shortPath(volume.source, home)}'s gone checkouts)?`,
     };

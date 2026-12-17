@@ -37,10 +37,17 @@ class Root implements Component {
 // command ran); they are dropped, so a "y" typed early never answers a question the person has not read.
 const TYPED_AHEAD_MS = 150;
 
-/** One key press, typed after the question showed; "q" when the terminal closes. */
+/**
+ * The first key typed after the question showed: Ctrl-C wins in a chunk of several keys, otherwise the first one
+ * counts. "eof" when the terminal closed.
+ */
 function waitForKey(): Promise<string> {
   return new Promise((resolve) => {
     const stdin = process.stdin;
+    if (stdin.readableEnded) {
+      resolve('eof');
+      return;
+    }
     const shown = Date.now();
     const done = (key: string): void => {
       stdin.off('data', onData);
@@ -50,10 +57,12 @@ function waitForKey(): Promise<string> {
       resolve(key);
     };
     const onData = (data: Buffer): void => {
-      if (Date.now() - shown >= TYPED_AHEAD_MS) done(data.toString('utf8'));
+      const text = data.toString('utf8');
+      if (text.includes('\x03')) done('\x03');
+      else if (Date.now() - shown >= TYPED_AHEAD_MS && text.length > 0) done(text[0]!);
     };
-    const onEnd = (): void => done('q');
-    stdin.setRawMode(true);
+    const onEnd = (): void => done('eof');
+    if (stdin.isTTY) stdin.setRawMode(true);
     stdin.on('data', onData);
     stdin.once('end', onEnd);
     stdin.resume();
@@ -117,9 +126,10 @@ export function startApp(options: StartOptions): Promise<number> {
           process.stdout.write(`\n${bold(plan.confirmAfterFirst)} [y/N] `);
           const answer = await waitForKey();
           process.stdout.write('\n');
-          if (answer === '\x03') {
-            finish(130);
-            return 130;
+          if (answer === '\x03' || answer === 'eof') {
+            const quit = answer === 'eof' ? code : 130;
+            finish(quit);
+            return quit;
           }
           if (answer !== 'y' && answer !== 'Y') break;
         }
@@ -132,8 +142,8 @@ export function startApp(options: StartOptions): Promise<number> {
       process.stdout.write(`\n${dim(code === 0 ? 'done.' : `exit code ${code}.`)} ${dim('Press any key to go back, q to quit.')}`);
       const key = await waitForKey();
       process.stdout.write('\n');
-      if (key === 'q' || key === '\x03') {
-        finish(key === 'q' ? code : 130);
+      if (key === 'q' || key === 'eof' || key === '\x03') {
+        finish(key === '\x03' ? 130 : code);
         return code;
       }
       tui.start();

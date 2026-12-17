@@ -152,6 +152,10 @@ export class App {
       this.say('Still reading what runs; try again in a moment');
       return;
     }
+    if (this.loadError) {
+      this.say('The lists could not be read again, so they may be old; R reloads');
+      return;
+    }
     const run = (): void => {
       this.message = undefined;
       void this.host.run(outcome).then((code) => onDone?.(code, outcome));
@@ -259,7 +263,7 @@ export class App {
     const { theme } = this;
     const bottom: string[] = [];
     this.optionsShown = 0;
-    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, Math.max(3, Math.floor(height / 2) - 3)));
+    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, Math.max(3, Math.floor(height / 2) - 3), Math.max(2, height - 2)));
     else bottom.push(this.message ? theme.yellow(this.message) : '');
     bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
     const bodyHeight = Math.max(1, height - bottom.length);
@@ -270,12 +274,19 @@ export class App {
     return [...body, ...padding, ...bottom].map((line) => truncateToWidth(line, width, theme.ellipsis));
   }
 
-  private renderDialog(dialog: Dialog, width: number, maxOptions: number): string[] {
+  private renderDialog(dialog: Dialog, width: number, maxOptions: number, maxLines: number): string[] {
     const { theme } = this;
     const rule = theme.dim(theme.rule.repeat(Math.max(1, Math.min(width, 80))));
     // Wrapped, not cut: the volume or service names in a question must stay readable.
     const wrap = (line: string): string[] => wrapTextWithAnsi(line, Math.max(10, width));
-    if (dialog.kind === 'confirm') return [rule, ...wrap(theme.bold(dialog.question)), ...dialog.detail.flatMap((line) => wrap(theme.dim(line)))];
+    if (dialog.kind === 'confirm') {
+      // On a short screen the question stays and the command lines are cut, never the other way round.
+      const question = wrap(theme.bold(dialog.question)).slice(0, maxLines);
+      const room = maxLines - question.length - 1;
+      const detail = dialog.detail.flatMap((line) => wrap(theme.dim(line)));
+      const shown = detail.length > room ? [...detail.slice(0, Math.max(0, room - 1)), theme.dim(theme.ellipsis)].slice(0, Math.max(0, room)) : detail;
+      return [...(room >= 0 ? [rule] : []), ...question, ...shown];
+    }
     if (dialog.kind === 'picker') {
       dialog.start = windowStart(dialog.selected, dialog.options.length, maxOptions, dialog.start);
       const shown = dialog.options.slice(dialog.start, dialog.start + maxOptions);

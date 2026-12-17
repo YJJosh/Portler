@@ -188,6 +188,8 @@ export class ProjectListScreen implements Screen {
   }
 
   handleKey(app: App, key: string): void {
+    // A reload may have sorted the list since the last frame: act on the row that is selected, not on its old place.
+    this.list.follow(this.projects(app).map((project) => project.dir));
     if (this.list.key(key, this.projects(app).length)) return;
     const project = this.selectedProject(app);
     if (key === 'q' || key === 'escape') app.host.quit(0);
@@ -264,10 +266,8 @@ export class ProjectScreen implements Screen {
 
   /** After a failed `down` then `up`, the stack may be down: keep what the second step would have started. */
   private done(code: number, plan: Plan): void {
-    if (code === 0 || !plan.again) {
-      this.pins = undefined;
-      return;
-    }
+    if (code === 0) this.pins = undefined;
+    if (code === 0 || !plan.again) return;
     this.picked.clear();
     for (const name of plan.again.services) this.picked.add(name);
     this.volumeSet = plan.again.volumeSet;
@@ -495,6 +495,7 @@ export class VolumesScreen implements Screen {
 
   handleKey(app: App, key: string): void {
     const volumes = this.volumes(app);
+    this.list.follow(volumes.map((volume) => volume.fullName));
     if (this.list.key(key, volumes.length)) return;
     if (key === 'escape' || key === 'q' || key === 'left') app.back();
     else if (key === 'R') void app.host.reload();

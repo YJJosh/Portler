@@ -140,12 +140,13 @@ export function currentSettings(project: Project, volumes: readonly Volume[] = [
   if (running.length === 0) return { volumeSet: undefined, share: undefined, mixedSets: false };
   const mounted = volumes.filter((volume) => volume.users.some((user) => user.project === project.dir && user.state === 'running'));
   const sets = mounted.length > 0 ? [...new Set(mounted.map((volume) => volume.volumeSet))] : distinct(running.map((service) => service.volumeSet));
-  const shares = distinct(running.map((service) => service.share));
+  // Not shared counts as a share here: one shared service beside an unshared one is a mix.
+  const shares = [...new Set(running.map((service) => service.share))];
   return {
     // Two sets at once (services started apart) name no set an `up` could repeat.
     volumeSet: sets.length === 1 ? sets[0] : undefined,
     // More than one share (services started apart) names none an `up` could repeat.
-    share: shares.length === 0 ? null : shares.length === 1 ? shares[0] : undefined,
+    share: shares.length === 1 ? shares[0] : undefined,
     mixedSets: sets.length > 1,
   };
 }

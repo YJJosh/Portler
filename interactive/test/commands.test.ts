@@ -189,6 +189,54 @@ describe('what the project records', () => {
     assert.deepEqual(args(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d']]);
   });
 
+  it('stops first when base is picked for a stopped service recorded on a set, as restart would replay it', () => {
+    const stack = project('blue', { status: 'running', services: [running('web'), service('db', { mode: 'docker', volumeSet: 'blue' })] });
+    const outcome = plan(planUp(stack, { services: [], volumeSet: null, share: undefined }, [], {}));
+    assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d', 'web']]);
+    assert.ok(outcome.confirm);
+  });
+
+  it('names --prod when it starts a stopped service beside production ones', () => {
+    const stack = project('pr', { status: 'running', services: [running('db', { prod: true }), service('worker')] });
+    assert.deepEqual(args(planUp(stack, keep, [], {})), [['restart', 'worker', '--prod']]);
+  });
+
+  it('refuses a pick of only the proxy, and keeps a service named proxy without a proxy: block', () => {
+    const site = project('site', { status: 'running', projectUrl: 'http://localhost:51999', services: [running('web'), running('proxy')] });
+    assert.match((planRestart(site, ['proxy'], {}) as { blocked: string }).blocked, /proxy starts and stops with the stack/);
+    const stopped = project('site2', { projectUrl: 'http://localhost:51998', services: [service('web'), service('proxy')] });
+    assert.ok(isBlocked(planUp(stopped, { services: ['proxy'], volumeSet: undefined, share: undefined }, [], {})));
+    const plain = project('plain', { status: 'running', services: [running('web'), running('proxy')] });
+    assert.deepEqual(args(planRestart(plain, ['proxy'], {})), [['restart', 'proxy']]);
+  });
+
+  it('merges saved pins with what still runs after a partly failed down', () => {
+    const half = project('half', { status: 'running', services: [running('a', { image: 'a@1' }), service('b')] });
+    const choice = { services: [], volumeSet: 'x', share: undefined, pins: ['--image', 'a=a@0', '--image', 'b=b@1'] };
+    const volumes = [volume('portler-half-x-d--y', 'd', { users: [{ container: 'c', state: 'running', project: half.dir, service: 'a' }] })];
+    assert.deepEqual(args(planUp(half, choice, volumes, {}))[1], ['up', '-d', 'a', '--image', 'a=a@1', '--image', 'b=b@1', '--volume-set', 'x']);
+  });
+
+  it('takes a shared service beside an unshared one as a mix', () => {
+    const stack = project('mixsh', { status: 'running', services: [running('a', { share: 'tailscale' }), running('b')] });
+    assert.match((planUp(stack, { services: [], volumeSet: 'x', share: undefined }, [volume('portler-mixsh-1-d', 'd', { users: [{ container: 'c', state: 'running', project: stack.dir, service: 'a' }] })], {}) as { blocked: string }).blocked, /different shares/);
+  });
+
+  it('passes --file for portler.yaml, which Portler takes only without a portler.yml', () => {
+    const yaml = project('y', { config: { file: `${HOME}/dev/y/portler.yaml`, error: null }, services: [service('web')] });
+    assert.deepEqual(args(planUp(yaml, keep, [], {})), [['up', '-d', '--file', `${HOME}/dev/y/portler.yaml`]]);
+  });
+
+  it('refuses a service named like a mode', () => {
+    const odd = project('m', { status: 'running', services: [running('web'), running('k8s')] });
+    assert.match((planDown(odd, ['k8s'], {}) as { blocked: string }).blocked, /"k8s", which Portler reads as a mode/);
+  });
+
+  it('removes volumes without the shell\'s volume set and share too', () => {
+    const unused = volume('portler-todo-1-d--x', 'd', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' });
+    assert.deepEqual(plan(planRemoveVolume(unused, HOME, () => true, { PORTLER_VOLUME_SET: 'x' })).steps[0]!.env, { PORTLER_VOLUME_SET: '' });
+  });
+
   it('marks only plans that start services as an up', () => {
     assert.equal(plan(planUp(OLD, keep, [], {})).up, true);
     assert.equal(plan(planRestart(TODO, [], {})).up, undefined);
