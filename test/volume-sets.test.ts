@@ -216,6 +216,15 @@ describe('a set a killed fork-set left', () => {
     await docker({ volumes: { [never]: owned('uploads', 'trial') } });
     await assertVolumesOwned(await config('trial'), ['db']);
   });
+
+  it('does not copy a volume a linked checkout\'s copy from its source left cut short', async () => {
+    const seeded = `${prefix()}pgdata`;
+    await docker({ volumes: { [seeded]: { ...owned('pgdata'), 'portler.fork-attempt': 's1' } } });
+    await fs.mkdir(path.dirname(copyRecordPath(seeded)), { recursive: true });
+    await fs.writeFile(copyRecordPath(seeded), JSON.stringify({ attempt: 's1', name: 'pgdata' }));
+    await assert.rejects(forkVolumeSet(await config(), 'trial', command), /pgdata holds only part of this checkout's copy .*Run "portler up" here once/);
+    assert.equal((await volumes())[`${prefix()}pgdata--trial`], undefined);
+  });
 });
 
 describe('volumes remove-set', () => {

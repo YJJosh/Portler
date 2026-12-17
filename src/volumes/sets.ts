@@ -21,7 +21,7 @@ import {
   unfinishedForkSet,
   volumeLabels,
 } from './manager.ts';
-import { interruptible, writeRecord } from './seed.ts';
+import { interruptible, seedCutShort, writeRecord } from './seed.ts';
 import { forgetVolumeSetupReceipts } from '../setup/index.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -144,6 +144,12 @@ export async function forkVolumeSet(config: PortlerConfig, rawTarget: string, co
         throw new Error(
           `${copy.fullName} holds only part of an earlier fork-set copy, so Portler does not copy it. Remove that set with ` +
             `"${command(`remove-set ${shellQuote(partial)} --yes`)}" and fork it again.`,
+        );
+      }
+      if (await seedCutShort(copy.fullName)) {
+        throw new Error(
+          `${copy.fullName} holds only part of this checkout's copy from the checkout it was made from, so Portler does not ` +
+            'copy it. Run "portler up" here once, which copies it again, then fork the set.',
         );
       }
     }

@@ -48,6 +48,11 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
   return typeof record.attempt === 'string' ? record.attempt : '';
 }
 
+/** Whether `volume` holds only part of a linked checkout's copy from its source; the next `up` copies it again. */
+export async function seedCutShort(volume: string): Promise<boolean> {
+  return (await pendingAttempt(volume)) !== undefined;
+}
+
 /** Adds to `needed` every other copy of this checkout that was cut short (an `up` of fewer services), so all of them
  * are copied again at one point in time, even when one target's record is already gone. Throws for one it cannot place. */
 async function addInterruptedBatchmates(config: PortlerConfig, needed: Copy[], sourcePrefix: string): Promise<void> {

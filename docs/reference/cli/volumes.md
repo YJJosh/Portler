@@ -69,7 +69,7 @@ portler up -d --volume-set migration
 
 - It copies the volumes of that set this project owns (labelled `portler.project=<project>`), also ones portler.yml no longer declares. A declared volume the set does not have starts empty in the new set, as it says. A volume of the set another owner labelled is not copied; a declared one refuses the fork, as the new set would miss its data.
 - All or none: the copies run one after another, and when one fails or `Ctrl+C` stops it, the ones this run made are removed again (by their `portler.fork-attempt` label). If Portler is killed outright, the copy records in `~/.portler/copies/` make `up` and a later `fork-set` refuse the half-copied set; remove it with `remove-set`, which drops those records too, and fork again.
-- It refuses when a running container mounts a volume of the set (copying a running database can give a broken copy; there is no `--force`), when the new set already has volumes, and when the set has no volumes of this project.
+- It refuses when a running container mounts a volume of the set (copying a running database can give a broken copy; there is no `--force`), when the new set already has volumes, when the set has no volumes of this project, and when a volume holds only part of a linked checkout's copy from its source (run `portler up` there once, which copies it again).
 - While it copies, it holds the volume locks of both sets, so no `up` of any checkout starts a container on them meanwhile.
 - `--prod` works on the production volumes of a project that sets `name:`, as for `fork`. The `up` command it prints repeats `--file` and `--prod`.
 - Setup steps run again on the new set: setup receipts an earlier set of that name left are dropped (`remove-set` drops them too).
