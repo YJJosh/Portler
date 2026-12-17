@@ -75,6 +75,14 @@ describe('a Docker service counts as started once its container runs', () => {
     }
   });
 
+  it('ends the wait for a container that does not run within the healthcheck timeout, which counts from the spawn', async () => {
+    await fakeDocker('exec sleep 30');
+    const config = await project('    healthcheck: {command: "true", timeout_ms: 600}\n');
+    const startedAt = Date.now();
+    await assert.rejects(startPhase(config, 'docker', ['db'], { detach: true }), /service "db" was not ready after 1s: its container did not run yet/);
+    assert.ok(Date.now() - startedAt < 5_000, 'it did not wait for the shell');
+  });
+
   it('does not take a container of an earlier run, still running under the name, for the new one', async () => {
     await fakeDocker("sleep 1; echo 'boom' >&2; exit 4", { stale: true });
     const config = await project();

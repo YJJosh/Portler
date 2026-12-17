@@ -165,8 +165,12 @@ export function startWithVolumesLocked<T>(
   });
 }
 
+// Docker answers an inspect at once when it can; failures this long in a row mean it cannot say.
+const CONTAINER_INSPECT_FAILING_MS = 30_000;
+
 /** Resolves true once this service's own container runs, other than `staleId` (one that was there before the start,
- * until the `docker run` script removes it), and false once `ended()` turns true first. An inspect error is retried. */
+ * until the `docker run` script removes it), and false once `ended()` turns true first. Throws once every inspect has
+ * failed for CONTAINER_INSPECT_FAILING_MS. */
 export async function waitForContainerRunning(
   container: string,
   projectDir: string,
@@ -175,9 +179,15 @@ export async function waitForContainerRunning(
   staleId?: string,
 ): Promise<boolean> {
   const startedAt = Date.now();
+  let failingSince: number | undefined;
   for (let delay = CONTAINER_POLL_FIRST_MS; !ended(); delay = Date.now() - startedAt < CONTAINER_POLL_FAST_FOR_MS ? delay : Math.min(delay * 2, CONTAINER_POLL_MAX_MS)) {
-    const liveness = await ownedContainerLiveness(container, projectDir, serviceName).catch(() => undefined);
-    if (liveness?.status === 'running' && liveness.id !== staleId) return true;
+    const liveness = await ownedContainerLiveness(container, projectDir, serviceName).catch((error: Error) => ({ status: 'error' as const, message: error.message }));
+    if (liveness.status === 'running' && liveness.id !== staleId) return true;
+    if (liveness.status !== 'error') failingSince = undefined;
+    else if (failingSince === undefined) failingSince = Date.now();
+    else if (Date.now() - failingSince >= CONTAINER_INSPECT_FAILING_MS) {
+      throw new Error(`could not ask ${engineCommandHint()} whether the container ${container} of ${serviceName} runs: ${liveness.message}`);
+    }
     await sleep(delay);
   }
   return false;
