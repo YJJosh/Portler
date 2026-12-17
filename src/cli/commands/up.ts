@@ -699,7 +699,6 @@ export async function startPhase(
         const needsReady = readinessNames.has(serviceName);
         const check = service.healthcheck ?? defaultHealthcheck(service, assignments[serviceName]);
         const timeoutMs = needsReady && check.type !== 'none' ? check.timeoutMs : undefined;
-        const pastDeadline = (): boolean => timeoutMs !== undefined && Date.now() >= spawnedAt + timeoutMs;
         await startWithVolumesLocked(config, serviceName, async () => {
           // A container of an earlier run can still run under the name until the `docker run` script removes it.
           const stale = service.docker
@@ -719,7 +718,7 @@ export async function startPhase(
           if (options.detach) child.unref();
           if (service.docker) {
             // No deadline here: the volume lock stays held until the container runs or the `docker run` script has
-            // ended, also after a timeout, when the rollback ends it.
+            // ended, also after a timeout, which ends the script (untilContainerRuns).
             containerRunning = waitForContainerRunning(
               service.docker.containerName,
               config.projectDir,
@@ -743,15 +742,16 @@ export async function startPhase(
         }, () => containerRunning ?? Promise.resolve(), options.signal);
         // A Docker service has started once its container runs: the `docker run` script can refuse a volume or the
         // container can exit at once, and a readiness check such as `true` must not pass before that.
-        const runsByDeadline = async (waiting: Promise<boolean>): Promise<boolean> => {
-          if (timeoutMs === undefined) return waiting;
+        const runsByDeadline = async (waiting: Promise<boolean>): Promise<'running' | 'late' | 'ended'> => {
+          const outcome = (running: boolean) => (running ? 'running' : 'ended');
+          if (timeoutMs === undefined) return outcome(await waiting);
           let timer: NodeJS.Timeout | undefined;
           const late = new Promise<'late'>((resolve) => {
             timer = setTimeout(() => resolve('late'), Math.max(0, spawnedAt + timeoutMs - Date.now()));
           });
           try {
             const first = await Promise.race([waiting, late]);
-            if (first !== 'late') return first;
+            if (first !== 'late') return outcome(first);
           } finally {
             clearTimeout(timer);
           }
@@ -759,19 +759,27 @@ export async function startPhase(
           const look = ownedContainerLiveness(service.docker!.containerName, config.projectDir, serviceName)
             .then((liveness) => liveness.status === 'running' && liveness.id !== staleId)
             .catch(() => false);
-          return Promise.race([look, sleep(CONTAINER_LAST_LOOK_MS).then(() => false)]);
+          return (await Promise.race([look, sleep(CONTAINER_LAST_LOOK_MS).then(() => false)])) ? 'running' : 'late';
         };
         const untilContainerRuns = async (): Promise<void> => {
           if (containerRunning === undefined) return;
-          const running = await runsByDeadline(containerRunning);
+          const outcome = await runsByDeadline(containerRunning);
           options.signal?.throwIfAborted();
-          if (!running && !childExited && pastDeadline()) {
+          if (outcome === 'late' && !childExited) {
+            // Ended now, not at the rollback: until it ends, its start holds the set's volume lock, which a sibling
+            // in this level waits for before the rollback can run.
+            const child = children.get(serviceName)!;
+            try {
+              process.kill(-child.pid!, 'SIGTERM');
+            } catch {
+              child.kill('SIGTERM');
+            }
             throw new Error(
               `service "${serviceName}" was not ready after ${Math.round(timeoutMs! / 1000)}s: its container did not run yet ` +
                 `(an image pull counts too). If it just needs more time, raise services.${serviceName}.healthcheck.timeout_ms.`,
             );
           }
-          if (!running || childExited) {
+          if (outcome !== 'running' || childExited) {
             const status = exitStatus(children.get(serviceName)!);
             throw serviceExitedError(serviceName, `exited during startup${status ? ` (${status})` : ''}`, logFilePath);
           }

@@ -37,6 +37,9 @@ async function fakeDocker(run: string, { stale = false } = {}): Promise<void> {
       `  run) ${run} ;;`,
       `  inspect) if [ -e '${dir}/new' ]; then ${running('new')}; elif [ -e '${dir}/stale' ]; then ${running('old')}; else echo 'Error: No such object' >&2; exit 1; fi ;;`,
       `  stop|rm) rm -f '${dir}/new' '${dir}/stale' ;;`,
+      '  ps) ;;',
+      // The `docker run` script finds its volume labelled as this project's; Portler's own checks find none yet.
+      `  volume) case "$*" in *'index .Labels'*) echo '${dir}' ;; *) echo 'Error: No such volume' >&2; exit 1 ;; esac ;;`,
       "  *) echo 'Error: No such object' >&2; exit 1 ;;",
       'esac',
       '',
@@ -81,6 +84,28 @@ describe('a Docker service counts as started once its container runs', () => {
     const startedAt = Date.now();
     await assert.rejects(startPhase(config, 'docker', ['db'], { detach: true }), /service "db" was not ready after 1s: its container did not run yet/);
     assert.ok(Date.now() - startedAt < 5_000, 'it did not wait for the shell');
+  });
+
+  it('ends a start that missed its timeout, so a sibling waiting for the same volume set does not hang', async () => {
+    await fakeDocker('exec sleep 30');
+    await fs.writeFile(
+      path.join(dir, 'portler.yml'),
+      [
+        'services:',
+        '  db:',
+        '    image: example/db',
+        '    volumes: ["@pgdata:/data"]',
+        '    healthcheck: {command: "true", timeout_ms: 600}',
+        '  cache:',
+        '    image: example/cache',
+        '    volumes: ["@redis:/data"]',
+        '    healthcheck: {command: "true", timeout_ms: 600}',
+        '',
+      ].join('\n'),
+    );
+    const startedAt = Date.now();
+    await assert.rejects(startPhase(await loadConfig(dir), 'docker', ['db', 'cache'], { detach: true }), /was not ready after 1s: its container did not run yet/);
+    assert.ok(Date.now() - startedAt < 8_000, 'neither start waited for the other');
   });
 
   it('does not take a container of an earlier run, still running under the name, for the new one', async () => {
