@@ -169,6 +169,17 @@ export async function keptBytes(tool: string, url: string, signal: AbortSignal |
   return data;
 }
 
+/** What `use` makes of a release file's signature, kept (keptBytes): when `use` throws on the kept copy, it gets one
+ * read again from the network, since a kept one may be a mirror's error page. */
+export async function withKeptSignature<T>(tool: string, url: string, signal: AbortSignal | undefined, use: (signature: Buffer) => T | Promise<T>): Promise<T> {
+  try {
+    return await use(await keptBytes(tool, url, signal, false));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return use(await keptBytes(tool, url, signal, true));
+  }
+}
+
 /** What `use` makes of a kept file. When the kept copy gives nothing, or is not readable as one (a mirror's error page
  * kept by mistake), the file is read once more from the network. */
 export async function keptUsable<T>(tool: string, url: string, signal: AbortSignal | undefined, use: (text: string) => T | undefined): Promise<T | undefined> {

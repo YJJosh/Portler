@@ -3,10 +3,9 @@
  * SHA-256 of its `-bin` zip, and each zip has an OpenPGP signature (`.asc`) by Gradle's release key (pgp-keys.ts).
  * Gradle runs on Java: list `java@…` next to it, or it uses the shell's.
  */
-import { fetchBytes } from '../http.ts';
-import { parseSignature, pinnedKeys, verifyDetached, type PgpKey } from '../pgp.ts';
+import { assertKnownSigner, parseSignature, pinnedKeys, verifyDetached, type PgpKey } from '../pgp.ts';
 import { GRADLE_RELEASE_KEYS } from '../pgp-keys.ts';
-import { type Release, type RuntimeTool } from '../tool.ts';
+import { withKeptSignature, type Release, type RuntimeTool } from '../tool.ts';
 import { isObject } from '../../util/guards.ts';
 
 const SERVICES = 'https://services.gradle.org';
@@ -14,7 +13,8 @@ const SERVICES = 'https://services.gradle.org';
 const DISTRIBUTIONS = `${SERVICES}/distributions`;
 const VERSION = /^\d+(?:\.\d+)+(?:-(?:rc|milestone)-\d+[a-z]?)?$/;
 
-let keys: PgpKey[] | undefined;
+let pinned: PgpKey[] | undefined;
+const keys = (): PgpKey[] => (pinned ??= pinnedKeys(GRADLE_RELEASE_KEYS));
 
 /** Gradle's key before its current one, revoked as superseded at this time (Unix seconds): its signatures made before
  * then stay valid, as OpenPGP treats such a revocation, and none made after count. */
@@ -28,8 +28,7 @@ export function madeByRetiredKeyTooLate(fingerprint: string, created: number): b
 /** Throws unless a Gradle release key made `signature` over `file` (a path or its bytes), and the retired one only
  * before it was retired. */
 export async function verifyGradleSignature(file: string | Buffer, signature: Buffer, name: string): Promise<void> {
-  keys ??= pinnedKeys(GRADLE_RELEASE_KEYS);
-  const key = await verifyDetached(file, signature, keys, name);
+  const key = await verifyDetached(file, signature, keys(), name);
   if (madeByRetiredKeyTooLate(key.fingerprint, parseSignature(signature).issuers.created!)) {
     throw new Error(`${name} is signed by ${RETIRED_KEY}, which Gradle retired before this signature was made; nothing was installed`);
   }
@@ -60,7 +59,9 @@ export const gradle: RuntimeTool = {
           security: false,
           // Java code: the same file for every machine.
           has: () => true,
-          async artifacts() {
+          async artifacts(_target, signal) {
+            // Read first, so a zip signed by a key this Portler does not know is not downloaded.
+            await withKeptSignature('gradle', `${url}.asc`, signal, (signature) => assertKnownSigner(signature, keys(), file));
             return [
               {
                 url,
@@ -68,8 +69,8 @@ export const gradle: RuntimeTool = {
                 format: 'zip',
                 // A signature covers the file, not its name: the folder in it says it is this release.
                 root: `gradle-${version}`,
-                async verify(downloaded, signal) {
-                  await verifyGradleSignature(downloaded, await fetchBytes(`${url}.asc`, signal), file);
+                async verify(downloaded, verifySignal) {
+                  await withKeptSignature('gradle', `${url}.asc`, verifySignal, (signature) => verifyGradleSignature(downloaded, signature, file));
                 },
               },
             ];

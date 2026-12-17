@@ -32,7 +32,7 @@ An entry is `tool@version`: one entry, or a list such as `[node@24, go@1.27]`.
 | `python` | `3`, `3.13`, `3.13.5` | [python-build-standalone](https://github.com/astral-sh/python-build-standalone), as uv and mise use | Yes | Yes |
 | `java` | `21`, `21.0.9`, `corretto-21`, `zulu-17`, `8u442` | Each vendor's JDK, listed by [mise-java](https://mise-java.jdx.dev) | Some vendors | Yes |
 | `maven` | `3`, `3.9`, `3.9.9` (3.9.1 and later) | [Maven Central](https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/), where the Maven wrapper gets it | Yes | Yes |
-| `gradle` | `9`, `8.14`, `8.14.3` | [services.gradle.org](https://services.gradle.org/distributions/), where the Gradle wrapper gets it | Yes | Yes |
+| `gradle` | `9`, `8.14`, `8.14.3` (every release, back to 0.7) | [services.gradle.org](https://services.gradle.org/distributions/), where the Gradle wrapper gets it | Yes | Yes |
 | `rust` | `1`, `1.83`, `1.83.0` | [static.rust-lang.org](https://static.rust-lang.org), as rustup installs it | Yes | Yes |
 | `ruby` | `3`, `3.4`, `3.4.5` | [jdx/ruby](https://github.com/jdx/ruby), as mise installs it | No | Apple silicon |
 | `bun` | `1`, `1.2`, `1.2.20` | [GitHub releases](https://github.com/oven-sh/bun/releases) | 1.1.35 and later | Yes |
@@ -179,10 +179,10 @@ The archive's checksum comes from the same site as the archive, or from a list o
 - **Node.js:** `SHASUMS256.txt` counts only with a valid `SHASUMS256.txt.sig` from one of the Node.js releasers' keys ([nodejs/release-keys](https://github.com/nodejs/release-keys); RSA and Ed25519 keys). Releases before 6.9 have no `.sig` and are refused. A Node.js mirror must serve the `.sig` too, so unofficial-builds.nodejs.org, which has none, cannot be one.
 - **Swift:** swift.org publishes no checksum, only an OpenPGP signature of each file, checked against [Swift's release keys](https://www.swift.org/keys/all-keys.asc): only the key of that major version counts. The folder in the archive must also name the build asked for, since a signature does not cover a file's name.
 - **Zig:** each file's minisign signature, against the Zig project's key.
-- **Maven:** each archive's `.asc`, against the keys in the Apache Maven project's [KEYS](https://downloads.apache.org/maven/KEYS) file (its RSA and Ed25519 keys). The folder in the archive must also name the release asked for.
+- **Maven:** each archive's `.asc`, against the keys in the Apache Maven project's [KEYS](https://downloads.apache.org/maven/KEYS) file (its RSA and Ed25519 keys that have not expired). The folder in the archive must also name the release asked for.
 - **Gradle:** each zip's `.asc`, against [Gradle's keys](https://gradle.org/keys/): its signing subkey, and the key before it, which Gradle retired on 2026-08-08 at 12:00 UTC (not because it leaked) and which signed every release before 9.7.1 and 8.14.6. A signature that key made after then is refused. The folder in the zip must also name the release asked for.
 
-The Node.js, Zig, Maven and Gradle checks run on this machine; an image build relies on the checksum. A release signed with a key newer than your Portler is refused until Portler is updated. Portler does not check sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
+The Node.js, Zig, Maven and Gradle checks run on this machine; an image build relies on the checksum. Portler reads a Maven or Gradle signature before the download, so a release signed by a key it does not know is not downloaded. A release signed with a key newer than your Portler is refused until Portler is updated. Portler does not check sigstore signatures (Ruby, Erlang on macOS); from those it only reads the checksum. Plain `http` is only accepted for `localhost`, never as a redirect from `https`. An image built for `up docker` or `up k8s` downloads inside Docker, where only `https` works, so a `localhost` mirror serves local runs only.
 
 Behind a proxy, a company CA or a mirror such as JFrog Artifactory, see [Proxies and mirrors](/guide/mirrors).
 
@@ -258,7 +258,7 @@ Not every tool is covered by each source. Where one is not, `check` says "not co
 | `python`, `ruby`, `erlang` | Yes | No | Yes |
 | `bun`, `deno` | Yes, as far as OSV.dev has them | No | Yes |
 | `java` | Not covered | No | Temurin, Corretto, Zulu, Microsoft, Red Hat, SapMachine, Liberica, Oracle, Semeru, Dragonwell, OpenJDK |
-| `maven`, `gradle` | Yes, filed under the Maven packages `org.apache.maven:maven-core` and `org.gradle:gradle-core` | No | Yes, except Maven prereleases and Gradle 0.x |
+| `maven`, `gradle` | Yes, filed under the Maven packages `org.apache.maven:maven-core` and `org.gradle:gradle-core`, not the libraries the distribution bundles | No | Yes, except Maven prereleases and Gradle 0.x |
 | `rust`, `dotnet`, `elixir` | Not covered | No | Yes |
 | `zig`, `swift` | Not covered | No | Not covered |
 | `github:`, `gitlab:`, `forgejo:` | By the release's tag, on github.com, gitlab.com and codeberg.org | No | Not covered |

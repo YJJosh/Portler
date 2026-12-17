@@ -3,10 +3,9 @@
  * archive has its SHA-512 in a `.sha512` file next to it and an OpenPGP signature (`.asc`) by a Maven release manager
  * (pgp-keys.ts). Maven runs on Java: list `java@…` next to it, or it uses the shell's.
  */
-import { fetchBytes } from '../http.ts';
-import { pinnedKeys, verifyDetached, type PgpKey } from '../pgp.ts';
+import { assertKnownSigner, pinnedKeys, verifyDetached, type PgpKey } from '../pgp.ts';
 import { MAVEN_RELEASE_KEYS } from '../pgp-keys.ts';
-import { keptUsable, type Release, type RuntimeTool } from '../tool.ts';
+import { keptUsable, withKeptSignature, type Release, type RuntimeTool } from '../tool.ts';
 import { compareVersions } from '../versions.ts';
 
 const CENTRAL = 'https://repo.maven.apache.org/maven2';
@@ -49,6 +48,9 @@ export const maven: RuntimeTool = {
           async artifacts(_target, signal) {
             const sha512 = await keptUsable('maven', `${url}.sha512`, signal, (text) => sha512Of(text, file));
             if (!sha512) throw new Error(`${url}.sha512 holds no SHA-512 checksum of ${file}`);
+            keys ??= pinnedKeys(MAVEN_RELEASE_KEYS);
+            // Read first, so a file signed by a key this Portler does not know is not downloaded.
+            await withKeptSignature('maven', `${url}.asc`, signal, (signature) => assertKnownSigner(signature, keys!, file));
             return [
               {
                 url,
@@ -57,8 +59,7 @@ export const maven: RuntimeTool = {
                 // A signature covers the file, not its name: the folder in it says it is this release.
                 root: `apache-maven-${version}`,
                 async verify(downloaded, verifySignal) {
-                  keys ??= pinnedKeys(MAVEN_RELEASE_KEYS);
-                  await verifyDetached(downloaded, await fetchBytes(`${url}.asc`, verifySignal), keys, file);
+                  await withKeptSignature('maven', `${url}.asc`, verifySignal, (signature) => verifyDetached(downloaded, signature, keys!, file));
                 },
               },
             ];

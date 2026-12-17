@@ -623,6 +623,7 @@ describe('runtime tools: Maven, Gradle', () => {
     assert.equal(sha512Of(sum('c', 40), file), undefined, 'a SHA-1 is not a SHA-512');
     const url = `${MAVEN}/3.9.9/apache-maven-3.9.9-bin.tar.gz`;
     serve(`${url}.sha512`, sum('d', 128));
+    serve(`${url}.asc`, signDetached(Buffer.from('a release'), { hash: 10 }));
     const artifacts = await release('maven', METADATA, '3.9.9').artifacts(LINUX_ARM64);
     assert.deepEqual(artifacts.map(({ verify, ...rest }) => ({ ...rest, verify: typeof verify })), [
       { url, checksum: { algorithm: 'sha512', hex: sum('d', 128) }, format: 'tar.gz', root: 'apache-maven-3.9.9', verify: 'function' },
@@ -655,6 +656,14 @@ describe('runtime tools: Maven, Gradle', () => {
     await assert.rejects(installRelease(tool('maven'), maven, LINUX_X64), /the signature of apache-maven-3\.9\.9-bin\.tar\.gz does not match it; nothing was installed/);
     serve(`${goodUrl}.asc`, await fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', 'node-v24.11.0-SHASUMS256.txt.sig')));
     await assert.rejects(installRelease(tool('maven'), maven, LINUX_X64), /signed by C82FA3AE1CBEDC6BE46B9360C43CEC45C17AB93C, a key this Portler does not know/);
+    // A signature read for the first time, by a key Portler does not know: nothing is downloaded.
+    const newer = `${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz`;
+    serve(`${newer}.sha512`, sum('f', 128));
+    await keptText('maven', `${newer}.sha512`, undefined, true);
+    serve(`${newer}.asc`, await fs.readFile(path.join(import.meta.dirname, 'fixtures', 'pgp', 'node-v24.11.0-SHASUMS256.txt.sig')));
+    const before = requests.length;
+    await assert.rejects(installRelease(tool('maven'), release('maven', METADATA, '3.10.3'), LINUX_X64), /a key this Portler does not know/);
+    assert.ok(!requests.slice(before).some((request) => request.endsWith('.tar.gz')), 'the archive is not downloaded');
     serve(`${goodUrl}.asc`, signDetached(good, { hash: 10 }));
     const dir = await installRelease(tool('maven'), maven, LINUX_X64);
     assert.equal(execFileSync(path.join(dir, 'bin', 'mvn'), { encoding: 'utf8' }), 'apache-maven-3.9.9\n');
@@ -668,6 +677,7 @@ describe('runtime tools: Maven, Gradle', () => {
     assert.equal((await planVersion('gradle', '8.10', LINUX_X64)).version, '8.10.2');
     assert.equal((await planVersion('gradle', '8.10.0', LINUX_X64)).version, '8.10');
     await assert.rejects(planVersion('gradle', '8.9', LINUX_X64), /no gradle release matches gradle@8\.9/);
+    serve(`${DISTRIBUTIONS}/gradle-9.9.4-bin.zip.asc`, signDetached(Buffer.from('a release'), { hash: 10 }));
     const [artifact] = await release('gradle', GRADLE, '9.9.4').artifacts(LINUX_X64);
     assert.equal(artifact!.url, `${DISTRIBUTIONS}/gradle-9.9.4-bin.zip`);
     assert.deepEqual(artifact!.checksum, { algorithm: 'sha256', hex: sum('9') });
@@ -709,6 +719,7 @@ describe('runtime tools: Maven, Gradle', () => {
     serve(`${MAVEN}/maven-metadata.xml`, METADATA);
     serve(`${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz.sha512`, sum('e', 128));
     await keptText('maven', `${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz.sha512`, undefined, true);
+    serve(`${MAVEN}/3.10.3/apache-maven-3.10.3-bin.tar.gz.asc`, signDetached(Buffer.from('a release'), { hash: 10 }));
     const locked = await lockEntry('maven@3');
     assert.equal(locked.version, '3.10.3');
     const downloads = Object.values(locked.downloads!);
