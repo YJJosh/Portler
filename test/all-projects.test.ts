@@ -171,11 +171,25 @@ describe('ps --all', () => {
     const { code, stdout, stderr } = await portler(['ps', '-a', '--json']);
     assert.equal(code, 0, stderr);
     const byName = new Map((JSON.parse(stdout) as { projects: ProjectJson[] }).projects.map((entry) => [entry.name, entry]));
-    assert.match(byName.get('leaky')!.problems.join('\n'), /state\.json is a symbolic link/);
+    assert.match(byName.get('leaky')!.problems.join('\n'), /state\.json" is a symbolic link/);
     assert.match(byName.get('custom')!.config.error ?? '', /portler\.other\.yml/);
     assert.deepEqual(byName.get('custom')!.services, []);
     assert.match(stderr, /damaged\.json is not a readable project record/);
     await fs.rm(path.join(globalDir, 'projects', 'damaged.json'));
+  });
+
+  it('loads no portler.yml or preset through a link in another project\'s .portler', async () => {
+    const preset = await project('preset', 'services:\n  web:\n    use: ./.portler/preset.yml\n');
+    await recordKnownProject(preset, path.join(preset, 'portler.yml'));
+    await fs.mkdir(path.join(preset, '.portler'));
+    await fs.writeFile(path.join(root, 'outside.yml'), 'secret_key: 1\n');
+    await fs.symlink(path.join(root, 'outside.yml'), path.join(preset, '.portler', 'preset.yml'));
+    const { stdout } = await portler(['ps', '-a', '--json']);
+    const entry = (JSON.parse(stdout) as { projects: ProjectJson[] }).projects.find((candidate) => candidate.dir === preset)!;
+    assert.equal(entry.status, 'unknown');
+    assert.match(entry.config.error ?? '', /not safe to read/);
+    assert.doesNotMatch(stdout, /secret_key/);
+    assert.match(entry.problems.join('\n'), /symbolic link/);
   });
 
   it('does not block on a FIFO in another project\'s .portler', async () => {

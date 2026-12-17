@@ -8,7 +8,7 @@ import { readPids, serviceLiveness } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
 import { pidsPath } from '../../process/pids.ts';
 import { launchContextPath, launchedServices, readLaunchContext } from '../../k8s/index.ts';
-import { portlerDir, readState, statePath } from '../../state/index.ts';
+import { assertUsablePortlerDir, portlerDir, readState, statePath } from '../../state/index.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
@@ -175,12 +175,19 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
   const problems: string[] = [];
   const folder = await folderState(known.dir);
   if (folder === 'unknown') problems.push(`cannot tell whether ${known.dir} still exists`);
-  const { config, file, error } = folder === 'present' ? await loadProjectConfig(known) : { config: null, file: known.record?.file ?? null, error: null };
+  // As every command checks its own: a link anywhere in `.portler/` (a preset or --file there too) is never followed.
+  const unsafe = folder === 'present' ? await assertUsablePortlerDir(known.dir, { stopOnly: true }).then(() => null, (unsafeError: Error) => unsafeError.message) : null;
+  if (unsafe !== null) problems.push(unsafe);
+  const { config, file, error } = folder === 'present' && unsafe === null
+    ? await loadProjectConfig(known)
+    : { config: null, file: known.record?.file ?? null, error: unsafe === null ? null : 'not loaded: its .portler/ is not safe to read' };
 
   // A folder that is gone (or cannot be checked) leaves only the copy of its pids.json; one that cannot be checked and
   // has no copy: what runs there is not known.
   const current = known.copies.find((copy) => copy.kind === 'current')?.pids ?? null;
-  const read: ProjectState = folder === 'present'
+  const read: ProjectState = unsafe !== null
+    ? { pids: undefined, state: false, k8s: 'absent' }
+    : folder === 'present'
     ? await readProjectState(known.dir, problems)
     : { pids: folder === 'unknown' ? current ?? undefined : current, state: false, k8s: 'absent' };
   const pids = read.pids ?? null;
