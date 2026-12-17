@@ -212,6 +212,9 @@ export function imageRuntimeDir(tool: string, version: string): string {
   return `${RUNTIMES_DIR}/${toolFolder(tool)}/${version}`;
 }
 
+/** What the install step prints, then the tool and version, when a download fails. */
+export const DOWNLOAD_FAILED = 'portler: could not download';
+
 /** Downloads the files for the image's architecture, checks each against the checksum this machine read, unpacks them.
  * A login comes in as a curl config from a BuildKit secret, so it never ends up in a layer; curl sends its
  * Authorization header to that host only, not across a redirect. */
@@ -242,7 +245,8 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     // url, checksum algorithm, checksum, format, folder in the archive, curl config with the login, files to leave out
     'get() {',
     // A stalled mirror fails the build instead of hanging it: no connection in 30 s, or under 1 byte/s for 60 s.
-    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download`,
+    // The line Portler looks for when the build fails, to say what could not be downloaded.
+    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download || { echo ${quote(`${DOWNLOAD_FAILED} ${runtime.tool} ${runtime.version}`)} >&2; exit 1; }`,
     '  echo "$3  /tmp/runtime.download" | "$2sum" -c -',
     // A bare program, named as the folder argument says.
     '  if [ "$4" = file ]; then mkdir -p "$dir" && mv /tmp/runtime.download "$dir/$5" && chmod 755 "$dir/$5"; return; fi',

@@ -16,7 +16,16 @@ export function commandLine(command: string, args: string[]): string {
  * Stream output with a `[prefix]` per line; rejects on a non-zero exit. An aborted `signal` stops the process group and
  * rejects once it has exited, so a cancelled apply is over before a rollback deletes what it applied.
  */
-export function runStreaming(command: string, args: string[], prefix: string, cwd?: string, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<void> {
+export function runStreaming(
+  command: string,
+  args: string[],
+  prefix: string,
+  cwd?: string,
+  signal?: AbortSignal,
+  env?: NodeJS.ProcessEnv,
+  /** Says from the end of the output why the command failed; undefined keeps the plain "command failed". */
+  explain?: (output: string) => string | undefined,
+): Promise<void> {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, detached: signal !== undefined, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -24,6 +33,14 @@ export function runStreaming(command: string, args: string[], prefix: string, cw
 
     if (child.stdout) prefixStream(prefix, child.stdout, process.stdout, signal);
     if (child.stderr) prefixStream(prefix, child.stderr, process.stderr, signal);
+    let output = '';
+    if (explain) {
+      const keep = (chunk: Buffer | string): void => {
+        output = (output + chunk.toString()).slice(-65536);
+      };
+      child.stdout?.on('data', keep);
+      child.stderr?.on('data', keep);
+    }
 
     child.on('error', (error) => {
       void cleanup().then(() => reject(new Error(`failed to run ${command}: ${error.message}`)), reject);
@@ -32,7 +49,7 @@ export function runStreaming(command: string, args: string[], prefix: string, cw
       void cleanup().then(() => {
         if (signal?.aborted) reject(signal.reason);
         else if (code === 0) resolve();
-        else reject(new Error(`command failed (exit ${code ?? 'signal'}): ${commandLine(command, args)}`));
+        else reject(new Error(explain?.(output) ?? `command failed (exit ${code ?? 'signal'}): ${commandLine(command, args)}`));
       }, reject);
     });
   });

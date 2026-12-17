@@ -88,6 +88,10 @@ https://nodejs.org/dist/index.json (without a proxy): no data for 30 s
 
 After a redirect, the message names the URL that failed and the request that redirected to it (`redirected from …`). A URL in a message never carries a login or a query.
 
+When mise cannot get through the proxy for a [`mise:` entry](/guide/runtimes#any-tool-mise-installs), Portler gives the same short line instead of mise's retry messages (`could not reach https://api.github.com/… (through the proxy http://127.0.0.1:3128 from HTTPS_PROXY): cannot connect to the proxy: Connection refused (os error 111)`). When the build of a [generated image](#in-docker-and-kubernetes-mode) fails on a download, the last line names the service, the tool and curl's error (`the image build for app could not download jq 1.7.1: curl: (7) Failed to connect to …`), and repeats the warning about a proxy on this machine when there is one.
+
+A mistake in the user config file (an unknown key, a value of the wrong type) is shown as one, with the file and a suggestion for a misspelled key (`the user config ~/.portler/config.yml: unknown key "proxi" (did you mean "proxy"?)`), not as the install error of a project.
+
 ## Company CA
 
 Every download checks the server's certificate. Portler trusts:
