@@ -134,7 +134,11 @@ path in the PR description.
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
-    exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`).
+    exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`). The
+    rollback of a failed startup also counts a group whose leader it spawned
+    and whose group it found alive at every check (each 50 ms) since that leader
+    exited, for the same pid and start identity (`startedHere` in `src/process/stop.ts`, the
+    group watch in `startPhase`, `src/cli/commands/up.ts`).
     The same check runs on the copy of a project's `pids.json` in
     `~/.portler/runs/` (`src/process/pids.ts`), a second record of what it
     started: `clean --global` stops a project whose folder is gone by it
