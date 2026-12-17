@@ -785,7 +785,8 @@ export async function startPhase(
           if (containerRunning === undefined) return;
           const slowStep = service.docker!.build && !service.docker!.build.generated ? 'an image build' : 'an image pull';
           const notice = setTimeout(() => {
-            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (${slowStep} can take a while; Ctrl-C stops and rolls back)\n`);
+            const cancel = options.signal ? '; Ctrl-C stops and rolls back' : '';
+            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run (${slowStep} can take a while${cancel})\n`);
           }, CONTAINER_WAIT_NOTICE_MS);
           let running: boolean;
           try {
@@ -992,7 +993,6 @@ export async function startServices(
       return stack;
     }, { signal, purpose: 'portler up is starting services' });
 
-    if (stack.detached) return 0;
     // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is
     // listed then, so the teardown stops the children this process holds directly.
     const foregroundTeardown = async (teardownOptions?: ForegroundTeardownOptions): Promise<string[]> =>
@@ -1004,6 +1004,7 @@ export async function startServices(
       await foregroundTeardown({ keepAdopted: false });
       return cancellation.exitCode()!;
     }
+    if (stack.detached) return 0;
 
     return await cancellation.handOff(() => waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive }));
   } catch (error) {
