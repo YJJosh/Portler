@@ -125,7 +125,7 @@ describe('what the project records', () => {
   });
 
   it('keeps --prod across down and up, and refuses a share for it', () => {
-    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db' })] });
+    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db' }), running('api', { prod: true })] });
     const volumes = [volume('portler-p-x-data', 'data', { users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
     assert.deepEqual(args(planUp(prod, { services: [], volumeSet: 'x', share: undefined }, volumes, {})), [['down'], ['up', '-d', '--prod', '--volume-set', 'x']]);
     assert.ok(isBlocked(planUp(prod, { services: [], volumeSet: undefined, share: 'tailscale' }, volumes, {})));
@@ -139,7 +139,7 @@ describe('what the project records', () => {
   });
 
   it('refuses to relaunch services on different volume sets without a picked set', () => {
-    const stack = project('two', { status: 'running', services: [running('a', { mode: 'docker', container: 'c-a' }), running('b', { mode: 'docker', container: 'c-b' })] });
+    const stack = project('two', { status: 'running', services: [running('a', { mode: 'docker', container: 'c-a' }), running('b', { mode: 'docker', container: 'c-b' }), running('web')] });
     const user = (container: string) => [{ container, state: 'running', project: stack.dir, service: null }];
     const volumes = [
       volume('portler-two-x-a--red', 'a', { volumeSet: 'red', users: user('c-a') }),
@@ -157,7 +157,7 @@ describe('what the project records', () => {
   });
 
   it('stops and starts again, after asking, when services on different sets get one picked set', () => {
-    const stack = project('two', { status: 'running', services: [running('a', { mode: 'docker', container: 'c-a' }), running('b', { mode: 'docker', container: 'c-b' })] });
+    const stack = project('two', { status: 'running', services: [running('a', { mode: 'docker', container: 'c-a' }), running('b', { mode: 'docker', container: 'c-b' }), running('web')] });
     const user = (container: string) => [{ container, state: 'running', project: stack.dir, service: null }];
     const volumes = [
       volume('portler-two-x-a--red', 'a', { volumeSet: 'red', users: user('c-a') }),
@@ -195,7 +195,7 @@ describe('what the project records', () => {
   });
 
   it('stops first when a base stack starts a dead service recorded on a set', () => {
-    const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
+    const stack = project('blue2', { status: 'running', services: [running('web', { mode: 'docker', container: 'b-web' }), running('api'), service('db', { mode: 'docker', status: 'dead', volumeSet: 'blue' })] });
     const volumes = [volume('portler-blue2-x-web', 'web', { users: [{ container: 'b-web', state: 'running', project: stack.dir, service: 'web' }] })];
     assert.deepEqual(args(planUp(stack, keep, volumes, {})), [['down'], ['up', '-d']]);
   });
@@ -228,6 +228,18 @@ describe('what the project records', () => {
     const mixed = project('pr3', { status: 'running', services: [running('web', { prod: true }), running('api'), service('worker')] });
     assert.match((planRestart(mixed, [], {}) as { blocked: string }).blocked, /some services with --prod/);
     assert.ok(isBlocked(planUp(mixed, keep, [], {})));
+  });
+
+  it('starts a stack whose services all died with restart, which replays how they ran', () => {
+    const crashed = project('crash', { services: [service('db', { status: 'dead', prod: true, image: 'pg@1', mode: 'docker', volumeSet: 'blue' }), service('api', { status: 'dead', prod: true })] });
+    assert.deepEqual(args(planUp(crashed, keep, [], {})), [['restart']]);
+    assert.deepEqual(args(planRestart(crashed, [], {})), [['restart']]);
+    assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; u without a new set or share/);
+  });
+
+  it('does not relaunch a stack that runs only in containers, as up and up docker look the same', () => {
+    const boxed = project('boxed', { status: 'running', services: [running('db', { mode: 'docker', container: 'b-db' }), running('cache', { mode: 'docker', container: 'b-c' })] });
+    assert.match((planUp(boxed, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers, maybe from "portler up docker"/);
   });
 
   it('names --prod when it starts a stopped service beside production ones', () => {

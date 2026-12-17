@@ -165,6 +165,14 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const all = project.services.map((service) => service.name);
   const running = runningServices(project).map((service) => service.name);
   const wanted = choice.services.length > 0 ? choice.services : all;
+  const dead = project.services.filter((service) => service.status === 'dead');
+  if (running.length === 0 && dead.length > 0) {
+    // Portler still records how they ran (--prod, images, set, run mode); `restart` starts them again that way.
+    if (choice.volumeSet !== undefined || choice.share !== undefined) {
+      return { blocked: `${project.name}'s services died; u without a new set or share starts them again as they ran, or run portler down first` };
+    }
+    return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...fileArgs(project)], env)] };
+  }
   if (running.length === 0) {
     return { up: true, steps: [step(project.dir, ['up', '-d', ...named(project, choice.services), ...settingArgs(choice, true), ...fileArgs(project)], env)] };
   }
@@ -173,7 +181,6 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   if (!prod) return mixedProd(project);
 
   const now = currentSettings(project, volumes);
-  const dead = project.services.filter((service) => service.status === 'dead');
   const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
   // `restart` replays a dead service's recorded set, for its dependencies too, and has no flag for the base set: on
   // base, a dead service recorded on a set needs `down` first. (A stopped service has no record, so no set.)
@@ -184,6 +191,11 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   // `now.share` undefined: services run with different shares, so any picked share changes some of them.
   const shareChanged = choice.share !== undefined && choice.share !== now.share;
   if (setChanged || shareChanged) {
+    // `up docker` runs every service in a container, plain `up` only the ones with an image; the JSON does not say
+    // which started the stack, so the app does not guess. (One local service means plain `up`.)
+    if (runningServices(project).every((service) => service.mode === 'docker')) {
+      return { blocked: `${project.name} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
+    }
     if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };
     if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${project.name}'s services run on different volume sets; pick one first` };
     if (now.share === undefined && choice.share === undefined) return { blocked: `${project.name}'s services run with different shares; pick one first` };
@@ -260,7 +272,8 @@ export function planDown(project: Project, services: readonly string[] = [], env
 export function planRestart(project: Project, services: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): Outcome {
   const refused = blockedByProject(project);
   if (refused) return refused;
-  if (runningServices(project).length === 0) return { blocked: `${project.name} is not running; u starts it` };
+  const dead = project.services.some((service) => service.status === 'dead');
+  if (runningServices(project).length === 0 && !dead) return { blocked: `${project.name} is not running; u starts it` };
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const proxyOnly = onlyProxy(project, services);
   if (proxyOnly) return proxyOnly;

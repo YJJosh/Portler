@@ -49,13 +49,15 @@ Services are known once a project has run: in a folder that never ran, `portler 
 
 ## What each key runs
 
-Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key (`q` or Ctrl-C quits). They run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows. A project started with `--file`, `--prod` or `--image` pins keeps them when the app starts it again; for a stack in Kubernetes the app runs `down k8s` and leaves starting it to `portler up k8s`.
+Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key (`q` or Ctrl-C quits). They run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows. A project started with `--file`, `--prod` or `--image` pins keeps them when the app starts it again; for a stack in Kubernetes the app runs `down k8s` and leaves starting it to `portler up k8s`. A stack that runs only in containers may have come from `portler up docker`, which the lists do not show, so the app does not stop and start it with a new set or share; run `portler down` and `portler up [docker] -d` yourself.
 
 | Key | Runs | Asks first |
 | --- | --- | --- |
 | `u` on a stopped project | `portler up -d [service...] [--volume-set <set>] [--share <target>]` | no |
 | `u` on a running project, same settings | `portler restart <service...>` for the picked services that do not run (`up` refuses running ones) | no |
 | `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings | yes |
+| `u` after that failed | the same `down` and `up` again (the stack may be half down) | yes |
+| `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set) | no |
 | `d` | `portler down [service...]` | yes |
 | `r` | `portler restart [service...]` | no |
 | `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |

@@ -251,7 +251,7 @@ describe('after review', () => {
   });
 
   it('runs the failed relaunch again until one succeeds, with its --prod and --image pins', async () => {
-    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@1' })] });
+    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@1' }), running('api', { prod: true })] });
     const screen = new ProjectScreen(prod.dir);
     const { app, host } = start(screen);
     const volumes = [volume('portler-p-x-data', 'data', { owner: prod.dir, ownerKind: 'folder', ownerFolder: 'present', users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
@@ -261,9 +261,9 @@ describe('after review', () => {
       host.runs.push(plan);
       return code;
     };
-    type(app, DOWN, ENTER, DOWN, ENTER, 'n', 'e', 'w', '1', ENTER);
+    type(app, DOWN, DOWN, ENTER, DOWN, ENTER, 'n', 'e', 'w', '1', ENTER);
     assert.match(text(app), /base -> new1/);
-    const stopped = { ...prod, status: 'stopped' as const, services: [service('db', { mode: 'docker' })] };
+    const stopped = { ...prod, status: 'stopped' as const, services: [service('db', { mode: 'docker' }), service('api')] };
     for (const snapshot of [prod, stopped, stopped]) {
       app.setSnapshot({ ps: { projects: [snapshot], problems: [] }, volumes: { ...VOLUMES, volumes }, warnings: [] });
       type(app, 'u', 'y');
