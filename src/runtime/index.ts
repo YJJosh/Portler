@@ -7,7 +7,7 @@ import path from 'node:path';
 import { UnreachableError } from './http.ts';
 import { hostTarget } from './platform.ts';
 import { lockedPlan, projectLock, type RuntimeLock } from './lock.ts';
-import { installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
+import { changedBins, installedMatch, installDir, installRelease, log, planVersion, type Plan } from './store.ts';
 import { InstallerError } from './tool.ts';
 import { splitEntry } from './tools.ts';
 import type { EnvMap } from '../types/index.ts';
@@ -61,6 +61,7 @@ async function resolve(entries: readonly string[], lock: RuntimeLock | undefined
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
   for (const entry of entries) {
     const plan = await ensureInstalled(entry, lock, signal);
+    await noteChangedInstall(plan);
     const home = plan.tool.home?.(plan.dir) ?? plan.dir;
     await plan.tool.prepare?.(home, hostTarget());
     const env = plan.tool.env(home);
@@ -72,6 +73,20 @@ async function resolve(entries: readonly string[], lock: RuntimeLock | undefined
 }
 
 const resolved = new Map<string, Promise<RuntimeEnv>>();
+const noted = new Set<string>();
+
+/** Warns once per install whose programs a self-update (`bun upgrade`, `deno upgrade`) replaced: every project that
+ * uses this version runs the changed one, also with a lock. */
+async function noteChangedInstall(plan: Plan): Promise<void> {
+  if (noted.has(plan.dir)) return;
+  const changed = await changedBins(plan.tool, plan.dir);
+  if (changed.length === 0) return;
+  noted.add(plan.dir);
+  log(
+    `warning: ${plan.tool.name} ${plan.version} in ${plan.dir} is not what Portler installed: ${changed.join(', ')} changed, maybe by a self-update. ` +
+      `Every project with this version runs the changed one; remove that folder to install ${plan.version} again, and change runtime: for another version`,
+  );
+}
 
 /** Installs what is missing and returns what the tools add to the environment. Once per distinct list and lock in a
  * Portler process. Throws when an entry cannot be resolved or installed. */

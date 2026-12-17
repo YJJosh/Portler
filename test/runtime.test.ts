@@ -313,6 +313,25 @@ describe('runtime: commands on this machine', () => {
     '    service: legacy',
   ];
 
+  it('warns when a self-update replaced a program of the shared install', async () => {
+    const dir = await project(['runtime: node@24', 'tasks:', '  v: node']);
+    assert.equal((await portler(dir, ['run', 'v'])).status, 0);
+    const install = path.join(dir, '.global', 'runtimes', 'node', `24.2.0-${HOST}`);
+    const clean = await portler(dir, ['run', 'v']);
+    assert.doesNotMatch(clean.stderr, /is not what Portler installed/, 'an untouched install');
+    // What `bun upgrade` does to its own file.
+    const program = path.join(install, 'bin', 'node');
+    await fs.writeFile(program, '#!/bin/sh\necho node 99.0.0\n', { mode: 0o755 });
+    const changed = await portler(dir, ['run', 'v']);
+    assert.equal(changed.stdout, 'node 99.0.0\n');
+    assert.match(changed.stderr, new RegExp(`\\[portler\\] runtime: warning: node 24\\.2\\.0 in ${install} is not what Portler installed: bin/node changed, maybe by a self-update\\. Every project with this version runs the changed one; remove that folder to install 24\\.2\\.0 again`));
+    // An install from before Portler kept the sizes is not judged.
+    const marker = path.join(install, '.portler-runtime.json');
+    const { bins: _bins, ...old } = JSON.parse(await fs.readFile(marker, 'utf8')) as Record<string, unknown>;
+    await fs.writeFile(marker, JSON.stringify(old));
+    assert.doesNotMatch((await portler(dir, ['run', 'v'])).stderr, /is not what Portler installed/);
+  });
+
   it('downloads, checks and unpacks a missing version once, and runs tasks with each owner\'s tools', async () => {
     const dir = await project(YAML);
     const before = upstream.requests.length;
