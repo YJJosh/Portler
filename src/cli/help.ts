@@ -75,8 +75,8 @@ Before anything starts, "up" refuses an existing "@" volume not labelled as this
 project's (portler.project), naming the label and the owner it expects; --volume-set
 <name> gives this checkout new, empty data instead. A Docker service counts as started
 only once its container runs: one that exits first fails with its exit code and the last
-lines of its log. The healthcheck timeout counts from the start, so an image pull uses
-part of it; a container that does not run by then is stopped.`,
+lines of its log. Its healthcheck timeout counts from when the container runs, so an
+image pull does not use it up; after 10 s without the container, "up" says it waits.`,
   },
   down: {
     group: 'Run',
