@@ -2,6 +2,7 @@ import { mergeEnvMaps } from '../../config/env-spec.ts';
 import { configForRunMode, loadConfig } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { renderK8sProd, renderManifests, writeManifestFiles } from '../../k8s/index.ts';
+import { generatedEntries } from '../../runtime/dockerfile.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PortlerConfig, ServiceConfig } from '../../types/index.ts';
 import { podSettingFlags, UsageError, type ParsedArgs } from '../args.ts';
@@ -118,6 +119,8 @@ export async function commandK8s(args: ParsedArgs): Promise<number> {
   const config = configForRunMode(rawConfig, 'k8s');
 
   validateK8sMode(config, selectedNames);
+  // As `up k8s`: an image Portler would build from runtime: entries it cannot install is refused here, not at deploy.
+  generatedEntries(config, selectedNames);
 
   return withLifecycleLock(config.projectDir, async () => {
     // Manifests must not carry this machine's shared URLs.

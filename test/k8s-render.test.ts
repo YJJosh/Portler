@@ -551,6 +551,15 @@ services:
     assert.deepEqual(containerOf(docs, 'web').securityContext, { allowPrivilegeEscalation: false, capabilities: { drop: ['ALL'] } });
   });
 
+  it('refuses, as up k8s does, an image Portler would build from entries no image can install', async () => {
+    await writeConfig('services:\n  api:\n    runtime: swift@6\n    command: swift run\n    port: 8080\n    port_env: PORT\n');
+    await renderFails([], /^Error: swift@6: a generated image cannot install swift yet, .* \(such as a swift:6\.<minor> tag\)/);
+    await writeConfig('services:\n  api:\n    runtime: maven@3\n    command: mvn x\n    port: 8080\n');
+    await renderFails([], /^Error: service "api": maven@3 runs on java, and a generated image has no java of its own/);
+    await writeConfig('services:\n  api:\n    runtime: swift@6.1\n    image: swift:6.1\n    command: swift run\n    port: 8080\n');
+    assert.equal((await render()).code, 0, 'a service with its own image builds nothing');
+  });
+
   it('masks Secret values on stdout but writes them to .portler/k8s', async () => {
     await writeConfig('services:\n  api:\n    image: example/api:1\n    env: { API_TOKEN: { value: real-token, secret: true }, MODE: dev }\n');
     const result = await render();

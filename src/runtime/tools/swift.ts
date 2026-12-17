@@ -87,6 +87,12 @@ function thisPlatform(): string | undefined {
   return hosts.get(key);
 }
 
+/** The official image for a selector: Docker Hub tags Swift by major.minor or full version, never by major alone. */
+function swiftImage(selector: string): string {
+  if (/^\d+\.\d+(\.\d+)?$/.test(selector)) return `swift:${selector}`;
+  return /^\d+$/.test(selector) ? `a swift:${selector}.<minor> tag` : 'swift:latest';
+}
+
 export const swift: RuntimeTool = {
   name: 'swift',
   source: () => 'https://download.swift.org',
@@ -162,11 +168,12 @@ export const swift: RuntimeTool = {
   },
   unsupported(target) {
     if (target.os === 'darwin') {
-      return 'Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image (such as swift:6)';
+      return 'Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image (such as swift:latest)';
     }
-    if (target.libc === 'musl') return 'swift.org has no build for musl Linux (such as Alpine); use a glibc distribution, or an image such as swift:6';
+    if (target.libc === 'musl') return 'swift.org has no build for musl Linux (such as Alpine); use a glibc distribution, or an image such as swift:latest';
     return undefined;
   },
-  imageLimit: 'a generated image cannot install swift yet, as swift.org publishes no checksum an image build could check; give the service its own image (such as swift:6), or run it without Docker or Kubernetes mode',
+  imageLimit: (selector) =>
+    `a generated image cannot install swift yet, as swift.org publishes no checksum an image build could check; give the service its own image (such as ${swiftImage(selector)}), or run it without Docker or Kubernetes mode`,
   env: (dir) => ({ paths: [`${dir}/usr/bin`], env: {}, defaults: {} }),
 };
