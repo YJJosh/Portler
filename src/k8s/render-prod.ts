@@ -230,7 +230,7 @@ function classifyEnvKey(
       : undefined,
   };
 
-  const resolved = resolveEnvValue(rawValue, assignments, resolveOptions);
+  const resolved = resolveEnvValue(rawValue, assignments, { ...resolveOptions, envValue: true });
   if (readSecret) return { kind: 'secret', optional: false };
   if (explicitSecret !== false && containsK8sUrlPassword(resolved)) {
     return { kind: 'secret', optional: false };

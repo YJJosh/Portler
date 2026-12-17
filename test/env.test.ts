@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { checkoutId, defaultDockerContainer } from '../src/config/naming.ts';
 import { buildGeneratedEnv } from '../src/env/generate.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
-import { resolveEnvMap, resolveEnvValue } from '../src/env/resolve.ts';
+import { resolveEnvMap, resolveEnvValue, resolveShellCommand } from '../src/env/resolve.ts';
 import { normalizeEnvSpecs } from '../src/config/env-spec.ts';
 import { parseDotEnv } from '../src/parse/dotenv.ts';
 import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, composeProjectEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
@@ -64,13 +64,27 @@ describe('resolveEnvValue', () => {
     for (const [value, expected] of cases) assert.equal(resolveEnvValue(value, assignments), expected, String(value));
   });
 
-  it('rejects ${} and an unclosed ${a.b}, keeps them as text escaped with $$, and leaves ${a.b + 1} and ${a.b.c} alone', () => {
-    assert.throws(() => resolveEnvValue('${}', assignments), { message: '"${}" names no reference; write a service and property, like ${web.port}. If you mean the text "${}" itself, write "$${}".' });
-    assert.throws(() => resolveEnvValue('x ${api.port', assignments), { message: '"${api.port" has no closing "}"; write ${api.port}. If you mean the text "${api.port" itself, write "$${api.port".' });
-    assert.throws(() => resolveEnvValue('${api.', assignments), /"\$\{api\." has no closing "\}"/);
-    assert.equal(resolveEnvValue('$${} $${api.port', assignments), '${} ${api.port');
-    assert.equal(resolveEnvValue('$${api.port}', assignments), '${api.port}');
-    assert.equal(resolveEnvValue('node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" ${api.port}', assignments), 'node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" 52001');
+  it('in an env value, rejects ${} and an unclosed ${a.b}, keeps them as text escaped with $$, and leaves ${a.b + 1} alone', () => {
+    const value = { envValue: true };
+    assert.throws(() => resolveEnvValue('${}', assignments, value), { message: '"${}" names no reference; write a service and property, like ${web.port}. If you mean the text "${}" itself, write "$${}".' });
+    assert.throws(() => resolveEnvValue('x ${api.port', assignments, value), { message: '"${api.port" has no closing "}"; write ${api.port}. If you mean the text "${api.port" itself, write "$${api.port".' });
+    assert.throws(() => resolveEnvValue('${api.', assignments, value), { message: '"${api." names no property; write one and a closing "}", like ${api.port}. If you mean the text "${api." itself, write "$${api.".' });
+    // A `}` further on, after another reference, does not close it.
+    assert.throws(() => resolveEnvValue('${api.port ${api.port}', assignments, value), /"\$\{api\.port" has no closing "\}"/);
+    assert.equal(resolveEnvValue('$${} $${api.port', assignments, value), '${} ${api.port');
+    assert.equal(resolveEnvValue('$${api.port ${api.port}', assignments, value), '${api.port 52001');
+    assert.equal(resolveEnvValue('$${api.port}', assignments, value), '${api.port}');
+    assert.equal(resolveEnvValue('node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" ${api.port}', assignments, value), 'node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" 52001');
+    assert.deepEqual(resolveEnvMap({ A: '$${}', B: '${api.port}' }, assignments), { A: '${}', B: '52001' }, 'env maps are env values');
+    assert.throws(() => resolveEnvMap({ A: '${}' }, assignments), /names no reference/);
+  });
+
+  it('passes ${} and an unclosed ${a.b on as written in a command, where a shell or script may mean them', () => {
+    for (const command of ["node -e 'console.log(/[.*+?^${}()|]/)'", 'echo ${api.port', 'echo $${} $${api.port']) {
+      assert.equal(resolveEnvValue(command, assignments), command);
+      assert.deepEqual(resolveShellCommand(command, assignments), { command, env: {} });
+    }
+    assert.equal(resolveEnvValue('echo ${api.port} $${api.port}', assignments), 'echo 52001 ${api.port}');
   });
 
   it('rejects unknown properties and services without assignments, whole or interpolated', () => {

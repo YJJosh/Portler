@@ -335,15 +335,19 @@ function noServices(root: UnknownMap, file: string): NoServicesError {
   return error;
 }
 
-// `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
-// so PROJECT_NAME_BOUNDARY stays unambiguous.
-/** A URL scheme (RFC 3986): Portler cannot know which ones the app speaks, only that the URL it prints is one. */
+/**
+ * A URL scheme (RFC 3986): Portler cannot know which ones the app speaks, only that the URL it prints is one. Schemes
+ * are case-insensitive; Portler writes them in lowercase, as URLs usually do.
+ */
 function optionalProtocol(value: unknown, name: string): string | undefined {
   const protocol = optionalString(value, name);
-  if (protocol === undefined || /^[a-z][a-z0-9+.-]*$/.test(protocol)) return protocol;
+  if (protocol === undefined || /^[a-z][a-z0-9+.-]*$/i.test(protocol)) return protocol?.toLowerCase();
   const scheme = /^([a-z][a-z0-9+.-]*):\/*$/i.exec(protocol)?.[1]?.toLowerCase();
-  throw new Error(`${name} "${protocol}" is not a URL scheme: use lowercase letters, digits, "+", "." or "-", starting with a letter${scheme ? ` ("${scheme}", without "://")` : ''}`);
+  throw new Error(`${name} "${protocol}" is not a URL scheme: use letters, digits, "+", "." or "-", starting with a letter${scheme ? ` ("${scheme}", without "://")` : ''}`);
 }
+
+// `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
+// so PROJECT_NAME_BOUNDARY stays unambiguous.
 
 function normalizeProjectName(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;

@@ -468,11 +468,16 @@ describe('Docker names and URL schemes', () => {
       ['image: "x:::"', /^services\.web\.image "x:::" is not a Docker image name/],
       ['image: ""', /^services\.web\.image "" is not a Docker image name/],
       ['image: Example/Web', /^services\.web\.image "Example\/Web" is not a Docker image name/],
+      ['image: Example/web', /^services\.web\.image "Example\/web" is not a Docker image name/],
+      ['image: LOCALHOST/app', /is not a Docker image name/],
       ['docker: "x:::"', /^services\.web\.docker "x:::" is not a Docker image name/],
       ['docker: {image: "a b"}', /^services\.web\.docker\.image "a b" is not a Docker image name/],
       ['image: redis:8\n    container_name: "Bad Name!"', /^services\.web\.container_name "Bad Name!" is not a Docker container name/],
       ['protocol: "http://"', /^services\.web\.protocol "http:\/\/" is not a URL scheme: .*\("http", without ":\/\/"\)$/],
       ['protocol: "ht tp"', /^services\.web\.protocol "ht tp" is not a URL scheme/],
+      ['image: app@sha256:' + 'a'.repeat(63), /is not a Docker image name/],
+      ['image: app@sha256:' + 'A'.repeat(64), /is not a Docker image name/],
+      [`image: ${'a'.repeat(256)}:1`, /is not a Docker image name/],
     ];
     for (const [keys, message] of bad) {
       const dir = await makeProject({ 'portler.yml': `services:\n  web:\n    command: x\n    ${keys}\n` });
@@ -487,9 +492,21 @@ describe('Docker names and URL schemes', () => {
       'image: redis:8\n    container_name: my_db.1',
       'protocol: postgres',
       'protocol: git+ssh',
+      'protocol: HTTPS',
+      'image: registry.example.com:5000/team/api:V1',
+      'image: Localhost:5000/app',
+      'image: localhost/app',
+      'image: registry:5000/app',
+      `image: ${'a'.repeat(255)}:1`,
+      'image: app@sha512:' + 'b'.repeat(128),
+      'docker: true\n    image: redis:8',
     ]) {
       const dir = await makeProject({ 'portler.yml': `services:\n  web:\n    command: x\n    ${keys}\n` });
       await loadConfig(dir);
     }
+    // Schemes are case-insensitive; the URLs Portler prints use lowercase.
+    const upper = await makeProject({ 'portler.yml': 'protocol: HTTP\nservices:\n  web:\n    command: x\n    protocol: HTTPS\n  api:\n    command: x\n' });
+    const config = await loadConfig(upper);
+    assert.deepEqual([config.services.web!.protocol, config.services.api!.protocol], ['https', 'http']);
   });
 });

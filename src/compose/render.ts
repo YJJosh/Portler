@@ -169,7 +169,7 @@ function resolveForCompose(
       : undefined,
   };
 
-  const resolved = resolveEnvValue(rawValue, assignments, resolveOptions);
+  const resolved = resolveEnvValue(rawValue, assignments, { ...resolveOptions, envValue: true });
   let escaped = escapeComposeInterpolation(resolved);
   for (const { token, expression } of placeholders) {
     escaped = escaped.replaceAll(token, () => expression);

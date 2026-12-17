@@ -49,10 +49,11 @@ const DOUBLE_QUOTE_ESCAPES: Record<string, string> = {
   '/': '/',
 };
 
-// `start` is the opening quote; null when the string never closes.
 function unterminatedQuote(quote: string): string {
   return `unterminated ${quote === '"' ? 'double' : 'single'}-quoted string: Portler's YAML reads a quoted string only within one line; for text over several lines use a block scalar (| or >)`;
 }
+
+// `start` is the opening quote; null when the string never closes.
 
 function readQuotedString(text: string, start: number): QuotedString | null {
   const quote = text[start]!;

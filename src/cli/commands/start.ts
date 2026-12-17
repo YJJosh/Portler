@@ -107,7 +107,7 @@ export async function buildStartEnv(
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error('invalid env key');
       const entry = envEntryValue(value);
       if (entry === undefined) continue;
-      env[key] = resolveEnvValue(entry.value, assignments, resolveOptions);
+      env[key] = resolveEnvValue(entry.value, assignments, { ...resolveOptions, envValue: true });
     } catch (error) {
       const source = Object.hasOwn(service.env, key) ? `services.${service.name}.env` : 'env';
       throw new Error(`${source}.${key}: ${(error as Error).message}`);
