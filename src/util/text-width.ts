@@ -30,13 +30,14 @@ function charWidth(char: string): number {
   return 1;
 }
 
-/** One character as the user sees it: an emoji sequence (👩‍💻, 👍🏽) is as wide as its first emoji, and the
- * emoji form of a symbol (❤️) is two wide. */
+/** One character as the user sees it. An emoji sequence (👩‍💻, 👍🏽, 🇨🇭) shows as one emoji, and the emoji form of a
+ * symbol (❤️) is two wide; in other text each character takes its own columns (ﾊﾟ is two), marks none. */
 function clusterWidth(cluster: string): number {
   const chars = [...cluster];
-  if (chars.some((char) => char === '\ufe0f') && /\p{Extended_Pictographic}/u.test(chars[0]!)) return 2;
-  // The marks and joined parts in it add nothing: the widest of its characters decides.
-  return Math.max(0, ...chars.map(charWidth));
+  if (chars.length > 1 && /^[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.test(cluster)) {
+    return chars.includes('\ufe0f') ? 2 : charWidth(chars[0]!);
+  }
+  return chars.reduce((sum, char) => sum + charWidth(char), 0);
 }
 
 function clusters(text: string): string[] {
