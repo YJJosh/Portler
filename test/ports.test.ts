@@ -189,11 +189,32 @@ describe('allocateAssignments', () => {
       const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
       await assert.rejects(
         allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
-        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 could not be opened on 127\\.0\\.0\\.1 \\(another program holds them, or this user or host cannot use them\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use by another program \\(port ${busyPort}\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
       );
     } finally {
       await close();
     }
+  });
+
+  it('fails at once for a host this machine does not have, before it scans the range under the registry lock', async () => {
+    for (const [host, why] of [
+      // Without a DNS server the lookup fails with EAI_AGAIN instead of ENOTFOUND.
+      ['example.invalid', '(no such address or name|its name could not be looked up)'],
+      ['999.1.1.1', '(no such address or name|its name could not be looked up)'],
+      ['192.0.2.1', 'no network interface of this machine has it'],
+    ]) {
+      const config = { ...makeConfig('/project-a', [makeService('api', { host }), makeService('web', { host })]), host };
+      const started = Date.now();
+      await assert.rejects(
+        allocateAssignments(config, null, ['api', 'web'], NO_RUNNING),
+        new RegExp(`^Error: host "${host.replaceAll('.', '\\.')}" \\(host in portler\\.yml\\) is not an address on this machine: ${why}\\. Use an address this machine has`),
+        host,
+      );
+      assert.ok(Date.now() - started < 5_000, `${host} took ${Date.now() - started} ms`);
+    }
+    const ownHost = { ...makeConfig('/project-a', [makeService('api', { host: '192.0.2.1' })]) };
+    await assert.rejects(allocateAssignments(ownHost, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.1" \(services\.api\.host in portler\.yml\)/);
+    assert.deepEqual((await readRegistry()).ports, {}, 'nothing reserved');
   });
 
   it('says a port_range is too small for the services, or below 1024 on Linux, instead of "no free ports"', async () => {

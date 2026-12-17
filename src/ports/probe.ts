@@ -21,30 +21,33 @@ function checkHosts(host: string): Array<[string, ProbeMode]> {
   return [[host, 'strict']];
 }
 
-function freeAfter(error: NodeJS.ErrnoException, mode: ProbeMode): boolean {
-  if (mode === 'in-use') return error.code !== 'EADDRINUSE';
-  return mode === 'missing-ipv6' && (error.code === 'EADDRNOTAVAIL' || error.code === 'EAFNOSUPPORT');
+// The error code that makes a failed probe bind count as taken, or undefined when it does not.
+function blockingCode(error: NodeJS.ErrnoException, mode: ProbeMode): string | undefined {
+  const code = error.code ?? 'EUNKNOWN';
+  if (mode === 'in-use') return code === 'EADDRINUSE' ? code : undefined;
+  if (mode === 'missing-ipv6' && (code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT')) return undefined;
+  return code;
 }
 
-function isTcpPortFree(port: number, host: string, mode: ProbeMode): Promise<boolean> {
+function tcpPortBlocker(port: number, host: string, mode: ProbeMode): Promise<string | undefined> {
   return new Promise((resolve) => {
     const server = net.createServer();
 
     server.unref();
-    server.on('error', (error: NodeJS.ErrnoException) => resolve(freeAfter(error, mode)));
+    server.on('error', (error: NodeJS.ErrnoException) => resolve(blockingCode(error, mode)));
     server.listen({ port, host, exclusive: true }, () => {
-      server.close(() => resolve(true));
+      server.close(() => resolve(undefined));
     });
   });
 }
 
-async function isUdpPortFree(port: number, host: string, mode: ProbeMode): Promise<boolean> {
+async function udpPortBlocker(port: number, host: string, mode: ProbeMode): Promise<string | undefined> {
   // The socket family comes from DNS: an IPv6-only hostname on a udp4 socket makes every port look busy.
   let resolved;
   try {
     resolved = await dns.lookup(host);
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code ?? 'ENOTFOUND';
   }
   return new Promise((resolve) => {
     const socket = dgram.createSocket({ type: resolved.family === 6 ? 'udp6' : 'udp4' });
@@ -52,21 +55,36 @@ async function isUdpPortFree(port: number, host: string, mode: ProbeMode): Promi
     socket.unref();
     socket.on('error', (error: NodeJS.ErrnoException) => {
       socket.close();
-      resolve(freeAfter(error, mode));
+      resolve(blockingCode(error, mode));
     });
     socket.bind({ port, address: resolved.address, exclusive: true }, () => {
-      socket.close(() => resolve(true));
+      socket.close(() => resolve(undefined));
     });
   });
 }
 
-export async function isPortFree(port: number, host = '127.0.0.1', transport: PortTransport = 'tcp'): Promise<boolean> {
+/** Undefined when `port` is free on `host`, else the error code of the bind that failed (`EADDRINUSE`, `EACCES`, ...). */
+export async function portBlocker(port: number, host = '127.0.0.1', transport: PortTransport = 'tcp'): Promise<string | undefined> {
   const hosts = checkHosts(host);
   for (const protocol of transportProtocols(transport)) {
     for (const [checkHost, mode] of hosts) {
-      const free = protocol === 'tcp' ? await isTcpPortFree(port, checkHost, mode) : await isUdpPortFree(port, checkHost, mode);
-      if (!free) return false;
+      const code = protocol === 'tcp' ? await tcpPortBlocker(port, checkHost, mode) : await udpPortBlocker(port, checkHost, mode);
+      if (code !== undefined) return code;
     }
   }
-  return true;
+  return undefined;
+}
+
+export async function isPortFree(port: number, host = '127.0.0.1', transport: PortTransport = 'tcp'): Promise<boolean> {
+  return (await portBlocker(port, host, transport)) === undefined;
+}
+
+/** Undefined when this machine can open a port on `host`, else why not (an unknown name, an address it lacks). */
+export async function hostProblem(host: string): Promise<string | undefined> {
+  const code = await tcpPortBlocker(0, host, 'strict');
+  if (code === undefined) return undefined;
+  if (code === 'ENOTFOUND') return 'no such address or name';
+  if (code === 'EAI_AGAIN') return 'its name could not be looked up';
+  if (code === 'EADDRNOTAVAIL') return 'no network interface of this machine has it';
+  return code;
 }
