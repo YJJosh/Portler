@@ -76,6 +76,34 @@ it('up refuses to overwrite an orphan group retained by down', { timeout: 20_000
   }
 });
 
+it('the rollback of a failed startup stops the group its exited service left behind', { timeout: 30_000 }, async () => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-orphan-rollback-')));
+  const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+  });
+  let member = 0;
+  try {
+    // The leader exits during startup; the member it started stays in its group, as a build server does.
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services: {api: {command: "sleep 60 & echo $! > member; exit 1", port: 8080, port_env: PORT}}\n');
+    const first = run('up', '-d');
+    member = Number(await fs.readFile(path.join(dir, 'member'), 'utf8').catch(() => '0'));
+    assert.equal(first.status, 1, first.stderr);
+    assert.ok(member > 0, first.stderr);
+    assert.match(first.stderr, /service "api" exited before it became ready/);
+    assert.doesNotMatch(first.stderr, /did not verify that group|rollback was incomplete/);
+    assert.equal(await waitFor(() => isPidAlive(member), false), false, 'the member was stopped with its group');
+    assert.equal((await readPids(dir))?.services.api, undefined);
+    // Nothing is left that would make the next up refuse.
+    const again = run('up', '-d');
+    assert.doesNotMatch(again.stderr, /already running/);
+    assert.match(again.stderr, /service "api" exited before it became ready/);
+    member = Number(await fs.readFile(path.join(dir, 'member'), 'utf8').catch(() => '0'));
+  } finally {
+    if (member > 0) try { process.kill(member, 'SIGKILL'); } catch { /* already gone */ }
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('a proven reused leader does not retain an unrelated live group', async () => {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
   try {

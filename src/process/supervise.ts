@@ -13,6 +13,8 @@ function childExitCode(code: number | null, signal: NodeJS.Signals | null): numb
 export interface ForegroundTeardownOptions {
   /** Default true: keep this run's services up while another run's service depends on them. */
   keepAdopted?: boolean;
+  /** The rollback of a failed startup: a group whose leader this process started is its own (StopOptions.startedHere). */
+  startedHere?: boolean;
 }
 
 /** Returns this run's services it left running because another run depends on them. */

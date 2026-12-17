@@ -24,6 +24,9 @@ const POLL_MS = 50;
 export interface StopOptions {
   /** Signal unverifiable pids (no start token, failed capture); a 'reused' pid never. */
   force?: boolean;
+  /** Services whose leader this process started during the startup now rolled back: a group that outlives that
+   * leader is still theirs, as the kernel keeps a pgid with members reserved. */
+  startedHere?: ReadonlySet<string>;
 }
 
 export interface StopResult {
@@ -521,7 +524,7 @@ async function stopLevel(
     .map(([name, info]) => ({
       name,
       info,
-      provenOurs: false,
+      provenOurs: options.startedHere?.has(name) === true,
       forced: options.force === true,
       verdict: 'gone' as IdentityVerdict,
       group: 'gone' as GroupState,

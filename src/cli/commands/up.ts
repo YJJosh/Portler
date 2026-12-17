@@ -300,6 +300,8 @@ export interface ForegroundRun {
   reserve: readonly string[];
   /** The entries it recorded, by service. */
   started: ReadonlyMap<string, PidServiceInfo>;
+  /** This process started those entries' leaders in the startup now rolled back (StopOptions.startedHere). */
+  startedHere?: boolean;
   /** The dependencies of another run's entry that recorded none. */
   unrecordedDependencies: (serviceName: string) => Promise<string[]>;
 }
@@ -324,6 +326,7 @@ export async function teardownRun(
   // while this foreground run was waiting. Names alone do not prove ownership.
   const current = await readPids(run.projectDir);
   const stopNames: string[] = [];
+  const own = new Set<string>();
   const replaced = new Set<string>();
   // Every selected service is examined, port or not: a stale portless entry is this run's to prune too.
   // A Docker entry is alive while its labelled container runs, even with the shell's pid gone, since
@@ -343,6 +346,7 @@ export async function teardownRun(
     const started = run.started.get(serviceName);
     if (started && sameEntry(info, started)) {
       stopNames.push(serviceName);
+      own.add(serviceName);
       continue;
     }
     const alive = await livenessOf(serviceName, info);
@@ -381,7 +385,7 @@ export async function teardownRun(
       process.stderr.write(`[portler] leaving service "${serviceName}" alone: a service another run started depends on it.\n`);
     }
   }
-  const result = await stopServices(run.projectDir, toStop);
+  const result = await stopServices(run.projectDir, toStop, run.startedHere ? { startedHere: own } : {});
   const incomplete = reportIncompleteTeardown(result);
   // Also release what was stopped or pruned: a restart can give a portless service of this
   // run a port, and a dead replacement's reservation would block it until the next prune.
@@ -551,12 +555,13 @@ export async function startPhase(
   let foreignRoots: ForeignRoot[] = [];
   // An incomplete teardown is an error, as in `down`: a foreground `up` exiting 0 while its service
   // still holds a port misleads scripts. Safe reservations are still released first.
-  const teardown = async ({ keepAdopted = true }: ForegroundTeardownOptions = {}): Promise<string[]> => {
+  const teardown = async ({ keepAdopted = true, startedHere = false }: ForegroundTeardownOptions = {}): Promise<string[]> => {
     const run: ForegroundRun = {
       projectDir: config.projectDir,
       selected: selectedNames,
       reserve: reserveNames,
       started: startedEntries,
+      startedHere,
       // Read again on each pass, as portler.yml may have changed in between.
       unrecordedDependencies: configDependencies(config),
     };
@@ -897,7 +902,7 @@ export async function startPhase(
     // The rollback reports its own problems and must not replace the startup error. It keeps nothing
     // for another run: this run's services were not running before, and a kept child is unsupervised.
     try {
-      await teardown({ keepAdopted: false });
+      await teardown({ keepAdopted: false, startedHere: true });
     } catch (teardownError) {
       process.stderr.write(`[portler] warning: rollback was incomplete: ${(teardownError as Error).message}\n`);
     }
