@@ -217,7 +217,7 @@ export interface PortlerConfig {
   checkoutSource?: string;
   /** A git worktree whose link git cannot follow (moved before `git worktree repair`): why, and how to fix it. Its
    * volumes would not be labelled as its source's linked checkout's, so Portler refuses to make them (assertVolumesOwned). */
-  unlinkedWorktree?: string;
+  unlinkedWorktree?: UnlinkedWorktree;
   /** `worktrees.volumes`: what a linked checkout's `@` volumes start from. Default `fork`. */
   worktreeVolumes?: WorktreeVolumes;
   /** Keys generated secrets when it differs from volumeRoot: a worktree at its repository root shares the main checkout's. */
@@ -252,4 +252,13 @@ export interface ShareSettings {
   hostNames: string[];
   /** Refuse peers outside Tailscale's address ranges: on Linux and macOS a LAN neighbour can route to the tailnet IP. */
   tailnetOnly: boolean;
+}
+
+/** A git worktree whose link git cannot follow: volumes made now would never carry its source's label, so its source
+ * would never list them and `volumes prune` never delete them (assertVolumesOwned refuses to make them). */
+export interface UnlinkedWorktree {
+  /** Why, and the git command that fixes it. */
+  reason: string;
+  /** For a moved worktree: the project folder it was moved from, whose volumes hold its earlier data. */
+  from?: string;
 }

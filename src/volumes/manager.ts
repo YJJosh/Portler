@@ -439,7 +439,11 @@ export function scopedVolumesCommand(config: PortlerConfig, rest: string): strin
  * made now would never carry the source's label, so after the repair no checkout lists it and `volumes prune` never
  * deletes it. Under --prod on a server copy the volumes are named for the main checkout's path, which is fine. */
 export function refuseUnlinkedWorktree(config: PortlerConfig): void {
-  if (config.unlinkedWorktree !== undefined && volumeScope(config).owner === config.projectDir) throw new Error(config.unlinkedWorktree);
+  const unlinked = config.unlinkedWorktree;
+  if (unlinked === undefined || volumeScope(config).owner !== config.projectDir) return;
+  // Its development volumes; with `share` and under --prod they were the main checkout's.
+  const earlier = unlinked.from !== undefined && !config.production && config.worktreeVolumes !== 'share';
+  throw new Error(earlier ? `${unlinked.reason} Its data from before the move stays in the volumes made for ${unlinked.from}.` : unlinked.reason);
 }
 
 /** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services

@@ -89,16 +89,16 @@ describe('worktree detection', () => {
 
     const reason =
       `${moved} looks like a git worktree moved from ${old}: git's entry still names that folder. If it is, run "git -C '${moved}' worktree repair" ` +
-      `first, so its volumes count as the worktree's. If ${old} still exists on a disk that is not connected, connect it instead. ` +
+      `first, so the main checkout can track its volumes. If ${old} still exists on a disk that is not connected, connect it instead. ` +
       'If this folder is no worktree, remove its .git file.';
     const config = await loadConfig(app);
-    assert.equal(config.unlinkedWorktree, `${reason} Its data from before the move stays in the volumes made for ${path.join(old, 'app')}.`);
-    await assert.rejects(assertVolumesOwned(config, ['db', 'web']), { message: config.unlinkedWorktree });
+    const withData = `${reason} Its data from before the move stays in the volumes made for ${path.join(old, 'app')}.`;
+    await assert.rejects(assertVolumesOwned(config, ['db', 'web']), { message: withData });
     await assertVolumesOwned(config, ['web']);
-    await assert.rejects(assertVolumesOwned(applyProduction(config, true), ['db']), { message: config.unlinkedWorktree }, '--prod names them for this folder too');
-    await assert.rejects(forkVolume(config, 'data', 'copy'), { message: config.unlinkedWorktree });
+    await assert.rejects(assertVolumesOwned(applyProduction(config, true), ['db']), { message: reason }, '--prod names them for this folder too; its data was the main checkout\'s');
+    await assert.rejects(forkVolume(config, 'data', 'copy'), { message: withData });
     await write(path.join(app, 'portler.yml'), `worktrees: {volumes: share}\n${yaml}`);
-    assert.equal((await loadConfig(app)).unlinkedWorktree, reason, 'shared volumes are the main checkout\'s');
+    await assert.rejects(assertVolumesOwned(await loadConfig(app), ['db']), { message: reason }, 'shared volumes are the main checkout\'s');
     await write(path.join(app, 'portler.yml'), yaml);
 
     // A copy, while the worktree it was copied from is still there.

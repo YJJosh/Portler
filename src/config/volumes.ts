@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fullSlug, slug, SLUG_MAX_LENGTH, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { onUnmountedDisk } from '../util/mounts.ts';
-import type { DeclaredVolume, DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
+import type { DeclaredVolume, DockerConfig, PortlerConfig, ServiceConfig, UnlinkedWorktree } from '../types/index.ts';
 
 /** `name` of an `@name:/path` entry; undefined for bind mounts and plain Docker volumes. */
 export function managedVolumeName(volumeEntry: string): string | undefined {
@@ -130,8 +130,8 @@ export async function resolveLinkedCheckout(
       // A worktree made with `--relative-paths` and moved to another depth, one whose main checkout moved, or a copy
       // on a machine without the main checkout, which stays a project of its own: only a warning.
       onUntrusted?.(
-        `${checkoutRoot}/.git names git's worktree entry ${gitDir}, which does not exist, so it gets its own volumes and secrets. ` +
-          `If the worktree or its main checkout was moved, run "git worktree repair ${shellWord(checkoutRoot)}" in the main checkout before "portler up".`,
+        `${checkoutRoot}/.git names git's worktree entry ${gitDir}, which does not exist. On a copy without its main checkout that is ` +
+          `expected; if the worktree or its main checkout was moved, run "git worktree repair ${shellWord(checkoutRoot)}" in the main checkout before "portler up".`,
       );
       return undefined;
     }
@@ -146,7 +146,7 @@ export async function resolveLinkedCheckout(
         onUntrusted?.(`${checkoutRoot} looks like a git worktree moved from ${oldRoot} (git's entry still names that folder). If it is, run: ${repair}`, {
           reason:
             `${checkoutRoot} looks like a git worktree moved from ${oldRoot}: git's entry still names that folder. If it is, run "${repair}" ` +
-            `first, so its volumes count as the worktree's. If ${oldRoot} still exists on a disk that is not connected, connect it instead. ` +
+            `first, so the main checkout can track its volumes. If ${oldRoot} still exists on a disk that is not connected, connect it instead. ` +
             'If this folder is no worktree, remove its .git file.',
           from: path.join(oldRoot, path.relative(checkoutRoot, projectDir)),
         });
@@ -176,15 +176,6 @@ async function gitDirPointsBack(gitDir: string, checkoutRoot: string): Promise<b
   // The folders, not the `.git` entries: a `.git` symlink to a real worktree's `.git` would resolve to that one.
   const named = path.resolve(gitDir, text.trim());
   return path.basename(named) === '.git' && (await samePath(path.dirname(named), checkoutRoot));
-}
-
-/** A git worktree whose link git cannot follow: volumes made now would never carry its source's label, so its source
- * would never list them and `volumes prune` never delete them (assertVolumesOwned refuses to make them). */
-export interface UnlinkedWorktree {
-  /** Why, and the git command that fixes it. */
-  reason: string;
-  /** For a moved worktree: the project folder it was moved from, whose volumes hold its earlier data. */
-  from?: string;
 }
 
 /** The main checkout of a repository's common dir: the folder holding `.git`, or a bare repository itself. Undefined
