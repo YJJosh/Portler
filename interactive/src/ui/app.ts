@@ -1,6 +1,6 @@
 // The app without a terminal: screens, dialogs and what runs. `Host` is the terminal side (src/ui/terminal.ts), and a
 // fake one in the tests, so every screen can be rendered and driven as text.
-import { decodePrintableKey, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
+import { decodePrintableKey, matchesKey, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { describeStep, isBlocked, type Outcome, type Plan } from '../commands.ts';
 import type { Snapshot } from '../portler.ts';
 import { windowStart } from './table.ts';
@@ -68,6 +68,15 @@ export function keyName(data: string): string {
   return decodePrintableKey(data) ?? (data.length === 1 && data >= ' ' ? data : '');
 }
 
+const PASTE = /^\x1b\[200~([\s\S]*)\x1b\[201~$/;
+
+/** Pasted text as one line of printable characters, or undefined when `data` is no paste. */
+export function pastedText(data: string): string | undefined {
+  const match = PASTE.exec(data);
+  if (!match) return undefined;
+  return match[1]!.replace(/[\r\n]+$/, '').replace(/[\x00-\x1f\x7f]/g, '');
+}
+
 export class App {
   readonly host: Host;
   readonly theme: Theme;
@@ -132,8 +141,8 @@ export class App {
     this.host.requestRender();
   }
 
-  /** Shows why the action is refused, or asks first when the plan says so, then runs it. */
-  act(outcome: Outcome): void {
+  /** Shows why the action is refused, or asks first when the plan says so, then runs it. `onFailed` runs after a failed step. */
+  act(outcome: Outcome, onFailed?: (plan: Plan) => void): void {
     if (isBlocked(outcome)) {
       this.say(outcome.blocked);
       return;
@@ -144,7 +153,9 @@ export class App {
     }
     const run = (): void => {
       this.message = undefined;
-      void this.host.run(outcome);
+      void this.host.run(outcome).then((code) => {
+        if (code !== 0) onFailed?.(outcome);
+      });
     };
     if (outcome.confirm) this.confirm(outcome.confirm, outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), run);
     else run();
@@ -175,7 +186,13 @@ export class App {
       this.host.quit(130);
       return;
     }
-    if (this.dialog) this.dialogKey(this.dialog, key);
+    const pasted = pastedText(data);
+    if (pasted !== undefined) {
+      if (this.dialog?.kind === 'input') {
+        this.dialog.value += pasted;
+        this.dialog.error = undefined;
+      }
+    } else if (this.dialog) this.dialogKey(this.dialog, key);
     else {
       this.message = undefined;
       this.screen.handleKey(this, key);
@@ -256,7 +273,9 @@ export class App {
   private renderDialog(dialog: Dialog, width: number, maxOptions: number): string[] {
     const { theme } = this;
     const rule = theme.dim(theme.rule.repeat(Math.max(1, Math.min(width, 80))));
-    if (dialog.kind === 'confirm') return [rule, theme.bold(dialog.question), ...dialog.detail.map((line) => theme.dim(line))];
+    // Wrapped, not cut: the volume or service names in a question must stay readable.
+    const wrap = (line: string): string[] => wrapTextWithAnsi(line, Math.max(10, width));
+    if (dialog.kind === 'confirm') return [rule, ...wrap(theme.bold(dialog.question)), ...dialog.detail.flatMap((line) => wrap(theme.dim(line)))];
     if (dialog.kind === 'picker') {
       dialog.start = windowStart(dialog.selected, dialog.options.length, maxOptions, dialog.start);
       const shown = dialog.options.slice(dialog.start, dialog.start + maxOptions);

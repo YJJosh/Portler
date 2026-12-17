@@ -143,6 +143,9 @@ path in the PR description.
     service children a foreground `up` holds once `pids.json` no longer records
     them (`stopOwnChildren` in `src/process/supervise.ts`; as `provenOurs`, a
     group signalled while its leader was unreaped is followed after it exits).
+    The `portler-interactive` child that `portler -i` holds gets the SIGTERM
+    or SIGHUP Portler receives (`runInteractive` in `src/cli/interactive.ts`);
+    only that child, never its group.
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader

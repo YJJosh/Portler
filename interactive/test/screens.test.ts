@@ -229,6 +229,47 @@ describe('after review', () => {
     assert.equal(host.runs.length, 0);
   });
 
+  it('keeps what a failed down and up would have started as the choice for another try', async () => {
+    const { app, host } = start(new ProjectScreen(`${HOME}/dev/todo`));
+    host.run = async (plan) => {
+      host.runs.push(plan);
+      return 1;
+    };
+    const screen = app.screen as ProjectScreen;
+    type(app, DOWN, DOWN, DOWN, ENTER);
+    const off = app.render(100, 24).findIndex((line) => /^ {2}off/.test(line) || /^> off/.test(line));
+    assert.ok(off > 0, text(app));
+    app.click(off);
+    type(app, 'u', 'y');
+    assert.equal(host.runs.length, 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    // The stack is down now; the next u starts it on the set it ran with, unshared.
+    const stopped = { ...TODO, status: 'stopped' as const, services: TODO.services.map((item) => ({ ...item, status: 'stopped' as const, share: null })) };
+    app.setSnapshot({ ps: { ...PS, projects: PS.projects.map((item) => (item.dir === TODO.dir ? stopped : item)) }, volumes: VOLUMES, warnings: [] });
+    assert.deepEqual(screen.choice(app), { services: [], volumeSet: 'work-123', share: null });
+    assert.match(text(app), /u runs: portler up -d --volume-set work-123/);
+  });
+
+  it('takes a pasted name in the input dialog', () => {
+    const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
+    type(app, DOWN, DOWN, ENTER);
+    const ip = app.render(100, 24).findIndex((line) => /an IP address/.test(line));
+    app.click(ip);
+    app.handleInput('\x1b[200~100.64.0.7\n\x1b[201~');
+    assert.match(text(app), /> 100\.64\.0\.7_/);
+    type(app, ENTER);
+    assert.match(text(app), /u runs: portler up -d --share 100\.64\.0\.7/);
+  });
+
+  it('wraps a question so a long volume name stays readable', () => {
+    const { app } = start(new VolumesScreen());
+    const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
+    app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
+    type(app, 'x');
+    const shown = app.render(50, 24).join('');
+    assert.ok(shown.replace(/\s+/g, '').includes(`Deletevolume${long}`), shown);
+  });
+
   it('picks the clicked option, at any terminal height', () => {
     for (const height of [17, 24, 40]) {
       const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));

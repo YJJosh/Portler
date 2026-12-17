@@ -8,6 +8,7 @@ import {
   setNameProblem,
   shareTargetProblem,
   shellQuote,
+  type Plan,
   type UpChoice,
 } from '../commands.ts';
 import {
@@ -183,7 +184,7 @@ export class ProjectListScreen implements Screen {
 
   keys(): string {
     if (this.list.typing) return 'type to filter   enter done   esc done';
-    return 'enter open   u up   d down   r restart   v all volumes   / filter   R reload   q quit';
+    return 'enter open  u up  d down  r restart  v volumes  / filter  R reload  q quit';
   }
 
   handleKey(app: App, key: string): void {
@@ -258,6 +259,15 @@ export class ProjectScreen implements Screen {
 
   private rows(project: Project): ProjectRowKind[] {
     return [...project.services.map((service) => ({ kind: 'service' as const, name: service.name })), { kind: 'set' }, { kind: 'share' }];
+  }
+
+  /** After a failed `down` then `up`, the stack may be down: keep what the second step would have started. */
+  private keep(plan: Plan): void {
+    if (!plan.again) return;
+    this.picked.clear();
+    for (const name of plan.again.services) this.picked.add(name);
+    this.volumeSet = plan.again.volumeSet;
+    this.share = plan.again.share;
   }
 
   choice(app: App): UpChoice {
@@ -335,8 +345,8 @@ export class ProjectScreen implements Screen {
   keys(app: App): string {
     const back = this.upOnly ? 'esc quit' : 'esc back';
     const project = this.project(app);
-    const run = runningServices(project).length > 0 ? '   d down   r restart   l logs' : '   l logs';
-    return `space pick service   enter change   u up${run}   v all volumes   ${back}`;
+    const run = runningServices(project).length > 0 ? '  d down  r restart  l logs' : '  l logs';
+    return `space pick  enter change  u up${run}  v volumes  ${back}`;
   }
 
   private cursorService(app: App): string | undefined {
@@ -359,7 +369,7 @@ export class ProjectScreen implements Screen {
         else this.picked.add(service);
       }
     } else if (key === 'enter') this.change(app, rows[this.cursor]!);
-    else if (key === 'u') app.act(planUp(project, this.choice(app), app.snapshot?.volumes?.volumes));
+    else if (key === 'u') app.act(planUp(project, this.choice(app), app.snapshot?.volumes?.volumes), (plan) => this.keep(plan));
     else if (key === 'd') app.act(planDown(project, picked));
     else if (key === 'r') app.act(planRestart(project, picked));
     else if (key === 'l') app.act(planLogs(project, this.cursorService(app)));

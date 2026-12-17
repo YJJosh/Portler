@@ -35,6 +35,8 @@ MacPorts also installs a `port` command; pick another name if you use it.
 | `portler -i`, `port` | The project list |
 | `portler up -i`, `port up` | The project in this folder: pick services, volume set and share, then `up` |
 
+Services are known once a project has run: in a folder that never ran, `portler up -i` picks only the volume set and share, and starts every service.
+
 `-i` takes no other arguments (`portler up -i --help` prints the help of `up`). Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input. Without the package, `portler -i` says where to get it and exits 1.
 
 ## Screens

@@ -18,6 +18,10 @@ export interface Plan {
   confirm?: string;
   /** After the first step, the app shows its output and asks this before the rest run (`volumes prune`). */
   confirmAfterFirst?: string;
+  /** The plan starts services (`portler up -i` quits after it). */
+  up?: boolean;
+  /** For `down` then `up`: what the second step starts, kept as the screen's choice if a step fails. */
+  again?: UpChoice;
 }
 
 /** A refused action: the reason is shown instead. */
@@ -121,12 +125,14 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   if (maybeRunning.length > 0) return { blocked: `Portler cannot tell whether ${maybeRunning.join(', ')} still run${maybeRunning.length === 1 ? 's' : ''}; see portler ps` };
   const running = runningServices(project).map((service) => service.name);
   const wanted = choice.services.length > 0 ? choice.services : project.services.map((service) => service.name);
-  if (running.length === 0) return { steps: [upStep(project, choice.services, choice, env, false)] };
+  if (running.length === 0) return { up: true, steps: [upStep(project, choice.services, choice, env, false)] };
   if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
 
   const now = currentSettings(project, volumes);
   const prod = isProd(project);
-  const setChanged = choice.volumeSet !== undefined && now.volumeSet !== undefined && choice.volumeSet !== now.volumeSet;
+  // An unknown current set counts as changed when services run on several; when none mounts a set volume, the set
+  // only matters for the services still to start.
+  const setChanged = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets);
   const shareChanged = choice.share !== undefined && (choice.share ?? null) !== (now.share ?? null);
   if (setChanged || shareChanged) {
     if (prod && shareChanged) return { blocked: `${project.name} runs with --prod, which takes no --share` };
@@ -143,15 +149,20 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
       share: choice.share === undefined ? now.share : choice.share,
     };
     return {
+      up: true,
+      again,
       confirm: `${project.name} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${project.name} and start it again with ${what}?`,
       steps: [step(project.dir, ['down', ...fileArgs(project)], env), upStep(project, again.services, again, env, true)],
     };
   }
   const toStart = wanted.filter((name) => name !== PROXY && !running.includes(name));
-  if (toStart.length === 0) return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already; r restarts` };
+  if (toStart.length === 0) {
+    const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ' and mount no volume of a set, so the set changes nothing for them' : '';
+    return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already${noSet}; r restarts` };
+  }
   // `restart` replays each service's recorded set; a service that never ran with one needs the set named.
   const set = settingArgs({ ...choice, volumeSet: choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet }, false);
-  return { steps: [step(project.dir, ['restart', ...toStart, ...set, ...fileArgs(project)], env)] };
+  return { up: true, steps: [step(project.dir, ['restart', ...toStart, ...set, ...fileArgs(project)], env)] };
 }
 
 export function planDown(project: Project, services: readonly string[] = [], env: NodeJS.ProcessEnv = process.env): Outcome {

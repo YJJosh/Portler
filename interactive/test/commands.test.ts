@@ -147,6 +147,40 @@ describe('what the project records', () => {
     assert.match((planUp(stack, { services: [], volumeSet: undefined, share: 'tailscale' }, volumes, {}) as { blocked: string }).blocked, /different volume sets/);
   });
 
+  it('starts the stopped services of a stack on a set on that set, as restart only replays recorded ones', () => {
+    const stack = project('setx', { status: 'running', services: [running('db', { mode: 'docker', container: 'setx-db' }), service('cache', { mode: 'docker' }), service('web')] });
+    const volumes = [volume('portler-setx-x-dbdata--foo', 'dbdata', { users: [{ container: 'setx-db', state: 'running', project: stack.dir, service: 'db' }] })];
+    const outcome = plan(planUp(stack, keep, volumes, {}));
+    assert.deepEqual(outcome.steps.map((step) => step.args), [['restart', 'cache', 'web', '--volume-set', 'foo']]);
+    assert.equal(outcome.up, true);
+  });
+
+  it('stops and starts again, after asking, when services on different sets get one picked set', () => {
+    const stack = project('two', { status: 'running', services: [running('a', { mode: 'docker', container: 'c-a' }), running('b', { mode: 'docker', container: 'c-b' })] });
+    const user = (container: string) => [{ container, state: 'running', project: stack.dir, service: null }];
+    const volumes = [
+      volume('portler-two-x-a--red', 'a', { volumeSet: 'red', users: user('c-a') }),
+      volume('portler-two-x-b--green', 'b', { volumeSet: 'green', users: user('c-b') }),
+    ];
+    const outcome = plan(planUp(stack, { services: [], volumeSet: 'red', share: undefined }, volumes, {}));
+    assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d', '--volume-set', 'red']]);
+    assert.match(outcome.confirm!, /volume set red/);
+    assert.deepEqual(outcome.again, { services: [], volumeSet: 'red', share: null });
+  });
+
+  it('says a picked set changes nothing when every service runs and none mounts a set volume', () => {
+    const stack = project('plain', { status: 'running', services: [running('web'), running('api')] });
+    const outcome = planUp(stack, { services: [], volumeSet: 'bar', share: undefined }, [], {});
+    assert.ok(isBlocked(outcome));
+    assert.match(outcome.blocked, /they run already and mount no volume of a set, so the set changes nothing/);
+  });
+
+  it('marks only plans that start services as an up', () => {
+    assert.equal(plan(planUp(OLD, keep, [], {})).up, true);
+    assert.equal(plan(planRestart(TODO, [], {})).up, undefined);
+    assert.equal(plan(planDown(TODO, [], {})).up, undefined);
+  });
+
   it('starts nothing while a service may still run', () => {
     const maybe = project('m', { status: 'running', services: [running('web'), service('db', { status: 'unknown', mode: 'docker' })] });
     assert.match((planUp(maybe, keep) as { blocked: string }).blocked, /cannot tell whether db still runs/);

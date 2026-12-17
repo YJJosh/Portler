@@ -33,10 +33,15 @@ class Root implements Component {
   invalidate(): void {}
 }
 
-/** One key press; "q" when the terminal closes. */
+// Keys that arrive this soon after the question were typed before it showed (they waited in the terminal while a
+// command ran); they are dropped, so a "y" typed early never answers a question the person has not read.
+const TYPED_AHEAD_MS = 150;
+
+/** One key press, typed after the question showed; "q" when the terminal closes. */
 function waitForKey(): Promise<string> {
   return new Promise((resolve) => {
     const stdin = process.stdin;
+    const shown = Date.now();
     const done = (key: string): void => {
       stdin.off('data', onData);
       stdin.off('end', onEnd);
@@ -44,10 +49,12 @@ function waitForKey(): Promise<string> {
       stdin.pause();
       resolve(key);
     };
-    const onData = (data: Buffer): void => done(data.toString('utf8'));
+    const onData = (data: Buffer): void => {
+      if (Date.now() - shown >= TYPED_AHEAD_MS) done(data.toString('utf8'));
+    };
     const onEnd = (): void => done('q');
     stdin.setRawMode(true);
-    stdin.once('data', onData);
+    stdin.on('data', onData);
     stdin.once('end', onEnd);
     stdin.resume();
   });
@@ -111,8 +118,8 @@ export function startApp(options: StartOptions): Promise<number> {
           if (answer !== 'y' && answer !== 'Y') break;
         }
       }
-      const isUp = plan.steps.at(-1)?.args[0] === 'up' || plan.steps.at(-1)?.args[0] === 'restart';
-      if (options.quitAfterUp && isUp) {
+      // A failed up goes back to the screen, which keeps the choice for another try.
+      if (options.quitAfterUp && plan.up && code === 0) {
         finish(code);
         return code;
       }

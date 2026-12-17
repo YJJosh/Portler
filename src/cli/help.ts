@@ -31,8 +31,8 @@ runs everything in containers; "up k8s" deploys to the current kubectl context.`
     flags: [
       ['-d, --detach', 'Start in the background; "portler down" stops them'],
       ['-i, --interactive', `Pick services, volume set and share in a terminal app, then start: "portler up -i",
-with no other arguments. Needs the portler-interactive package and a terminal; scripts
-and agents use the flags below`],
+with no other arguments (services once the folder has run). Needs the portler-interactive
+package and a terminal; scripts and agents use the flags below`],
       ['--share <target>', `Also listen on another network, with URLs that work from other machines.
 <target>: tailscale (Tailscale IP), tailscale-dns (MagicDNS name), an IP address
 of this machine, or none (env fallback: PORTLER_SHARE). "restart" and a later
