@@ -18,6 +18,11 @@ export const SERVICE_KEYS = [
  * Throws for the first key of `value` not in `allowed`, naming it as `${field}${key}`. `x-` keys pass unless
  * `notes` is false; `source` follows the key's name, e.g. " in preset ./db.yml".
  */
+// A typo as close to `depends_on` as to its camelCase alias `dependsOn` is told the name the docs use.
+function documentedFirst(keys: readonly string[]): string[] {
+  return [...keys].sort((left, right) => Number(/[A-Z]/.test(left)) - Number(/[A-Z]/.test(right)));
+}
+
 export function assertKnownKeys(
   value: UnknownMap,
   allowed: readonly string[],
@@ -27,7 +32,7 @@ export function assertKnownKeys(
   for (const key of Object.keys(value)) {
     if ((notes && key.startsWith('x-')) || allowed.includes(key)) continue;
     throw new Error(
-      `unknown key "${field}${key}"${source}${didYouMean(key, allowed)}; allowed keys: ${allowed.join(', ')}` +
+      `unknown key "${field}${key}"${source}${didYouMean(key, documentedFirst(allowed))}; allowed keys: ${allowed.join(', ')}` +
         (notes ? ' (or x-<anything> for notes)' : ''),
     );
   }

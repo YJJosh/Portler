@@ -213,6 +213,18 @@ describe('loadConfig', () => {
     await assert.rejects(loadConfig(http), /type "http" requires a url or services\.api\.port/);
   });
 
+  it('refuses an http healthcheck url that is only a path, which no check can reach', async () => {
+    for (const url of ['/', '/health']) {
+      const dir = await makeProject({
+        'portler.yml': ['services:', '  web:', '    command: x', '    port: 8000', '    healthcheck:', '      type: http', `      url: ${url}`, ''].join('\n'),
+      });
+      await assert.rejects(
+        loadConfig(dir),
+        new RegExp(`services\\.web\\.healthcheck\\.url "${url}" is only a path; give a full URL such as "http://localhost:\\$\\{self\\.port\\}${url}"`),
+      );
+    }
+  });
+
   it('rejects managed volume names that normalize ambiguously', async () => {
     const unicode = await makeProject({
       'portler.yml': ['services:', '  db:', '    image: postgres', "    volumes: ['@💥:/data']", ''].join('\n'),
@@ -282,6 +294,7 @@ describe('unknown keys', () => {
     await assert.rejects(load('services:\n  api:\n    comand: echo hi\n'), /unknown key "services\.api\.comand" \(did you mean "command"\?\)/);
     await assert.rejects(load('services:\n  api:\n    command: x\n    helthcheck: x\n'), /unknown key "services\.api\.helthcheck" \(did you mean "healthcheck"\?\)/);
     await assert.rejects(load('servics:\n  api: {command: x}\nservices:\n  api: {command: x}\n'), /unknown key "servics" \(did you mean "services"\?\)/);
+    await assert.rejects(load('services:\n  db: {command: x}\n  api:\n    command: x\n    depend_on: [db]\n'), /unknown key "services\.api\.depend_on" \(did you mean "depends_on"\?\)/);
     const config = await load('x-owner: team-a\nservices:\n  api:\n    command: x\n    x-note: kept out\n');
     assert.equal(config.services.api!.command, 'x');
   });

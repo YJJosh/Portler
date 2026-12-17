@@ -95,6 +95,13 @@ function validateHealthcheckShape(service: ServiceConfig): void {
   if (healthcheck.type === 'tcp' && service.port === undefined) {
     throw new Error(`services.${service.name}.healthcheck type "tcp" requires services.${service.name}.port`);
   }
+  // A URL without a host would never get an answer, and no probe can be rendered from it.
+  if (healthcheck.type === 'http' && healthcheck.url?.startsWith('/')) {
+    throw new Error(
+      `services.${service.name}.healthcheck.url "${healthcheck.url}" is only a path; give a full URL such as ` +
+        `"http://localhost:\${self.port}${healthcheck.url}", or leave out url to check the port`,
+    );
+  }
   if (healthcheck.type === 'http' && !healthcheck.url && service.port === undefined) {
     throw new Error(`services.${service.name}.healthcheck type "http" requires a url or services.${service.name}.port`);
   }
