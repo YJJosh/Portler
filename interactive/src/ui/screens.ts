@@ -297,7 +297,12 @@ export class ProjectScreen implements Screen {
       const shown = preview.steps.map((step) => 'portler ' + step.args.map(shellQuote).join(' ')).join(' && ');
       lines.push(theme.dim('u runs: ') + shown);
     }
-    return lines.slice(0, height);
+    if (lines.length <= height) return lines;
+    // Too many services for the terminal: scroll so the cursor's row stays in view.
+    const cursorLine = this.rowLines[this.cursor] ?? 0;
+    const start = Math.max(0, Math.min(cursorLine - Math.floor(height / 2), lines.length - height));
+    this.rowLines = this.rowLines.map((line) => line - start);
+    return lines.slice(start, start + height);
   }
 
   keys(app: App): string {
@@ -348,16 +353,17 @@ export class ProjectScreen implements Screen {
     const now = currentSettings(this.project(app), volumes).volumeSet;
     const sets = volumeSetsFor(this.dir, volumes);
     if (!sets.includes(null)) sets.unshift(null);
-    const options: Array<PickerOption<string | null | 'new'>> = sets.map((set) => ({
+    const options: Array<PickerOption<{ set: string | null } | 'new'>> = sets.map((set) => ({
       label: set === null ? 'base' : set,
-      value: set,
+      value: { set },
       note: [set === null ? 'no --volume-set' : '', set === now ? 'in use now' : ''].filter(Boolean).join(', ') || undefined,
     }));
     options.push({ label: 'new set...', value: 'new', note: 'a name for a new set' });
     const current = this.volumeSet === undefined ? now : this.volumeSet;
-    app.pick('Volume set for the next up', options, options.findIndex((option) => option.value === current), (value) => {
+    const index = options.findIndex((option) => option.value !== 'new' && option.value.set === current);
+    app.pick('Volume set for the next up', options, index, (value) => {
       if (value === 'new') app.ask('Name of the new volume set', setNameProblem, (name) => (this.volumeSet = name));
-      else this.volumeSet = value;
+      else this.volumeSet = value.set;
     });
   }
 

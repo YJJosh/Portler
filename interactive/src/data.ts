@@ -65,8 +65,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+// Every string in Portler's JSON reaches the screen. A folder name with a control character then names no folder,
+// so a command there fails instead of running elsewhere.
+function printableDeep(value: unknown): unknown {
+  if (typeof value === 'string') return printable(value);
+  if (Array.isArray(value)) return value.map(printableDeep);
+  if (isObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, printableDeep(item)]));
+  return value;
+}
+
 /** Throws when the value is not what `ps --all --json` prints, for example from a Portler without `--all`. */
-export function parsePsAll(value: unknown): PsAll {
+export function parsePsAll(raw: unknown): PsAll {
+  const value = printableDeep(raw);
   if (!isObject(value) || !Array.isArray(value.projects)) throw new Error('"portler ps --all --json" printed something this app does not know');
   for (const project of value.projects) {
     if (!isObject(project) || typeof project.name !== 'string' || typeof project.dir !== 'string' || !Array.isArray(project.services)) {
@@ -77,7 +87,8 @@ export function parsePsAll(value: unknown): PsAll {
 }
 
 /** Throws when the value is not what `volumes --all --json` prints. */
-export function parseVolumesAll(value: unknown): VolumesAll {
+export function parseVolumesAll(raw: unknown): VolumesAll {
+  const value = printableDeep(raw);
   if (!isObject(value) || !Array.isArray(value.volumes) || !isObject(value.engine)) {
     throw new Error('"portler volumes --all --json" printed something this app does not know');
   }
@@ -87,6 +98,11 @@ export function parseVolumesAll(value: unknown): VolumesAll {
     }
   }
   return value as unknown as VolumesAll;
+}
+
+/** Text from Portler's JSON with control characters shown as "?", so a name cannot move the cursor or clear the screen. */
+export function printable(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?');
 }
 
 /** `~/dev/todo` for a folder in the home folder. */
@@ -109,6 +125,8 @@ export interface CurrentSettings {
   volumeSet: string | null | undefined;
   /** `null` when the running stack is not shared; undefined when nothing runs. */
   share: string | null | undefined;
+  /** Running containers mount volumes of more than one set. */
+  mixedSets: boolean;
 }
 
 /**
@@ -117,7 +135,7 @@ export interface CurrentSettings {
  */
 export function currentSettings(project: Project, volumes: readonly Volume[] = []): CurrentSettings {
   const running = runningServices(project);
-  if (running.length === 0) return { volumeSet: undefined, share: undefined };
+  if (running.length === 0) return { volumeSet: undefined, share: undefined, mixedSets: false };
   const mounted = volumes.filter((volume) => volume.users.some((user) => user.project === project.dir && user.state === 'running'));
   const sets = mounted.length > 0 ? [...new Set(mounted.map((volume) => volume.volumeSet))] : distinct(running.map((service) => service.volumeSet));
   const shares = distinct(running.map((service) => service.share));
@@ -125,6 +143,7 @@ export function currentSettings(project: Project, volumes: readonly Volume[] = [
     // Two sets at once (services started apart) name no set an `up` could repeat.
     volumeSet: sets.length === 1 ? sets[0] : undefined,
     share: shares.length > 0 ? shares.join(', ') : null,
+    mixedSets: sets.length > 1,
   };
 }
 

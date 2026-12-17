@@ -13,7 +13,7 @@ import {
   type Outcome,
   type Plan,
 } from '../src/commands.ts';
-import { GONE, HOME, OLD, SHOP, TODO, VOLUMES, project, running, service } from './fixtures.ts';
+import { GONE, HOME, OLD, SHOP, TODO, VOLUMES, project, running, service, volume } from './fixtures.ts';
 
 function plan(outcome: Outcome): Plan {
   assert.ok(!isBlocked(outcome), isBlocked(outcome) ? outcome.blocked : '');
@@ -74,6 +74,72 @@ describe('up', () => {
     const outcome = planUp(GONE, keep);
     assert.ok(isBlocked(outcome));
     assert.match(outcome.blocked, /folder is gone/);
+  });
+});
+
+describe('what the project records', () => {
+  it('refuses a recorded service name that could be read as a flag', () => {
+    const odd = project('odd', { status: 'running', services: [running('web'), running('--force')] });
+    for (const outcome of [planDown(odd, ['--force']), planUp(odd, keep), planRestart(odd), planLogs(odd)]) {
+      assert.ok(isBlocked(outcome));
+      assert.match(outcome.blocked, /"--force" that Portler does not accept/);
+    }
+  });
+
+  it('beats PORTLER_SHARE and PORTLER_VOLUME_SET when "off" and "base" are picked', () => {
+    const env = { PORTLER_SHARE: 'tailscale', PORTLER_VOLUME_SET: 'demo' };
+    const step = plan(planUp(OLD, { services: [], volumeSet: null, share: null }, [], env)).steps[0]!;
+    assert.deepEqual(step.args, ['up', '-d', '--share', 'none']);
+    assert.deepEqual(step.env, { PORTLER_VOLUME_SET: '' });
+    assert.equal(describeStep(step, HOME), 'cd ~/dev/old-app && PORTLER_VOLUME_SET= portler up -d --share none');
+    assert.deepEqual(plan(planUp(OLD, { services: [], volumeSet: null, share: null }, [], {})).steps[0], { cwd: OLD.dir, args: ['up', '-d'] });
+  });
+
+  it('names the picked set when it starts the stopped services of a running stack', () => {
+    const stack = project('mix', { status: 'running', services: [running('web'), service('db')] });
+    assert.deepEqual(args(planUp(stack, { services: ['db'], volumeSet: 'green', share: undefined }, [], {})), [['restart', 'db', '--volume-set', 'green']]);
+  });
+
+  it('leaves the proxy of a proxy: block to up and restart', () => {
+    const stack = project('site', { status: 'running', projectUrl: 'http://localhost:51999', services: [running('web'), running('proxy'), service('api')] });
+    assert.deepEqual(args(planUp(stack, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {})), [['down'], ['up', '-d', 'web', '--share', 'tailscale']]);
+    assert.deepEqual(args(planUp(stack, keep, [], {})), [['restart', 'api']]);
+  });
+
+  it('passes the portler.yml up last read when it is another file', () => {
+    const other = project('alt', { config: { file: `${HOME}/dev/alt/deploy/portler.yml`, error: null }, services: [service('web')] });
+    assert.deepEqual(args(planUp(other, keep, [], {})), [['up', '-d', '--file', `${HOME}/dev/alt/deploy/portler.yml`]]);
+    assert.deepEqual(args(planLogs(other)), [['logs', '--follow', '--tail', '100', '--file', `${HOME}/dev/alt/deploy/portler.yml`]]);
+  });
+
+  it('keeps --prod across down and up, and refuses a share for it', () => {
+    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db' })] });
+    const volumes = [volume('portler-p-x-data', 'data', { users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
+    assert.deepEqual(args(planUp(prod, { services: [], volumeSet: 'x', share: undefined }, volumes, {})), [['down'], ['up', '-d', '--prod', '--volume-set', 'x']]);
+    assert.ok(isBlocked(planUp(prod, { services: [], volumeSet: undefined, share: 'tailscale' }, volumes, {})));
+  });
+
+  it('stops a Kubernetes stack with down k8s and leaves relaunching it to the CLI', () => {
+    const k8s = project('k', { status: 'running', services: [running('web', { mode: 'k8s' })] });
+    assert.deepEqual(args(planDown(k8s)), [['down', 'k8s']]);
+    assert.match((planUp(k8s, { services: [], volumeSet: undefined, share: 'tailscale' }) as { blocked: string }).blocked, /Kubernetes/);
+    assert.ok(isBlocked(planRestart(k8s)));
+  });
+
+  it('refuses to relaunch services on different volume sets without a picked set', () => {
+    const stack = project('two', { status: 'running', services: [running('a', { mode: 'docker', container: 'c-a' }), running('b', { mode: 'docker', container: 'c-b' })] });
+    const user = (container: string) => [{ container, state: 'running', project: stack.dir, service: null }];
+    const volumes = [
+      volume('portler-two-x-a--red', 'a', { volumeSet: 'red', users: user('c-a') }),
+      volume('portler-two-x-b--green', 'b', { volumeSet: 'green', users: user('c-b') }),
+    ];
+    assert.match((planUp(stack, { services: [], volumeSet: undefined, share: 'tailscale' }, volumes, {}) as { blocked: string }).blocked, /different volume sets/);
+  });
+
+  it('starts nothing while a service may still run', () => {
+    const maybe = project('m', { status: 'running', services: [running('web'), service('db', { status: 'unknown', mode: 'docker' })] });
+    assert.match((planUp(maybe, keep) as { blocked: string }).blocked, /cannot tell whether db still runs/);
+    assert.deepEqual(args(planDown(maybe, ['db'])), [['down', 'db']]);
   });
 });
 
@@ -140,9 +206,10 @@ describe('names and display', () => {
   it('checks volume set names as Portler does', () => {
     assert.equal(setNameProblem('work-123'), undefined);
     assert.equal(setNameProblem('a.b_c'), undefined);
-    for (const bad of ['', 'Big', 'a--b', 'a b', 'x'.repeat(41), 'ü']) assert.ok(setNameProblem(bad), bad);
+    for (const bad of ['', 'Big', 'a--b', 'a b', 'x'.repeat(41), 'ü', '-test', '...', 'a.']) assert.ok(setNameProblem(bad), bad);
     assert.equal(shareTargetProblem('192.168.1.20'), undefined);
-    assert.ok(shareTargetProblem('--force'));
+    assert.equal(shareTargetProblem('fd7a::1'), undefined);
+    for (const bad of ['--force', '192.168.1.300', 'host.local', '']) assert.ok(shareTargetProblem(bad), bad);
   });
 
   it('shows the command as typed, with the folder short and quoted', () => {

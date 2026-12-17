@@ -5,7 +5,8 @@ import type { Plan } from '../src/commands.ts';
 import { App, type Host, type Screen } from '../src/ui/app.ts';
 import { ProjectListScreen, ProjectScreen, VolumesScreen } from '../src/ui/screens.ts';
 import { makeTheme, PLAIN_THEME } from '../src/ui/theme.ts';
-import { HOME, PS, TODO, VOLUMES } from './fixtures.ts';
+import { parsePsAll } from '../src/data.ts';
+import { HOME, PS, TODO, VOLUMES, project, running, service, volume } from './fixtures.ts';
 
 const ESC = '\x1b';
 const DOWN = '\x1b[B';
@@ -141,7 +142,7 @@ describe('project screen', () => {
     type(app, DOWN, ENTER);
     assert.match(text(app), /Name of the new volume set/);
     type(app, 'B', 'a', 'd', ENTER);
-    assert.match(text(app), /only a-z/);
+    assert.match(text(app), /a-z, 0-9, _ \. and -/);
     type(app, '\x7f', '\x7f', '\x7f', ...'x-1'.split(''), ENTER);
     assert.match(text(app), /Volume set\s+- -> x-1/);
     assert.match(text(app), /u runs: portler up -d --volume-set x-1/);
@@ -206,6 +207,67 @@ describe('all volumes', () => {
     app.snapshot!.volumes = undefined;
     assert.match(text(app), /volumes cannot be listed/);
     assert.match(text(app), /Cannot connect to the Docker daemon/);
+  });
+});
+
+describe('after review', () => {
+  it('runs nothing while the lists are read', () => {
+    const { app, host } = start();
+    app.setSnapshot({ ps: PS, volumes: undefined, warnings: [], volumesLoading: true }, undefined, true);
+    type(app, DOWN, 'd');
+    assert.match(text(app), /Still reading/);
+    assert.equal(host.runs.length, 0);
+  });
+
+  it('drops a pending question when the lists change under it', () => {
+    const { app, host } = start();
+    type(app, DOWN, 'd');
+    assert.match(text(app), /Stop todo/);
+    app.setSnapshot({ ps: PS, volumes: VOLUMES, warnings: [] });
+    assert.match(text(app), /The lists changed/);
+    type(app, 'y');
+    assert.equal(host.runs.length, 0);
+  });
+
+  it('picks the clicked option, at any terminal height', () => {
+    for (const height of [17, 24, 40]) {
+      const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
+      type(app, DOWN, DOWN, ENTER);
+      const lines = app.render(95, height);
+      const tailscale = lines.findIndex((line) => /^ {2}tailscale {2}/.test(line));
+      assert.ok(tailscale > 0, `${height}: ${lines.join('\n')}`);
+      app.click(tailscale);
+      assert.match(text(app, 95, height), /u runs: portler up -d --share tailscale/, String(height));
+    }
+  });
+
+  it('keeps the cursor in view with many services, and windows a long picker', () => {
+    const many = project('many', { services: Array.from({ length: 30 }, (_, index) => service(`svc${index}`)) });
+    const sets = Array.from({ length: 20 }, (_, index) => volume(`portler-many-x-d--s${index}`, 'd', { volumeSet: `s${index}`, owner: many.dir, ownerKind: 'folder', ownerFolder: 'present' }));
+    const { app } = start(new ProjectScreen(many.dir));
+    app.setSnapshot({ ps: { projects: [many], problems: [] }, volumes: { ...VOLUMES, volumes: sets }, warnings: [] });
+    type(app, ...Array<string>(30).fill(DOWN));
+    assert.match(text(app, 80, 24), /> Volume set/);
+    type(app, ENTER, 'G');
+    const screen = app.render(80, 24);
+    assert.equal(screen.length, 24);
+    assert.match(screen.join('\n'), /\(1\/22\)/);
+  });
+
+  it('takes an existing set named "new" as that set', () => {
+    const named = project('n', { services: [service('db')] });
+    const { app } = start(new ProjectScreen(named.dir));
+    app.setSnapshot({ ps: { projects: [named], problems: [] }, volumes: { ...VOLUMES, volumes: [volume('portler-n-x-d--new', 'd', { volumeSet: 'new', owner: named.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
+    type(app, DOWN, ENTER, DOWN, ENTER);
+    assert.match(text(app), /u runs: portler up -d --volume-set new/);
+  });
+
+  it('shows control characters from the JSON as "?"', () => {
+    const ps = parsePsAll({ projects: [{ ...project('evil\u001b[2J'), services: [running('web')] }], problems: [] });
+    const { app } = start();
+    app.setSnapshot({ ps, volumes: VOLUMES, warnings: [] });
+    assert.match(text(app), /evil\?\[2J/);
+    assert.doesNotMatch(text(app), /\u001b\[2J/);
   });
 });
 

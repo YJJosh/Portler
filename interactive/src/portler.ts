@@ -1,7 +1,7 @@
 // Runs `portler`: the one that started the app (`portler -i` sets PORTLER_INTERACTIVE_PORTLER), else `portler` on PATH.
 import { execFile, spawn } from 'node:child_process';
 import { constants } from 'node:os';
-import { parsePsAll, parseVolumesAll, type PsAll, type VolumesAll } from './data.ts';
+import { parsePsAll, parseVolumesAll, printable, type PsAll, type VolumesAll } from './data.ts';
 import type { Step } from './commands.ts';
 
 export const PORTLER_ENV = 'PORTLER_INTERACTIVE_PORTLER';
@@ -60,7 +60,7 @@ export function readJson(runner: Runner, args: readonly string[], cwd: string): 
         }
         const line = (stderr.trim().split('\n').filter(Boolean).at(-1) ?? (error ? error.message : 'no output')).replace(/^\[portler\] (error: )?/, '');
         const old = /--all|unknown flag/.test(line) && /does not apply|unknown flag/.test(line);
-        reject(new Error(old ? `this Portler has no "${args.slice(0, 2).join(' ')}"; the app needs a newer Portler (${line})` : `portler ${args.join(' ')}: ${line}`));
+        reject(new Error(printable(old ? `this Portler has no "${args.slice(0, 2).join(' ')}"; the app needs a newer Portler (${line})` : `portler ${args.join(' ')}: ${line}`)));
       },
     );
   });
@@ -100,13 +100,17 @@ export async function readSnapshot(runner: Runner, cwd: string, onProjects?: (sn
   return { ps: parsedPs, volumes: parsedVolumes, warnings };
 }
 
+/** The child a step runs, while it runs: SIGTERM and SIGHUP go to it before the app exits. */
+export let runningChild: ReturnType<typeof spawn> | undefined;
+
 /** Runs a step with this terminal, as if typed, and returns its exit code. Ctrl-C goes to it, not to the app. */
 export async function runInTerminal(runner: Runner, step: Step): Promise<number> {
   const ignore = (): void => {};
   process.on('SIGINT', ignore);
   process.on('SIGQUIT', ignore);
   try {
-    const child = spawn(runner.file, [...runner.args, ...step.args], { cwd: step.cwd, stdio: 'inherit' });
+    const child = spawn(runner.file, [...runner.args, ...step.args], { cwd: step.cwd, stdio: 'inherit', env: { ...process.env, ...step.env } });
+    runningChild = child;
     return await new Promise<number>((resolve) => {
       child.once('error', (error) => {
         process.stderr.write(`[portler-interactive] could not run portler: ${error.message}\n`);
@@ -115,6 +119,7 @@ export async function runInTerminal(runner: Runner, step: Step): Promise<number>
       child.once('exit', (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 1)));
     });
   } finally {
+    runningChild = undefined;
     process.off('SIGINT', ignore);
     process.off('SIGQUIT', ignore);
   }

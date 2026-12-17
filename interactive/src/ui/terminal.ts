@@ -1,7 +1,7 @@
 // The real terminal: pi-tui's alternate screen draws the app; a command runs on the normal screen, as if typed.
 import { ProcessTerminal, TuiAltScreen, type Component, type TuiMouseEvent, type TuiMouseEventResult } from '@earendil-works/pi-tui';
 import { describeStep, type Plan } from '../commands.ts';
-import { readSnapshot, runInTerminal, type Runner } from '../portler.ts';
+import { readSnapshot, runInTerminal, runningChild, type Runner } from '../portler.ts';
 import { App, type Host, type Screen } from './app.ts';
 import type { Theme } from './theme.ts';
 
@@ -118,6 +118,15 @@ export function startApp(options: StartOptions): Promise<number> {
       return code;
     },
   };
+
+  // A closed terminal (SIGHUP) or a kill (SIGTERM) restores the screen and passes the signal on to a running command.
+  for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+    process.on(signal, () => {
+      runningChild?.kill(signal);
+      tui.stop({ preserveScreen: true });
+      process.exit(code);
+    });
+  }
 
   const app = new App(host, options.theme, options.first);
   root.app = app;

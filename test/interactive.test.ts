@@ -57,6 +57,14 @@ describe('-i', () => {
     }
   });
 
+  it('prints the help of up for "portler up -i --help"', () => {
+    const run = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], { cwd: root, encoding: 'utf8', timeout: 10_000 });
+    const help = run('up', '-i', '--help');
+    assert.equal(help.status, 0, help.stderr);
+    assert.equal(help.stdout, run('up', '--help').stdout);
+    assert.equal(run('-i', '--help').status, 0);
+  });
+
   it('keeps "-i" an unknown flag for other commands', () => {
     const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'ps', '-i'], { cwd: root, encoding: 'utf8', timeout: 10_000 });
     assert.equal(result.status, 2);

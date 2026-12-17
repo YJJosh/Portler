@@ -31,6 +31,14 @@ export function interactiveArgs(rawArgs: readonly string[]): string[] | undefine
   return ['up'];
 }
 
+/** With --help, `-i` only asks for help: `portler up -i --help` prints the help of `up`, as `portler -i --help` the main one. */
+export function withoutInteractiveForHelp(rawArgs: readonly string[]): string[] {
+  const end = rawArgs.indexOf('--');
+  const words = end === -1 ? rawArgs : rawArgs.slice(0, end);
+  if (rawArgs[0] !== 'up' || !words.some((word) => word === '-h' || word === '--help')) return [...rawArgs];
+  return rawArgs.filter((word, index) => !(FLAGS.has(word) && (end === -1 || index < end)));
+}
+
 /** The first executable `portler-interactive` on PATH. Relative PATH entries are skipped, so the working folder cannot provide it. */
 export function findInteractive(searchPath = process.env.PATH ?? ''): string | undefined {
   for (const dir of searchPath.split(path.delimiter)) {

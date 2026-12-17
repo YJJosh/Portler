@@ -3,6 +3,7 @@
 import { decodePrintableKey, matchesKey, truncateToWidth } from '@earendil-works/pi-tui';
 import { describeStep, isBlocked, type Outcome, type Plan } from '../commands.ts';
 import type { Snapshot } from '../portler.ts';
+import { windowStart } from './table.ts';
 import type { Theme } from './theme.ts';
 
 export interface Host {
@@ -43,6 +44,8 @@ interface PickerDialog {
   title: string;
   options: Array<PickerOption<unknown>>;
   selected: number;
+  /** The first option shown, when they do not all fit. */
+  start: number;
   onPick: (value: unknown) => void;
 }
 
@@ -76,6 +79,8 @@ export class App {
   private readonly stack: Screen[] = [];
   private dialog: Dialog | undefined;
   private bodyLines = 0;
+  /** The frame line of the first picker option shown. */
+  private optionsTop = 0;
 
   constructor(host: Host, theme: Theme, first: Screen) {
     this.host = host;
@@ -116,6 +121,11 @@ export class App {
   /** `stillLoading`: the volume list is still to come; until then the previous one stays. */
   setSnapshot(snapshot: Snapshot | undefined, error?: string, stillLoading = false): void {
     if (snapshot && stillLoading && this.snapshot?.volumes) snapshot = { ...snapshot, volumes: this.snapshot.volumes };
+    if (snapshot !== this.snapshot && this.dialog?.kind === 'confirm') {
+      // The question was built from the lists before; what it would run may no longer fit.
+      this.dialog = undefined;
+      this.message = 'The lists changed; press the key again';
+    }
     this.snapshot = snapshot ?? this.snapshot;
     this.loadError = error;
     this.loading = stillLoading;
@@ -126,6 +136,10 @@ export class App {
   act(outcome: Outcome): void {
     if (isBlocked(outcome)) {
       this.say(outcome.blocked);
+      return;
+    }
+    if (this.loading) {
+      this.say('Still reading what runs; try again in a moment');
       return;
     }
     const run = (): void => {
@@ -142,7 +156,7 @@ export class App {
   }
 
   pick<T>(title: string, options: Array<PickerOption<T>>, selected: number, onPick: (value: T) => void): void {
-    this.dialog = { kind: 'picker', title, options, selected: Math.max(0, selected), onPick: onPick as (value: unknown) => void };
+    this.dialog = { kind: 'picker', title, options, selected: Math.max(0, selected), start: 0, onPick: onPick as (value: unknown) => void };
     this.host.requestRender();
   }
 
@@ -205,8 +219,8 @@ export class App {
   click(line: number): void {
     if (this.dialog) {
       if (this.dialog.kind === 'picker') {
-        const index = line - this.bodyLines - 2;
-        if (index >= 0 && index < this.dialog.options.length) {
+        const index = this.dialog.start + line - this.optionsTop;
+        if (line >= this.optionsTop && index < this.dialog.options.length) {
           const dialog = this.dialog;
           this.dialog = undefined;
           dialog.onPick(dialog.options[index]!.value);
@@ -228,25 +242,30 @@ export class App {
   render(width: number, height: number): string[] {
     const { theme } = this;
     const bottom: string[] = [];
-    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width));
+    if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, Math.max(3, Math.floor(height / 2) - 3)));
     else bottom.push(this.message ? theme.yellow(this.message) : '');
     bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
     const bodyHeight = Math.max(1, height - bottom.length);
     const body = this.screen.render(this, width, bodyHeight).slice(0, bodyHeight);
     this.bodyLines = body.length;
+    this.optionsTop = bodyHeight + 2;
     const padding = Array<string>(Math.max(0, bodyHeight - body.length)).fill('');
     return [...body, ...padding, ...bottom].map((line) => truncateToWidth(line, width, theme.ellipsis));
   }
 
-  private renderDialog(dialog: Dialog, width: number): string[] {
+  private renderDialog(dialog: Dialog, width: number, maxOptions: number): string[] {
     const { theme } = this;
     const rule = theme.dim(theme.rule.repeat(Math.max(1, Math.min(width, 80))));
     if (dialog.kind === 'confirm') return [rule, theme.bold(dialog.question), ...dialog.detail.map((line) => theme.dim(line))];
     if (dialog.kind === 'picker') {
+      dialog.start = windowStart(dialog.selected, dialog.options.length, maxOptions, dialog.start);
+      const shown = dialog.options.slice(dialog.start, dialog.start + maxOptions);
+      const more = dialog.options.length > shown.length ? theme.dim(`  (${dialog.selected + 1}/${dialog.options.length})`) : '';
       return [
         rule,
-        theme.bold(dialog.title),
-        ...dialog.options.map((option, index) => {
+        theme.bold(dialog.title) + more,
+        ...shown.map((option, offset) => {
+          const index = dialog.start + offset;
           const label = `${index === dialog.selected ? '> ' : '  '}${option.label}${option.note ? theme.dim('  ' + option.note) : ''}`;
           return index === dialog.selected ? theme.inverse(label) : label;
         }),
@@ -261,8 +280,4 @@ export class App {
     return 'enter done   esc cancel';
   }
 
-  /** Lines the dialog adds below the body, for click handling in tests. */
-  get dialogTop(): number {
-    return this.bodyLines;
-  }
 }

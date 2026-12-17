@@ -29,7 +29,7 @@ import { commandVolumesAll } from './commands/volumes-all.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { printHelp } from './help.ts';
-import { interactiveArgs, runInteractive } from './interactive.ts';
+import { interactiveArgs, runInteractive, withoutInteractiveForHelp } from './interactive.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 import { printable } from '../util/terminal.ts';
 
@@ -172,7 +172,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     return runInteractive(interactive);
   }
 
-  const args = usage(() => parseArgs(rawArgs.slice(1), command));
+  const args = usage(() => parseArgs(withoutInteractiveForHelp(rawArgs).slice(1), command));
 
   if (command === '--help' || command === '-h' || args.help) {
     // `portler up --help`, `portler compose render --help`; `portler --help up` and `portler help up --help` too.
