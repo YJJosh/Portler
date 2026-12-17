@@ -38,10 +38,12 @@ export function isBlocked(outcome: Outcome): outcome is Blocked {
 /** What the person picked for `up`. `services` empty means all of them. */
 export interface UpChoice {
   services: string[];
-  /** `null` for the base set, undefined to leave it to Portler (PORTLER_VOLUME_SET, or the base set). */
+  /** `null` for the base set, undefined to keep what runs (the base set for a stopped project). */
   volumeSet: string | null | undefined;
-  /** `null` for not shared, undefined to keep what runs (or PORTLER_SHARE). */
+  /** `null` for not shared, undefined to keep what runs (not shared for a stopped project). */
   share: string | null | undefined;
+  /** `--prod` and `--image` pins a failed relaunch had, for the next `up` of the stopped stack. */
+  pins?: string[];
 }
 
 // Portler's rules: services as in src/config/loader.ts, sets as a `name:` (1-40 characters, no "--").
@@ -108,8 +110,12 @@ function imageArgs(project: Project): string[] {
   return runningServices(project).flatMap((service) => (service.image ? ['--image', `${service.name}=${service.image}`] : []));
 }
 
+function relaunchArgs(project: Project): string[] {
+  return [...(isProd(project) ? ['--prod'] : []), ...imageArgs(project)];
+}
+
 function upStep(project: Project, services: readonly string[], choice: UpChoice, env: NodeJS.ProcessEnv, again: boolean): Step {
-  const relaunch = again ? [...(isProd(project) ? ['--prod'] : []), ...imageArgs(project)] : [];
+  const relaunch = again ? relaunchArgs(project) : (choice.pins ?? []);
   return step(project.dir, ['up', '-d', ...services.filter((name) => name !== PROXY), ...relaunch, ...settingArgs(choice, true), ...fileArgs(project)], env);
 }
 
@@ -133,7 +139,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   // An unknown current set counts as changed when services run on several; when none mounts a set volume, the set
   // only matters for the services still to start.
   const setChanged = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet && (now.volumeSet !== undefined || now.mixedSets);
-  const shareChanged = choice.share !== undefined && (choice.share ?? null) !== (now.share ?? null);
+  // `now.share` undefined: services run with different shares, so any picked share changes some of them.
+  const shareChanged = choice.share !== undefined && choice.share !== now.share;
   if (setChanged || shareChanged) {
     if (prod && shareChanged) return { blocked: `${project.name} runs with --prod, which takes no --share` };
     if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${project.name}'s services run on different volume sets; pick one first` };
@@ -147,6 +154,7 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
       services: picked.length < project.services.length ? picked : [],
       volumeSet: choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet,
       share: choice.share === undefined ? now.share : choice.share,
+      pins: relaunchArgs(project),
     };
     return {
       up: true,

@@ -246,7 +246,7 @@ describe('after review', () => {
     // The stack is down now; the next u starts it on the set it ran with, unshared.
     const stopped = { ...TODO, status: 'stopped' as const, services: TODO.services.map((item) => ({ ...item, status: 'stopped' as const, share: null })) };
     app.setSnapshot({ ps: { ...PS, projects: PS.projects.map((item) => (item.dir === TODO.dir ? stopped : item)) }, volumes: VOLUMES, warnings: [] });
-    assert.deepEqual(screen.choice(app), { services: [], volumeSet: 'work-123', share: null });
+    assert.deepEqual(screen.choice(app), { services: [], volumeSet: 'work-123', share: null, pins: [] });
     assert.match(text(app), /u runs: portler up -d --volume-set work-123/);
   });
 
@@ -293,6 +293,9 @@ describe('after review', () => {
     const screen = app.render(80, 24);
     assert.equal(screen.length, 24);
     assert.match(screen.join('\n'), /\(1\/22\)/);
+      // A click below the shown options (the key hints) picks nothing hidden.
+    app.click(23);
+    assert.match(text(app, 80, 24), /\(1\/22\)/);
   });
 
   it('keeps the selection on the same project when a reload sorts the list again', () => {

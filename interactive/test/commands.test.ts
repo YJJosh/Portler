@@ -165,7 +165,7 @@ describe('what the project records', () => {
     const outcome = plan(planUp(stack, { services: [], volumeSet: 'red', share: undefined }, volumes, {}));
     assert.deepEqual(outcome.steps.map((step) => step.args), [['down'], ['up', '-d', '--volume-set', 'red']]);
     assert.match(outcome.confirm!, /volume set red/);
-    assert.deepEqual(outcome.again, { services: [], volumeSet: 'red', share: null });
+    assert.deepEqual(outcome.again, { services: [], volumeSet: 'red', share: null, pins: [] });
   });
 
   it('says a picked set changes nothing when every service runs and none mounts a set volume', () => {
@@ -173,6 +173,20 @@ describe('what the project records', () => {
     const outcome = planUp(stack, { services: [], volumeSet: 'bar', share: undefined }, [], {});
     assert.ok(isBlocked(outcome));
     assert.match(outcome.blocked, /they run already and mount no volume of a set, so the set changes nothing/);
+  });
+
+  it('keeps --prod and --image pins for the retry when a relaunch fails', () => {
+    const prod = project('p', { status: 'running', services: [running('db', { prod: true, mode: 'docker', container: 'p-db', image: 'pg@sha256:1' })] });
+    const volumes = [volume('portler-p-x-data', 'data', { users: [{ container: 'p-db', state: 'running', project: prod.dir, service: 'db' }] })];
+    const again = plan(planUp(prod, { services: [], volumeSet: 'x', share: undefined }, volumes, {})).again!;
+    assert.deepEqual(again.pins, ['--prod', '--image', 'db=pg@sha256:1']);
+    const stopped = { ...prod, status: 'stopped' as const, services: [service('db', { mode: 'docker' })] };
+    assert.deepEqual(args(planUp(stopped, again, [], {})), [['up', '-d', '--prod', '--image', 'db=pg@sha256:1', '--volume-set', 'x']]);
+  });
+
+  it('stops and starts again unshared when services run with different shares and off is picked', () => {
+    const stack = project('sh', { status: 'running', services: [running('a', { share: 'tailscale' }), running('b', { share: 'tailscale-dns' })] });
+    assert.deepEqual(args(planUp(stack, { services: [], volumeSet: undefined, share: null }, [], {})), [['down'], ['up', '-d']]);
   });
 
   it('marks only plans that start services as an up', () => {

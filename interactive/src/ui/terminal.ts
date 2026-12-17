@@ -78,12 +78,18 @@ export function startApp(options: StartOptions): Promise<number> {
   let finish: (code: number) => void = () => {};
   const done = new Promise<number>((resolve) => (finish = resolve));
   let loads = 0;
+  // Stopped once only: while a command runs the app is already put away.
+  let shown = true;
+  const hide = (): void => {
+    if (shown) tui.stop({ preserveScreen: true });
+    shown = false;
+  };
 
   const host: Host = {
     home: options.home,
     requestRender: () => tui.requestRender(),
     quit: (code) => {
-      tui.stop({ preserveScreen: true });
+      hide();
       finish(code);
     },
     reload: async () => {
@@ -100,7 +106,7 @@ export function startApp(options: StartOptions): Promise<number> {
       }
     },
     run: async (plan: Plan) => {
-      tui.stop({ preserveScreen: true });
+      hide();
       const { bold, dim } = options.theme;
       let code = 0;
       for (const [index, step] of plan.steps.entries()) {
@@ -131,6 +137,7 @@ export function startApp(options: StartOptions): Promise<number> {
         return code;
       }
       tui.start();
+      shown = true;
       tui.requestRender(true);
       void host.reload();
       return code;
@@ -141,7 +148,7 @@ export function startApp(options: StartOptions): Promise<number> {
   for (const [signal, code] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
     process.on(signal, () => {
       runningChild?.kill(signal);
-      tui.stop({ preserveScreen: true });
+      hide();
       process.exit(code);
     });
   }

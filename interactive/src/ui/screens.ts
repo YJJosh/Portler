@@ -246,6 +246,7 @@ export class ProjectScreen implements Screen {
   private readonly picked = new Set<string>();
   private volumeSet: string | null | undefined;
   private share: string | null | undefined;
+  private pins: string[] | undefined;
   private rowLines: number[] = [];
 
   constructor(dir: string, options: { upOnly?: boolean } = {}) {
@@ -262,18 +263,22 @@ export class ProjectScreen implements Screen {
   }
 
   /** After a failed `down` then `up`, the stack may be down: keep what the second step would have started. */
-  private keep(plan: Plan): void {
-    if (!plan.again) return;
+  private done(code: number, plan: Plan): void {
+    if (code === 0 || !plan.again) {
+      this.pins = undefined;
+      return;
+    }
     this.picked.clear();
     for (const name of plan.again.services) this.picked.add(name);
     this.volumeSet = plan.again.volumeSet;
     this.share = plan.again.share;
+    this.pins = plan.again.pins;
   }
 
   choice(app: App): UpChoice {
     const project = this.project(app);
     const all = project.services.map((service) => service.name);
-    return { services: all.filter((name) => this.picked.has(name)), volumeSet: this.volumeSet, share: this.share };
+    return { services: all.filter((name) => this.picked.has(name)), volumeSet: this.volumeSet, share: this.share, ...(this.pins ? { pins: this.pins } : {}) };
   }
 
   render(app: App, width: number, height: number): string[] {
@@ -369,7 +374,7 @@ export class ProjectScreen implements Screen {
         else this.picked.add(service);
       }
     } else if (key === 'enter') this.change(app, rows[this.cursor]!);
-    else if (key === 'u') app.act(planUp(project, this.choice(app), app.snapshot?.volumes?.volumes), (plan) => this.keep(plan));
+    else if (key === 'u') app.act(planUp(project, this.choice(app), app.snapshot?.volumes?.volumes), (code, plan) => this.done(code, plan));
     else if (key === 'd') app.act(planDown(project, picked));
     else if (key === 'r') app.act(planRestart(project, picked));
     else if (key === 'l') app.act(planLogs(project, this.cursorService(app)));

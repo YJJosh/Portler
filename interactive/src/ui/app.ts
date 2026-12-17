@@ -88,8 +88,9 @@ export class App {
   private readonly stack: Screen[] = [];
   private dialog: Dialog | undefined;
   private bodyLines = 0;
-  /** The frame line of the first picker option shown. */
+  /** The frame line of the first picker option shown, and how many are shown. */
   private optionsTop = 0;
+  private optionsShown = 0;
 
   constructor(host: Host, theme: Theme, first: Screen) {
     this.host = host;
@@ -141,8 +142,8 @@ export class App {
     this.host.requestRender();
   }
 
-  /** Shows why the action is refused, or asks first when the plan says so, then runs it. `onFailed` runs after a failed step. */
-  act(outcome: Outcome, onFailed?: (plan: Plan) => void): void {
+  /** Shows why the action is refused, or asks first when the plan says so, then runs it; `onDone` gets the exit code. */
+  act(outcome: Outcome, onDone?: (code: number, plan: Plan) => void): void {
     if (isBlocked(outcome)) {
       this.say(outcome.blocked);
       return;
@@ -153,9 +154,7 @@ export class App {
     }
     const run = (): void => {
       this.message = undefined;
-      void this.host.run(outcome).then((code) => {
-        if (code !== 0) onFailed?.(outcome);
-      });
+      void this.host.run(outcome).then((code) => onDone?.(code, outcome));
     };
     if (outcome.confirm) this.confirm(outcome.confirm, outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), run);
     else run();
@@ -237,7 +236,7 @@ export class App {
     if (this.dialog) {
       if (this.dialog.kind === 'picker') {
         const index = this.dialog.start + line - this.optionsTop;
-        if (line >= this.optionsTop && index < this.dialog.options.length) {
+        if (line >= this.optionsTop && line < this.optionsTop + this.optionsShown && index < this.dialog.options.length) {
           const dialog = this.dialog;
           this.dialog = undefined;
           dialog.onPick(dialog.options[index]!.value);
@@ -259,6 +258,7 @@ export class App {
   render(width: number, height: number): string[] {
     const { theme } = this;
     const bottom: string[] = [];
+    this.optionsShown = 0;
     if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, Math.max(3, Math.floor(height / 2) - 3)));
     else bottom.push(this.message ? theme.yellow(this.message) : '');
     bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
@@ -279,6 +279,7 @@ export class App {
     if (dialog.kind === 'picker') {
       dialog.start = windowStart(dialog.selected, dialog.options.length, maxOptions, dialog.start);
       const shown = dialog.options.slice(dialog.start, dialog.start + maxOptions);
+      this.optionsShown = shown.length;
       const more = dialog.options.length > shown.length ? theme.dim(`  (${dialog.selected + 1}/${dialog.options.length})`) : '';
       return [
         rule,
