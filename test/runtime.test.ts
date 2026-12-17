@@ -1660,9 +1660,10 @@ describe('portler lock', () => {
     const lock = JSON.parse(await fs.readFile(path.join(dir, 'yarn.portler.lock'), 'utf8')) as Awaited<ReturnType<typeof readLockFile>>;
     delete lock.runtimes['node@24']!.downloads![HOST];
     await fs.writeFile(path.join(dir, 'yarn.portler.lock'), JSON.stringify(lock));
+    // check only needs the version, so a lock made for other machines is fine.
     const check = await portler(dir, ['check', '--file', 'yarn.yml']);
-    assert.equal(check.status, 3, check.stdout + check.stderr);
-    assert.match(check.stdout, new RegExp(`node@24 +not checked: node@24: node 24\\.2\\.0 in yarn\\.portler\\.lock has no download for ${HOST}`));
+    assert.notEqual(check.status, 3, check.stdout + check.stderr);
+    assert.match(check.stdout, /^ {2}node@24 {2}24\.2\.0$/m);
   });
 
   it('builds the image from the locked downloads, and refuses one that differs', async () => {

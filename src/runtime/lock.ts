@@ -313,7 +313,7 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   return artifacts;
 }
 
-/** The locked version of `entry`, for an image. */
+/** The locked version of `entry`, whatever downloads the lock has for this machine: for an image, or `check`. */
 export function lockedVersion(lock: RuntimeLock, entry: string): string {
   return lockedEntry(lock, entry).version;
 }
