@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
+import { ConfigNotFoundError } from '../../config/loader.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
@@ -125,7 +126,8 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
     return { config, file: config.filePath, error: null };
   } catch (error) {
     // loadConfig speaks of the current directory, which is not this project's.
-    return { config: null, file: file ?? null, error: (error as Error).message.replace('in the current directory', `in ${known.dir}`) };
+    const message = error instanceof ConfigNotFoundError ? error.fact : (error as Error).message;
+    return { config: null, file: file ?? null, error: message.replace('in the current directory', `in ${known.dir}`) };
   }
 }
 
