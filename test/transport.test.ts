@@ -202,16 +202,19 @@ describe('UDP readiness', () => {
 describe('allocateAssignments with UDP', () => {
   it('records no transport for TCP, then moves a cached service that changes to UDP off its UDP-busy port', async () => {
     const yaml = 'services:\n  game:\n    command: run\n    port: 19132\n';
-    const dir = await makeProject(yaml);
-    const before = await ensureAssignments(await loadConfig(dir));
-    const port = before.assignments.game!.port;
-    assert.equal('transport' in before.assignments.game!, false, 'TCP assignment has no transport');
-    assert.equal('transport' in (await readRegistry()).ports[String(port)]!, false, 'TCP registry entry has no transport');
-    const socket = dgram.createSocket('udp4');
-    await new Promise<void>((resolve, reject) => {
-      socket.once('error', reject);
-      socket.bind(port, '127.0.0.1', resolve);
-    });
+    let dir = '';
+    let port = 0;
+    let socket: dgram.Socket | null = null;
+    // Another test process may hold UDP on the port TCP got; another project gets another port.
+    for (let attempt = 0; !socket; attempt += 1) {
+      assert.ok(attempt < 10, 'a TCP port whose UDP side this test can hold');
+      dir = await makeProject(yaml);
+      const before = await ensureAssignments(await loadConfig(dir));
+      port = before.assignments.game!.port;
+      assert.equal('transport' in before.assignments.game!, false, 'TCP assignment has no transport');
+      assert.equal('transport' in (await readRegistry()).ports[String(port)]!, false, 'TCP registry entry has no transport');
+      socket = await bindUdp(port, '127.0.0.1');
+    }
     try {
       await fs.writeFile(path.join(dir, 'portler.yml'), `${yaml}    transport: udp\n`);
       const after = await ensureAssignments(await loadConfig(dir));
@@ -219,7 +222,7 @@ describe('allocateAssignments with UDP', () => {
       assert.equal(after.assignments.game!.transport, 'udp');
       assert.equal((await readRegistry()).ports[String(after.assignments.game!.port)]?.transport, 'udp');
     } finally {
-      await new Promise<void>((resolve) => socket.close(resolve));
+      await new Promise<void>((resolve) => socket.close(() => resolve()));
     }
   });
 

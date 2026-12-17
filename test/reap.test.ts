@@ -235,6 +235,10 @@ describe('foreground up and its watcher', () => {
     up.stdout!.on('data', (chunk) => (output += chunk));
     up.stderr!.on('data', (chunk) => (output += chunk));
     assert.ok(await until(() => output.includes('web is ready'), 20_000), output);
+    // Startup ends when up lets go of the lifecycle lock. A kill before that leaves the lock to the watcher only once
+    // it is stale (30 s), which is not what these tests are about.
+    const lock = path.join(dir, '.portler', 'lifecycle.lock');
+    assert.ok(await until(() => fs.access(lock).then(() => false, () => true), 20_000), 'up released the lifecycle lock');
     const web = (await readPids(dir))!.services.web!;
     return { up, web, output: () => output };
   }
