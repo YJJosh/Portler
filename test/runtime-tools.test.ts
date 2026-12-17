@@ -309,12 +309,12 @@ describe('runtime tools: Swift', () => {
       assert.equal((await lockedPlan('swift@6', lock, LINUX_X64)).installed, true);
 
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
-      await assert.rejects(planVersion('swift', '6', LINUX_X64), /swift 6\.0\.3 \(swift@6\) has no download for linux-x64: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM/);
+      await assert.rejects(planVersion('swift', '6', LINUX_X64), /swift 6\.0\.3 \(swift@6\) has no download for linux-x64: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM to a build it has: ubuntu24\.04, ubi9 \(it may need libraries of that distribution\)$/);
       await assert.rejects(lockEntry('swift@6'), /has no build of it for debian99/, 'no version of another machine');
       process.env.PORTLER_SWIFT_PLATFORM = 'Ubuntu-24';
       await assert.rejects(planVersion('swift', '6', LINUX_X64), /PORTLER_SWIFT_PLATFORM is "Ubuntu-24", not a build name such as ubuntu24\.04/);
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
-      await assert.rejects(lockedPlan('swift@6', lock, LINUX_X64), /^Error: swift@6: the swift release list has no 6\.0\.3 for linux-x64, which portler\.lock names: swift\.org has no build of it for debian99/);
+      await assert.rejects(lockedPlan('swift@6', lock, LINUX_X64), /^Error: swift@6: the swift release list has no 6\.0\.3 for linux-x64, which portler\.lock names: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM to a build it has: ubuntu24\.04, ubi9 /);
       await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);
     } finally {
       if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;
@@ -343,6 +343,15 @@ describe('runtime tools: Python, Java, Rust', () => {
       { url: `https://github.com/astral-sh/python-build-standalone/releases/download/20250612/${file}`, checksum: { algorithm: 'sha256', hex: sum('f') }, format: 'tar.gz', root: 'python' },
     ]);
     assert.equal(python.has(LINUX_ARM64), false);
+  });
+
+  it('a tool with no musl build at all says so on Alpine, instead of naming one release', async () => {
+    const MUSL_X64: RuntimeTarget = { os: 'linux', arch: 'x64', libc: 'musl' };
+    for (const name of ['ruby', 'deno', 'erlang']) {
+      await assert.rejects(planVersion(name, '3', MUSL_X64), new RegExp(`^Error: ${name}@3: ${name} has no builds for musl Linux \\(such as Alpine\\); use a glibc base image such as Debian, or the system's ${name} without a ${name} entry$`));
+      assert.equal(tool(name).unsupported!(LINUX_X64), undefined);
+    }
+    assert.match(tool('swift').unsupported!(MUSL_X64)!, /^swift\.org has no build for musl Linux \(such as Alpine\)/);
   });
 
   it('Python: a release without a build for this machine names that, and the newest of its line that has one', async () => {

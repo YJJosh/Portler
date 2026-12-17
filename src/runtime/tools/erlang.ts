@@ -4,7 +4,7 @@
  * Ubuntu, Debian 12 and anything newer; on macOS the Erlang Ecosystem Foundation's builds (github.com/erlef/otp_builds),
  * whose sigstore bundle names each file's SHA-256.
  */
-import { fail, keptUsable, type Release, type RuntimeTool } from '../tool.ts';
+import { fail, keptUsable, noMuslBuilds, type Release, type RuntimeTool } from '../tool.ts';
 import type { RuntimeTarget } from '../platform.ts';
 import { provenanceDigests } from './ruby.ts';
 
@@ -68,6 +68,7 @@ function erlefReleases(text: string): Release[] {
 
 export const erlang: RuntimeTool = {
   name: 'erlang',
+  unsupported: noMuslBuilds('erlang'),
   source: () => HEX,
   indexUrl(target) {
     return target.os === 'darwin' ? `${ERLEF}.git/info/refs?service=git-upload-pack` : `${hexPath(target)}/builds.txt`;

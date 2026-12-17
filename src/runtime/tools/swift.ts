@@ -23,6 +23,9 @@ const TOKEN = /^[a-z]+\d+(\.\d+)?$/;
 
 const keys = new Map<string, PgpKey[]>();
 
+/** The builds each release has, by machine (`ubuntu22.04`, `amazonlinux2`), for the error that names them. */
+const builds = new WeakMap<Release, (target: RuntimeTarget) => string[]>();
+
 function platformOf(entry: unknown): Platform | undefined {
   if (!isObject(entry) || entry.platform !== 'Linux' || typeof entry.name !== 'string' || !Array.isArray(entry.archs)) return undefined;
   // Only UBI names its folder ("dir": "ubi9"); the others are the name without spaces.
@@ -108,63 +111,67 @@ export const swift: RuntimeTool = {
       const version = entry.name;
       const platforms = entry.platforms.map(platformOf).filter((platform) => platform !== undefined);
       const arch = (target: RuntimeTarget) => (target.arch === 'arm64' ? 'aarch64' : 'x86_64');
-      return [
-        {
-          version,
-          lts: false,
-          security: false,
-          // On this machine, only a build for its distribution counts, so `swift@6` is the newest 6 there is one of.
-          has: (target) =>
-            target.os === 'linux' &&
-            target.libc !== 'musl' &&
-            platforms.some((platform) => platform.archs.includes(arch(target)) && (!isHost(target) || platform.token === thisPlatform())),
-          async artifacts(target, signal) {
-            if (target.os !== 'linux' || target.libc === 'musl') throw fail('swift', version, target);
-            // A build is for one distribution, and only this machine's is known.
-            if (!isHost(target)) throw new NoDownloadError(`swift ${version} has a build per Linux distribution; Portler only knows this machine's`);
-            const wanted = thisPlatform();
-            const platform = platforms.find((candidate) => candidate.token === wanted && candidate.archs.includes(arch(target)));
-            if (!platform) {
-              const offered = platforms.filter((candidate) => candidate.archs.includes(arch(target))).map((candidate) => candidate.token);
-              throw new NoDownloadError(
-                `swift ${version} has no build for ${wanted ?? 'this Linux distribution'} on ${target.arch}; swift.org builds it for ${offered.join(', ') || 'no Linux'}. Set PORTLER_SWIFT_PLATFORM to one of them to use that build`,
-              );
-            }
-            const suffix = target.arch === 'arm64' ? '-aarch64' : '';
-            const stem = `swift-${version}-RELEASE-${platform.token}${suffix}`;
-            const url = `${base}/swift-${version}-release/${platform.dir}${suffix}/swift-${version}-RELEASE/${stem}.tar.gz`;
-            // Each major version has its own key; a key of another one does not count.
-            const major = version.split('.')[0]!;
-            if (!keys.has(major)) keys.set(major, pinnedKeys(Object.hasOwn(SWIFT_RELEASE_KEYS, major) ? SWIFT_RELEASE_KEYS[major]! : []));
-            const releaseKeys = keys.get(major)!;
-            // Read first, so a file Portler cannot check is not downloaded (about 1 GB).
-            const signature = await fetchBytes(`${url}.sig`, signal);
-            assertKnownSigner(signature, releaseKeys, `${stem}.tar.gz`);
-            return [
-              {
-                url,
-                format: 'tar.gz',
-                // The signature covers the file, not its name: the folder in it says it is this build.
-                root: stem,
-                async verify(file) {
-                  await verifyDetached(file, signature, releaseKeys, `${stem}.tar.gz`);
-                },
+      const release: Release = {
+        version,
+        lts: false,
+        security: false,
+        // On this machine, only a build for its distribution counts, so `swift@6` is the newest 6 there is one of.
+        has: (target) =>
+          target.os === 'linux' &&
+          target.libc !== 'musl' &&
+          platforms.some((platform) => platform.archs.includes(arch(target)) && (!isHost(target) || platform.token === thisPlatform())),
+        async artifacts(target, signal) {
+          if (target.os !== 'linux' || target.libc === 'musl') throw fail('swift', version, target);
+          // A build is for one distribution, and only this machine's is known.
+          if (!isHost(target)) throw new NoDownloadError(`swift ${version} has a build per Linux distribution; Portler only knows this machine's`);
+          const wanted = thisPlatform();
+          const platform = platforms.find((candidate) => candidate.token === wanted && candidate.archs.includes(arch(target)));
+          if (!platform) {
+            const offered = platforms.filter((candidate) => candidate.archs.includes(arch(target))).map((candidate) => candidate.token);
+            throw new NoDownloadError(
+              `swift ${version} has no build for ${wanted ?? 'this Linux distribution'} on ${target.arch}; swift.org builds it for ${offered.join(', ') || 'no Linux'}. Set PORTLER_SWIFT_PLATFORM to one of them to use that build`,
+            );
+          }
+          const suffix = target.arch === 'arm64' ? '-aarch64' : '';
+          const stem = `swift-${version}-RELEASE-${platform.token}${suffix}`;
+          const url = `${base}/swift-${version}-release/${platform.dir}${suffix}/swift-${version}-RELEASE/${stem}.tar.gz`;
+          // Each major version has its own key; a key of another one does not count.
+          const major = version.split('.')[0]!;
+          if (!keys.has(major)) keys.set(major, pinnedKeys(Object.hasOwn(SWIFT_RELEASE_KEYS, major) ? SWIFT_RELEASE_KEYS[major]! : []));
+          const releaseKeys = keys.get(major)!;
+          // Read first, so a file Portler cannot check is not downloaded (about 1 GB).
+          const signature = await fetchBytes(`${url}.sig`, signal);
+          assertKnownSigner(signature, releaseKeys, `${stem}.tar.gz`);
+          return [
+            {
+              url,
+              format: 'tar.gz',
+              // The signature covers the file, not its name: the folder in it says it is this build.
+              root: stem,
+              async verify(file) {
+                await verifyDetached(file, signature, releaseKeys, `${stem}.tar.gz`);
               },
-            ];
-          },
+            },
+          ];
         },
-      ];
+      };
+      builds.set(release, (target) => platforms.filter((platform) => platform.archs.includes(arch(target))).map((platform) => platform.token));
+      return [release];
     });
   },
   marksSecurityReleases: false,
   bins: ['usr/bin/swift'],
   signedOnly: true,
   variant: (target) => (onHost(target) ? thisPlatform() : undefined),
-  noBuild(target) {
+  noBuild(target, release) {
     if (!onHost(target)) return undefined;
     const chosen = process.env.PORTLER_SWIFT_PLATFORM?.trim();
     if (chosen && !TOKEN.test(chosen)) return `PORTLER_SWIFT_PLATFORM is ${JSON.stringify(chosen)}, not a build name such as ubuntu24.04`;
-    return `swift.org has no build of it for ${thisPlatform() ?? 'this Linux distribution'}. Set PORTLER_SWIFT_PLATFORM to a build it has, such as ubuntu24.04`;
+    const offered = release ? builds.get(release)?.(target) : undefined;
+    const pick = offered === undefined ? 'a build it has, such as ubuntu24.04' : offered.length > 0 ? `a build it has: ${offered.join(', ')}` : undefined;
+    const why = `swift.org has no build of it for ${thisPlatform() ?? 'this Linux distribution'}`;
+    // A build for another distribution can need other library versions than this one has.
+    return pick ? `${why}. Set PORTLER_SWIFT_PLATFORM to ${pick} (it may need libraries of that distribution)` : `${why}, nor for any other Linux on ${target.arch}`;
   },
   unsupported(target) {
     if (target.os === 'darwin') {
