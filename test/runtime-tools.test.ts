@@ -674,7 +674,7 @@ describe('runtime tools: Maven, Gradle', () => {
     assert.equal((await planVersion('maven', '3', LINUX_X64)).version, '3.10.3');
     assert.equal((await planVersion('maven', '3.9', MUSL_X64)).version, '3.9.9');
     assert.equal((await planVersion('maven', '4.0.0-rc-7', MAC_ARM64)).version, '4.0.0-rc-7');
-    await assert.rejects(planVersion('maven', '4', LINUX_X64), /no maven release matches maven@4; maven versions are .*3\.9\.1 and later/);
+    await assert.rejects(planVersion('maven', '4', LINUX_X64), /no maven release matches maven@4 \(the newest is 3\.\d+\.\d+\); maven versions are .*3\.9\.1 and later/);
     await assert.rejects(planVersion('maven', '3.8', LINUX_X64), /no maven release matches maven@3\.8/);
 
     const file = 'apache-maven-3.9.9-bin.tar.gz';
@@ -1145,6 +1145,13 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('names the files of a forge release when none of them names this machine', async () => {
+    serve('https://api.github.com/repos/acme/plain/releases?per_page=100', JSON.stringify([
+      { tag_name: '3.28.1', assets: ['plain', 'plain.sigstore', 'checksums.txt'].map((name) => ({ name, browser_download_url: `https://github.com/acme/plain/releases/download/3.28.1/${name}` })) },
+    ]));
+    await assert.rejects(planVersion('github:acme/plain', '3', LINUX_X64), /^Error: github:acme\/plain 3\.28\.1 \(github:acme\/plain@3\) has no download for linux-x64: its files \(plain, plain\.sigstore\) name no linux x64 build, which Portler needs to pick one$/);
   });
 
   it('installs a bare program from Codeberg checked by the release\'s checksum list, and refuses a file without one', async () => {

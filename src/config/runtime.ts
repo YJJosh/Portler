@@ -11,6 +11,14 @@ export function runtimeToolName(entry: string): string {
   return entry.slice(0, entry.lastIndexOf('@'));
 }
 
+/** `ruby@3.4` for `ruby:3.4`, `ruby 3.4`, `go-1.27` or `Ruby@3.4`: a known tool, then a version, in another form. */
+function entryGuess(entry: string): string | undefined {
+  const match = /^([A-Za-z][A-Za-z0-9]*)(?:@|[\s:=-]+)(\d\S*)$/.exec(entry.trim());
+  if (!match) return undefined;
+  const toolName = match[1]!.toLowerCase();
+  return findTool(toolName) ? `${toolName}@${match[2]}` : undefined;
+}
+
 /** `runtime` is `tool@version` or a list of them, for the tools Portler installs (findTool). */
 export function normalizeRuntime(value: unknown, name: string): string[] | undefined {
   if (value === undefined || value === null) return undefined;
@@ -23,7 +31,11 @@ export function normalizeRuntime(value: unknown, name: string): string[] | undef
     const at = entry.lastIndexOf('@');
     const toolName = at <= 0 ? entry : entry.slice(0, at);
     const tool = findTool(toolName);
-    if (!tool) throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${SUPPORTED_TOOLS}. Install other tools in a setup step.`);
+    if (!tool) {
+      const guess = entryGuess(entry);
+      if (guess !== undefined) throw new Error(`${name}: "${entry}" is not an entry Portler reads; did you mean "${guess}"? An entry is tool@version`);
+      throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${SUPPORTED_TOOLS}. Install other tools in a setup step.`);
+    }
     if (at <= 0) throw new Error(`${name}: "${entry}" needs a version: ${tool.selectorHelp}. Portler does not pick one.`);
     const version = entry.slice(at + 1);
     if ((!VERSION.test(version) || version.includes('..')) && !tool.validSelector(version)) {

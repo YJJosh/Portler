@@ -287,6 +287,9 @@ describe('runtime: in portler.yml', () => {
     await assert.rejects(load('python@three'), /has no version Portler understands; python versions are a version such as 3/);
     await assert.rejects(load('pnpm@10'), /services\.api\.runtime: Portler cannot install "pnpm"/);
     await assert.rejects(load('constructor@24'), /cannot install "constructor"/);
+    for (const [entry, guess] of [['ruby:3.4', 'ruby@3.4'], ['"ruby 3.4"', 'ruby@3.4'], ['go-1.27', 'go@1.27'], ['Ruby@3.4', 'ruby@3.4']]) {
+      await assert.rejects(load(entry!), new RegExp(`services\\.api\\.runtime: "${entry!.replaceAll('"', '')}" is not an entry Portler reads; did you mean "${guess}"\\? An entry is tool@version$`));
+    }
     await assert.rejects(load('"node@24; rm -rf /"'), /"node@24; rm -rf \/" has no version Portler understands/);
     await assert.rejects(load('[node@24, node@22]'), /lists "node" twice/);
     for (const entry of ['java@corretto-21', 'java@8u442', 'java@semeru-11.0.15+10_openj9-0.32.0', 'elixir@1.18.4-otp-27', 'python@3.14.0b1', 'dotnet@10.0.100']) {
@@ -396,7 +399,9 @@ describe('runtime: commands on this machine', () => {
     const dir = await project(['services:', '  api:', '    runtime: node@26', '    command: x', 'tasks:', '  t:', '    run: "true"', '    service: api']);
     const result = await portler(dir, ['run', 't']);
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /error: service "api": no node release matches node@26; node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
+    assert.match(result.stderr, /error: service "api": no node release matches node@26 \(the newest is 25\.1\.0\); node versions are a version such as 24, 24\.11 or 24\.11\.0, or lts/);
+    const old = await project(['services:', '  api:', '    runtime: node@0.1', '    command: x', 'tasks:', '  t:', '    run: "true"', '    service: api']);
+    assert.match((await portler(old, ['run', 't'])).stderr, /no node release matches node@0\.1 \(the oldest here is \d+\.\d+\.\d+, the newest 25\.1\.0\); node versions are/);
   });
 
   it('allows plain http only to localhost, never as a step down from https, and no login in a mirror URL', () => {
@@ -424,7 +429,7 @@ describe('runtime: commands on this machine', () => {
     try {
       const result = await portler(dir, ['run', 't']);
       assert.equal(result.status, 1);
-      assert.match(result.stderr, /error: the project: could not install go 1\.27\.0 for go@1\.27\.0: http:\/\/127\.0\.0\.1:\d+\/go\/go1\.27\.0\.\S+\.tar\.gz \(mirror for https:\/\/dl\.google\.com\/go\/go1\.27\.0\.\S+\.tar\.gz\) does not match its published checksum \(expected sha256 [0-9a-f]{64}, got [0-9a-f]{64}\); nothing was installed/);
+      assert.match(result.stderr, /error: top-level runtime: could not install go 1\.27\.0 for go@1\.27\.0: http:\/\/127\.0\.0\.1:\d+\/go\/go1\.27\.0\.\S+\.tar\.gz \(mirror for https:\/\/dl\.google\.com\/go\/go1\.27\.0\.\S+\.tar\.gz\) does not match its published checksum \(expected sha256 [0-9a-f]{64}, got [0-9a-f]{64}\); nothing was installed/);
     } finally {
       upstream.corrupt = false;
     }
@@ -681,7 +686,7 @@ describe('portler exec', () => {
     const result = await inProject(missing, ['exec', '--', 'echo', 'ran']);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
-    assert.match(result.stderr, /error: the project: no node release matches node@26/);
+    assert.match(result.stderr, /error: top-level runtime: no node release matches node@26/);
 
     const dir = await project(YAML);
     assert.equal((await inProject(dir, ['lock'])).status, 0);
@@ -1576,7 +1581,7 @@ describe('portler lock', () => {
     });
     const missing = await portler(dir, ['run', 't']);
     assert.equal(missing.status, 1);
-    assert.match(missing.stderr, /error: the project: node@24 is not in portler\.lock; run "portler lock" to add it/);
+    assert.match(missing.stderr, /error: top-level runtime: node@24 is not in portler\.lock; run "portler lock" to add it/);
     const check = await portler(dir, ['lock', '--check']);
     assert.equal(check.status, 1);
     assert.match(check.stderr, /node@24: in portler\.yml, not in portler\.lock\n.*node@22: in portler\.lock, not in portler\.yml\n.*run "portler lock" to update portler\.lock/);
