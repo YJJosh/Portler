@@ -84,6 +84,9 @@ export interface RuntimeTool {
   bins: readonly string[];
   /** Symlinks the install adds, by path relative to its home, to a target relative to the link: `bunx` → `bun`. */
   links?: Readonly<Record<string, string>>;
+  /** Fixes up an install's home before each use, so installs made before the fix get it too (Rust's libLLVM link on
+   * macOS). Never throws: a failed fix leaves the install as it was. */
+  prepare?(home: string, target: RuntimeTarget): Promise<void>;
   /** The folder inside an install the tool lives in, when it is not the install itself (a macOS JDK's Contents/Home). */
   home?(installDir: string): string;
   /** A command an install runs once in its folder after unpacking, as `[program, ...args]` with the program relative to

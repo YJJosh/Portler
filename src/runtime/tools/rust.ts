@@ -4,6 +4,8 @@
  * Portler installs the components of rustup's default profile but the docs: rustc, cargo, the standard library,
  * clippy and rustfmt, into one folder.
  */
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { fail, keptUsable, type Artifact, type Release, type RuntimeTool } from '../tool.ts';
 import type { RuntimeTarget } from '../platform.ts';
 
@@ -99,6 +101,16 @@ export const rust: RuntimeTool = {
   bins: ['bin/rustc', 'bin/cargo'],
   // rustc links with the system C compiler.
   aptPackages: ['gcc', 'libc6-dev'],
+  // rust-objcopy (stripping) and rust-lld load libLLVM from lib/rustlib/<triple>/lib, but it is in lib. rustup sets
+  // DYLD_FALLBACK_LIBRARY_PATH or LD_LIBRARY_PATH instead, which macOS drops at protected programs such as /bin/sh.
+  async prepare(home, target) {
+    const lib = path.join(home, 'lib');
+    const names = (await fs.readdir(lib).catch(() => [])).filter((name) => name.startsWith('libLLVM') && /\.(dylib|so)(\.|$)/.test(name));
+    for (const name of names) {
+      // Fails when the link exists already, or the folder is read-only: the install stays as it was.
+      await fs.symlink(`../../../${name}`, path.join(lib, 'rustlib', triple(target), 'lib', name)).catch(() => {});
+    }
+  },
   env: (dir) => ({ paths: [`${dir}/bin`], env: {}, defaults: {} }),
   endOfLife: (version) => ({ product: 'rust', cycle: version.split('.').slice(0, 2).join('.') }),
 };
