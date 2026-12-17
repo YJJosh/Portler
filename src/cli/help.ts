@@ -289,8 +289,9 @@ a volume a running container mounts (the copy may be inconsistent)`],
       'portler volumes fork postgres-data experiment',
       'portler volumes remove postgres-data--experiment',
     ],
-    notes: `"fork-set" and "remove-set" refuse while a running container uses a volume of the set:
-stop it first (portler down). Neither takes --force. "remove-set" never removes the base set.`,
+    notes: `"fork-set" refuses while a running container uses a volume of the set, and "remove-set"
+while any container does: stop it first (portler down). Neither takes --force. "remove-set"
+never removes the base set.`,
   },
   clean: {
     group: 'Data',

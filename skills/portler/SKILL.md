@@ -66,22 +66,26 @@ portler help <command>                    # one command's flags, examples and no
 
 ## Databases: `@` volumes and volume sets
 
+Check `portler --version` and `portler help volumes` first: Portler 0.6 and older share development `@` volumes across git worktrees, and `fork-set`/`remove-set` are newer than 0.7.0 (on older ones, fork each volume with `portler volumes fork <volume> <new-set>`).
+
 - **Use `@` volumes for database data:** `volumes: ['@db-data:/var/lib/postgresql']` (`use: postgres@18`, `mysql@8.4` and `redis@8` already do). Not a bind mount (`./data:`) or a plain named volume: only `@` volumes get forked per worktree, kept apart per set, and listed by `portler volumes`. Give a database a `port` or a `healthcheck`, so `up` waits until it accepts connections.
 - **Worktrees and clones** (development; check `worktrees.volumes` in `portler.yml`, and `made from:` in `portler volumes`):
   - `fork` (default): a git worktree or Workler clone gets its own copy of each `@` volume on its first `up`, from the checkout it was made from, in the same set (pausing that checkout's containers briefly). One the source lacks starts empty. Writes never reach the source.
   - `empty`: its volumes start empty.
   - `share`: a git worktree uses the main checkout's volumes (same data); `up` refuses while another checkout's container uses them. A Workler clone starts empty.
 - **Volume sets:** `--volume-set <name>` (or `PORTLER_VOLUME_SET`) on `up` switches every `@` volume to its `<name>` variant; without it you are on the base set. A name never used starts empty (`up` warns when other sets exist). Stop the stack before switching; `restart` stays on the set it was started on. Check with `portler volumes` (column `SET`).
-- **Before a risky migration, fork the whole set**, try it there, and throw the fork away. `fork-set` copies the active set (the base set here; `--volume-set <from>` for another) and refuses while a container uses it, and `up` switches sets only for a stopped stack, so stop the stack first (ask the user if it is not yours):
+- **Before a risky migration, fork the whole set**, try it there, and throw the fork away. `fork-set` copies the active set (the base set when `PORTLER_VOLUME_SET` is unset; its first line says which; `--volume-set <from>` for another) and refuses while a container uses it, and `up` switches sets only for a stopped stack, so stop the stack first (ask the user if it is not yours):
 
 ```bash
 portler down                                     # the whole stack
 portler volumes fork-set mig-issue-42 && portler up -d --volume-set mig-issue-42   # a new name per task; stop if either fails
 portler run <service> -- <migration command>
 portler down
-portler volumes remove-set mig-issue-42          # lists what would go, removes nothing, exits 1: check it is only your set
 portler volumes remove-set mig-issue-42 --yes    # deletes that set; never the base set
+portler up -d                                    # back on the base set, if it ran before
 ```
+
+Without `--yes`, `remove-set` only lists what it would delete and exits 1: run that first when you are not sure the set is yours.
 
 - **Delete only what you made:** `remove-set` only sets you forked; never the base set's volumes or the user's sets. `portler volumes remove <vol>--<set>` deletes one volume. If `up` says a volume is labelled as another checkout's or has no label, do not delete it: add `--volume-set <new>` for your own empty data, or ask the user. No `--force` on `volumes fork`/`remove` (a copy of a running database can be broken).
 - **Production:** with `--prod` and top-level `name:`, all checkouts and clones share the production volumes. Pass `--prod` to `up` and `volumes` commands; omit it for `down`.

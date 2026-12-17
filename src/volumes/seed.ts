@@ -30,12 +30,14 @@ async function pendingAttempt(target: string): Promise<string | undefined> {
     // An unreadable record still says a copy was cut short: an attempt that cannot be proven.
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : '';
   }
-  let record: { attempt?: unknown; batch?: unknown };
+  let record: { attempt?: unknown; batch?: unknown; forkSet?: unknown };
   try {
     record = JSON.parse(text) as typeof record;
   } catch {
     return '';
   }
+  // A `volumes fork-set` copy, not one from the source checkout: `up` refuses its volume (assertVolumesOwned).
+  if (record.forkSet !== undefined) return undefined;
   if (typeof record.batch === 'string') {
     const marker = await fs.stat(copyBatchPath(record.batch)).catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? null : undefined));
     if (marker === null) {

@@ -184,6 +184,21 @@ describe('a set a killed fork-set left', () => {
     await assertVolumesOwned(await config('trial'), ['db']);
   });
 
+  it('leaves no record of a target the killed fork never made once remove-set ran, and names a copy still running', async () => {
+    const made = `${prefix()}pgdata--trial`;
+    const never = `${prefix()}uploads--trial`;
+    await docker({ volumes: { [made]: { ...owned('pgdata', 'trial'), 'portler.fork-attempt': 'a1' } }, users: { [made]: ['portler-copy-a1'] } });
+    await fs.mkdir(path.dirname(copyRecordPath(made)), { recursive: true });
+    await fs.writeFile(copyBatchPath('b1'), '');
+    await fs.writeFile(copyRecordPath(made), JSON.stringify({ attempt: 'a1', batch: 'b1', name: 'pgdata', forkSet: 'trial' }));
+    await fs.writeFile(copyRecordPath(never), JSON.stringify({ attempt: 'a2', batch: 'b1', name: 'uploads', forkSet: 'trial' }));
+
+    await assert.rejects(removeVolumeSet(await config(), 'trial', true, command), /A portler-copy-… container is a copy a killed Portler left; wait until it has ended/);
+    await docker({ volumes: { [made]: { ...owned('pgdata', 'trial'), 'portler.fork-attempt': 'a1' } } });
+    assert.equal(await removeVolumeSet(await config(), 'trial', true, command), 0);
+    assert.deepEqual(await fs.readdir(path.dirname(copyRecordPath(made))), [], 'no record or batch marker is left');
+  });
+
   it('is not copied again by another fork-set, and a record without its volume does not block a volume up makes later', async () => {
     const partial = `${prefix()}pgdata--trial`;
     await docker({ volumes: { [partial]: { ...owned('pgdata', 'trial'), 'portler.fork-attempt': 'a1' } } });
@@ -226,7 +241,7 @@ describe('volumes remove-set', () => {
       volumes: { [`${prefix()}pgdata--trial`]: owned('pgdata', 'trial'), [`${prefix()}uploads--trial`]: owned('uploads', 'trial') },
       users: { [`${prefix()}uploads--trial`]: ['shop-files'] },
     });
-    await assert.rejects(removeVolumeSet(await config(), 'trial', true, command), /uploads--trial is in use by shop-files\. Stop the services that use set "trial" .* Nothing was removed\./);
+    await assert.rejects(removeVolumeSet(await config(), 'trial', true, command), /uploads--trial is in use by shop-files\. Nothing was removed\. Stop the containers that use it/);
     assert.equal(Object.keys(await volumes()).length, 2);
     await assert.rejects(removeVolumeSet(await config(), 'other', true, command), /set "other" has no volumes\. Its volume sets: trial\./);
     await assert.rejects(removeVolumeSet(await config(), '', true, command), /it never removes the base set/);

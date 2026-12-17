@@ -139,7 +139,7 @@ export function withVolumeLock<T>(prefix: string, volumeSet: string | undefined,
  * checkouts cannot both pass the in-use check before either container runs. Checks again under the lock and runs
  * `start`; resolves once `start` has, while the lock stays held in the background until `untilRunning` settles (the
  * caller's wait for the container, as an image pull or build can take long), so the next service need not wait for it.
- * `signal` ends the wait for the lock, never `start`. Under --prod it only runs `start`.
+ * `signal` ends the wait for the lock, never `start`.
  */
 export function startWithVolumesLocked<T>(
   config: PortlerConfig,
@@ -149,7 +149,7 @@ export function startWithVolumesLocked<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   const docker = config.services[serviceName]?.docker;
-  if (config.production || !docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
+  if (!docker || managedVolumesFor(config, [serviceName]).length === 0) return start();
   return new Promise<T>((resolve, reject) => {
     let started = false;
     withVolumeLock(volumeScope(config).prefix, config.volumeSet, `starting ${serviceName} of ${config.projectDir}`, async () => {

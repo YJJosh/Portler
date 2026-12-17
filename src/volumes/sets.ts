@@ -71,13 +71,40 @@ function withSetLocks<T>(config: PortlerConfig, sets: Array<string | undefined>,
   return lock(0);
 }
 
-async function usersOf(volumes: readonly SetVolume[]): Promise<Array<{ volume: SetVolume; users: string[] }>> {
+/** Running users; with `stopped`, also stopped containers, which `docker volume rm` refuses too. */
+async function usersOf(volumes: readonly SetVolume[], stopped = false): Promise<Array<{ volume: SetVolume; users: string[] }>> {
   const used = [];
   for (const volume of volumes) {
-    const users = await containersUsing(volume.fullName);
+    const users = stopped
+      ? (await dockerOrThrow(['ps', '-a', '--filter', `volume=${volume.fullName}`, '--format', '{{.Names}}'])).split('\n').map((line) => line.trim()).filter(Boolean)
+      : await containersUsing(volume.fullName);
     if (users.length > 0) used.push({ volume, users });
   }
   return used;
+}
+
+function usedText(used: Awaited<ReturnType<typeof usersOf>>): string {
+  return used.map(({ volume, users }) => `${volume.fullName} is in use by ${users.join(', ')}`).join('; ');
+}
+
+// The copy container a killed fork or worktree copy left runs on until `cp` ends.
+function stopHint(used: Awaited<ReturnType<typeof usersOf>>, what: string): string {
+  const copies = used.some(({ users }) => users.some((user) => user.startsWith('portler-copy-')));
+  return copies
+    ? `A portler-copy-… container is a copy a killed Portler left; wait until it has ended, then ${what} again.`
+    : `Stop the containers that use it (portler down, in the checkout that started them), then ${what} again.`;
+}
+
+/** Drops the copy records of `set`'s volumes in this scope, also of targets a killed fork never made. */
+async function dropSetRecords(config: PortlerConfig, set: string): Promise<void> {
+  const dir = path.dirname(copyRecordPath('x'));
+  const files = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const file of files.filter((entry) => entry.endsWith('.json'))) {
+    const target = file.slice(0, -'.json'.length);
+    if (parseProjectVolumeName(config, target)?.volumeSet !== set) continue;
+    if ((await volumeLabels(target)) !== null) continue;
+    await dropCopyRecord(target);
+  }
 }
 
 /**
@@ -128,12 +155,7 @@ export async function forkVolumeSet(config: PortlerConfig, rawTarget: string, co
       );
     }
     const used = await usersOf(copies);
-    if (used.length > 0) {
-      throw new Error(
-        `${used.map(({ volume, users }) => `${volume.fullName} is in use by ${users.join(', ')}`).join('; ')}, and a copy of a ` +
-          'running database can be broken. Stop the services that use it (portler down), then fork the set again.',
-      );
-    }
+    if (used.length > 0) throw new Error(`${usedText(used)}, and a copy of a running database can be broken. ${stopHint(used, 'fork the set')}`);
     for (const volume of foreign) process.stdout.write(`[portler] ${volume.fullName} is not this project's, so it is not copied\n`);
     for (const name of [...declared].filter((name) => !copies.some((copy) => copy.name === name))) {
       process.stdout.write(`[portler] @${name}: not in ${setLabel(source)}, so it starts empty in set "${target}"\n`);
@@ -204,13 +226,9 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
   }
   if (owned.length === 0) throw new Error(`no volume of set "${set}" is this project's, so Portler removes none`);
   const refuseUsed = (used: Awaited<ReturnType<typeof usersOf>>): void => {
-    if (used.length === 0) return;
-    throw new Error(
-      `${used.map(({ volume, users }) => `${volume.fullName} is in use by ${users.join(', ')}`).join('; ')}. ` +
-        `Stop the services that use set "${set}" (portler down), then remove it again. Nothing was removed.`,
-    );
+    if (used.length > 0) throw new Error(`${usedText(used)}. Nothing was removed. ${stopHint(used, 'remove the set')}`);
   };
-  refuseUsed(await usersOf(owned));
+  refuseUsed(await usersOf(owned, true));
   if (!yes) {
     process.stdout.write(`[portler] nothing removed; run "${command(`remove-set ${shellQuote(set)} --yes`)}" to delete ${owned.length === 1 ? 'it' : `these ${owned.length}`} and their data\n`);
     return 1;
@@ -222,7 +240,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
     if (now.length !== owned.length || owned.some((volume) => !now.includes(volume.fullName))) {
       throw new Error(`set "${set}" changed while Portler waited for it; nothing was removed. Run the same command again to see it as it is now.`);
     }
-    refuseUsed(await usersOf(owned));
+    refuseUsed(await usersOf(owned, true));
     let failed = false;
     for (const volume of owned) {
       if ((await containersUsing(volume.fullName)).length > 0) {
@@ -247,6 +265,7 @@ export async function removeVolumeSet(config: PortlerConfig, rawSet: string, yes
         failed = true;
       }
     }
+    await dropSetRecords(config, set);
     return failed ? 1 : 0;
   });
 }

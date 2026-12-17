@@ -68,10 +68,11 @@ portler up -d --volume-set migration
 ```
 
 - It copies the volumes of that set this project owns (labelled `portler.project=<project>`), also ones portler.yml no longer declares. A declared volume the set does not have starts empty in the new set, as it says. A volume of the set another owner labelled is not copied; a declared one refuses the fork, as the new set would miss its data.
-- All or none: the copies run one after another, and when one fails or `Ctrl+C` stops it, the ones this run made are removed again (by their `portler.fork-attempt` label). If Portler is killed outright, the copy records in `~/.portler/copies/` make `up` refuse the half-copied set; remove it with `remove-set` and fork again.
+- All or none: the copies run one after another, and when one fails or `Ctrl+C` stops it, the ones this run made are removed again (by their `portler.fork-attempt` label). If Portler is killed outright, the copy records in `~/.portler/copies/` make `up` and a later `fork-set` refuse the half-copied set; remove it with `remove-set`, which drops those records too, and fork again.
 - It refuses when a running container mounts a volume of the set (copying a running database can give a broken copy; there is no `--force`), when the new set already has volumes, and when the set has no volumes of this project.
 - While it copies, it holds the volume locks of both sets, so no `up` of any checkout starts a container on them meanwhile.
 - `--prod` works on the production volumes of a project that sets `name:`, as for `fork`. The `up` command it prints repeats `--file` and `--prod`.
+- Setup steps run again on the new set: setup receipts an earlier set of that name left are dropped (`remove-set` drops them too).
 
 ## `volumes remove <volume> [--force]`
 
@@ -93,7 +94,7 @@ portler volumes remove-set migration --yes    # deletes them
 ```
 
 - Without `--yes` it lists the volumes, says nothing was removed and exits 1, so `remove-set x && …` does not go on as if they were gone.
-- It refuses the whole set while a running container mounts any volume of it: stop those services first (`portler down`).
+- It refuses the whole set while any container, running or stopped, uses a volume of it (`docker volume rm` refuses both): stop those services first (`portler down`). A `portler-copy-…` container is a copy a killed Portler left; wait until it has ended.
 - It deletes only volumes labelled `portler.project=<project>`; it lists the others and leaves them. Right before each `docker volume rm` it checks the label and that no container uses the volume again, under the set's volume lock.
 - In a linked git worktree with `worktrees.volumes: share` it refuses, as `remove` does, and prints the command to run in the main checkout.
 
