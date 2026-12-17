@@ -104,7 +104,7 @@ const MAX_REDIRECTS = 5;
 
 interface Opened {
   response: IncomingMessage;
-  /** The URL that answered, after mirror rules and redirects. */
+  /** The URL asked for, after mirror rules but before redirects, so a release shows its own address and not its CDN's. */
   url: string;
 }
 
@@ -170,7 +170,7 @@ async function open(url: string, signal: AbortSignal, attempt: Attempt, sent?: P
         // The standard text, not the server's own, which may quote the URL with its query.
         throw new UnreachableError(`${hopped.label} answered ${status} ${STATUS_CODES[status] ?? ''}`.trim() + limit);
       }
-      return { response, url: target.href };
+      return { response, url: first!.target.href };
     }
     response.destroy();
     if (redirects >= MAX_REDIRECTS) throw new Error(`${hopped.label}: more than ${MAX_REDIRECTS} redirects`);

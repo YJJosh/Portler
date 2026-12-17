@@ -3,6 +3,7 @@
  * each download. Only `portler lock` writes it. With one next to portler.yml, Portler installs exactly what it names
  * and refuses anything else; mirror rules still apply when downloading, as the lock holds only upstream URLs.
  */
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Checksum } from './http.ts';
@@ -11,7 +12,9 @@ import { exactRelease, installDir, installedReleases, planVersion, releaseIndex,
 import { NoDownloadError, type Artifact } from './tool.ts';
 import { runtimeTool, splitEntry } from './tools.ts';
 import { NUMERIC } from './versions.ts';
+import { CONFIG_FILE_NAMES } from '../config/loader.ts';
 import { mirrorHosts } from '../net/mirrors.ts';
+import { shellQuote } from '../process/docker.ts';
 import { isObject } from '../util/guards.ts';
 import { writeFileAtomic } from '../util/json-file.ts';
 
@@ -35,6 +38,18 @@ export interface LockedRuntime {
 export interface RuntimeLock {
   file: string;
   runtimes: Map<string, LockedRuntime>;
+  /** The config file it is for, so a message names the `portler lock` that updates this lock. */
+  config?: string;
+}
+
+/** `portler lock`, with `--file` when the config is not the one Portler reads without it. */
+export function lockCommand(configFile: string | undefined): string {
+  if (configFile === undefined) return 'portler lock';
+  const dir = path.dirname(configFile);
+  // Without --file, Portler reads the first of these in the folder it runs in.
+  const found = CONFIG_FILE_NAMES.map((name) => path.join(dir, name)).find((candidate) => existsSync(candidate));
+  const named = dir === process.cwd() && found === configFile ? '' : ` --file ${shellQuote(path.relative(process.cwd(), configFile) || configFile)}`;
+  return `portler lock${named}`;
 }
 
 /** `portler.lock` for `portler.yml`, `staging.portler.lock` for `staging.yml`: next to the config file, and never
@@ -90,7 +105,7 @@ function parseLock(file: string, text: string): RuntimeLock {
 }
 
 /** The lock at `file`; undefined when there is none. Throws when it cannot be read or is not a lock. */
-export async function readLock(file: string): Promise<RuntimeLock | undefined> {
+export async function readLock(file: string, config?: string): Promise<RuntimeLock | undefined> {
   let text: string;
   try {
     text = await fs.readFile(file, 'utf8');
@@ -99,16 +114,16 @@ export async function readLock(file: string): Promise<RuntimeLock | undefined> {
     throw new Error(`could not read ${file}: ${(error as Error).message}`);
   }
   try {
-    return parseLock(file, text);
+    return { ...parseLock(file, text), ...(config === undefined ? {} : { config }) };
   } catch (error) {
     if (error instanceof NewerLockError) throw error;
-    throw new Error(`${(error as Error).message}. Fix the file, or remove it and run "portler lock"`);
+    throw new Error(`${(error as Error).message}. Fix the file, or remove it and run "${lockCommand(config)}"`);
   }
 }
 
 /** The lock of the project whose config is `config.filePath`. */
 export function projectLock(config: { filePath: string }): Promise<RuntimeLock | undefined> {
-  return readLock(lockPath(config.filePath));
+  return readLock(lockPath(config.filePath), config.filePath);
 }
 
 export function renderLock(runtimes: ReadonlyMap<string, LockedRuntime>): string {
@@ -148,14 +163,14 @@ export function lockMismatch(entry: string, locked: LockedRuntime): string | und
 function assertNamedFits(entry: string, lock: RuntimeLock, version: string, lts: boolean): void {
   const [name, selector] = splitEntry(entry);
   const named = runtimeTool(name).named?.(selector, [{ version, lts, security: false, has: () => true, artifacts: async () => [] }]);
-  if (named?.length === 0) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${name} ${version} is not a ${selector} release; run "portler lock" to resolve it again`);
+  if (named?.length === 0) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${name} ${version} is not a ${selector} release; run "${lockCommand(lock.config)}" to resolve it again`);
 }
 
 function lockedEntry(lock: RuntimeLock, entry: string): LockedRuntime {
   const locked = lock.runtimes.get(entry);
-  if (!locked) throw new Error(`${entry} is not in ${path.basename(lock.file)}; run "portler lock" to add it`);
+  if (!locked) throw new Error(`${entry} is not in ${path.basename(lock.file)}; run "${lockCommand(lock.config)}" to add it`);
   const mismatch = lockMismatch(entry, locked);
-  if (mismatch) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${mismatch}; run "portler lock" to resolve it again`);
+  if (mismatch) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${mismatch}; run "${lockCommand(lock.config)}" to resolve it again`);
   return locked;
 }
 
@@ -298,7 +313,7 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   return artifacts;
 }
 
-/** The locked version of `entry`, for an image. */
+/** The locked version of `entry`, whatever downloads the lock has for this machine: for an image, or `check`. */
 export function lockedVersion(lock: RuntimeLock, entry: string): string {
   return lockedEntry(lock, entry).version;
 }

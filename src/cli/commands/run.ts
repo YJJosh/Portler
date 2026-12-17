@@ -109,7 +109,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     return {
       runEnv: { ...runEnv, ...carried },
       runtime: service ? service.runtime : runConfig.runtime,
-      owner: service ? `service "${service.name}"` : 'the project',
+      owner: service ? `service "${service.name}"` : 'top-level runtime',
       project: runConfig,
       cwd: service ? resolveServiceCwd(runConfig, service) : runConfig.projectDir,
       command: line,

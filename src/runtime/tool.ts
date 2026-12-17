@@ -41,6 +41,8 @@ export interface Release {
   security: boolean;
   /** Whether the index lists a build for `target`. */
   has(target: RuntimeTarget): boolean;
+  /** Why the release has no build for `target`, when its files say more than "none" (a forge release). */
+  missing?(target: RuntimeTarget): string;
   artifacts(target: RuntimeTarget, signal?: AbortSignal): Promise<Artifact[]>;
 }
 
