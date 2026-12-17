@@ -112,7 +112,8 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
   const file = known.record?.file;
   try {
     // This shell's PORTLER_VOLUME_SET is not another project's.
-    const config = await loadConfig(known.dir, file, { volumeSetEnv: false });
+    // A project without services lists what .portler/ still records, as in its own folder.
+    const config = await loadConfig(known.dir, file, { volumeSetEnv: false, allowNoServices: true });
     return { config, file: config.filePath, error: null };
   } catch (error) {
     // loadConfig speaks of the current directory, which is not this project's.
