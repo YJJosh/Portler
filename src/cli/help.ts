@@ -413,7 +413,8 @@ update setting with where it comes from: the policy, the environment or the user
     flags: [['--json', 'Print one JSON value instead of text']],
     examples: ['portler policy', 'portler policy --json'],
     notes: `A policy Portler cannot trust or read (not root's, writable by others, a symlink, an
-unknown key or a newer version) stops every command but help. A proxy login shows as ***.`,
+unknown key) stops every command but help. One whose only problem is a newer version lets
+update, down, ps and logs run without it, with a warning. A proxy login shows as ***.`,
   },
 };
 

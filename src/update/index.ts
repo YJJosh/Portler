@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
-import { currentPolicy } from '../net/settings.ts';
+import { currentPolicy, newerPolicy } from '../net/settings.ts';
 import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
 import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
@@ -276,8 +276,15 @@ export function available(latest: string, kind: InstallKind): string {
   return `portler ${latest} is available (you have ${VERSION}). ${selfUpdateRefusal() ?? `Run: ${updateCommandFor(kind)}`}`;
 }
 
-/** What the admin policy says instead of updating, when it turns `portler update` off. */
+/** What the admin policy says instead of updating, when it turns `portler update` off. A policy too new to apply still
+ * counts here: its `updates.self_update: false` holds, and one Portler cannot read refuses too. */
 export function selfUpdateRefusal(): string | undefined {
+  const newer = newerPolicy();
+  if (newer) {
+    if (newer.selfUpdate === true) return undefined;
+    if (newer.selfUpdate === false) return newer.updateMessage ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
+    return `The admin policy ${newer.file} is newer than this Portler reads, and its updates.self_update is not true or false, so "portler update" does not replace Portler; ask whoever manages this machine.`;
+  }
   const updates = currentPolicy()?.updates;
   if (updates?.selfUpdate !== false) return undefined;
   return updates.message ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
@@ -344,8 +351,8 @@ export async function updateNotice(command: string, json: boolean, exitCode: num
   const kind = installKind();
   const terminal = Boolean(process.stdout.isTTY && process.stderr.isTTY);
   if (!noticeAllowed({ command, json, exitCode, env: process.env, terminal, root: process.getuid?.() === 0, kind })) return;
-  // The admin policy turns the notice off, and so its daily lookup.
-  if (currentPolicy()?.updates.check === false) return;
+  // The admin policy turns the notice off, and so its daily lookup. A policy too new to apply already said to update.
+  if (newerPolicy() || currentPolicy()?.updates.check === false) return;
   await noticeFromCache(kind);
 }
 

@@ -1,6 +1,7 @@
 /** The admin policy: its file, the order of the network settings, its update settings and `portler policy`. */
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,8 +11,8 @@ import { extraCaFiles } from '../src/net/ca.ts';
 import { imageRules } from '../src/net/images.ts';
 import { mirrorRules } from '../src/net/mirrors.ts';
 import { proxyEnv, proxyFor, proxySettings, proxySource } from '../src/net/proxy.ts';
-import { currentPolicy, parsePolicy, resetNetworkSettings } from '../src/net/settings.ts';
-import { available } from '../src/update/index.ts';
+import { currentPolicy, NewerPolicyError, newerPolicy, parsePolicy, resetNetworkSettings, setNewerPolicyAside } from '../src/net/settings.ts';
+import { available, selfUpdateRefusal } from '../src/update/index.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const dirs: string[] = [];
@@ -236,6 +237,51 @@ describe('updates', () => {
   });
 });
 
+describe('a policy newer than this Portler', () => {
+  it('reads only what it says about portler update, as version 1 writes it', () => {
+    const newer = (text: string): NewerPolicyError => {
+      try {
+        parsePolicy(`version: 2\n${text}`, '/p.yml');
+      } catch (error) {
+        assert.ok(error instanceof NewerPolicyError, String(error));
+        return error;
+      }
+      throw new Error('no error');
+    };
+    assert.equal(newer('trust: { required: true }').selfUpdate, true, 'new keys are not an error of their own; no update setting allows the update');
+    assert.deepEqual([newer('updates: { self_update: false, message: Use the package }').selfUpdate, newer('updates: { self_update: false, message: Use the package }').updateMessage], [false, 'Use the package']);
+    assert.equal(newer('updates: { self_update: true }').selfUpdate, true);
+    assert.equal(newer('updates: { self_update: only-on-fridays }').selfUpdate, 'unreadable');
+    assert.equal(newer('updates: [self_update]').selfUpdate, 'unreadable');
+  });
+
+  it('applies none of its settings once set aside, but keeps its self_update for portler update', async () => {
+    const file = await policy(['version: 2', 'network:', '  mirrors: { urls: { "https://nodejs.org/dist/": "https://policy.example/node/" } }',
+      '  proxy: { https: "http://policy-proxy.example:3128" }', '  locked: [mirrors, proxy]', 'updates: { self_update: false, message: Use the package }']);
+    assert.throws(() => currentPolicy(), /is version 2, which needs a newer Portler .*until then only update, down, ps and logs run/);
+    assert.throws(() => mirrorRules(), NewerPolicyError, 'every later read stops too, until it is set aside');
+    setNewerPolicyAside();
+    assert.equal(currentPolicy(), undefined);
+    assert.equal(newerPolicy()?.file, file);
+    assert.deepEqual(mirrorRules(), [], 'no mirror rule of it');
+    assert.deepEqual(proxySettings(), {}, 'no proxy of it');
+    assert.equal(selfUpdateRefusal(), 'Use the package', 'a self_update: false it can read still holds');
+  });
+
+  it('refuses the update when it cannot read self_update, and allows it when the policy does not turn it off', async () => {
+    await policy(['version: 2', 'updates: { self_update: { from: "2027-01-01" } }']);
+    assert.throws(() => currentPolicy(), NewerPolicyError);
+    setNewerPolicyAside();
+    assert.match(selfUpdateRefusal()!, /is newer than this Portler reads, and its updates\.self_update is not true or false/);
+
+    await policy(['version: 2', 'updates: { check: false }']);
+    resetNetworkSettings();
+    assert.throws(() => currentPolicy(), NewerPolicyError);
+    setNewerPolicyAside();
+    assert.equal(selfUpdateRefusal(), undefined);
+  });
+});
+
 describe('portler policy and the commands', () => {
   async function run(file: string | undefined, ...args: string[]): Promise<{ status: number | null; stdout: string; stderr: string }> {
     return runWith(file, {}, ...args);
@@ -248,6 +294,7 @@ describe('portler policy and the commands', () => {
     Object.assign(env, extra);
     env.PORTLER_CONFIG = path.join(dir, 'config.yml');
     await fs.writeFile(env.PORTLER_CONFIG, '\n');
+    await fs.writeFile(path.join(dir, 'portler.yml'), 'services:\n  api:\n    command: sleep 1\n');
     if (file) env.PORTLER_POLICY_FILE = file;
     return spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], { cwd: dir, env, encoding: 'utf8' });
   }
@@ -301,5 +348,60 @@ describe('portler policy and the commands', () => {
     assert.equal((await run(file, '--version')).status, 0);
     assert.equal((await run(file, '--help')).status, 0);
     assert.equal((await run(file, 'help')).status, 0);
+  });
+
+  const NEWER_WARNING = /^\[portler\] warning: the admin policy .*policy\.yml is newer than this Portler reads, so none of its settings apply to this command; update Portler/m;
+
+  it('runs ps, down and logs with a warning when the policy is only too new, and stops every other command', async () => {
+    const file = await policy(['version: 2', 'trust: { required: true }']);
+    for (const command of ['ps', 'down', 'logs']) {
+      const result = await run(file, command);
+      assert.match(result.stderr, NEWER_WARNING, command);
+      assert.doesNotMatch(result.stderr, /until then only/, command);
+      if (command !== 'logs') assert.equal(result.status, 0, `${command}: ${result.stderr}`);
+    }
+    for (const command of ['up', 'policy', 'env']) {
+      const result = await run(file, command);
+      assert.equal(result.status, 1, command);
+      assert.match(result.stderr, /is version 2, which needs a newer Portler \(this one reads version 1\); update Portler \("portler update"\); until then only update, down, ps and logs run/, command);
+      assert.doesNotMatch(result.stderr, NEWER_WARNING, command);
+    }
+  });
+
+  it('still stops ps when a too-new policy has another problem too', async () => {
+    const file = await policy(['version: 2']);
+    await fs.chmod(file, 0o666);
+    const result = await run(file, 'ps');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /writable only by its owner; Portler does not run until the admin policy is fixed/);
+  });
+
+  it('looks up and refuses portler update by a too-new policy without its mirrors and proxy, but with its self_update', async () => {
+    const server = http.createServer((request, response) => {
+      if (request.url !== '/releases/latest') return response.writeHead(404).end();
+      response.writeHead(302, { location: `http://127.0.0.1:${(server.address() as { port: number }).port}/releases/tag/v99.0.0` }).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    try {
+      // Were its locked mirror rule applied, the lookup would go to /blocked/ and fail.
+      const file = await policy(['version: 2', 'network:', `  mirrors: { urls: { "${base}/releases/": "${base}/blocked/" } }`, '  locked: [mirrors]']);
+      const dir = await tempDir();
+      const env: NodeJS.ProcessEnv = { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), PORTLER_RELEASES_URL: `${base}/releases`, PORTLER_POLICY_FILE: file };
+      const check = await new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
+        execFile(process.execPath, ['--experimental-strip-types', cli, 'update', '--check'], { cwd: dir, env }, (error, stdout, stderr) => resolve({ code: error ? Number(error.code ?? 1) : 0, stdout, stderr }));
+      });
+      assert.equal(check.code, 0, check.stderr);
+      assert.match(check.stderr, NEWER_WARNING);
+      assert.match(check.stdout, /99\.0\.0 is available/);
+
+      const refused = await policy(['version: 2', 'updates: { self_update: false, message: Use the package }']);
+      const update = await run(refused, 'update');
+      assert.equal(update.status, 1);
+      assert.match(update.stderr, NEWER_WARNING);
+      assert.match(update.stderr, /^\[portler\] Use the package$/m);
+    } finally {
+      server.close();
+    }
   });
 });

@@ -290,12 +290,44 @@ function booleanField(value: Record<string, unknown>, key: string, field: string
   return item;
 }
 
+/**
+ * A policy whose only problem is a `version` newer than this Portler reads. A few commands still run then, without
+ * any of its settings, so a machine can get the Portler that reads it. Of its update settings, `updates.self_update`
+ * and `updates.message` are read as version 1 writes them, so `portler update` never replaces the binary against them.
+ */
+export class NewerPolicyError extends Error {
+  readonly file: string;
+  /** `updates.self_update`: true when it is not set; `unreadable` when it is there but not true or false. */
+  readonly selfUpdate: boolean | 'unreadable';
+  readonly updateMessage: string | undefined;
+
+  constructor(message: string, file: string, selfUpdate: boolean | 'unreadable', updateMessage: string | undefined) {
+    super(message);
+    this.file = file;
+    this.selfUpdate = selfUpdate;
+    this.updateMessage = updateMessage;
+  }
+}
+
+// What a newer policy says about `portler update`, read only as far as version 1 writes it.
+function newerPolicyUpdates(root: Record<string, unknown>): { selfUpdate: boolean | 'unreadable'; message?: string } {
+  const updates = root.updates;
+  if (updates === undefined || updates === null) return { selfUpdate: true };
+  if (!isObject(updates) || Array.isArray(updates)) return { selfUpdate: 'unreadable' };
+  const value = updates.self_update;
+  const selfUpdate = value === undefined || value === null ? true : typeof value === 'boolean' ? value : 'unreadable';
+  return typeof updates.message === 'string' && updates.message.trim() !== '' ? { selfUpdate, message: updates.message } : { selfUpdate };
+}
+
 /** Reads a policy's text. Throws on anything Portler does not know, so a policy never half applies. */
 export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv = process.env): Policy {
   const root = parseYaml(text, file);
   const version = root.version;
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) throw new Error(`${file}: needs "version: ${POLICY_VERSION}"`);
-  if (version > POLICY_VERSION) throw new Error(`${file}: is version ${version}, which needs a newer Portler (this one reads version ${POLICY_VERSION})`);
+  if (version > POLICY_VERSION) {
+    const updates = newerPolicyUpdates(root);
+    throw new NewerPolicyError(`${file}: is version ${version}, which needs a newer Portler (this one reads version ${POLICY_VERSION})`, file, updates.selfUpdate, updates.message);
+  }
   unknownKeys(root, POLICY_KEYS, file);
   const network = emptyNetwork(file);
   const locked = new Set<LockableSetting>();
@@ -334,7 +366,7 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
   return { file, network, locked, updates };
 }
 
-let policyCache: { key: string; policy: Policy | undefined } | undefined;
+let policyCache: { key: string; policy: Policy | undefined; newer?: NewerPolicyError; setAside?: boolean } | undefined;
 
 /**
  * The machine's policy: the system file, or PORTLER_POLICY_FILE where there is none (so a user cannot set a real
@@ -344,7 +376,10 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
   const value = env.PORTLER_POLICY_FILE?.trim();
   const override = value ? path.resolve(value) : undefined;
   const key = override ?? '';
-  if (policyCache?.key === key) return policyCache.policy;
+  if (policyCache?.key === key) {
+    if (policyCache.newer && !policyCache.setAside) throw policyCache.newer;
+    return policyCache.policy;
+  }
   const system = systemPolicyPath();
   let found: { file: string; system: boolean } | undefined;
   try {
@@ -360,11 +395,32 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
     try {
       policy = parsePolicy(text, found.file, env);
     } catch (error) {
+      if (error instanceof NewerPolicyError) {
+        const newer = new NewerPolicyError(`${error.message}; ${NEWER_STOP}`, error.file, error.selfUpdate, error.updateMessage);
+        policyCache = { key, policy: undefined, newer };
+        throw newer;
+      }
       throw new Error(`${(error as Error).message}; ${POLICY_STOP}`);
     }
   }
   policyCache = { key, policy };
   return policy;
+}
+
+const NEWER_STOP = 'update Portler ("portler update"); until then only update, down, ps and logs run';
+
+/**
+ * Lets this process run without the policy `currentPolicy` found too new: from now on it reads as no policy at all
+ * (no mirror, CA, proxy or update setting of it applies). Only for the commands that must work until Portler is
+ * updated; `newerPolicy` then still tells `portler update` what the policy says about it.
+ */
+export function setNewerPolicyAside(): void {
+  if (policyCache?.newer) policyCache.setAside = true;
+}
+
+/** The policy set aside by `setNewerPolicyAside`, if any. */
+export function newerPolicy(): NewerPolicyError | undefined {
+  return policyCache?.setAside ? policyCache.newer : undefined;
 }
 
 // ------------------------------------------------------------------------------------------------------- precedence

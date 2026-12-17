@@ -47,9 +47,25 @@ Portler runs no command (other than `help`, `--help` and `--version`) and names 
 
 - or its folder does not belong to root, or can be changed by anyone but its owner, or is a symlink;
 - cannot be read, or is not valid YAML;
-- has a key Portler does not know, or a `version` newer than this Portler reads.
+- has a key Portler does not know, or a `version` newer than this Portler reads (but see below).
 
 So a policy never half applies, and no other user can write one.
+
+### A policy newer than Portler
+
+When the only problem is a `version` newer than this Portler reads, `portler update` (and `update --check`), `down`, `ps` and `logs` still run, so a machine can get the Portler that reads the policy and can stop what runs. They print a warning that the policy is newer and none of its settings apply. Every other command stops and says to update Portler. Any other problem (owner, mode, symlink, YAML) still stops every command.
+
+None of the policy applies then: no mirror rule, CA file or proxy of it, locked or not. `portler update` downloads as it would without a policy, through the environment's and the user config's proxy and mirrors, and the release is still checked against its `SHA256SUMS`. A locked proxy that is the only way out of the network then blocks the update, and the admin installs it another way.
+
+One setting still counts: `updates.self_update`, read as version 1 writes it, so an admin who turned `portler update` off is not surprised by it.
+
+| `updates.self_update` in the newer policy | `portler update` |
+| --- | --- |
+| Not there, or `true` | Updates, with the warning |
+| `false` | Refuses with the policy's `message`, as with a version 1 policy |
+| Anything else (a value or shape Portler cannot read) | Refuses, and says it cannot read the setting |
+
+So a later policy version must keep `updates.self_update` and `updates.message` as they are. `update --check` only looks and always works. The [new release notice](/reference/cli/update#new-release-notice) stays off while the policy is too new, as the warning already says to update.
 
 To try a policy without root, point `PORTLER_POLICY_FILE` at it. Portler reads it only when the system file does not exist, and it must belong to root or you. It is a test aid, not a way around the system file.
 

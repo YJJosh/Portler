@@ -46,7 +46,7 @@ Behind a proxy or a mirror, `update` reads the proxy, the company CA and the mir
 - as root, when the binary or its folder belongs to another user, so `sudo` cannot leave a root-owned file in your folder. Run `portler update` as that user, without `sudo`.
 - in a folder you cannot write to. Fix the folder's permissions, or use the install script with `PORTLER_INSTALL_DIR` to install into another folder.
 
-When the [admin policy](/guide/admin-policy) sets `updates.self_update: false`, `update` prints the policy's `message` (or that the policy turns it off) and exits 1, and the notice names that message instead of the command. `update --check` still works.
+When the [admin policy](/guide/admin-policy) sets `updates.self_update: false`, `update` prints the policy's `message` (or that the policy turns it off) and exits 1, and the notice names that message instead of the command. `update --check` still works. A policy newer than this Portler stops most commands but not `update`; see [A policy newer than Portler](/guide/admin-policy#a-policy-newer-than-portler).
 
 `update` installs only a newer version (with `--force`, also the same one), never an older one. To install a specific version, use the install script with `PORTLER_VERSION`.
 

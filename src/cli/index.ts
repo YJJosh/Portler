@@ -30,7 +30,7 @@ import { commandVolumes } from './commands/volumes.ts';
 import { commandVolumesAll } from './commands/volumes-all.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
-import { currentPolicy } from '../net/settings.ts';
+import { currentPolicy, NewerPolicyError, setNewerPolicyAside } from '../net/settings.ts';
 import { printHelp } from './help.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 import { printable } from '../util/terminal.ts';
@@ -187,8 +187,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   // anything touches processes or state.
   ensureSupportedPlatform();
   usage(() => validateCommandFlags(command, args));
-  // A policy Portler cannot trust or read stops every command but help, so a broken one never half applies.
-  if (command !== 'help') currentPolicy();
+  if (command !== 'help') checkPolicy(command);
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
   // `--all` works on other projects: it unpauses nothing here (`down --all --yes` does, before it stops anything).
@@ -201,6 +200,22 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
 
 // Commands that work with this project's containers; any of them unpauses one an interrupted volume copy left paused.
 const UNPAUSING_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'volumes', 'start', 'logs']);
+
+// What still runs when the policy's only problem is a `version` newer than this Portler: the update that reads it, and
+// what stops or shows what runs.
+const NEWER_POLICY_COMMANDS = new Set(['update', 'down', 'ps', 'logs']);
+
+/** A policy Portler cannot trust or read stops every command but help, so a broken one never half applies. One that
+ * is only too new lets NEWER_POLICY_COMMANDS run without it, with a warning. */
+function checkPolicy(command: string): void {
+  try {
+    currentPolicy();
+  } catch (error) {
+    if (!(error instanceof NewerPolicyError) || !NEWER_POLICY_COMMANDS.has(command)) throw error;
+    setNewerPolicyAside();
+    process.stderr.write(`[portler] warning: the admin policy ${printable(error.file)} is newer than this Portler reads, so none of its settings apply to this command; update Portler ("portler update"), or ask whoever manages this machine\n`);
+  }
+}
 
 // Every command but these reads or writes `.portler/` in the working directory, so a new one is checked by default.
 function usesProjectState(command: string, args: ParsedArgs): boolean {
