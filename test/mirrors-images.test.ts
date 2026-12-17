@@ -221,6 +221,6 @@ describe('apt mirrors in the generated image', () => {
     resetNetworkSettings();
     await userConfig([]);
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'deb.debian.org': 'ci:s3cret@apt.example.com' });
-    assert.throws(() => aptMirrors(), (error: Error) => /cannot carry a login/.test(error.message) && !error.message.includes('s3cret'));
+    assert.throws(() => aptMirrors(), (error: Error) => /carries a login/.test(error.message) && !error.message.includes('s3cret'));
   });
 });

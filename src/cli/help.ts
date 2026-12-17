@@ -69,7 +69,8 @@ it for a service without Docker config; its setup steps then run in that build. 
 downloads reach a mirror: "portler help lock".
 
 A git worktree or Workler clone gets its own copy of the "@" volumes of the checkout it
-was made from on its first "up" ("worktrees: { volumes: fork | empty | share }").
+was made from on its first "up" ("worktrees: { volumes: fork | empty | share }"). A worktree
+moved without "git worktree repair" is refused until it is repaired.
 
 Before anything starts, "up" refuses an existing "@" volume not labelled as this
 project's (portler.project), naming the label and the owner it expects; --volume-set
@@ -206,7 +207,7 @@ Docker that does not answer is a warning, and the list goes on.`,
     usage: ['logs [service...] [-f|--follow] [--tail <n>]'],
     about: 'Prints what the services wrote, from .portler/logs/ (detached services), their containers or their pods.',
     flags: [
-      ['-f, --follow', 'Keep streaming new output (captured files are followed across service restarts). Here -f means --follow; use --file for a portler.yml'],
+      ['-f, --follow', 'Keep streaming new output, across service restarts (not for up k8s pods). Here -f means --follow; use --file for a portler.yml'],
       ['--tail <n>', 'Start at the last <n> lines of each service'],
     ],
     examples: ['portler logs web', 'portler logs -f --tail 100'],
@@ -368,7 +369,7 @@ refuses anything else; only "lock" writes it. mise: and swift entries are locked
 version only. A portler.yml with only "runtime:" (no services) works.`,
     flags: [
       ['--upgrade', 'Resolve every entry again, not only new ones'],
-      ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml and has a download of each entry for this machine'],
+      ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml and has a download of each entry for this machine, the one installed here'],
     ],
     examples: ['portler lock', 'portler lock --check'],
     notes: `Downloads go through HTTPS_PROXY/NO_PROXY, or for a protocol the env leaves unset the
@@ -379,7 +380,9 @@ mirror such as JFrog Artifactory; logins come from there or ~/.netrc. None of th
 portler.yml: it is about the machine's network. Image builds get the same proxy, CA and
 logins (as build secrets), and their apt follows a rule for http://deb.debian.org/debian/.
 "mirrors: images:" ("docker.io/": "<registry mirror>/") or PORTLER_IMAGE_REPLACEMENTS send
-the images Docker pulls to a registry mirror.`,
+the images Docker pulls to a registry mirror. An admin policy can set the mirrors, CA files and
+proxy for the machine, and lock the mirrors or the proxy; "portler policy" shows where each
+comes from.`,
   },
   init: {
     group: 'Portler',
@@ -404,7 +407,20 @@ SHA256SUMS; for npm, npx or a checkout it prints the command to run.`,
     notes: `Once a day, commands like "up" and "ps" look up the newest release in the background
 and, at most once a day, say on stderr after a command that succeeded when there is one.
 Not in CI, as root, when output is not a terminal, or with PORTLER_NO_UPDATE_CHECK=1 or
-NO_UPDATE_NOTIFIER set.`,
+NO_UPDATE_NOTIFIER set. An admin policy can turn both off (see "portler policy").`,
+  },
+  policy: {
+    group: 'Portler',
+    summary: "Show this machine's admin policy, and where each network and update setting comes from",
+    usage: ['policy [--json]'],
+    about: `Shows the admin policy file (/etc/portler/policy.yml, on macOS
+/Library/Application Support/Portler/policy.yml), and each mirror rule, CA file, proxy and
+update setting with where it comes from: the policy, the environment or the user config.`,
+    flags: [['--json', 'Print one JSON value instead of text']],
+    examples: ['portler policy', 'portler policy --json'],
+    notes: `A policy Portler cannot trust or read (not root's, writable by others, a symlink, an
+unknown key) stops every command but help. One whose only problem is a newer version lets
+update, down, ps and logs run without it, with a warning. A proxy login shows as ***.`,
   },
 };
 
@@ -427,7 +443,7 @@ Usage: ${PACKAGE_NAME} <command> [options]
 ${groups.join('\n\n')}
 
 Common options
-  -f, --file <path>  Use another portler.yml (not for "init" and "update"; in "logs", -f is --follow)
+  -f, --file <path>  Use another portler.yml (not for "init", "update" and "policy"; in "logs", -f is --follow)
   -h, --help         Show help
   -v, --version      Print the version
 
@@ -480,7 +496,7 @@ function commandHelp(name: string, help: CommandHelp): string {
     ...(flags.length > 0 ? [`Options:\n${flags.join('\n')}`] : []),
     `Examples:\n${help.examples.map((example) => `  ${example}`).join('\n')}`,
     ...(help.notes ? [`Notes:\n${indent(help.notes, '  ')}`] : []),
-    ...(name === 'init' || name === 'update' ? [] : [`Also: ${name === 'logs' ? '--file' : '-f, --file'} <path> uses another portler.yml.`]),
+    ...(name === 'init' || name === 'update' || name === 'policy' ? [] : [`Also: ${name === 'logs' ? '--file' : '-f, --file'} <path> uses another portler.yml.`]),
     `Documentation: ${DOCS}/reference/cli/${name.replace(' ', '-')}`,
   ];
   return `${sections.join('\n\n')}\n`;

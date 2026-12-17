@@ -74,11 +74,11 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | `dockerfile` | string | — | Shorthand for `build: {context: ., dockerfile: ...}` |
 | `volumes` | list | `[]` | Docker volumes; makes this a Docker service. See [volumes](#volumes) |
 | `container_name` | string | `portler-<project>-<hash>-<service>` | Docker container name; must be unique across the project's services in a run mode. Alias: `containerName` |
-| `type` | `docker` | — | Force Docker service without other Docker keys |
+| `type` | `docker` | — | Force Docker service without other Docker keys; it still needs an image, a build or a `runtime:` |
 | `docker` | `true` \| string \| object | — | Docker-mode override, used only by `portler up docker`. See [docker](#docker-mode-override) |
 | `k8s` | `true` \| object | — | Kubernetes-mode config, used only by `portler up k8s`. See [k8s](#k8s) |
 
-A service becomes a **Docker service** (runs in Docker even under plain `portler up`) when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`.
+A service becomes a **Docker service** (runs in Docker even under plain `portler up`) when it has `image`, `build`, `dockerfile`, `volumes`, or `type: docker`. It then needs an image to run: `image`, `build` (or `dockerfile`), or a [`runtime:`](/guide/runtimes) Portler builds one from. With `volumes` or `type: docker` alone, `up` refuses it before it starts anything, unless `--image <service>=<image>` names one.
 
 ::: warning Reserved service names
 `docker` and `k8s` are always reserved (they select run modes on the command line). `self`, `env` and `portler` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports); `${portler.checkout_id}` names this checkout). `proxy` is reserved when a `proxy:` block exists.
@@ -326,7 +326,7 @@ Normal Docker syntax is supported. A source starting with `@` declares a [Portle
 Configures how the service runs under `portler up docker` **only** — plain `up` ignores it:
 
 ```yaml
-docker: true                  # containerize with the top-level Docker config (or a default image)
+docker: true                  # containerize with the top-level Docker config (or the image built from runtime:)
 docker: node:22-alpine        # string: an image
 
 docker:                       # object: full Docker config

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { projectVolumePrefix, VOLUME_SET_SEPARATOR, volumeScope } from '../config/index.ts';
 import { gitRepository, isBareRepository, SOURCE_LABEL } from '../config/volumes.ts';
+import { onUnmountedDisk, pathState } from '../util/mounts.ts';
 import { shellQuote } from '../process/docker.ts';
 import { engineCommandHint } from '../process/engine.ts';
 import { parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
@@ -53,16 +54,6 @@ async function registeredWorktrees(repoRoot: string): Promise<string[] | undefin
   return roots.every((root) => root !== undefined) ? roots : undefined;
 }
 
-/** `unknown` when the path cannot be checked (no permission): not proof that it is gone. */
-async function pathState(target: string): Promise<'present' | 'absent' | 'unknown'> {
-  try {
-    await fs.stat(target);
-    return 'present';
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown';
-  }
-}
-
 /** Where `repoRoot` sits in its repository ('' at the top, `apps/web` for a portler.yml there): a linked checkout's
  * portler.yml sits at the same place in it. */
 async function subfolderInRepository(repoRoot: string): Promise<string> {
@@ -70,25 +61,6 @@ async function subfolderInRepository(repoRoot: string): Promise<string> {
   if (repository === undefined) return '';
   const relative = path.relative(repository.top, repoRoot);
   return relative.startsWith('..') || path.isAbsolute(relative) ? '' : relative;
-}
-
-// Where systems mount removable and extra disks, with the folders between root and disk: macOS removes
-// `/Volumes/<disk>` on unmount, udisks `/media/<user>/<disk>` and `/run/media/<user>/<disk>`.
-const MOUNT_ROOTS: ReadonlyArray<[root: string, depth: number]> = [['/Volumes', 0], ['/mnt', 0], ['/media', 1], ['/run/media', 1]];
-
-/** A missing folder may be on a disk that is not mounted: its nearest existing folder is empty (a Linux mount point),
- * cannot be read, or is where a disk would be mounted (MOUNT_ROOTS) or above it. */
-async function onUnmountedDisk(missing: string): Promise<boolean> {
-  let ancestor = path.dirname(missing);
-  while ((await pathState(ancestor)) === 'absent' && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
-  const entries = await fs.readdir(ancestor).catch(() => undefined);
-  if (entries === undefined || entries.length === 0) return true;
-  // The disk's own folder is gone when the nearest existing one is at or above where it would be; the root may be gone too.
-  return MOUNT_ROOTS.some(([root, depth]) => {
-    if (!missing.startsWith(`${root}${path.sep}`)) return false;
-    const below = path.relative(root, ancestor);
-    return below === '' || below.startsWith('..') || below.split(path.sep).length <= depth;
-  });
 }
 
 async function checkoutStatus(

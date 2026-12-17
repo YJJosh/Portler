@@ -25,7 +25,7 @@ import { fnv1aBase36 } from '../src/util/hash.ts';
 // bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
 const FAKE_MISE = `#!/bin/sh
 log="$(dirname "$0")/../calls.log"
-{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|no_proxy=|NO_PROXY=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
+{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|HTTPS_PROXY=|http_proxy=|HTTP_PROXY=|no_proxy=|NO_PROXY=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
 case "$1" in
   latest)
     echo "mise WARN  deprecated [setting.python.default_packages_file]: Default python package files are deprecated." >&2
@@ -58,6 +58,7 @@ const saved: Record<string, string | undefined> = {};
 const VARIABLES = [
   'PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'GITHUB_TOKEN', 'GH_TOKEN',
   'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+  'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'PORTLER_POLICY_FILE', 'PORTLER_IMAGE_REPLACEMENTS', 'PORTLER_CA_CERTS',
 ];
 
 function setEnv(name: string, value: string | undefined): void {
@@ -201,6 +202,32 @@ describe('mise: entries', () => {
       await assert.rejects(resolveRuntime(['mise:lookahead@1.7'], undefined), /lookahead or lookbehind/);
     } finally {
       delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
+  });
+
+  it('gives mise the proxy and the mirror rules a locked admin policy sets, over the environment and the user config', async () => {
+    await placeFakeMise();
+    const policyDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-mise-policy-')));
+    try {
+      const policyFile = path.join(policyDir, 'policy.yml');
+      await fs.writeFile(policyFile, ['version: 1', 'network:', '  mirrors:', '    urls: { "https://github.com/": "https://policy.example/gh/" }',
+        '  proxy: { https: "http://policy-proxy.example:3128", no_proxy: [corp.example] }', '  locked: [mirrors, proxy]', ''].join('\n'), { mode: 0o644 });
+      process.env.PORTLER_POLICY_FILE = policyFile;
+      await fs.writeFile(path.join(globalDir, 'config.yml'), ['proxy:', '  https: http://user-proxy.example:1', '  http: http://user-proxy.example:1', ''].join('\n'));
+      process.env.HTTPS_PROXY = 'http://env-proxy.example:2';
+      process.env.HTTP_PROXY = 'http://env-proxy.example:2';
+      process.env.NO_PROXY = '*';
+      process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://env.example/gh/' });
+      await resolveRuntime(['mise:policed@1.7'], undefined);
+      const lastRun = (await calls()).split('ARGS ').at(-1)!;
+      assert.match(lastRun, /ENV https_proxy=http:\/\/policy-proxy\.example:3128\n/);
+      assert.match(lastRun, /ENV HTTPS_PROXY=http:\/\/policy-proxy\.example:3128\n/, 'both spellings: mise reads the uppercase one first');
+      assert.doesNotMatch(lastRun, /http_proxy=|HTTP_PROXY=|env-proxy|user-proxy/i, 'no proxy from the environment or the user config');
+      assert.match(lastRun, /ENV NO_PROXY=localhost,127\.0\.0\.1,::1,corp\.example\n/, 'the environment\'s NO_PROXY=* does not get around the policy');
+      const rules = JSON.parse(/ENV MISE_URL_REPLACEMENTS=(.*)/.exec(lastRun)![1]!) as Record<string, string>;
+      assert.equal(rules['https://github.com/'], 'https://policy.example/gh/', 'the locked rule comes first, and mise keeps the first');
+    } finally {
+      await fs.rm(policyDir, { recursive: true, force: true });
     }
   });
 

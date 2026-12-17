@@ -109,6 +109,35 @@ describe('portler run', () => {
     assert.equal(list.stdout, '[portler] no tasks. Define them under "tasks:" in portler.yml, or run "portler exec -- <command>".\n');
   });
 
+  it('in a subfolder of the checkout, names the portler.yml above and the folder to run it in', async () => {
+    await fs.mkdir(path.join(projectDir, '.git'));
+    const sub = path.join(projectDir, 'api');
+    for (const args of [['run', 'where'], ['run'], ['env'], ['lock', '--check']]) {
+      const result = spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], { cwd: sub, env, encoding: 'utf8' });
+      assert.equal(result.status, 1, args.join(' '));
+      assert.equal(
+        result.stderr,
+        `[portler] error: could not find portler.yml in the current directory; ${projectDir}/portler.yml is in a folder above it: run this command in ${projectDir}\n`,
+        args.join(' '),
+      );
+    }
+    // A release manifest named relative to this folder would be another file in the folder above.
+    await fs.writeFile(path.join(sub, 'deploy.json'), JSON.stringify({ schemaVersion: 1, name: 'app', images: {}, portler: {} }), 'utf8');
+    const release = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'compose', 'render', '--release', 'deploy.json'], { cwd: sub, env, encoding: 'utf8' });
+    assert.equal(release.stderr, '[portler] error: could not find portler.yml in the current directory\n', 'no hint with --release');
+    // With its own .portler/, the subfolder is a project of its own: the portler.yml above is another one's.
+    await fs.mkdir(path.join(sub, '.portler'));
+    for (const command of ['ps', 'down']) {
+      const own = spawnSync(process.execPath, ['--experimental-strip-types', cli, command], { cwd: sub, env, encoding: 'utf8' });
+      assert.equal(own.status, 0, own.stderr);
+      assert.match(own.stderr, new RegExp(`^\\[portler\\] warning: could not find portler\\.yml in the current directory; "${command}" goes by \\.portler/ alone$`, 'm'));
+      assert.doesNotMatch(own.stderr, /folder above/, command);
+    }
+    await fs.rm(path.join(projectDir, '.git'), { recursive: true });
+    const outside = spawnSync(process.execPath, ['--experimental-strip-types', cli, 'run', 'where'], { cwd: sub, env, encoding: 'utf8' });
+    assert.equal(outside.stderr, '[portler] error: could not find portler.yml in the current directory\n', 'outside git, as exec');
+  });
+
   it('lists the tasks when no name is given', () => {
     const result = run();
     assert.equal(result.status, 0, result.stderr);

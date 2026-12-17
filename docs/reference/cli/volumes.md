@@ -53,6 +53,7 @@ portler volumes fork postgres-data migration
 - Set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 - A volume that a running container mounts is refused, since copying files under a running database can give a broken copy. Stop the container first (`portler down db`); `--force` copies anyway, with a warning. When Docker cannot say which containers use the volume (`docker ps` fails), the fork is refused too: no answer is not proof that nothing uses it. `remove` refuses in that case the same way; the `volumes` list just shows no users.
 - The target must not exist yet. If two forks into the same target race, only the one that created it copies; the other fails with "another fork created target volume … at the same time" rather than mixing two datasets.
+- In a git worktree that was moved without `git worktree repair`, `fork` and `fork-set` refuse, as `up` does, until `git -C <worktree> worktree repair` ran ([moved worktrees](/guide/volumes#git-worktrees-and-clones)).
 
 Run the stack against the fork with `portler up --volume-set migration`. A fork made with `--prod` (or `--file`) lives in that scope, so run `up` with the same flags: `portler up --prod --volume-set migration`. Without them `up` would mount the development variant instead. The command Portler prints after the fork already includes them.
 

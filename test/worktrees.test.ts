@@ -9,7 +9,7 @@ import { applyProduction } from '../src/config/production.ts';
 import { normalizeVolumeSet, releaseVolumeRoot, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
 import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere, waitForContainerRunning } from '../src/volumes/in-use.ts';
-import { removeVolume } from '../src/volumes/manager.ts';
+import { assertVolumesOwned, forkVolume, removeVolume } from '../src/volumes/manager.ts';
 import { sleep } from '../src/util/sleep.ts';
 
 let dir: string;
@@ -73,6 +73,56 @@ describe('worktree detection', () => {
     const bareWorktree = path.join(dir, 'bare-wt');
     await linkedWorktree(bareWorktree, bare, 'bare-wt');
     assert.equal(await resolveVolumeRoot(bareWorktree), bare);
+  });
+
+  it('refuses to make volumes in a worktree moved before "git worktree repair", and not in a copy or after the repair', async () => {
+    const main = path.join(dir, 'main');
+    await fs.mkdir(path.join(main, '.git'), { recursive: true });
+    const old = path.join(dir, 'worktrees', 'wt3');
+    await linkedWorktree(old, path.join(main, '.git'), 'wt3');
+    const yaml = 'services:\n  db: {image: example/db, volumes: ["@data:/data"]}\n  web: {command: x}\n';
+    await write(path.join(old, 'app', 'portler.yml'), yaml);
+    const moved = path.join(dir, 'wt3 mv');
+    // Its folder is left empty: not a sign of a disk that is not mounted.
+    await fs.rename(old, moved);
+    const app = path.join(moved, 'app');
+
+    const reason =
+      `${moved} looks like a git worktree moved from ${old}: git's entry still names that folder. If it is, run "git -C '${moved}' worktree repair" ` +
+      `first, so the main checkout can track its volumes. If ${old} still exists on a disk that is not connected, connect it instead. ` +
+      'If this folder is no worktree, remove its .git file.';
+    const config = await loadConfig(app);
+    const withData = `${reason} Its data from before the move stays in the volumes made for ${path.join(old, 'app')}.`;
+    await assert.rejects(assertVolumesOwned(config, ['db', 'web']), { message: withData });
+    await assertVolumesOwned(config, ['web']);
+    await assert.rejects(assertVolumesOwned(applyProduction(config, true), ['db']), { message: reason }, '--prod names them for this folder too; its data was the main checkout\'s');
+    await assert.rejects(forkVolume(config, 'data', 'copy'), { message: withData });
+    await write(path.join(app, 'portler.yml'), `worktrees: {volumes: share}\n${yaml}`);
+    await assert.rejects(assertVolumesOwned(await loadConfig(app), ['db']), { message: reason }, 'shared volumes are the main checkout\'s');
+    await write(path.join(app, 'portler.yml'), yaml);
+
+    // A copy, while the worktree it was copied from is still there.
+    await fs.cp(moved, old, { recursive: true });
+    assert.equal((await loadConfig(app)).unlinkedWorktree, undefined);
+    await fs.rm(old, { recursive: true });
+
+    // Named on a disk that is not mounted: this folder may be a copy of it.
+    await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), '/Volumes/portler-test-no-such-disk/wt3/.git\n');
+    assert.equal((await loadConfig(app)).unlinkedWorktree, undefined);
+
+    // What `git worktree repair` writes.
+    await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), `${path.join(moved, '.git')}\n`);
+    const repaired = await loadConfig(app);
+    assert.deepEqual([repaired.unlinkedWorktree, repaired.checkoutSource], [undefined, path.join(main, 'app')]);
+
+    // `git worktree add --relative-paths`, then moved one folder deeper: its `.git` names an entry that is not there, as
+    // a copy on a machine without the main checkout does. That stays a project of its own.
+    await write(path.join(moved, '.git'), 'gitdir: ../main/.git/worktrees/wt3\n');
+    const deeper = path.join(dir, 'deep', 'wt3');
+    await fs.mkdir(path.dirname(deeper));
+    await fs.rename(moved, deeper);
+    const copy = await loadConfig(path.join(deeper, 'app'));
+    assert.deepEqual([copy.unlinkedWorktree, copy.volumeRoot], [undefined, path.join(deeper, 'app')]);
   });
 
   it('keeps its own directory outside git, in a submodule, and when git files cannot be read', async () => {
