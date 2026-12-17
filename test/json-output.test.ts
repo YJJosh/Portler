@@ -74,6 +74,29 @@ describe('--json', () => {
     assert.equal(ports.projectUrl, byName.proxy!.url);
   });
 
+  it('ports lists only the services portler.yml still has', async () => {
+    const removed = path.join(dir, 'removed');
+    await fs.mkdir(removed);
+    const file = path.join(removed, 'portler.yml');
+    const service = (name: string) => `  ${name}:\n    command: node -e ""\n    port: 4000\n`;
+    await fs.writeFile(file, `services:\n${service('a')}${service('b')}`);
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+        cwd: removed,
+        env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+        encoding: 'utf8',
+      });
+    assert.equal(run('env', 'a').status, 0);
+    await fs.writeFile(file, `services:\n${service('a')}`);
+
+    const table = run('ports');
+    assert.equal(table.status, 0, table.stderr);
+    assert.match(table.stdout, /^a\s+\d+/m);
+    assert.doesNotMatch(table.stdout, /^b\s/m);
+    const json = JSON.parse(run('ports', '--json').stdout) as { services: Array<{ name: string }> };
+    assert.deepEqual(json.services.map(({ name }) => name), ['a']);
+  });
+
   it('ps lists recorded services with null for what does not apply', async () => {
     assert.deepEqual(JSON.parse(portler('ps', '--json').stdout), { services: [] });
     const token = await readProcessStartToken(process.pid);
