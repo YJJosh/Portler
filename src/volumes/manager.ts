@@ -108,10 +108,11 @@ export function podmanVolumeSizes(text: string): Map<string, string> {
   return sizes;
 }
 
-async function volumeSizes(): Promise<Map<string, string>> {
+/** Sizes by volume name; empty when the engine cannot say. */
+export async function volumeSizes(options: DockerCommandOptions = {}): Promise<Map<string, string>> {
   const sizes = new Map<string, string>();
   const podman = containerEngine() === 'podman';
-  const result = await runDocker(podman ? ['system', 'df', '-v'] : ['system', 'df', '-v', '--format', '{{ json .Volumes }}']);
+  const result = await runDocker(podman ? ['system', 'df', '-v'] : ['system', 'df', '-v', '--format', '{{ json .Volumes }}'], options);
   if (result.code !== 0) return sizes;
   if (podman) return podmanVolumeSizes(result.stdout);
 

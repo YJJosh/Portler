@@ -33,6 +33,7 @@ import { readinessProvesListening, waitForSharedPort } from '../../share/ready.t
 import { shareForwardSpec } from '../../share/command.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
+import { recordKnownProject } from '../known-projects.ts';
 import { restartAccepts, type RestartRequest } from './restart.ts';
 import { portlerDirGone, startWatcher, type RunWatcher } from '../reap.ts';
 import { commandUpK8s } from './up-k8s.ts';
@@ -926,6 +927,7 @@ export async function commandUp(args: ParsedArgs): Promise<number> {
   }
 
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
+  await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
   const rawConfig = productionServices(loadedConfig, args.prod, requested);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   return startServices(rawConfig, mode, requestedRootNames, {

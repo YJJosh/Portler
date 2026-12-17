@@ -1,0 +1,250 @@
+/** `ps --all` and `volumes --all`: every project and volume on this machine, read-only, from any folder. */
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { forgetGoneProjectRecords, recordKnownProject } from '../src/cli/known-projects.ts';
+import { runnerWithDeadline } from '../src/cli/commands/ps-all.ts';
+import { startIdentity } from '../src/process/identity.ts';
+import { runCopyPath, updatePids } from '../src/process/pids.ts';
+import type { PidServiceInfo } from '../src/types/index.ts';
+
+const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
+const SERVER = `require('http').createServer((q, s) => s.end('ok')).listen(process.env.PORT)`;
+let root: string;
+let globalDir: string;
+let binDir: string;
+const children: ChildProcess[] = [];
+const previousGlobal = process.env.PORTLER_GLOBAL_DIR;
+
+// docker: `volume ls`, `volume inspect` and `ps --filter volume=` answer from MOCK_* variables; everything else fails.
+const DOCKER = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (process.env.MOCK_DOCKER_DOWN) { console.error('Cannot connect to the Docker daemon'); process.exit(1); }
+if (args[0] === 'version') { console.log('29.0.0'); process.exit(0); }
+if (args[0] === 'volume' && args[1] === 'ls') { console.log(['other-volume', ...Object.keys(JSON.parse(process.env.MOCK_LABELS))].join('\\n')); process.exit(0); }
+if (args[0] === 'volume' && args[1] === 'inspect') {
+  const labels = JSON.parse(process.env.MOCK_LABELS);
+  for (const name of args.slice(3)) console.log(name + '\\t' + JSON.stringify(labels[name]));
+  process.exit(0);
+}
+if (args[0] === 'ps') {
+  const volume = args[args.indexOf('--filter') + 1].slice('volume='.length);
+  for (const user of JSON.parse(process.env.MOCK_USERS)[volume] ?? []) console.log(user.join('\\t'));
+  process.exit(0);
+}
+if (args[0] === 'system') { console.log(JSON.stringify([{ Name: 'portler-shop-abc-db', Size: '12MB' }])); process.exit(0); }
+process.exit(1);
+`;
+
+before(async () => {
+  root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-all-')));
+  globalDir = path.join(root, 'global');
+  binDir = path.join(root, 'bin');
+  await fs.mkdir(binDir);
+  await fs.writeFile(path.join(binDir, 'docker'), DOCKER, { mode: 0o755 });
+  process.env.PORTLER_GLOBAL_DIR = globalDir;
+});
+
+after(async () => {
+  for (const child of children) if (child.exitCode === null && child.signalCode === null) process.kill(-child.pid!, 'SIGKILL');
+  if (previousGlobal === undefined) delete process.env.PORTLER_GLOBAL_DIR;
+  else process.env.PORTLER_GLOBAL_DIR = previousGlobal;
+  await fs.rm(root, { recursive: true, force: true });
+});
+
+function portler(args: string[], options: { cwd?: string; env?: Record<string, string> } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ['--experimental-strip-types', cli, ...args], {
+      cwd: options.cwd ?? root,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, PORTLER_NO_UPDATE_CHECK: '1', ...options.env },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+async function project(name: string, config = `services:\n  web:\n    command: node -e "${SERVER}"\n    port: 3000\n    port_env: PORT\n`): Promise<string> {
+  const dir = path.join(root, 'code', name);
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(dir, 'portler.yml'), config);
+  return dir;
+}
+
+async function runningService(cwd: string): Promise<PidServiceInfo> {
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+  children.push(child);
+  return { pid: child.pid!, command: 'node', cwd, port: 27801, url: 'http://localhost:27801', volumeSet: 'demo', startedAt: new Date().toISOString(), ...(await startIdentity(child.pid!)) };
+}
+
+interface ProjectJson {
+  name: string;
+  dir: string;
+  folder: string;
+  status: string;
+  config: { file: string | null; error: string | null };
+  services: Array<{ name: string; status: string; volumeSet: string | null; port: number | null }>;
+  problems: string[];
+}
+
+describe('ps --all', () => {
+  let shop: string;
+  let blog: string;
+  let broken: string;
+  let linked: string;
+  let gone: string;
+
+  before(async () => {
+    shop = await project('shop');
+    await recordKnownProject(shop, path.join(shop, 'portler.yml'));
+    const shopWeb = await runningService(shop);
+    await updatePids(shop, (pids) => Object.assign(pids.services, { web: shopWeb }));
+    blog = await project('blog');
+    await recordKnownProject(blog, path.join(blog, 'portler.yml'));
+    broken = await project('broken', 'services: [\n');
+    await recordKnownProject(broken, path.join(broken, 'portler.yml'));
+    linked = await project('linked');
+    await recordKnownProject(linked, path.join(linked, 'portler.yml'));
+    await fs.mkdir(path.join(root, 'elsewhere'));
+    await fs.symlink(path.join(root, 'elsewhere'), path.join(linked, '.portler'));
+    // A folder deleted while its service runs: only the copy of its pids.json is left.
+    gone = await project('gone');
+    const goneWeb = await runningService(gone);
+    await updatePids(gone, (pids) => Object.assign(pids.services, { web: goneWeb }));
+    await fs.rm(gone, { recursive: true });
+  });
+
+  it('lists every known project, running ones first, with what each could not check', async () => {
+    const { code, stdout, stderr } = await portler(['ps', '--all', '--json']);
+    assert.equal(code, 0, stderr);
+    const projects = (JSON.parse(stdout) as { projects: ProjectJson[] }).projects;
+    const byName = new Map(projects.map((entry) => [entry.name, entry]));
+    assert.deepEqual(projects.map((entry) => entry.status), ['running', 'running', 'unknown', 'stopped', 'stopped']);
+
+    const running = byName.get('shop')!;
+    assert.equal(running.folder, 'present');
+    assert.deepEqual(running.services.map((service) => [service.name, service.status, service.volumeSet, service.port]), [['web', 'running', 'demo', 27801]]);
+    assert.equal(byName.get('gone')!.folder, 'gone');
+    assert.equal(byName.get('gone')!.services[0]!.status, 'running');
+
+    assert.deepEqual(byName.get('blog')!.services.map((service) => [service.name, service.status]), [['web', 'stopped']]);
+    assert.match(byName.get('broken')!.config.error ?? '', /unterminated/);
+    assert.match(byName.get('linked')!.problems.join('\n'), /symbolic link/);
+    assert.match(stderr, /linked .*symbolic link/);
+  });
+
+  it('prints running projects with their services, and the stopped ones in one table', async () => {
+    const { code, stdout } = await portler(['ps', '-a']);
+    assert.equal(code, 0);
+    assert.match(stdout, /^shop {2}running {2}.*\(volume set: demo\)$/m);
+    assert.match(stdout, /^ {2}web +local +running +27801 +http:\/\/localhost:27801$/m);
+    assert.match(stdout, /^gone {2}running .*folder gone; "portler clean --global" stops what still runs/m);
+    assert.match(stdout, /^STOPPED +LAST UP +FOLDER$/m);
+    assert.match(stdout, /^broken .*\(portler\.yml cannot be loaded\)$/m);
+  });
+
+  it('works where the folder\'s .portler is the global one, and changes nothing', async () => {
+    const before = await fs.readdir(globalDir, { recursive: true });
+    const { code } = await portler(['ps', '-a'], { cwd: root, env: { PORTLER_GLOBAL_DIR: path.join(root, '.portler') } });
+    assert.equal(code, 0);
+    assert.deepEqual(await fs.readdir(globalDir, { recursive: true }), before);
+  });
+
+  it('takes no service names and no --file', async () => {
+    assert.equal((await portler(['ps', '-a', 'web'])).code, 2);
+    assert.equal((await portler(['ps', '--all', '--file', 'x.yml'])).code, 2);
+  });
+});
+
+describe('the known-projects record', () => {
+  it('is written by up and kept by down', async () => {
+    const dir = await project('recorded', `port_range: {start: 27800, end: 27899}\nservices:\n  web:\n    command: node -e "${SERVER}"\n    port: 3000\n    port_env: PORT\n`);
+    assert.equal((await portler(['up', '-d'], { cwd: dir })).code, 0);
+    assert.equal((await portler(['down'], { cwd: dir })).code, 0);
+    const projects = (JSON.parse((await portler(['ps', '-a', '--json'])).stdout) as { projects: ProjectJson[] }).projects;
+    const entry = projects.find((candidate) => candidate.dir === dir);
+    assert.equal(entry?.status, 'stopped');
+    assert.equal(entry?.config.file, path.join(dir, 'portler.yml'));
+  });
+
+  it('is forgotten by clean --global once the folder is gone and nothing of it is recorded as running', async () => {
+    const kept = await project('kept');
+    const removed = await project('removed');
+    await recordKnownProject(kept, path.join(kept, 'portler.yml'));
+    await recordKnownProject(removed, path.join(removed, 'portler.yml'));
+    await fs.rm(removed, { recursive: true });
+    await forgetGoneProjectRecords();
+    const files = await fs.readdir(path.join(globalDir, 'projects'));
+    const projects = await Promise.all(files.map(async (file) => JSON.parse(await fs.readFile(path.join(globalDir, 'projects', file), 'utf8')).project as string));
+    assert.ok(projects.includes(kept));
+    assert.ok(!projects.includes(removed));
+    // A gone folder with a copy of its pids.json still records something that may run.
+    assert.ok(await fs.access(runCopyPath(path.join(root, 'code', 'gone'))).then(() => true));
+  });
+});
+
+describe('volumes --all', () => {
+  const labels = {
+    'portler-shop-abc-db': { 'portler.project': '/nowhere/shop', 'portler.volume': 'db' },
+    'portler-shop-abc-db--demo': { 'portler.project': '/nowhere/shop', 'portler.volume': 'db', 'portler.volume-set': 'demo' },
+    'portler-site--data': { 'portler.project': 'site', 'portler.volume': 'data' },
+    'portler-old-thing': null,
+  };
+  const users = {
+    'portler-shop-abc-db': [['shop-db', 'running', '/nowhere/shop', 'db']],
+    'portler-shop-abc-db--demo': [['shop-db-old', 'exited', '/nowhere/shop', 'db']],
+  };
+  const env = { MOCK_LABELS: JSON.stringify(labels), MOCK_USERS: JSON.stringify(users) };
+
+  it('lists every Portler volume with its owner, size and users', async () => {
+    const { code, stdout, stderr } = await portler(['volumes', '--all', '--json'], { env });
+    assert.equal(code, 0, stderr);
+    const result = JSON.parse(stdout) as { engine: { reachable: boolean }; volumes: Array<Record<string, unknown>> };
+    assert.equal(result.engine.reachable, true);
+    const byName = new Map(result.volumes.map((volume) => [volume.fullName, volume]));
+    assert.deepEqual([...byName.keys()].sort(), Object.keys(labels).sort());
+    assert.deepEqual(byName.get('portler-shop-abc-db'), {
+      fullName: 'portler-shop-abc-db', name: 'db', volumeSet: null, owner: '/nowhere/shop', ownerKind: 'folder', ownerFolder: 'gone',
+      source: null, size: '12MB', use: 'running', users: [{ container: 'shop-db', state: 'running', project: '/nowhere/shop', service: 'db' }],
+    });
+    assert.equal(byName.get('portler-shop-abc-db--demo')!.use, 'stopped');
+    assert.equal(byName.get('portler-shop-abc-db--demo')!.volumeSet, 'demo');
+    assert.equal(byName.get('portler-site--data')!.ownerKind, 'name');
+    assert.equal(byName.get('portler-old-thing')!.owner, null);
+    assert.equal(byName.get('portler-old-thing')!.use, 'none');
+  });
+
+  it('prints a table', async () => {
+    const { stdout } = await portler(['volumes', '-a'], { env });
+    assert.match(stdout, /^PROJECT +VOLUME +SET +SIZE +USE +USED BY +OWNER$/m);
+    assert.match(stdout, /^shop +db +demo +- +stopped +shop-db-old \(exited\) +\/nowhere\/shop \(gone\)$/m);
+    assert.match(stdout, /^site +data .*site \(production name\)$/m);
+  });
+
+  it('says so and exits 3 when Docker is not reachable', async () => {
+    const { code, stdout, stderr } = await portler(['volumes', '-a', '--json'], { env: { ...env, MOCK_DOCKER_DOWN: '1' } });
+    assert.equal(code, 3);
+    assert.equal(JSON.parse(stdout).engine.reachable, false);
+    assert.match(stderr, /Docker is not reachable/);
+  });
+
+  it('applies only to the list', async () => {
+    assert.equal((await portler(['volumes', 'prune', '--all'], { env })).code, 2);
+    assert.equal((await portler(['volumes', '--all', '--prod'], { env })).code, 2);
+  });
+});
+
+describe('runnerWithDeadline', () => {
+  it('turns a command that does not answer in time into a failed result', async () => {
+    const run = runnerWithDeadline(200);
+    const result = await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+    assert.equal(result.code, -1);
+    assert.match(result.stderr, /did not answer within/);
+  });
+});

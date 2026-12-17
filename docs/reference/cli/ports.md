@@ -1,6 +1,8 @@
 # portler ports
 
-Show the ports assigned to this project's services.
+Show the ports assigned to this project's services, also while nothing runs.
+
+Use `ports` to know which port and URL a service gets, before `up` or in a script. To see what runs, use [`portler ps`](/reference/cli/ps) (`ps --all` for every project on this machine).
 
 ```bash
 portler ports [--json]

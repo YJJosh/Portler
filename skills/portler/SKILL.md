@@ -16,17 +16,19 @@ Portler allocates conflict-free ports per checkout (`51000–59999`) for local p
 portler init                              # write a starter portler.yml
 portler up [docker|k8s] [service...] -d   # allocate ports, run setup (local/Docker), start detached
 portler ps [service...]                   # status, pid, port, URL, container
+portler ps -a [--json]                    # every project on this machine: running ones with their services, then stopped ones (read-only, any folder)
 portler logs [service...] [--follow] [--tail <n>]  # detached logs, `proxy` included; pod logs for up k8s (--follow follows local logs across restarts)
 portler env [service]                     # resolved env as started (mode, --prod)
 portler run [task]                        # list/run a "tasks:" entry with its service's env; a task without a service needs --prod for the prod env
 portler run <service> -- <command>        # run any command on host with that service's env (as it was last started: mode, --prod, --image pin)
 portler x [--service <s>] -- <command>    # run any command with only the runtime: tools first on PATH, in the current folder (exec; no env)
-portler ports                             # current port allocations
+portler ports                             # this project's assigned ports, also while nothing runs (use ps for what runs)
 portler restart [docker] [service...]     # restart local/Docker detached, keeping ports and launch flags
 portler down [docker|k8s] [service...]    # stop services and release ports
 portler setup [docker] [service...]       # run setup steps without starting services
 portler clean [--ports|--global]          # remove .portler/ state and release ports; --global stops what deleted projects left running
 portler volumes list|fork|remove|prune    # manage "@name" Docker volumes
+portler volumes -a [--json]               # every Portler volume on this machine: project, folder, size, used by running/stopped/no container
 portler compose render [--prod] [--release deploy.json]  # render plain Docker Compose YAML
 portler k8s render [--prod] [--release deploy.json]      # render k8s YAML (pure stdout with --prod/--release)
 portler check                             # advisories for runtime: versions, end-of-life dates
@@ -38,7 +40,7 @@ portler help <command>                    # one command's flags, examples and no
 ## Working in a checkout
 
 - **Start detached:** use `portler up -d` (foreground blocks and stops the stack on exit). A foreground `up` started by an agent ends with the agent's turn; `up -d` keeps the stack running after it. Ctrl-C/SIGTERM during startup rolls back only what that invocation started.
-- **Never hardcode ports:** read them from `portler ps`, `portler env <service>`, or `PORTLER_*`. In scripts, parse `--json` (`ps`, `ports`, `env`, `check`, `update --check`), not the tables: `portler ports --json | jq -r '.services[] | select(.name=="api") | .url'`. Exit code 2 means a wrong command line; `check` exits 1 for a finding and 3 when a lookup failed; `ps` and `logs` exit 3 when the cluster `up k8s` deployed to cannot be asked (the output may be incomplete).
+- **Never hardcode ports:** read them from `portler ps`, `portler env <service>`, or `PORTLER_*`. In scripts, parse `--json` (`ps`, `ps -a`, `ports`, `env`, `check`, `update --check`, `volumes [list] [-a]`), not the tables: `portler ports --json | jq -r '.services[] | select(.name=="api") | .url'`. Exit code 2 means a wrong command line; `check` exits 1 for a finding and 3 when a lookup failed; `ps` and `logs` exit 3 when the cluster `up k8s` deployed to cannot be asked (the output may be incomplete).
 - **Don't start over running services:** `up` (including `up k8s`) refuses running services, surviving process groups (`running (group)`), and dead-supervisor/unverifiable containers (`env` preserves their port assignments). Never delete PID entries or start a duplicate; use `portler restart <service>` to apply changes (for k8s, `down k8s` then `up k8s -d`).
 - **Debug failures:** check `portler ps` (`dead (stale)` = exited, `unknown (cluster unreachable)` = kubectl cannot reach the cluster), inspect `portler logs <service>`, fix, and restart (`portler restart` for local/Docker; `down k8s` + `up k8s -d` for k8s).
 - **Stop only what you started:** check `portler ps` first; stop only yours with `portler down [k8s] <service...>`. Use bare `portler down` only when nothing was running before you (`down <service>` warns on running dependents).

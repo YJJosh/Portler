@@ -11,6 +11,7 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
 portler k8s render [service...] [--prod] [--release <path>] [--file <path>] [--image <service>=<image>] [--volume-set <name>] [--namespace <name>] [--secret <name>] [--pvc-size <vol>=<size>] [--ingress-host <fqdn>] [--ingress-class <class>] [--tls-secret <name>] [--image-pull-secret <name>] [--network-policy] [--requests <service>=…] [--limits <service>=…] [--run-as-user <service>=<uid>] [--restricted <service>] [--no-restricted <service>]
 portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <service>=<image>] [--volume-set <name>]
 portler ps [service...] [--json]
+portler ps --all [--json]
 portler logs [service...] [-f|--follow] [--tail <n>]
 portler ports [--json]
 portler env [docker|k8s] [service] [--prod] [--reveal] [--json]
@@ -18,6 +19,7 @@ portler run [docker|k8s] [task|service] [--prod] [-- <command>...]
 portler exec [--service <name>] -- <command>...    (short: portler x)
 portler clean [--ports] [--global] [--force]
 portler volumes [list] [--prod] [--json] [--volume-set <name>]
+portler volumes [list] --all [--json]
 portler volumes fork <volume> <new-set> [--force] [--prod] [--volume-set <name>]
 portler volumes remove <volume> [--force] [--prod] [--volume-set <name>]
 portler check [--json]
@@ -45,6 +47,7 @@ Portler options go before `--`: everything after it is the command `run` or `exe
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
 | `--share <target>` | `up` | Also listen on another network (`tailscale`, `tailscale-dns`, a machine IP, or `none`; env fallback: `PORTLER_SHARE`). Refused under `--prod` except `--share none`, and `PORTLER_SHARE` is ignored under `--prod` |
+| `-a, --all` | `ps`, `volumes [list]` | Every project, or every Portler volume, on this machine, from any folder; read-only ([`ps --all`](/reference/cli/ps#all-projects-ps-all), [`volumes --all`](/reference/cli/volumes#volumes-all)) |
 | `--json` | `ps`, `ports`, `env`, `check`, `update --check`, `volumes [list]` | Print one JSON value on stdout instead of text; see [JSON output](#json-output) |
 | `--check` | `update`, `lock` | Only say whether a newer release exists / write nothing and exit 1 unless `portler.lock` covers `portler.yml` |
 | `--service <name>` | `exec` | Run with that service's `runtime:` entries instead of the top-level ones |
@@ -103,7 +106,7 @@ portler env api --json | jq -r .DATABASE_URL
 | `0` | Success |
 | `1` | The command failed: an invalid `portler.yml`, a service that did not start, a failed download, and so on. The message on stderr says why. `check` also exits 1 when it found an advisory or an end of life |
 | `2` | Portler could not read the command line: an unknown command, subcommand or flag, a flag the command or subcommand does not take, a missing flag value |
-| `3` | A lookup could not be made: `check` when a network lookup failed (network, rate limit) and nothing else was found; `ps` and `logs` when the cluster `up k8s` deployed to could not be asked, so what they show may be incomplete |
+| `3` | A lookup could not be made: `check` when a network lookup failed (network, rate limit) and nothing else was found; `ps` and `logs` when the cluster `up k8s` deployed to could not be asked (`ps --all`: for any project), so what they show may be incomplete; `volumes --all` when Docker, or a lookup, did not answer |
 
 [`portler run`](/reference/cli/run), [`portler exec`](/reference/cli/exec) and [`portler start`](/reference/cli/start) exit with the status of the command they run. A foreground `portler up` stopped with Ctrl-C exits 130, and 143 when it gets SIGTERM.
 
@@ -116,14 +119,14 @@ portler env api --json | jq -r .DATABASE_URL
 | [`portler up`](/reference/cli/up) | Start services (local, Docker, or Kubernetes mode) |
 | [`portler down`](/reference/cli/down) | Stop services started by Portler |
 | [`portler restart`](/reference/cli/restart) | Restart services in the background |
-| [`portler ps`](/reference/cli/ps) | Show running services |
+| [`portler ps`](/reference/cli/ps) | Show running services (`--all`: every project on this machine) |
 | [`portler logs`](/reference/cli/logs) | Show captured output of detached services |
-| [`portler ports`](/reference/cli/ports) | Show assigned ports |
+| [`portler ports`](/reference/cli/ports) | Show this project's assigned ports, also while nothing runs |
 | [`portler env`](/reference/cli/env) | Print resolved environment values |
 | [`portler run`](/reference/cli/run) | Run a task or a command with a service's environment |
 | [`portler exec`](/reference/cli/exec) | Run any command with the `runtime:` tools first on `PATH` (short: `portler x`) |
 | [`portler clean`](/reference/cli/clean) | Remove runtime files and release ports |
-| [`portler volumes`](/reference/cli/volumes) | List, fork, and remove managed volumes |
+| [`portler volumes`](/reference/cli/volumes) | List, fork, and remove managed volumes (`--all`: every Portler volume on this machine) |
 | [`portler compose render`](/reference/cli/compose-render) | Render a plain Docker Compose file from `portler.yml` or `deploy.json` |
 | [`portler k8s render`](/reference/cli/k8s-render) | Generate Kubernetes manifests without applying |
 | [`portler check`](/reference/cli/check) | Look up runtime versions for advisories and report end-of-life dates |

@@ -51,6 +51,8 @@ export interface ParsedArgs {
   upgrade: boolean;
   /** `volumes prune --yes`: delete what it lists. */
   yes: boolean;
+  /** `ps --all`, `volumes --all`: every project on this machine, not only this one. */
+  all: boolean;
   volumeSet?: string;
   /** `up --share <target>`: make the stack reachable from other machines. */
   share?: string;
@@ -82,6 +84,7 @@ const KNOWN_FLAGS = [
   '--check',
   '--upgrade',
   '--yes',
+  '--all',
   '--volume-set',
   '--file',
   '--release',
@@ -203,6 +206,7 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
     check: false,
     upgrade: false,
     yes: false,
+    all: false,
     positionals,
   };
 
@@ -294,6 +298,11 @@ export function parseArgs(args: string[], command = ''): ParsedArgs {
 
     if (arg === '--yes') {
       parsed.yes = true;
+      continue;
+    }
+
+    if (arg === '-a' || arg === '--all') {
+      parsed.all = true;
       continue;
     }
 
