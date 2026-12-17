@@ -27,7 +27,9 @@ for (const [name, pipes, run] of runners) {
     const controller = new AbortController();
     const helper = `
       for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => {});
-      require('node:fs').writeFileSync(${JSON.stringify(marker)}, JSON.stringify({pid: process.pid, leader: process.ppid}));
+      // Written aside and renamed, so the test never reads a half-written marker.
+      require('node:fs').writeFileSync(${JSON.stringify(`${marker}.tmp`)}, JSON.stringify({pid: process.pid, leader: process.ppid}));
+      require('node:fs').renameSync(${JSON.stringify(`${marker}.tmp`)}, ${JSON.stringify(marker)});
       setInterval(() => {}, 1000);
     `;
     const leader = `
@@ -76,7 +78,7 @@ it('drains an owned group left holding only an unreaped zombie', { timeout: 15_0
   // The perl process forks a child that exits at once, then leaves the group with setsid
   // and never reaps it: the group keeps a zombie member and nothing else.
   const perl = `use POSIX; my $z = fork(); POSIX::_exit(0) if $z == 0; POSIX::setsid() or die; ` +
-    `open(my $f, '>', $ARGV[0]) or die; print $f $$; close $f; sleep 30;`;
+    `open(my $f, '>', "$ARGV[0].tmp") or die; print $f $$; close $f; rename("$ARGV[0].tmp", $ARGV[0]) or die; sleep 30;`;
   const leaderScript = `
     const fs = require('node:fs');
     require('node:child_process').spawn('perl', ['-e', ${JSON.stringify(perl)}, ${JSON.stringify(marker)}], { stdio: 'ignore' }).unref();
