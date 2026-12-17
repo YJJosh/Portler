@@ -158,6 +158,15 @@ export function lockMismatch(entry: string, locked: LockedRuntime): string | und
   return scheme.matches(locked.version, selector) ? undefined : `${locked.version} is not a ${tool.name} ${selector} release`;
 }
 
+/** Why `locked` cannot run on `target` (this machine): it names downloads, none of them for it. Undefined when it
+ * can, or when Portler never installs the tool there. */
+export function missingMachine(entry: string, locked: LockedRuntime, target: RuntimeTarget): string | undefined {
+  const tool = runtimeTool(splitEntry(entry)[0]);
+  if (!locked.downloads || tool.unsupported?.(target) !== undefined) return undefined;
+  const machine = targetName(target);
+  return locked.downloads[machine] ? undefined : `${tool.name} ${locked.version} has no download for this machine (${machine})`;
+}
+
 /** Throws unless a release that is `lts` or not is one the entry's named selector (`node@lts`) takes; lockMismatch
  * cannot tell, as the lock does not say. */
 function assertNamedFits(entry: string, lock: RuntimeLock, version: string, lts: boolean): void {
@@ -225,7 +234,14 @@ export async function lockEntry(entry: string, signal?: AbortSignal, onLeftOut?:
   const leftOut: string[] = [];
   for (const target of ALL_TARGETS) {
     const release = await exactRelease(tool, plan.version, target, signal);
-    if (!release?.has(target)) continue;
+    if (!release?.has(target)) {
+      const missing = release?.unchecked?.(target);
+      if (missing) {
+        leftOut.push(`${targetName(target)}: ${missing}`);
+        onLeftOut?.(targetName(target), missing);
+      }
+      continue;
+    }
     let artifacts: Artifact[];
     try {
       artifacts = await release.artifacts(target, signal);

@@ -1583,6 +1583,17 @@ describe('portler lock', () => {
     assert.match(covered.stdout, /portler\.lock covers every runtime entry of portler\.yml \(2\)/);
   });
 
+  it('lock --check fails, without telling to lock again, when an entry has no download for this machine', async () => {
+    const dir = await project(YAML);
+    assert.equal((await portler(dir, ['lock'])).status, 0);
+    const lock = await readLockFile(dir);
+    delete lock.runtimes['node@24']!.downloads![targetName(hostTarget())];
+    await fs.writeFile(path.join(dir, 'portler.lock'), JSON.stringify(lock));
+    const check = await portler(dir, ['lock', '--check']);
+    assert.equal(check.status, 1, check.stdout);
+    assert.equal(check.stderr, `[portler] node@24: node 24.2.0 has no download for this machine (${targetName(hostTarget())}) in portler.lock; pick a version that has one\n`);
+  });
+
   it('refuses an entry the lock lacks, a download other than the locked one, and an install that differs, and writes nothing', async () => {
     const dir = await project(YAML);
     assert.equal((await portler(dir, ['lock'])).status, 0);

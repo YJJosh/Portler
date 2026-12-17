@@ -364,7 +364,7 @@ refuses anything else; only "lock" writes it. mise: and swift entries are locked
 version only. A portler.yml with only "runtime:" (no services) works.`,
     flags: [
       ['--upgrade', 'Resolve every entry again, not only new ones'],
-      ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml'],
+      ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml and has a download of each entry for this machine'],
     ],
     examples: ['portler lock', 'portler lock --check'],
     notes: `Downloads go through HTTPS_PROXY/NO_PROXY, or for a protocol the env leaves unset the

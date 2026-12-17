@@ -1,8 +1,14 @@
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
-import { lockCommand, lockEntry, lockMismatch, lockPath, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
+import { lockCommand, lockEntry, lockMismatch, lockPath, missingMachine, readLock, writeLock, type LockedRuntime } from '../../runtime/lock.ts';
+import { hostTarget } from '../../runtime/platform.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printable } from '../../util/terminal.ts';
+
+function warnMissingHere(entry: string, locked: LockedRuntime): void {
+  const missing = missingMachine(entry, locked, hostTarget());
+  if (missing) process.stderr.write(printable(`[portler] warning: ${entry}: ${missing}, so it cannot run here with this lock\n`));
+}
 
 function machines(locked: LockedRuntime): string {
   return locked.downloads ? Object.keys(locked.downloads).join(', ') : 'version only';
@@ -10,7 +16,8 @@ function machines(locked: LockedRuntime): string {
 
 /**
  * Writes `portler.lock`: each `runtime:` entry's version and its downloads for every machine. Entries already in it
- * stay unless `--upgrade`. `--check` writes nothing and returns 1 when the lock does not cover portler.yml.
+ * stay unless `--upgrade`. `--check` writes nothing and returns 1 when the lock does not cover portler.yml, or has
+ * no download of an entry for this machine.
  */
 export async function commandLock(args: ParsedArgs): Promise<number> {
   const config = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
@@ -29,12 +36,21 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
       ...entries.filter((entry) => !lock.runtimes.has(entry)).map((entry) => `${entry}: in ${configName}, not in ${name}`),
       ...entries.flatMap((entry) => {
         const mismatch = lock.runtimes.has(entry) ? lockMismatch(entry, lock.runtimes.get(entry)!) : undefined;
-        return mismatch ? [`${entry}: ${name} does not fit it, as ${mismatch}`] : [];
+        if (mismatch) return [`${entry}: ${name} does not fit it, as ${mismatch}`];
+        return [];
       }),
       ...[...lock.runtimes.keys()].filter((entry) => !entries.includes(entry)).map((entry) => `${entry}: in ${name}, not in ${configName}`),
     ];
-    if (problems.length > 0) {
-      process.stderr.write(printable(`${problems.map((problem) => `[portler] ${problem}`).join('\n')}\n[portler] run "${lockCommand(config.filePath)}" to update ${name}\n`));
+    // Writing the lock again does not give a release a build it lacks: those need another version.
+    const missing = entries.flatMap((entry) => {
+      const locked = lock.runtimes.get(entry);
+      const why = locked && !lockMismatch(entry, locked) ? missingMachine(entry, locked, hostTarget()) : undefined;
+      return why ? [`${entry}: ${why} in ${name}; pick a version that has one`] : [];
+    });
+    if (problems.length > 0 || missing.length > 0) {
+      const lines = [...problems, ...missing].map((problem) => `[portler] ${problem}`);
+      if (problems.length > 0) lines.push(`[portler] run "${lockCommand(config.filePath)}" to update ${name}`);
+      process.stderr.write(printable(`${lines.join('\n')}\n`));
       return 1;
     }
     process.stdout.write(`${name} covers every runtime entry of ${configName} (${entries.length})\n`);
@@ -49,6 +65,7 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
     if (kept && !args.upgrade && !lockMismatch(entry, kept)) {
       runtimes.set(entry, kept);
       process.stdout.write(printable(`  ${entry}  ${kept.version}  kept\n`));
+      warnMissingHere(entry, kept);
       continue;
     }
     const leftOut: string[] = [];
@@ -56,6 +73,7 @@ export async function commandLock(args: ParsedArgs): Promise<number> {
     runtimes.set(entry, locked);
     const was = kept && kept.version !== locked.version ? ` (was ${kept.version})` : '';
     process.stdout.write(printable(`  ${entry}  ${locked.version}${was}  ${machines(locked)}\n${leftOut.join('')}`));
+    warnMissingHere(entry, locked);
   }
   await writeLock(file, runtimes);
   process.stdout.write(`wrote ${name} (${entries.length} ${entries.length === 1 ? 'entry' : 'entries'})\n`);
