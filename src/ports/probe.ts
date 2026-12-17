@@ -4,9 +4,15 @@ import net from 'node:net';
 import { transportProtocols } from './transport.ts';
 import type { PortTransport } from '../types/index.ts';
 
-// A process on the IPv6 wildcard also answers ::1, where `localhost` is tried first.
+// macOS (BSD sockets) lets 127.0.0.1:P bind while another socket holds 0.0.0.0:P, and the reverse, so an address
+// is probed together with its family's wildcard or loopback. A process on the IPv6 wildcard also answers ::1, where
+// `localhost` is tried first.
 function checkHosts(host: string): string[] {
-  if (host === 'localhost') return ['127.0.0.1', '::1', '::'];
+  if (host === 'localhost') return ['127.0.0.1', '0.0.0.0', '::1', '::'];
+  if (host === '0.0.0.0') return [host, '127.0.0.1'];
+  if (host === '::') return [host, '::1'];
+  if (net.isIPv4(host)) return [host, '0.0.0.0'];
+  if (net.isIPv6(host)) return [host, '::'];
   return [host];
 }
 
@@ -52,7 +58,7 @@ export async function isPortFree(port: number, host = '127.0.0.1', transport: Po
   const hosts = checkHosts(host);
   for (const protocol of transportProtocols(transport)) {
     for (const checkHost of hosts) {
-      const ignoreMissingIpv6 = host === 'localhost' && checkHost !== '127.0.0.1';
+      const ignoreMissingIpv6 = checkHost !== host && net.isIPv6(checkHost);
       const free =
         protocol === 'tcp'
           ? await isTcpPortFree(port, checkHost, ignoreMissingIpv6)

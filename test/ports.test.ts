@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
+import { isPortFree } from '../src/ports/probe.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
 import { writePids } from '../src/process/pids.ts';
@@ -207,6 +208,38 @@ describe('allocateAssignments', () => {
       assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port);
     } finally {
       await new Promise((resolve) => squatter.close(resolve));
+    }
+  });
+
+  // macOS lets a socket bind 127.0.0.1:P while another holds 0.0.0.0:P (and the reverse), so each needs its own probe.
+  it('skips a port another process holds on the IPv4 wildcard or loopback, whichever the service binds', async (t) => {
+    const cases: { holder: string; ipv6Only?: boolean; service: Partial<ServiceConfig>; probeHost: string }[] = [
+      { holder: '0.0.0.0', service: {}, probeHost: '127.0.0.1' },
+      { holder: '0.0.0.0', service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
+      { holder: '0.0.0.0', service: { host: '0.0.0.0', urlHost: '127.0.0.1' }, probeHost: '0.0.0.0' },
+      { holder: '127.0.0.1', service: { host: '0.0.0.0', urlHost: '192.0.2.1' }, probeHost: '0.0.0.0' },
+      { holder: '::', ipv6Only: false, service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
+      { holder: '::', ipv6Only: true, service: { host: '::1', urlHost: '::1' }, probeHost: '::1' },
+    ];
+    for (const { holder, ipv6Only, service, probeHost } of cases) {
+      const label = `held on ${holder}${ipv6Only ? ' (IPv6 only)' : ''}, service ${JSON.stringify(service)}`;
+      const port = await findFreePort();
+      const squatter = net.createServer();
+      const bound = await new Promise<boolean>((resolve) => {
+        squatter.once('error', () => resolve(false));
+        squatter.listen({ port, host: holder, ...(ipv6Only === undefined ? {} : { ipv6Only }) }, () => resolve(true));
+      });
+      if (!bound) {
+        t.diagnostic(`skipped ${label}: cannot bind ${holder} on this machine`);
+        continue;
+      }
+      try {
+        assert.equal(await isPortFree(port, probeHost), false, `isPortFree(${probeHost}): ${label}`);
+        const config = makeConfig('/project-wildcard', [makeService('web', { port, preferDeclaredPort: true, ...service })]);
+        assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port, label);
+      } finally {
+        await new Promise((resolve) => squatter.close(resolve));
+      }
     }
   });
 
