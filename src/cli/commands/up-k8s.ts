@@ -36,7 +36,7 @@ import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopServic
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
-import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
+import { UP_K8S_PURPOSE, withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ServiceAssignment } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { recordKnownProject } from '../known-projects.ts';
@@ -47,7 +47,7 @@ import { applyShare, chooseShare } from '../../share/settings.ts';
 import { reportShare } from '../../share/report.ts';
 import { readinessProvesListening, waitForSharedPort } from '../../share/ready.ts';
 import { shareForwardSpec } from '../../share/command.ts';
-import { IncompleteTeardownError, listenForStartupCancellation, reportIncompleteTeardown, shareDefault, shareRequest } from './up.ts';
+import { IncompleteTeardownError, listenForStartupCancellation, readyMarks, reportIncompleteTeardown, shareDefault, shareRequest } from './up.ts';
 
 // How long a namespace left Terminating by an earlier `down` may take to clear.
 const NAMESPACE_TERMINATION_TIMEOUT_MS = 120_000;
@@ -113,7 +113,7 @@ async function writePortForwardPid(
   assignment: ServiceAssignment,
   image: string | undefined,
 ): Promise<PidServiceInfo> {
-  const info = await portForwardPidInfo(config, config.services[serviceName]!, child, assignment, image);
+  const info = { ...(await portForwardPidInfo(config, config.services[serviceName]!, child, assignment, image)), startingBy: process.pid };
 
   await updatePids(config.projectDir, (pids) => {
     pids.services[serviceName] = info;
@@ -268,6 +268,7 @@ async function startK8sPhase(
   const logStreams: Array<() => void> = [];
   // The pid entries this run wrote. A later run can replace one (`down k8s api`, then `up k8s api -d`).
   const startedEntries = new Map<string, PidServiceInfo>();
+  const ready = readyMarks(config.projectDir);
   // On what this run applies, so its teardown deletes nothing a later run applied over it.
   const runId = randomBytes(6).toString('hex');
   const teardown = async (): Promise<void> => {
@@ -408,7 +409,8 @@ async function startK8sPhase(
         children.set(serviceName, child);
         if (args.detach) child.unref();
 
-        startedEntries.set(serviceName, await writePortForwardPid(config, serviceName, child, assignment, args.images?.[serviceName]));
+        const info = await writePortForwardPid(config, serviceName, child, assignment, args.images?.[serviceName]);
+        startedEntries.set(serviceName, info);
         // applyK8sMode strips command healthchecks, so the readiness env is unused. An HTTP
         // healthcheck URL can use `${env.KEY}`, so resolve it with the env the pod got.
         const resolveOptions = hostResolveOptions(config, service, rendered.baseEnv, generatedEnv, assignments);
@@ -417,6 +419,7 @@ async function startK8sPhase(
           if (config.share && shareForwardSpec(config, service, assignment) && readinessProvesListening(service, assignment)) {
             await waitForSharedPort(config.share, assignment, () => forwardExited, signal);
           }
+          await ready.record(serviceName, info);
         });
       }
 
@@ -446,7 +449,7 @@ async function startK8sPhase(
       children.set(PROXY_SERVICE_NAME, child);
       if (args.detach) child.unref();
 
-      const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
+      const info = { ...(await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!)), startingBy: process.pid };
       startedEntries.set(PROXY_SERVICE_NAME, info);
       await updatePids(config.projectDir, (pids) => {
         pids.services[PROXY_SERVICE_NAME] = info;
@@ -467,10 +470,14 @@ async function startK8sPhase(
         await waitForSharedPort(config.share, assignments[PROXY_SERVICE_NAME]!, () => proxyExited, signal);
         if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
+      await ready.record(PROXY_SERVICE_NAME, info);
+      // The mark can wait a moment for the project lock: the proxy must still run after it.
+      if (proxyExited) throw new Error(`the proxy exited while the stack was still starting. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       signal?.throwIfAborted();
     }
     if (config.proxy) process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);
   } catch (error) {
+    await ready.stop();
     // As in local mode: the rollback reports its own problems, and must not
     // replace the startup error with a cleanup one.
     try {
@@ -523,7 +530,7 @@ export async function commandUpK8s(args: ParsedArgs, requested: string[]): Promi
         signal.throwIfAborted();
       }
       return stack;
-    }, { signal });
+    }, { signal, purpose: UP_K8S_PURPOSE });
 
     if (args.detach) {
       process.stdout.write('[portler] services running in Kubernetes; port-forwards started in background\n');
