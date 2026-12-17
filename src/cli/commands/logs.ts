@@ -38,6 +38,12 @@ async function ownedContainer(containerName: string, projectDir: string, service
     : { status: 'none' };
 }
 
+// Started again (`docker restart`), as two known start times show: its new run, by the daemon's clock. Else it kept
+// running: since the stream ended, by this machine's clock.
+function sinceFor(before: string | undefined, now: string | undefined, endedAt: string): string {
+  return before !== undefined && now !== undefined && now !== before ? now : endedAt;
+}
+
 // When the container's current run started, by the Docker daemon's clock (`.State.StartedAt`).
 async function containerStartedAt(containerId: string): Promise<string | undefined> {
   const result = await runCommand(containerEngineCommand(), ['inspect', '--type', 'container', '--format', '{{.State.StartedAt}}', containerId]);
@@ -256,8 +262,10 @@ async function followDockerService(
           return 1;
         }
         retried = true;
-        sinceArgs = ['--since', endedAt];
         await sleep(CONTAINER_POLL_MS);
+        const nowStarted = await containerStartedAt(containerId);
+        sinceArgs = ['--since', sinceFor(started, nowStarted, endedAt)];
+        started = nowStarted ?? started;
         continue;
       }
     }
@@ -274,16 +282,19 @@ async function followDockerService(
       }
       if (next.status !== 'owned' || !next.running) continue;
       warned = false;
-      runFile = (await currentFileGeneration(filePath)) ?? runFile;
+      // A detached run that wrote its file during the lookup: its container may be gone already.
+      const fileNow = await currentFileGeneration(filePath);
+      if (fileNow !== undefined && fileNow !== runFile) return followLogFile(serviceName, filePath, undefined, runFile);
       const nextStarted = await containerStartedAt(next.id);
       if (next.id !== containerId) {
         sinceArgs = [];
+        retried = false;
+        started = nextStarted;
       } else {
-        // Started again (`docker restart`): its new run, by the daemon's clock. Else it kept running.
-        sinceArgs = ['--since', nextStarted !== undefined && nextStarted !== started ? nextStarted : endedAt];
+        sinceArgs = ['--since', sinceFor(started, nextStarted, endedAt)];
+        started = nextStarted ?? started;
       }
       containerId = next.id;
-      started = nextStarted;
       break;
     }
   }
