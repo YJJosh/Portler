@@ -88,6 +88,8 @@ export async function hostProblem(host: string, transport: PortTransport = 'tcp'
   if (host.trim() === '' || host.trim() !== host) return 'it is empty or has spaces around it';
   // As the port probes do: `localhost` is probed on 127.0.0.1, without a DNS lookup.
   const [address] = checkHosts(host)[0]!;
+  // Linux refuses it with EINVAL, macOS with EADDRNOTAVAIL.
+  if (/^fe80:/i.test(address) && !address.includes('%')) return 'a link-local IPv6 address needs a zone, such as fe80::1%eth0';
   for (const protocol of transportProtocols(transport)) {
     let code: string | undefined;
     try {
@@ -99,7 +101,7 @@ export async function hostProblem(host: string, transport: PortTransport = 'tcp'
     if (code === 'EAI_AGAIN') return LOOKUP_FAILED;
     if (code === 'EADDRNOTAVAIL') return 'no network interface of this machine has it';
     if (code === 'EAFNOSUPPORT') return 'this machine has no IPv6';
-    if (code === 'EINVAL') return /^fe80:/i.test(address) && !address.includes('%') ? 'a link-local IPv6 address needs a zone, such as fe80::1%eth0' : 'it is not a valid address';
+    if (code === 'EINVAL') return 'it is not a valid address';
   }
   return undefined;
 }

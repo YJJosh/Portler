@@ -133,7 +133,7 @@ async function choosePort(
 
 function failureReason(code: string, count: number, port: number, host: string): string {
   const example = count === 1 ? `port ${port}` : `for example ${port}`;
-  if (code === 'EADDRINUSE') return `${count} in use by another program (${example})`;
+  if (code === 'EADDRINUSE') return `${count} in use by another program on ${host} (${example})`;
   if (code === 'EACCES') return `${count} not allowed for this user on ${host} (${example}, EACCES)`;
   return `${count} could not be opened on ${host} (${example}, ${code})`;
 }
@@ -335,10 +335,11 @@ async function assertUsableHosts(
     options.signal?.throwIfAborted();
     const problem = await hostProblem(host, transport);
     if (problem === undefined) continue;
-    const where = `host "${host}" (${[...keys].join(', ')}${share ? '' : ` in ${path.basename(config.filePath)}`})`;
+    const fromConfig = [...keys].some((key) => !key.startsWith('--'));
+    const where = `host "${host}" (${[...keys].join(', ')}${fromConfig ? ` in ${path.basename(config.filePath)}` : ''})`;
     if (problem === LOOKUP_FAILED) throw new Error(`could not look up ${where}: ${problem}. Try again, or use an address such as 127.0.0.1`);
     // A recorded share replays an address the machine may have lost since (a VPN that went down).
-    const fix = share
+    const fix = share && !fromConfig
       ? 'Run "portler down", then start again with --share once that address is back, or without --share'
       : 'Use an address this machine has, such as 127.0.0.1 or 0.0.0.0';
     throw new Error(`${where} is not an address on this machine: ${problem}. ${fix}`);

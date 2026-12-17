@@ -190,7 +190,7 @@ describe('allocateAssignments', () => {
       const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
       await assert.rejects(
         allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
-        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use by another program \\(port ${busyPort}\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use by another program on 127\\.0\\.0\\.1 \\(port ${busyPort}\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
       );
     } finally {
       await close();
@@ -231,6 +231,20 @@ describe('allocateAssignments', () => {
     const running = new Set(['api']);
     const kept = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running, { recorded: { api: { port: 23999 } } });
     assert.equal(kept.api!.port, 23999, 'a running service with a recorded port keeps it, unchecked');
+    const byState = await allocateAssignments(makeConfig('/project-a', [bad]), makeState('/project-a', { api: 23998 }), [], running);
+    assert.equal(byState.api!.port, 23998, 'or one state.json records');
+    await writeRegistry(registryOf(reservation('/project-a', 'api', 23997)));
+    const byRegistry = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running);
+    assert.equal(byRegistry.api!.port, 23997, 'or its own registry entry');
+    await writeRegistry({ version: 1, ports: {} });
+    const aborted = new AbortController();
+    aborted.abort(new Error('stopped by Ctrl-C'));
+    await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, ['api'], NO_RUNNING, { signal: aborted.signal }), /stopped by Ctrl-C/);
+    if (process.platform === 'linux' && (await hostProblem('::1')) === undefined) {
+      // Linux binds a multicast address for UDP only.
+      assert.equal(await hostProblem('ff02::1%lo', 'udp'), undefined);
+      assert.ok(await hostProblem('ff02::1%lo', 'tcp'));
+    }
     await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, [], running), /^Error: host "192\.0\.2\.1"/, 'without a known port it is probed, so its host is checked');
     const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
     await assert.rejects(
