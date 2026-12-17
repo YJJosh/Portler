@@ -571,11 +571,12 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
 
   it('Erlang: a release Hex.pm lists without a checksum says so, names the nearest one, and lock leaves Linux out by name', async () => {
     const line = (version: string, checksum?: string) => `OTP-${version} ${'a'.repeat(40)} 2024-01-01T00:00:00Z${checksum ? ` ${checksum}` : ''}`;
-    const builds = [line('26.0.2'), line('26.2.5.6'), line('26.2.5.7', sum('7')), line('26.2.5.21', sum('8')), line('27.0', sum('9'))].join('\n');
+    const builds = [line('26.0.2'), line('26.2.5.6'), line('26.2.5.7', sum('7')), line('26.2.5.21', sum('8')), line('27.0', sum('9')), line('27.2'), line('27.2.4', sum('a'))].join('\n');
     serve('https://builds.hex.pm/builds/otp/ubuntu-22.04/builds.txt', builds);
     serve('https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/builds.txt', builds);
     await assert.rejects(planVersion('erlang', '26.0.2', LINUX_X64), /^Error: erlang 26\.0\.2 \(erlang@26\.0\.2\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 26 with one is 26\.2\.5\.21 \(erlang@26\)$/);
     await assert.rejects(planVersion('erlang', '26.2.5.6', LINUX_X64), /without a checksum, so Portler does not install it; the newest 26\.2 with one is 26\.2\.5\.21 \(erlang@26\.2\)$/);
+    await assert.rejects(planVersion('erlang', '27.2.0', LINUX_X64), /^Error: erlang 27\.2 \(erlang@27\.2\.0\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 27\.2 with one is 27\.2\.4 \(erlang@27\.2\)$/, 'a release named with two numbers');
     await assert.rejects(planVersion('erlang', '23.3', LINUX_X64), /^Error: no erlang release matches erlang@23\.3; erlang versions are a version such as 28, 28\.1 or 28\.1\.1/);
 
     serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-26.0.2']));
