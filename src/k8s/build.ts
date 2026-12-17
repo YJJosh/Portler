@@ -10,7 +10,7 @@ import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, DOWNLOAD_FAILED, loginSecre
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
 import { maskUrlCredentials } from '../util/url-credentials.ts';
-import { containerEngineCommand } from '../process/engine.ts';
+import { containerEngine, containerEngineCommand } from '../process/engine.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
 /** `env` holds the build arg values: docker reads `--build-arg NAME` from it, so they stay off the command line. */
@@ -56,18 +56,27 @@ function proxyBuildArgs(env: NodeJS.ProcessEnv, locked: boolean): string[] {
 }
 
 /** A proxy on this machine's loopback is not reachable from inside a build container. */
-function loopbackProxy(env: NodeJS.ProcessEnv): string | undefined {
+function loopbackProxy(env: NodeJS.ProcessEnv): { name: string; url: URL } | undefined {
   for (const name of PROXY_ARGS.filter((key) => !/no_proxy/i.test(key))) {
     const value = env[name]?.trim();
     if (!value) continue;
     try {
-      const host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`).hostname;
-      if (isLoopbackHost(host)) return name;
+      const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `http://${value}`);
+      if (isLoopbackHost(url.hostname)) return { name, url };
     } catch {
       // Not a URL: Docker passes it on as it is.
     }
   }
   return undefined;
+}
+
+/** Why a build cannot use a proxy on this machine, and what to use. Docker Desktop (macOS, Windows) reaches this
+ * machine as host.docker.internal, from a build too; Docker on Linux has no such name in a build. */
+export function loopbackProxyHint(source: string, url: URL, platform: NodeJS.Platform = process.platform, engine = containerEngine()): string {
+  const hint = `${source} points at this machine, which a Docker build cannot reach; use an address the build container can reach`;
+  if (engine !== 'docker' || (platform !== 'darwin' && platform !== 'win32')) return hint;
+  // Scheme, name and port only: no login in a warning.
+  return `${hint}, such as ${url.protocol}//host.docker.internal${url.port ? `:${url.port}` : ''} with Docker Desktop`;
 }
 
 interface BuildSecrets {
@@ -174,7 +183,7 @@ export async function buildServiceImages(
       : { ...(hostEnvs?.get(serviceName) ?? process.env), ...build.env };
     const args = build.args;
     const loopback = proxied ? loopbackProxy(env) : undefined;
-    const proxyHint = loopback ? `${proxyVariableSource(loopback, proxied!)} points at this machine, which a Docker build cannot reach; use an address the build container can reach` : undefined;
+    const proxyHint = loopback ? loopbackProxyHint(proxyVariableSource(loopback.name, proxied!), loopback.url) : undefined;
     try {
       if (proxied) {
         if (proxyHint) process.stderr.write(`[portler] warning: ${proxyHint}\n`);

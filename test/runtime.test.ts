@@ -970,6 +970,15 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(secrets.env.PORTLER_BUILD_INSTALL_1, build.scripts[1]!.content, 'by name: the script is not on the command line');
   });
 
+  it('names host.docker.internal for a proxy on this machine with Docker Desktop', async () => {
+    const { loopbackProxyHint } = await import('../src/k8s/build.ts');
+    const url = new URL('http://user:secret@127.0.0.1:47811');
+    assert.equal(loopbackProxyHint('HTTPS_PROXY', url, 'darwin', 'docker'), 'HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach, such as http://host.docker.internal:47811 with Docker Desktop');
+    assert.match(loopbackProxyHint('HTTPS_PROXY', new URL('http://localhost'), 'win32', 'docker'), /such as http:\/\/host\.docker\.internal with Docker Desktop$/);
+    assert.equal(loopbackProxyHint('HTTPS_PROXY', url, 'linux', 'docker'), 'HTTPS_PROXY points at this machine, which a Docker build cannot reach; use an address the build container can reach', 'Docker on Linux has no such name in a build');
+    assert.doesNotMatch(loopbackProxyHint('HTTPS_PROXY', url, 'darwin', 'podman'), /host\.docker\.internal/);
+  });
+
   it('writes a Dockerfile that downloads each tool, checks it, and runs the setup steps with the right tools', async () => {
     const dir = await project(YAML, { 'apps/api/x': '' });
     const config = configForRunMode(await loadConfig(dir), 'docker');
