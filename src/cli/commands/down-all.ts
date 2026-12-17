@@ -1,9 +1,11 @@
 // `down --all`: stop what runs in every project Portler knows on this machine, from any folder. Without --yes it only
 // lists what it would stop. Each project is stopped the way `down` stops it when its portler.yml cannot be read: by its
 // own pids.json alone, with the same identity checks (never --force). Another project's portler.yml is never loaded.
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { releasePorts } from '../../ports/index.ts';
 import { serviceLiveness, stopServices } from '../../process/index.ts';
+import { projectPidStore, type PidStore } from '../../process/pids.ts';
 import { identityVerdict, recordedIdentity } from '../../process/identity.ts';
 import type { ServiceLiveness, StopResult } from '../../process/index.ts';
 import { assertUsablePortlerDir, portlerDir } from '../../state/index.ts';
@@ -18,6 +20,7 @@ import { runnerWithDeadline } from '../bounded-runner.ts';
 import { folderState, home, knownProjects, type KnownProject } from '../known-projects.ts';
 import { printTable } from '../table.ts';
 import { readProjectState } from './ps-all.ts';
+import { modeOf } from './ps.ts';
 
 /** How long one `docker inspect` while listing may take before the service counts as unknown. */
 const INSPECT_DEADLINE_MS = 10_000;
@@ -62,8 +65,8 @@ function label(dir: string): string {
 }
 
 function modeText(info: PidServiceInfo): string {
-  if (info.runMode === 'k8s') return 'k8s port-forward';
-  return info.runMode === 'docker' || info.dockerContainer ? 'docker' : 'local';
+  const mode = modeOf(info);
+  return mode === 'k8s' ? 'k8s port-forward' : mode;
 }
 
 function entryText(entry: Entry): string {
@@ -94,9 +97,8 @@ async function liveNames(dir: string, copies: readonly PidsFile[], run: CommandR
   return [...new Set(found.flat().map((entry) => entry.name))];
 }
 
-async function planProject(known: KnownProject, plan: Plan): Promise<void> {
+async function planProject(known: KnownProject, plan: Plan, run: CommandRunner): Promise<void> {
   const { dir } = known;
-  const run = runnerWithDeadline(INSPECT_DEADLINE_MS);
   const folder = await folderState(dir);
   if (folder === 'unknown') {
     plan.notChecked.push({ dir, reason: 'cannot tell whether the folder still exists' });
@@ -142,10 +144,14 @@ async function planProject(known: KnownProject, plan: Plan): Promise<void> {
 async function makePlan(): Promise<Plan> {
   const plan: Plan = { targets: [], left: [], notChecked: [], problems: [] };
   const projects = await knownProjects(plan.problems);
-  for (const known of projects) {
-    // One project that cannot be checked (a damaged entry) never keeps the others from the list.
-    await planProject(known, plan).catch((error: Error) => plan.notChecked.push({ dir: known.dir, reason: error.message }));
-  }
+  // Once one inspect did not answer, the engine is stuck: the rest are not asked, and count as unknown.
+  const run = runnerWithDeadline(INSPECT_DEADLINE_MS, { stopAfterMiss: true });
+  await Promise.all(
+    projects.map((known) =>
+      // One project that cannot be checked (a damaged entry) never keeps the others from the list.
+      planProject(known, plan, run).catch((error: Error) => plan.notChecked.push({ dir: known.dir, reason: error.message })),
+    ),
+  );
   const byName = (a: { dir: string }, b: { dir: string }): number => label(a.dir).localeCompare(label(b.dir)) || a.dir.localeCompare(b.dir);
   plan.targets.sort(byName);
   plan.left.sort(byName);
@@ -154,7 +160,7 @@ async function makePlan(): Promise<Plan> {
 }
 
 function printPlan(plan: Plan, yes: boolean): void {
-  for (const problem of plan.problems) process.stderr.write(`[portler] warning: ${problem}\n`);
+  for (const problem of plan.problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   if (plan.targets.length === 0) {
     const other = plan.left.length > 0 || plan.notChecked.length > 0;
     process.stdout.write(other ? '[portler] nothing to stop\n' : '[portler] no running projects found\n');
@@ -187,11 +193,21 @@ function report(dir: string, result: StopResult): Outcome {
   if (result.unverified.length > 0) {
     process.stderr.write(`[portler] ${name}: did not stop ${result.unverified.map(printable).join(', ')} (identity not verified); their entries were kept\n`);
   }
-  for (const failure of result.failures) process.stderr.write(`[portler] ${name}: ${failure}\n`);
+  for (const failure of result.failures) process.stderr.write(`[portler] ${name}: ${printable(failure)}\n`);
   return result.unverified.length > 0 || result.failures.length > 0 ? 'incomplete' : 'stopped';
 }
 
-async function stopProject(target: Target): Promise<Outcome> {
+// Writes to the project's pids.json only while its `.portler/` is still a real folder: removed (or swapped for a link)
+// during the stop, it is never made again.
+function existingPidStore(dir: string): PidStore {
+  const own = projectPidStore(dir);
+  const whileThere = async (write: () => Promise<void>): Promise<void> => {
+    if ((await fs.lstat(portlerDir(dir)).catch(() => null))?.isDirectory()) await write();
+  };
+  return { read: own.read, update: (mutate) => whileThere(() => own.update(mutate)), remove: (names) => whileThere(() => own.remove(names)) };
+}
+
+async function stopProject(target: Target, run: CommandRunner): Promise<Outcome> {
   const { dir } = target;
   const name = label(dir);
   try {
@@ -215,11 +231,11 @@ async function stopProject(target: Target): Promise<Outcome> {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';
         }
-        const result = await stopServices(dir, undefined, { force: false }, { rerun: `portler down" in "${printable(home(dir))}`, run: runnerWithDeadline(STOP_DEADLINE_MS) });
+        const result = await stopServices(dir, undefined, { force: false }, { rerun: `portler down" in "${printable(home(dir))}`, run, store: existingPidStore(dir) });
         const outcome = report(dir, result);
         // As `down` does: only what still runs keeps its port, also what `env` or `ports` reserved.
         await releasePorts(dir, undefined, new Set(result.remaining)).catch((error: Error) => {
-          process.stderr.write(`[portler] ${name}: could not release its ports: ${error.message}\n`);
+          process.stderr.write(`[portler] ${name}: could not release its ports: ${printable(error.message)}\n`);
           throw Object.assign(error, { reported: true });
         });
         return outcome;
@@ -241,7 +257,6 @@ export async function commandDownAll(args: ParsedArgs): Promise<number> {
   if (args.file !== undefined) throw new UsageError('--file does not apply to "portler down --all": it stops every project');
   if (args.force) throw new UsageError('--force does not apply to "portler down --all": run "portler down --force" in that project');
   if (args.volumes) throw new UsageError('--volumes does not apply to "portler down --all": it deletes nothing from a cluster');
-  if (args.json) throw new UsageError('--json does not apply to "portler down --all"; "portler ps --all --json" lists what runs');
 
   const plan = await makePlan();
   printPlan(plan, args.yes);
@@ -254,10 +269,12 @@ export async function commandDownAll(args: ParsedArgs): Promise<number> {
   if (plan.targets.length === 0) return unfinished ? 1 : 0;
   process.stdout.write('\n');
   // As `down` does: a paused container (an interrupted volume copy) would not stop cleanly.
-  await unpauseLeftovers(runnerWithDeadline(STOP_DEADLINE_MS));
+  // One runner for every Docker command: once one did not answer, the engine is stuck, and the rest fail at once.
+  const run = runnerWithDeadline(STOP_DEADLINE_MS, { stopAfterMiss: true });
+  await unpauseLeftovers(run);
   const incomplete: string[] = [];
   for (const target of plan.targets) {
-    if ((await stopProject(target)) === 'incomplete') incomplete.push(target.dir);
+    if ((await stopProject(target, run)) === 'incomplete') incomplete.push(target.dir);
   }
   const stopped = plan.targets.length - incomplete.length;
   process.stdout.write(`[portler] stopped ${stopped} of ${plan.targets.length} ${plan.targets.length === 1 ? 'project' : 'projects'}\n`);

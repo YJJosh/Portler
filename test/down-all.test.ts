@@ -235,3 +235,19 @@ describe('down --all, what it does not stop', () => {
     assert.ok(isPidAlive(web.pid));
   });
 });
+
+describe('down --all, a folder removed while it stops', () => {
+  it('does not make the folder or its .portler again', async () => {
+    const doomed = await project('doomed');
+    // A service that deletes its own checkout when it is told to stop.
+    const script = `process.on('SIGTERM', () => { require('fs').rmSync(${JSON.stringify(doomed)}, { recursive: true, force: true }); process.exit(0); }); setInterval(() => {}, 1000);`;
+    const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
+    children.push(child);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const info: PidServiceInfo = { pid: child.pid!, command: 'node', cwd: doomed, port: 27909, url: 'http://localhost:27909', startedAt: new Date().toISOString(), ...(await startIdentity(child.pid!)) };
+    await updatePids(doomed, (pids) => Object.assign(pids.services, { web: info }));
+    const { stdout, stderr } = await portler(['down', '--all', '--yes']);
+    assert.match(stdout, /doomed: stopped web/, stderr);
+    await assert.rejects(fs.lstat(doomed));
+  });
+});
