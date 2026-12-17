@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { forgetGoneProjectRecords, recordKnownProject } from '../src/cli/known-projects.ts';
-import { DEADLINE_TEXT, runnerWithDeadline } from '../src/cli/bounded-runner.ts';
+import { abandonedLookups, DEADLINE_TEXT, runnerWithDeadline } from '../src/cli/bounded-runner.ts';
 import { usersOfAll } from '../src/cli/commands/volumes-all.ts';
 import { startIdentity } from '../src/process/identity.ts';
 import { isPidAlive, runCopyPath, updatePids } from '../src/process/pids.ts';
@@ -322,6 +322,17 @@ describe('runnerWithDeadline', () => {
     const result = await run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
     assert.equal(result.code, -1);
     assert.match(result.stderr, /did not answer within/);
+  });
+
+  it('gives up on a command whose helper in another session holds its output open', { timeout: 15_000 }, async () => {
+    const run = runnerWithDeadline(200);
+    // The helper outlives the group signal (detached: a session of its own) and keeps the pipes for 4 s.
+    const script = "require('child_process').spawn('sleep', ['4'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] }).unref(); setTimeout(() => {}, 10000)";
+    const started = Date.now();
+    const result = await run(process.execPath, ['-e', script]);
+    assert.equal(result.code, -1);
+    assert.ok(Date.now() - started < 3_900, `took ${Date.now() - started} ms`);
+    assert.equal(abandonedLookups(), true);
   });
 
   it('with shared, gives all its commands one deadline', async () => {
