@@ -56,6 +56,30 @@ describe('lifecycle fixes', () => {
     assert.doesNotMatch(refused.stdout, /stopped/);
   });
 
+  it('a copy of a project starts with its own ports, and names the folder whose services still run', async () => {
+    await config('services:\n  api: {command: "exec sleep 30", port: 4000, healthcheck: none}\n');
+    assert.equal(portler('up', '-d').status, 0);
+    const copy = `${projectDir}-copy`;
+    await fs.cp(projectDir, copy, { recursive: true });
+    try {
+      const inCopy = (...args: string[]) =>
+        spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd: copy, env, encoding: 'utf8' });
+      const running = inCopy('ports');
+      assert.equal(running.status, 1);
+      assert.match(running.stderr, new RegExp(`written for ${projectDir}, so this folder is a copy`));
+
+      assert.equal(portler('down').status, 0);
+      await fs.rm(path.join(copy, '.portler', 'pids.json'));
+      assert.match(inCopy('ports').stdout, /no state yet/);
+      const up = inCopy('up', '-d');
+      assert.equal(up.status, 0, up.stderr);
+      assert.match(inCopy('ps').stdout, /api\s+local\s+\d+\s+running/);
+      assert.equal(inCopy('down').status, 0);
+    } finally {
+      await fs.rm(copy, { recursive: true, force: true });
+    }
+  });
+
   it('a startup that fails on a missing use_env file reserves no port', async () => {
     await config('use_env: .env\nservices:\n  web: {command: "exec sleep 30", port: 4000, healthcheck: none}\n');
     assert.notEqual(portler('up', '-d').status, 0);

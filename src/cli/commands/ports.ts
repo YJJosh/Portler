@@ -1,5 +1,6 @@
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
+import { readPids } from '../../process/index.ts';
 import { readState } from '../../state/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { printJson, printPortTable } from '../table.ts';
@@ -7,6 +8,8 @@ import { printJson, printPortTable } from '../table.ts';
 export async function commandPorts(args: ParsedArgs): Promise<number> {
   const config = await loadConfig(process.cwd(), args.file);
   const state = await readState(config.projectDir);
+  // In a copy of a folder whose services run, readPids says so; a copied state.json reads as none.
+  if (!state) await readPids(config.projectDir);
   const proxyAssignment = config.proxy ? state?.services[PROXY_SERVICE_NAME] : undefined;
 
   if (args.json) {
