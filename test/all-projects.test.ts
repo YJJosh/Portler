@@ -501,8 +501,9 @@ describe('ps --all and a cluster', () => {
     const kubectlDir = path.join(root, 'hung-kubectl');
     await fs.mkdir(kubectlDir, { recursive: true });
     const signals = path.join(kubectlDir, 'signals');
-    // It never answers and notes the SIGTERM it gets: only the deadline can end the wait, and the note proves it did.
-    await fs.writeFile(path.join(kubectlDir, 'kubectl'), `#!/bin/sh\ntrap 'echo TERM >> ${JSON.stringify(signals)}' TERM\nwhile :; do sleep 1 & wait $!; done\n`, { mode: 0o755 });
+    // It does not answer (for 10 minutes, so a broken deadline leaves nothing behind for long) and notes the SIGTERM
+    // it gets: only the deadline can end the wait, and the note proves it did.
+    await fs.writeFile(path.join(kubectlDir, 'kubectl'), `#!/bin/sh\ntrap 'echo TERM >> ${JSON.stringify(signals)}' TERM\ni=0\nwhile [ $i -lt 600 ]; do sleep 1 & wait $!; i=$((i + 1)); done\n`, { mode: 0o755 });
     try {
       const { code, entry } = await entryFor(dir, { PATH: `${kubectlDir}${path.delimiter}${binDir}${path.delimiter}${process.env.PATH}` });
       assert.match(await fs.readFile(signals, 'utf8'), /TERM/);
@@ -570,7 +571,7 @@ describe('volumes --all and a stalled engine', () => {
     // Each lookup ignores SIGTERM and notes a SIGINT, both set up before it says (a file named by its pid) that it runs.
     await fs.writeFile(
       path.join(stuck, 'docker'),
-      `#!/bin/sh\nif [ "$1" = version ]; then echo 29; exit 0; fi\nif [ "$1" = volume ] && [ "$2" = ls ]; then printf 'portler-a-1-x\\nportler-b-1-x\\n'; exit 0; fi\ntrap '' TERM\ntrap 'echo INT >> ${JSON.stringify(signals)}' INT\ntouch ${JSON.stringify(started)}/$$.tmp && mv ${JSON.stringify(started)}/$$.tmp ${JSON.stringify(started)}/$$\nwhile :; do sleep 1 & wait $!; done\n`,
+      `#!/bin/sh\nif [ "$1" = version ]; then echo 29; exit 0; fi\nif [ "$1" = volume ] && [ "$2" = ls ]; then printf 'portler-a-1-x\\nportler-b-1-x\\n'; exit 0; fi\ntrap '' TERM\ntrap 'echo INT >> ${JSON.stringify(signals)}' INT\ntouch ${JSON.stringify(started)}/$$.tmp && mv ${JSON.stringify(started)}/$$.tmp ${JSON.stringify(started)}/$$\ni=0\nwhile [ $i -lt 600 ]; do sleep 1 & wait $!; i=$((i + 1)); done\n`,
       { mode: 0o755 },
     );
     const child = spawn(process.execPath, ['--experimental-strip-types', cli, 'volumes', '-a'], {
