@@ -55,6 +55,7 @@ describe('help', () => {
     }
     assert.equal(run('compose', 'nope', '--help').stderr, '[portler] error: unknown compose subcommand "nope". Run "portler compose --help" to see its usage.\n');
     assert.match(run('verison').stderr, /\(did you mean "version"\?\)/);
+    assert.deepEqual([run('volumes', 'nope', '--help').status, run('volumes', 'nope', '--help').stderr], [2, '[portler] error: unknown volumes subcommand "nope". Run "portler volumes --help" to see its usage.\n']);
     // help and version have no page of their own: their help is the main help.
     for (const args of [['help'], ['help', 'help'], ['help', 'version'], ['version', '--help'], ['--help', 'help'], ['-v', '--help']]) {
       const result = run(...args);
@@ -82,6 +83,7 @@ describe('help', () => {
       [['--file', 'my file.yml', 'logs', 'web'], `"--file" goes after the command: portler logs --file 'my file.yml' web`],
       // `x` is a command too, but here the value of --file.
       [['--file', 'x', 'ps'], '"--file" goes after the command: portler ps --file x'],
+      [['--no-restricted', 'web', 'k8s', 'render'], '"--no-restricted" goes after the command: portler k8s --no-restricted web render'],
       [['-f', 'a.yml', 'upp'], '"-f" goes after the command: portler <command> --file a.yml. Run "portler --help" to see the commands.'],
       [['-v', 'extra'], '-v takes no arguments or flags'],
       [['-v', '--json'], '-v takes no arguments or flags'],

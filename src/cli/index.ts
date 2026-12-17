@@ -108,6 +108,9 @@ const COMMAND_NAMES: readonly string[] = [...Object.keys(COMMAND_FLAGS), 'help',
 /** `help` and `version` have no page of their own: their help is the main help. */
 const MAIN_HELP_WORDS = new Set(['help', 'version']);
 
+/** The words after `portler volumes` that name a subcommand; the volumes help covers them all. */
+const VOLUMES_SUBCOMMANDS = new Set(['list', 'ls', 'fork', 'fork-set', 'remove', 'rm', 'remove-set', 'prune']);
+
 function unknownCommand(words: readonly string[]): UsageError {
   const [first = '', second] = words;
   // `portler compose foo --help` says what `portler compose foo` says.
@@ -121,6 +124,7 @@ function unknownCommand(words: readonly string[]): UsageError {
 const VALUE_FLAGS = new Set([
   '-f', '--file', '--volume-set', '--image', '--release', '--namespace', '--tail', '--drain-ms', '--share', '--service', '--secret',
   '--pvc-size', '--ingress-host', '--ingress-class', '--tls-secret', '--image-pull-secret', '--requests', '--limits', '--run-as-user',
+  '--restricted', '--no-restricted',
 ]);
 
 /** `portler -f other.yml ps`: flags go after the command. */
@@ -217,6 +221,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   if (command === '--help' || command === '-h' || command === 'help' || args.help) {
     // `portler up --help`, `portler compose render --help`; `portler --help up` and `portler help up --help` too.
     const words = command === 'help' || command.startsWith('-') ? args.positionals : [command, ...args.positionals];
+    // `portler volumes nope --help` says what `portler volumes nope` says.
+    if (words[0] === 'volumes' && words[1] !== undefined && !VOLUMES_SUBCOMMANDS.has(words[1])) throw unknownCommand(words);
     if (!printHelp(MAIN_HELP_WORDS.has(words[0] ?? '') ? [] : words)) throw unknownCommand(words);
     return 0;
   }
