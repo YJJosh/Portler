@@ -22,7 +22,7 @@ portler down --all [--yes]
 
 ## Every project: `down --all`
 
-`portler down --all` (`-a`), from any folder, lists what runs in every project Portler knows on this machine (the ones [`ps --all`](/reference/cli/ps#all-projects-ps-all) lists) and stops nothing. `portler down --all --yes` lists it again and then stops it, project by project. It never asks: without `--yes` it prints the list and the command to confirm.
+`portler down --all` (`-a`), from any folder, lists what runs in every project Portler knows on this machine (the ones [`ps --all`](/reference/cli/ps#all-projects-ps-all) lists, by the same name: the folder's) and stops nothing. `portler down --all --yes` lists it again and then stops it, project by project. It never asks: without `--yes` it prints the list and the command to confirm.
 
 ```text
 Would stop 3 projects:

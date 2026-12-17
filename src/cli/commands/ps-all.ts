@@ -15,7 +15,7 @@ import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
-import { folderState, home, knownProjects, type FolderState, type KnownProject } from '../known-projects.ts';
+import { folderState, home, knownProjects, projectLabel, type FolderState, type KnownProject } from '../known-projects.ts';
 import { printJson, printTable, portLabel } from '../table.ts';
 import { clusterRows, modeOf, sharedLabel, statusLabel, transportFromConfig } from './ps.ts';
 
@@ -46,7 +46,10 @@ interface ServiceView {
 }
 
 interface ProjectView {
+  /** `name:` from portler.yml, else the folder's name (the JSON `name`). */
   name: string;
+  /** What every list of all projects calls it (`projectLabel`). */
+  folderName: string;
   dir: string;
   folder: FolderState;
   status: 'running' | 'unknown' | 'stopped';
@@ -274,7 +277,9 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
 
   const statuses = new Set(services.map((service) => service.status));
   return {
+    // As before this field had a folder name too ("" for /): scripts may compare it.
     name: config?.name ?? path.basename(known.dir),
+    folderName: projectLabel(known.dir),
     dir: known.dir,
     folder,
     // A pids.json that cannot be read may record services that run; a cluster that cannot be asked may run some.
@@ -303,6 +308,11 @@ function folderNote(project: ProjectView): string {
   return project.config.error ? 'portler.yml cannot be loaded' : '';
 }
 
+/** The folder's name, and the `name:` from portler.yml when that differs. */
+function nameText(project: ProjectView): string {
+  return project.name === project.folderName || project.name === path.basename(project.dir) ? project.folderName : `${project.folderName} (name: ${project.name})`;
+}
+
 function printProjects(projects: ProjectView[]): void {
   if (projects.length === 0) {
     process.stdout.write('[portler] no projects known on this machine yet. "portler up" in a project adds it.\n');
@@ -319,7 +329,7 @@ function printProjects(projects: ProjectView[]): void {
       ...(project.projectUrl ? [`url: ${project.projectUrl}`] : []),
       ...(folderNote(project) ? [folderNote(project)] : []),
     ];
-    process.stdout.write(`${printable(project.name)}  ${project.status}  ${printable(home(project.dir))}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
+    process.stdout.write(`${printable(nameText(project))}  ${project.status}  ${printable(home(project.dir))}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
     const rows = project.services
       .filter((service) => service.status !== 'stopped')
       .map((service) => {
@@ -341,7 +351,7 @@ function printProjects(projects: ProjectView[]): void {
     printTable(
       ['STOPPED', 'LAST UP', 'FOLDER'],
       stopped.map((project) => [
-        printable(project.name),
+        printable(nameText(project)),
         project.lastUpAt ? localMinute(project.lastUpAt) : '-',
         `${printable(home(project.dir))}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
@@ -357,14 +367,14 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
   const known = await knownProjects(problems);
   const run = runnerWithDeadline(INSPECT_DEADLINE_MS);
   const projects = (await Promise.all(known.map((project) => inspectProject(project, run)))).sort(
-    (left, right) => STATUS_ORDER[left.status] - STATUS_ORDER[right.status] || left.name.localeCompare(right.name) || left.dir.localeCompare(right.dir),
+    (left, right) => STATUS_ORDER[left.status] - STATUS_ORDER[right.status] || left.folderName.localeCompare(right.folderName) || left.dir.localeCompare(right.dir),
   );
 
   for (const problem of problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   for (const project of projects) {
-    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(project.name)} (${printable(project.dir)}): ${printable(problem)}\n`);
+    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(problem)}\n`);
     if (project.config.error && project.folder === 'present') {
-      process.stderr.write(`[portler] warning: ${printable(project.name)} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
+      process.stderr.write(`[portler] warning: ${printable(nameText(project))} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
     }
   }
 
@@ -372,6 +382,7 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
     printJson({
       projects: projects.map((project) => ({
         name: project.name,
+        folderName: project.folderName,
         dir: project.dir,
         folder: project.folder,
         status: project.status,

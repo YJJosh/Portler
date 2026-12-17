@@ -183,7 +183,8 @@ tools. Portler options go before "--". A portler.yml with only "runtime:" (no se
     usage: ['ps [service...] [--json]', 'ps --all [--json]'],
     about: `Lists the services Portler started for this project: mode, pid, status, port, URL and container.
 With --all, from any folder: every project Portler knows on this machine (each that "up" or
-"restart" ran in, and what still runs), running ones first, then the stopped ones.`,
+"restart" ran in, and what still runs), running ones first, then the stopped ones. Each is
+named by its folder, as in "down --all", with its "name:" after it when that differs.`,
     flags: [
       ['-a, --all', 'Every project on this machine, not only this one. Read-only: starts, stops and changes nothing'],
       ['--json', 'Print one JSON value instead of the table'],

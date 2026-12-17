@@ -20,7 +20,7 @@ import { printable } from '../../util/terminal.ts';
 import { unpauseLeftovers } from '../../volumes/pause.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
-import { folderState, home, knownProjects, type KnownProject } from '../known-projects.ts';
+import { folderState, home, knownProjects, projectLabel, type KnownProject } from '../known-projects.ts';
 import { printTable } from '../table.ts';
 import { readProjectState } from './ps-all.ts';
 import { modeOf } from './ps.ts';
@@ -64,7 +64,7 @@ interface Plan {
 }
 
 function label(dir: string): string {
-  return printable(path.basename(dir) || dir);
+  return printable(projectLabel(dir));
 }
 
 function modeText(info: PidServiceInfo): string {
