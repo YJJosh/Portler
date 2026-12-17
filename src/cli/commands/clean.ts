@@ -2,12 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readLaunchContext } from '../../k8s/index.ts';
 import { pruneGlobalRegistry, releasePorts } from '../../ports/index.ts';
-import { readPids, readPidsOrNull, liveServiceNames, stopServices } from '../../process/index.ts';
+import { readPids, liveServiceNames, stopServices } from '../../process/index.ts';
 import { describeRecorded, forgetRunCopy, recordedPidsFile } from '../../process/pids.ts';
 import { stopGoneProjects } from '../gone-projects.ts';
-import { projectStatePath, removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
+import { removeEmptyPortlerDir, removeProjectState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
-import { pathExists } from '../../util/fs.ts';
+import { CorruptStateFileError } from '../../util/json-file.ts';
+import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { forgetGoneProjectRecords } from '../known-projects.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
@@ -18,23 +19,23 @@ import type { PidsFile } from '../../types/index.ts';
 async function readPidsForClean(projectDir: string, force: boolean): Promise<PidsFile | null> {
   if (!force) return readPids(projectDir);
 
-  const pidsFile = projectStatePath(projectDir, 'pids.json');
-  const existed = await pathExists(pidsFile);
-  const pids = await readPidsOrNull(projectDir);
-
-  if (existed && pids === null) {
-    const moved = await recordedPidsFile(projectDir);
-    process.stderr.write(
-      moved
-        ? `[portler] warning: pids.json was written for ${moved.project} (this folder is a copy, or was moved); cleaning up ` +
-            `state anyway. It listed ${describeRecorded(moved)}: if they still run, manage them from ${moved.project}, or ` +
-            'move this folder back there first.\n'
-        : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
-            'Any services it tracked are still running — check with "ps" and stop them yourself.\n',
-    );
+  try {
+    // A copy's pids.json reads as none: readPids notes that its services belong to the folder it came from.
+    return await readPids(projectDir);
+  } catch (error) {
+    if (!(error instanceof CorruptStateFileError)) throw error;
   }
-
-  return pids;
+  const moved = await recordedPidsFile(projectDir);
+  process.stderr.write(
+    printable(
+      moved
+        ? `[portler] warning: pids.json was written for ${moved.project} (this folder was moved); cleaning up ` +
+            `state anyway. It listed ${describeRecorded(moved)}: if they still run, stop them yourself.`
+        : '[portler] warning: pids.json is unreadable, so the recorded pids are unknown; cleaning up state anyway. ' +
+            'Any services it tracked are still running — check with "ps" and stop them yourself.',
+    ) + '\n',
+  );
+  return null;
 }
 
 /** Removes `.portler/` and releases the project's ports (--ports: only releases; --global: prunes
