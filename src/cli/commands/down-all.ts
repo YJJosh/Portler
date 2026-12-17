@@ -240,7 +240,7 @@ async function folderId(target: string): Promise<FolderId> {
 async function stopProject(target: Target): Promise<Outcome> {
   const { dir } = target;
   const name = label(dir);
-  // Set once the lock is held: what fails after that may already have stopped something.
+  // Set once the stop begins: what fails after that may already have stopped something.
   let started = false;
   try {
     // As `down` checks before it takes the lock: a link put there since the list is never followed.
@@ -253,7 +253,6 @@ async function stopProject(target: Target): Promise<Outcome> {
     return await withLifecycleLock(
       dir,
       async () => {
-        started = true;
         // Checked again under the lock: a link put there meanwhile is never followed.
         await assertUsablePortlerDir(dir, { stopOnly: true });
         const problems: string[] = [];
@@ -270,6 +269,7 @@ async function stopProject(target: Target): Promise<Outcome> {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';
         }
+        started = true;
         const result = await stopServices(dir, undefined, { force: false }, {
           rerun: `portler down" in "${printable(home(dir))}`,
           // Once one Docker command of this project did not answer, the engine is stuck: the rest fail at once.
