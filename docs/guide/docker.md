@@ -138,7 +138,7 @@ services:
 - a string — an image name,
 - an object — full Docker config (`image`, `build`, `container_name`, `volumes`, `env`/`environment`, `command`).
 
-A container's `command` runs as `sh -lc '<command>'`, in Docker mode, in a rendered Compose file and in Kubernetes. A single command gets `exec` in front (`sh -lc 'exec node server.js'`), so the app takes the shell's place and gets `SIGTERM` itself when the container stops, and its shutdown code runs, as it does without Docker. A command with several parts (`npm ci && node server.js`, a pipe, `;`, a line break, or `VAR=value` in front) keeps its shell, which does not pass the signal on: write `exec` before its last command yourself (`npm ci && exec node server.js`).
+A container's `command` runs as `sh -lc '<command>'`, in Docker mode, in a rendered Compose file and in Kubernetes. A single command gets `exec` in front (`sh -lc 'exec node server.js'`), so the app takes the shell's place and gets `SIGTERM` itself when the container stops, and its shutdown code runs, as it does without Docker. A command with several parts (`npm ci && node server.js`, a pipe, `;`, a line break, `VAR=value` or a redirection in front) keeps its shell, which does not pass the signal on: write `exec` before its last command yourself (`npm ci && exec node server.js`).
 
 Env values under `docker:` are merged **over** the service's env in Docker mode, which is how the example above swaps `localhost:${postgres.port}` for the in-network `postgres:5432` address.
 

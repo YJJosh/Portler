@@ -40,6 +40,9 @@ const commands = [
   ['cd api', 'cd api'],
   ['NODE_ENV=production node w.js', 'NODE_ENV=production node w.js'],
   ['node a.js\nnode b.js', 'node a.js\nnode b.js'],
+  ['>/tmp/w.log exec node w.js', '>/tmp/w.log exec node w.js'],
+  ['2>/tmp/err.log NODE_ENV=production node w.js', '2>/tmp/err.log NODE_ENV=production node w.js'],
+  ['node w.js >/tmp/w.log', 'exec node w.js >/tmp/w.log'],
 ] as const;
 
 describe('a container command', () => {
