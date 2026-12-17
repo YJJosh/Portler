@@ -35,7 +35,7 @@ import { hostPlatform } from '../src/runtime/tools/swift.ts';
 import { lockedPlan, lockEntry, lockMismatch, missingMachine } from '../src/runtime/lock.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
 import { elixirOtpBuilds, elixirOtpMismatch } from '../src/runtime/tools/elixir.ts';
-import { resolveRuntime } from '../src/runtime/index.ts';
+import { assertErlangForElixir, withRuntime } from '../src/runtime/index.ts';
 
 trustTestKey(TEST_KEY);
 
@@ -634,7 +634,12 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     const saved = process.env.PATH;
     process.env.PATH = empty;
     try {
-      await assert.rejects(resolveRuntime(['elixir@1.18'], undefined), /^Error: elixir@1\.18 runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it$/);
+      await assert.rejects(withRuntime({ PATH: empty }, ['elixir@1.18'], { filePath: path.join(empty, 'portler.yml') }), /^Error: elixir@1\.18 runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it$/);
+      // The command's PATH counts, not Portler's own: a project may put its Erlang there in .env.
+      await fs.writeFile(path.join(empty, 'erl'), '#!/bin/sh\n', { mode: 0o755 });
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}${empty}`);
+      assert.throws(() => assertErlangForElixir(['elixir@1.18'], '/nowhere'), /no erl on PATH/);
+      assertErlangForElixir(['erlang@28', 'elixir@1.18'], '/nowhere');
     } finally {
       process.env.PATH = saved;
       await fs.rm(empty, { recursive: true, force: true });

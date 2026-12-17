@@ -62,8 +62,8 @@ async function ensureInstalled(entry: string, lock: RuntimeLock | undefined, sig
   }
 }
 
-function onPath(bin: string): boolean {
-  return (process.env.PATH ?? '').split(path.delimiter).some((dir) => {
+function onPath(bin: string, searchPath: string): boolean {
+  return searchPath.split(path.delimiter).some((dir) => {
     if (dir === '') return false;
     try {
       accessSync(path.join(dir, bin), constants.X_OK);
@@ -74,18 +74,17 @@ function onPath(bin: string): boolean {
   });
 }
 
-/** Throws when an Elixir entry has no Erlang to run on: no `erlang` entry and no `erl` on PATH, before anything is
- * downloaded. */
-function assertErlangForElixir(entries: readonly string[]): void {
+/** Throws when an Elixir entry has no Erlang to run on: no `erlang` entry and no `erl` on `searchPath`, the PATH the
+ * command gets (a project may set it in `.env` or `env:`). */
+export function assertErlangForElixir(entries: readonly string[], searchPath: string): void {
   const elixir = entries.find((entry) => splitEntry(entry)[0] === 'elixir');
-  if (elixir && !entries.some((entry) => splitEntry(entry)[0] === 'erlang') && !onPath('erl')) {
+  if (elixir && !entries.some((entry) => splitEntry(entry)[0] === 'erlang') && !onPath('erl', searchPath)) {
     throw new Error(`${elixir} runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it`);
   }
 }
 
 async function resolve(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<RuntimeEnv> {
   const result: RuntimeEnv = { paths: [], env: {}, defaults: {} };
-  assertErlangForElixir(entries);
   const versions = new Map<string, string>();
   for (const entry of entries) {
     const plan = await ensureInstalled(entry, lock, signal);
@@ -144,6 +143,8 @@ export function applyRuntime(env: EnvMap, runtime: RuntimeEnv | undefined): EnvM
  * has one; unchanged without entries. */
 export async function withRuntime(env: EnvMap, entries: readonly string[] | undefined, project: { filePath: string }, signal?: AbortSignal): Promise<EnvMap> {
   if (!entries?.length) return env;
+  // Before anything is downloaded. An env without PATH only prepares the tools; the command's own env is checked later.
+  if (env.PATH !== undefined) assertErlangForElixir(entries, env.PATH);
   return applyRuntime(env, await resolveRuntime(entries, await projectLock(project), signal));
 }
 
