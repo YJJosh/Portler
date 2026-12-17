@@ -104,7 +104,10 @@ can collide across files.
 "down --all" stops each project by its own .portler/pids.json, as "down" there would,
 never with --force, and never loads its portler.yml. It deletes nothing from a cluster,
 and leaves what an earlier run or a deleted folder left (see "ps -a"; "clean --global"
-stops the latter). It exits 1 when anything listed was left running or not checked.`,
+stops the latter). It exits 1 when anything listed was left running or not checked.
+
+While another "up", "down" or "restart" runs in the project, "down" waits for it (up to
+120 s) and after 2 s names it; Ctrl-C stops the wait.`,
   },
   restart: {
     group: 'Run',
@@ -190,8 +193,10 @@ named by its folder, as in "down --all", with its "name:" after it when that dif
       ['--json', 'Print one JSON value instead of the table'],
     ],
     examples: ['portler ps', 'portler ps web --json', 'portler ps -a', 'portler ps -a --json'],
-    notes: `Status "running (group)": the leader exited but its process group lives on; ownership
-is unverified. "dead (stale)": it exited. "unknown": its container could not be inspected.
+    notes: `Status "starting": it runs, but the "up" or "restart" that started it still waits for it
+to be ready ("status" stays "running" in --json, with "starting": true). "running (group)": the
+leader exited but its process group lives on; ownership is unverified. "dead (stale)": it
+exited. "unknown": its container could not be inspected.
 
 "ps" exits 3 when the cluster "up k8s" deployed to cannot be asked; it then lists the
 services it deployed there as "unknown (cluster unreachable)". "ps --all" exits 3 when that

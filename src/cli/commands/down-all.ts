@@ -149,7 +149,12 @@ async function planProject(known: KnownProject, plan: Plan, run: CommandRunner):
   if (state.pids === null) return;
   const entries = await liveEntries(dir, state.pids, run, true);
   if (entries.length === 0) return;
-  plan.targets.push({ dir, services: JSON.stringify(state.pids.services), entries });
+  plan.targets.push({ dir, services: listedServices(state.pids.services), entries });
+}
+
+// Without the starting marks: a service that became ready since it was listed is the same service.
+function listedServices(services: PidsFile['services']): string {
+  return JSON.stringify(Object.fromEntries(Object.entries(services).map(([name, { startingBy: _, ...info }]) => [name, info])));
 }
 
 async function makePlan(): Promise<Plan> {
@@ -295,7 +300,7 @@ async function stopProject(target: Target): Promise<Outcome> {
           return own !== null && now !== null && now.dev === own.dev && now.ino === own.ino && (await holdsLifecycleLock(dir));
         };
         // Another command (an `up`, a `restart`) ran meanwhile: what runs now is not what was listed.
-        if (state.pids === null || JSON.stringify(state.pids.services) !== target.services) {
+        if (state.pids === null || listedServices(state.pids.services) !== target.services) {
           process.stderr.write(`[portler] ${name}: changed since it was listed, so nothing was stopped; run "portler down --all" again\n`);
           return 'incomplete';
         }

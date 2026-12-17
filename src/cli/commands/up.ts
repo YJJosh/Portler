@@ -8,7 +8,7 @@ import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { assertContainerEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
-import { processGroupAlive } from '../../process/pids.ts';
+import { clearStarting, processGroupAlive } from '../../process/pids.ts';
 import {
   isPidAlive,
   liveServiceNames,
@@ -27,7 +27,7 @@ import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { DOCKER_TCP_HOLD_MS, exitStatus, logLocationHint, serviceExitedError, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
-import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
+import { UP_PURPOSE, withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
 import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, waitForContainerRunning, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
@@ -143,6 +143,24 @@ async function recordPidEntry(config: PortlerConfig, serviceName: string, info: 
   await updatePids(config.projectDir, (pids) => {
     pids.services[serviceName] = info;
   });
+}
+
+
+/** Clears the starting marks of one run, one write at a time (best effort: a mark counts only while its run holds the
+ * lifecycle lock). `stop` waits for the write under way and drops later ones, for a rollback. */
+export function readyMarks(projectDir: string): { record: (serviceName: string, info: PidServiceInfo) => Promise<void>; stop: () => Promise<void> } {
+  let writes: Promise<void> = Promise.resolve();
+  let stopped = false;
+  return {
+    record: (serviceName, info) => {
+      writes = writes.then(() => (stopped ? undefined : clearStarting(projectDir, serviceName, (entry) => sameEntry(entry, info)).catch(() => {})));
+      return writes;
+    },
+    stop: async () => {
+      stopped = true;
+      await writes;
+    },
+  };
 }
 
 /** Says what a teardown could not stop, since silence reads as "everything is down". Returns whether
@@ -563,6 +581,7 @@ export async function startPhase(
   }
 
   const startedEntries = new Map<string, PidServiceInfo>();
+  const ready = readyMarks(config.projectDir);
   const children = new Map<string, ReturnType<typeof spawnService>>();
   // A leader that exits leaves its group id reserved only while members remain. So until startup ends, the group of a
   // service whose leader exited is watched: never seen empty since, it is still this run's to stop in a rollback.
@@ -818,6 +837,7 @@ export async function startPhase(
             ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
             ...(options.setup === false ? { setup: false } : {}),
           });
+          if (needsReady || service.docker) info.startingBy = process.pid;
           startedEntries.set(serviceName, info);
           // Before the entry: the watcher acts only on entries pids.json still holds.
           await options.watcher?.record(serviceName, info);
@@ -878,9 +898,10 @@ export async function startPhase(
             })()
           : service.docker ? untilContainerRuns() : undefined;
         if (wait) {
+          const marked = wait.then(() => ready.record(serviceName, startedEntries.get(serviceName)!));
           // A later sibling's setup can fail first: this failure must not be an unhandled rejection.
-          wait.catch(() => {});
-          readinessWaits.push(wait);
+          marked.catch(() => {});
+          readinessWaits.push(marked);
         }
       }
 
@@ -907,7 +928,7 @@ export async function startPhase(
       children.set(PROXY_SERVICE_NAME, child);
       if (options.detach) child.unref();
 
-      const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
+      const info = { ...(await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!)), startingBy: process.pid };
       startedEntries.set(PROXY_SERVICE_NAME, info);
       await options.watcher?.record(PROXY_SERVICE_NAME, info);
       await recordPidEntry(config, PROXY_SERVICE_NAME, info);
@@ -929,10 +950,14 @@ export async function startPhase(
         await waitForSharedPort(config.share, assignments[PROXY_SERVICE_NAME]!, () => proxyExited, options.signal);
         if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
+      await ready.record(PROXY_SERVICE_NAME, info);
+      // The mark can wait a moment for the project lock: the proxy must still run after it.
+      if (proxyExited) throw new Error(`the proxy exited while the stack was still starting. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       await assertMembersAlive();
       options.signal?.throwIfAborted();
     }
   } catch (error) {
+    await ready.stop();
     process.stderr.write(
       startedEntries.size > 0 || children.size > 0
         ? '[portler] startup failed — stopping already-started services and releasing allocated ports\n'
@@ -1047,7 +1072,7 @@ export async function startServices(
         signal.throwIfAborted();
       }
       return stack;
-    }, { signal, purpose: 'portler up is starting services' });
+    }, { signal, purpose: UP_PURPOSE });
 
     // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is
     // listed then, so the teardown stops the children this process holds directly.
