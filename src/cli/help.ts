@@ -365,7 +365,9 @@ version only. A portler.yml with only "runtime:" (no services) works.`,
       ['--check', 'Write nothing; exit 1 unless the lock covers portler.yml'],
     ],
     examples: ['portler lock', 'portler lock --check'],
-    notes: `Downloads go through HTTPS_PROXY/NO_PROXY and trust PORTLER_CA_CERTS. Mirror rules
+    notes: `Downloads go through HTTPS_PROXY/NO_PROXY, or for a protocol the env leaves unset the
+"proxy:" of ~/.portler/config.yml, and trust PORTLER_CA_CERTS. A failed download names the
+mirror URL it asked, the upstream one and the proxy. Mirror rules
 ("mirrors: urls:" in ~/.portler/config.yml, or PORTLER_URL_REPLACEMENTS) send them to a
 mirror such as JFrog Artifactory; logins come from there or ~/.netrc. None of this goes in
 portler.yml: it is about the machine's network. Image builds get the same proxy, CA and
