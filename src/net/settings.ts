@@ -5,6 +5,7 @@
  * in, not about the app, and the same project must work inside and outside that network. See docs/guide/mirrors.md
  * and docs/guide/admin-policy.md.
  */
+import { spawnSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -46,7 +47,7 @@ function unknownKeys(value: Record<string, unknown>, allowed: readonly string[],
 // A login in a mirror URL would show in messages and generated Dockerfiles; logins go in the user's config or netrc.
 // Also without a scheme: a plain rule's value can replace the middle of a URL.
 function hasLogin(url: string): boolean {
-  return /^\s*(?:[a-z][a-z0-9+.-]*:\/\/)?[^/?#]*@/i.test(url);
+  return /^\s*(?:[a-z][a-z0-9+.-]*:)?(?:\/\/)?[^/?#]*@/i.test(url);
 }
 
 /** `urls:` rules: `from: to`, in the order written. */
@@ -246,6 +247,18 @@ function policyError(file: string, problem: string): Error {
   return new Error(`the admin policy ${file} ${problem}; ${POLICY_STOP}`);
 }
 
+// Rights in a macOS access control list that let someone change a file or what a folder holds.
+const ACL_WRITE = /\ballow\b.*\b(write|append|writeattr|writeextattr|writesecurity|chown|delete|delete_child|add_file|add_subdirectory)\b/;
+
+/** On macOS, whether an access control list on one of `paths` lets anyone write, which the mode does not show. (On
+ * Linux the group bits of the mode hold an ACL's mask, so the mode check covers it.) Fails closed. */
+function macAclAllowsWrite(paths: string[]): boolean {
+  if (process.platform !== 'darwin') return false;
+  const listed = spawnSync('/bin/ls', ['-lde', ...paths], { encoding: 'utf8' });
+  if (listed.status !== 0) return true;
+  return listed.stdout.split('\n').some((line) => /^\s*\d+: /.test(line) && ACL_WRITE.test(line));
+}
+
 // The policy's text, once the file and its folder are found to belong to root (PORTLER_POLICY_FILE: root or this user)
 // and to be writable only by their owner, so no other user can write a policy that this one then follows. Neither may be
 // a symlink. The file is checked and read through one descriptor, so it cannot be swapped in between.
@@ -267,7 +280,8 @@ function readPolicyText(file: string, system: boolean): string {
   if (!owners.includes(folder.uid) || (folder.mode & 0o022) !== 0) throw policyError(file, `is in ${path.dirname(file)}, which must belong to ${who} and be writable only by its owner`);
   let fd: number;
   try {
-    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // O_NONBLOCK: a named pipe there would else hang the open; fstat below refuses it.
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     throw unreadable(error);
   }
@@ -275,6 +289,7 @@ function readPolicyText(file: string, system: boolean): string {
     const info = fstatSync(fd);
     if (!info.isFile()) throw policyError(file, 'is not a plain file');
     if (!owners.includes(info.uid) || (info.mode & 0o022) !== 0) throw policyError(file, `must belong to ${who} and be writable only by its owner`);
+    if (macAclAllowsWrite([path.dirname(file), file])) throw policyError(file, `or its folder has an access control list that lets others change it; remove it with "chmod -N"`);
     return readFileSync(fd, 'utf8');
   } catch (error) {
     throw (error as Error).message.startsWith('the admin policy') ? error : unreadable(error);
@@ -297,7 +312,7 @@ function booleanField(value: Record<string, unknown>, key: string, field: string
  */
 export class NewerPolicyError extends Error {
   readonly file: string;
-  /** `updates.self_update`: true when it is not set; `unreadable` when it is there but not true or false. */
+  /** `updates.self_update`: true when it is not there; `unreadable` when it, or `updates`, is not as version 1 writes it. */
   readonly selfUpdate: boolean | 'unreadable';
   readonly updateMessage: string | undefined;
 
@@ -309,13 +324,15 @@ export class NewerPolicyError extends Error {
   }
 }
 
-// What a newer policy says about `portler update`, read only as far as version 1 writes it.
+// What a newer policy says about `portler update`, read only as far as version 1 writes it. New keys elsewhere are what
+// a newer version is; in `updates`, which still counts, anything this Portler does not know (a new key, a typo, a
+// null) makes self_update unreadable, so the update is refused rather than allowed by mistake.
 function newerPolicyUpdates(root: Record<string, unknown>): { selfUpdate: boolean | 'unreadable'; message?: string } {
+  if (!Object.hasOwn(root, 'updates')) return { selfUpdate: true };
   const updates = root.updates;
-  if (updates === undefined || updates === null) return { selfUpdate: true };
-  if (!isObject(updates) || Array.isArray(updates)) return { selfUpdate: 'unreadable' };
+  if (!isObject(updates) || Array.isArray(updates) || Object.keys(updates).some((key) => !POLICY_UPDATE_KEYS.includes(key))) return { selfUpdate: 'unreadable' };
   const value = updates.self_update;
-  const selfUpdate = value === undefined || value === null ? true : typeof value === 'boolean' ? value : 'unreadable';
+  const selfUpdate = !Object.hasOwn(updates, 'self_update') ? true : typeof value === 'boolean' ? value : 'unreadable';
   return typeof updates.message === 'string' && updates.message.trim() !== '' ? { selfUpdate, message: updates.message } : { selfUpdate };
 }
 
@@ -407,7 +424,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
   return policy;
 }
 
-const NEWER_STOP = 'update Portler ("portler update"); until then only update, down, ps and logs run';
+const NEWER_STOP = 'update Portler to a version that reads it, or ask whoever manages this machine; until then only update, down, ps and logs run';
 
 /**
  * Lets this process run without the policy `currentPolicy` found too new: from now on it reads as no policy at all

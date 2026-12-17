@@ -283,7 +283,7 @@ export function selfUpdateRefusal(): string | undefined {
   if (newer) {
     if (newer.selfUpdate === true) return undefined;
     if (newer.selfUpdate === false) return newer.updateMessage ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
-    return `The admin policy ${newer.file} is newer than this Portler reads, and its updates.self_update is not true or false, so "portler update" does not replace Portler; ask whoever manages this machine.`;
+    return `The admin policy ${newer.file} is newer than this Portler reads, and its "updates" is not as this Portler reads it (updates.self_update must be true or false), so "portler update" does not replace Portler; ask whoever manages this machine.`;
   }
   const updates = currentPolicy()?.updates;
   if (updates?.selfUpdate !== false) return undefined;
@@ -332,11 +332,22 @@ function due(time: number | undefined, now: number): boolean {
   return time === undefined || time > now || now - time >= DAY_MS;
 }
 
+/** The environment of the background check, which runs in another folder: the global folder, the policy and the user
+ * config it names as absolute paths, so it reads the same ones as the command that starts it. */
+export function backgroundCheckEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = { ...env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
+  for (const name of ['PORTLER_POLICY_FILE', 'PORTLER_CONFIG']) {
+    const value = env[name]?.trim();
+    if (value) result[name] = path.resolve(value);
+  }
+  return result;
+}
+
 function startBackgroundCheck(source: Source): void {
   try {
     const self = selfCommand('__update-check', [source]);
     // cwd: the check must not keep the user's folder busy (an unmount) while it runs.
-    const env = { ...process.env, PORTLER_GLOBAL_DIR: globalPortlerDir() };
+    const env = backgroundCheckEnv(process.env);
     const child = spawn(self.file, self.args, { detached: true, stdio: 'ignore', cwd: os.tmpdir(), env });
     child.on('error', () => undefined);
     child.unref();

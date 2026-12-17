@@ -213,7 +213,7 @@ function checkPolicy(command: string): void {
   } catch (error) {
     if (!(error instanceof NewerPolicyError) || !NEWER_POLICY_COMMANDS.has(command)) throw error;
     setNewerPolicyAside();
-    process.stderr.write(`[portler] warning: the admin policy ${printable(error.file)} is newer than this Portler reads, so none of its settings apply to this command; update Portler ("portler update"), or ask whoever manages this machine\n`);
+    process.stderr.write(`[portler] warning: the admin policy ${printable(error.file)} is newer than this Portler reads, so its mirror, CA and proxy settings do not apply to this command; update Portler to a version that reads it, or ask whoever manages this machine\n`);
   }
 }
 

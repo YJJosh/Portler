@@ -12,7 +12,7 @@ import { imageRules } from '../src/net/images.ts';
 import { mirrorRules } from '../src/net/mirrors.ts';
 import { proxyEnv, proxyFor, proxySettings, proxySource } from '../src/net/proxy.ts';
 import { currentPolicy, NewerPolicyError, newerPolicy, parsePolicy, resetNetworkSettings, setNewerPolicyAside } from '../src/net/settings.ts';
-import { available, selfUpdateRefusal } from '../src/update/index.ts';
+import { available, backgroundCheckEnv, selfUpdateRefusal } from '../src/update/index.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const dirs: string[] = [];
@@ -86,6 +86,7 @@ describe('the policy file', () => {
     const refused: Array<[string, RegExp]> = [
       ['network: {}', /needs "version: 1"/],
       ['version: 2', /version 2, which needs a newer Portler/],
+      ['version: 2.5', /needs "version: 1"/],
       ['version: 1\nexpose: { beyond_this_machine: deny }', /unknown key "expose"/],
       ['version: 1\nnetwork: { mirror: {} }', /network: unknown key "mirror"/],
       ['version: 1\nnetwork: { locked: [ca_certs] }', /network\.locked must be a list of "mirrors", "proxy"/],
@@ -96,6 +97,7 @@ describe('the policy file', () => {
       ['version: 1\nnetwork: { proxy: { http: "http://[not a host" } }', /network\.proxy\.http must be an http or https URL/],
       ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "https://u:p@m.example/" } } }', /carries a login/],
       ['version: 1\nnetwork: { mirrors: { urls: { "a.example/": "u:p@m.example/" } } }', /carries a login/],
+      ['version: 1\nnetwork: { mirrors: { urls: { "https://a.example/": "//u:p@m.example/" } } }', /carries a login/],
       ['version: 1\nnetwork: { proxy: { https: " http://user:secret@proxy.example:3128" } }', /carries a login/],
       ['version: 1\nnetwork: { proxy: { https: "socks5://proxy.example:1080" } }', /network\.proxy\.https must be an http or https URL/],
     ];
@@ -128,9 +130,33 @@ describe('the policy file', () => {
     resetNetworkSettings();
     assert.throws(() => currentPolicy(), /which is a symlink/);
 
+    const pipe = path.join(path.dirname(file), 'pipe.yml');
+    spawnSync('mkfifo', [pipe]);
+    process.env.PORTLER_POLICY_FILE = pipe;
+    resetNetworkSettings();
+    assert.throws(() => currentPolicy(), /pipe\.yml is not a plain file/, 'a named pipe is refused, not waited on');
+
     process.env.PORTLER_POLICY_FILE = path.join(path.dirname(file), 'missing.yml');
     resetNetworkSettings();
     assert.throws(() => currentPolicy(), /cannot be read \(ENOENT\)/, 'a policy named but not there is an error, not no policy');
+  });
+});
+
+describe('the policy file on macOS', { skip: process.platform !== 'darwin' && 'macOS access control lists' }, () => {
+  it('stops when an access control list lets others change the file or its folder', async () => {
+    const file = await policy(['version: 1']);
+    assert.equal(currentPolicy()?.file, file);
+    spawnSync('chmod', ['+a', 'everyone allow write', file]);
+    resetNetworkSettings();
+    assert.throws(() => currentPolicy(), /or its folder has an access control list that lets others change it/);
+    spawnSync('chmod', ['-N', file]);
+    spawnSync('chmod', ['+a', 'everyone allow add_file,delete_child', path.dirname(file)]);
+    resetNetworkSettings();
+    assert.throws(() => currentPolicy(), /access control list/);
+    spawnSync('chmod', ['-N', path.dirname(file)]);
+    spawnSync('chmod', ['+a', 'everyone deny write', file]);
+    resetNetworkSettings();
+    assert.equal(currentPolicy()?.file, file, 'a list that only takes rights away is fine');
   });
 });
 
@@ -237,6 +263,16 @@ describe('updates', () => {
   });
 });
 
+describe('the background update check', () => {
+  it('names the policy and the user config by absolute path, as it runs in another folder', () => {
+    const env = backgroundCheckEnv({ PORTLER_POLICY_FILE: 'policy.yml', PORTLER_CONFIG: './config.yml', OTHER: 'x' });
+    assert.equal(env.PORTLER_POLICY_FILE, path.resolve('policy.yml'));
+    assert.equal(env.PORTLER_CONFIG, path.resolve('config.yml'));
+    assert.equal(env.OTHER, 'x');
+    assert.equal(backgroundCheckEnv({}).PORTLER_POLICY_FILE, undefined);
+  });
+});
+
 describe('a policy newer than this Portler', () => {
   it('reads only what it says about portler update, as version 1 writes it', () => {
     const newer = (text: string): NewerPolicyError => {
@@ -253,6 +289,10 @@ describe('a policy newer than this Portler', () => {
     assert.equal(newer('updates: { self_update: true }').selfUpdate, true);
     assert.equal(newer('updates: { self_update: only-on-fridays }').selfUpdate, 'unreadable');
     assert.equal(newer('updates: [self_update]').selfUpdate, 'unreadable');
+    assert.equal(newer('updates: { self_udpate: false }').selfUpdate, 'unreadable', 'a typo, or a key this Portler does not know, in the one part it still reads');
+    assert.equal(newer('updates:').selfUpdate, 'unreadable', 'an explicit null is not "not set"');
+    assert.equal(newer('updates: { self_update: }').selfUpdate, 'unreadable');
+    assert.equal(newer('updates: { check: false }').selfUpdate, true);
   });
 
   it('applies none of its settings once set aside, but keeps its self_update for portler update', async () => {
@@ -272,7 +312,7 @@ describe('a policy newer than this Portler', () => {
     await policy(['version: 2', 'updates: { self_update: { from: "2027-01-01" } }']);
     assert.throws(() => currentPolicy(), NewerPolicyError);
     setNewerPolicyAside();
-    assert.match(selfUpdateRefusal()!, /is newer than this Portler reads, and its updates\.self_update is not true or false/);
+    assert.match(selfUpdateRefusal()!, /is newer than this Portler reads, and its "updates" is not as this Portler reads it/);
 
     await policy(['version: 2', 'updates: { check: false }']);
     resetNetworkSettings();
@@ -350,7 +390,7 @@ describe('portler policy and the commands', () => {
     assert.equal((await run(file, 'help')).status, 0);
   });
 
-  const NEWER_WARNING = /^\[portler\] warning: the admin policy .*policy\.yml is newer than this Portler reads, so none of its settings apply to this command; update Portler/m;
+  const NEWER_WARNING = /^\[portler\] warning: the admin policy .*policy\.yml is newer than this Portler reads, so its mirror, CA and proxy settings do not apply to this command; update Portler to a version that reads it/m;
 
   it('runs ps, down and logs with a warning when the policy is only too new, and stops every other command', async () => {
     const file = await policy(['version: 2', 'trust: { required: true }']);
@@ -363,7 +403,7 @@ describe('portler policy and the commands', () => {
     for (const command of ['up', 'policy', 'env']) {
       const result = await run(file, command);
       assert.equal(result.status, 1, command);
-      assert.match(result.stderr, /is version 2, which needs a newer Portler \(this one reads version 1\); update Portler \("portler update"\); until then only update, down, ps and logs run/, command);
+      assert.match(result.stderr, /is version 2, which needs a newer Portler \(this one reads version 1\); update Portler to a version that reads it, or ask whoever manages this machine; until then only update, down, ps and logs run/, command);
       assert.doesNotMatch(result.stderr, NEWER_WARNING, command);
     }
   });

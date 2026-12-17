@@ -5,6 +5,7 @@ import { loadBaseEnv } from '../config/index.ts';
 import { caBundle, trustedCertificates } from '../net/ca.ts';
 import { authorizationHeader, loginFor } from '../net/mirrors.ts';
 import { isLoopbackHost, proxyEnv, proxyVariableSource } from '../net/proxy.ts';
+import { currentPolicy } from '../net/settings.ts';
 import { APT_CA_SECRET, APT_LOGIN_SECRET, CA_SECRET, loginSecret, type ImageNetwork } from '../runtime/dockerfile.ts';
 import { buildGeneratedEnv, exportEnvReader, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { runStreaming } from './exec.ts';
@@ -45,8 +46,10 @@ function dockerBuildArgs(config: PortlerConfig, service: ServiceConfig, assignme
  * comes from this environment and never shows in a process list, and Docker keeps them out of the image history. */
 const PROXY_ARGS = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'all_proxy'];
 
-function proxyBuildArgs(env: NodeJS.ProcessEnv): string[] {
-  return PROXY_ARGS.filter((name) => env[name]?.trim()).flatMap((name) => ['--build-arg', name]);
+/** The proxy build args. Docker fills one Portler leaves out from its own config (`proxies` in ~/.docker/config.json),
+ * so under a policy that locks the proxy each one it does not set goes in empty, and the build gets nothing else. */
+function proxyBuildArgs(env: NodeJS.ProcessEnv, locked: boolean): string[] {
+  return PROXY_ARGS.flatMap((name) => (env[name]?.trim() ? ['--build-arg', name] : locked ? ['--build-arg', `${name}=`] : []));
 }
 
 /** A proxy on this machine's loopback is not reachable from inside a build container. */
@@ -139,17 +142,17 @@ export async function buildServiceImages(
     // The proxy the downloads use (policy, environment, user config) replaces the environment's, in both spellings
     // (apt reads only `http_proxy`, curl never `HTTP_PROXY`), so `--build-arg HTTPS_PROXY` passes it by name.
     const secrets = generated ? await buildSecrets(networks?.get(serviceName)) : NO_SECRETS;
-    const proxied = proxyEnv();
-    const env = generated
+    const proxied = generated ? proxyEnv() : undefined;
+    const env = proxied
       ? { ...proxied, ...build.env, ...secrets.env, DOCKER_BUILDKIT: '1' }
       : { ...process.env, ...build.env };
     const args = build.args;
     try {
-      if (generated) {
+      if (proxied) {
         const loopback = loopbackProxy(env);
         if (loopback) process.stderr.write(`[portler] warning: ${proxyVariableSource(loopback, proxied)} points at this machine, which a Docker build cannot reach; use an address the build container can reach\n`);
         // Before the context, which docker build takes last.
-        args.splice(args.length - 1, 0, ...proxyBuildArgs(env), ...secrets.args);
+        args.splice(args.length - 1, 0, ...proxyBuildArgs(env, currentPolicy()?.locked.has('proxy') === true), ...secrets.args);
       }
       await runStreaming(containerEngineCommand(), args, serviceName, config.projectDir, signal, env);
     } finally {

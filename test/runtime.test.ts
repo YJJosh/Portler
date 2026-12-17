@@ -1225,8 +1225,8 @@ describe('runtime: the image Docker and Kubernetes mode build', () => {
     assert.equal(up.status, 0, up.stdout + up.stderr);
     const calls = await fs.readFile(log, 'utf8');
     const build = calls.split('\n').find((call) => call.startsWith('build '))!;
-    assert.match(build, / --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg https_proxy --build-arg no_proxy /);
-    assert.doesNotMatch(build, /ALL_PROXY|HTTP_PROXY|all_proxy|http_proxy/i, 'nothing the policy does not set');
+    // What the policy does not set goes in empty, so Docker does not fill it from its own config.
+    assert.match(build, / --build-arg HTTP_PROXY= --build-arg HTTPS_PROXY --build-arg NO_PROXY --build-arg ALL_PROXY= --build-arg http_proxy= --build-arg https_proxy --build-arg no_proxy --build-arg all_proxy= /);
     const seen = calls.split('\n').filter((line) => line.startsWith('ENV ')).sort();
     assert.deepEqual(seen, ['ENV HTTPS_PROXY=http://127.0.0.1:3128', 'ENV NO_PROXY=corp.example', 'ENV https_proxy=http://127.0.0.1:3128', 'ENV no_proxy=corp.example']);
     assert.ok(up.stderr.includes(`warning: network.proxy.https in the admin policy ${policyFile} points at this machine`), up.stderr);
