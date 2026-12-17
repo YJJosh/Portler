@@ -1,4 +1,5 @@
 export {
+  assertVolumesOwned,
   forkVolume,
   listProjectVolumes,
   missingManagedVolumes,

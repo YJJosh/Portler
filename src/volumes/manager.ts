@@ -412,6 +412,43 @@ export async function volumeLabels(fullName: string, options: DockerCommandOptio
   return parseInspectLabels(result.stdout);
 }
 
+/** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services
+ * exists in the active set but is not labelled as this project's: the `docker run` script would refuse it and the
+ * service would die at once. Volumes that do not exist yet pass. */
+export async function assertVolumesOwned(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
+  const dockerNames = serviceNames.filter((name) => config.services[name]?.docker !== undefined);
+  const { prefix, owner } = volumeScope(config);
+  const foreign: Array<{ name: string; fullName: string; label: string | undefined }> = [];
+  for (const name of managedVolumesFor(config, dockerNames)) {
+    const fullName = volumeFullName(prefix, name, config.volumeSet);
+    const labels = await volumeLabels(fullName);
+    if (labels === null || ownershipVerdict(labels, owner) === 'owned') continue;
+    foreign.push({ name, fullName, label: labels[PROJECT_LABEL] });
+  }
+  if (foreign.length === 0) return;
+
+  const engine = engineCommandHint();
+  const lines = foreign.map((volume) =>
+    `volume @${volume.name} (${volume.fullName}) is ${volume.label === undefined ? `not labelled ${PROJECT_LABEL}` : `labelled ${PROJECT_LABEL}=${volume.label}`}, ` +
+      `but this checkout expects ${PROJECT_LABEL}=${owner}, so Portler does not mount it.`);
+  const namesOf = (label: string | undefined): string =>
+    foreign.filter((volume) => volume.label === label).map((volume) => shellQuote(volume.fullName)).join(' ');
+  for (const other of new Set(foreign.map((volume) => volume.label))) {
+    if (other === undefined) {
+      lines.push(`A volume without the label was made by hand, by another tool or by an old Portler: check it with "${engine} volume inspect ${namesOf(other)}", and remove it with "${engine} volume rm ${namesOf(other)}" if its data is not needed.`);
+    } else if (!path.isAbsolute(other)) {
+      // A production volume's owner is the project's `name:`, not a folder.
+      lines.push(`${namesOf(other)} holds the data of the production project "${other}".`);
+    } else if (existsSync(other)) {
+      lines.push(`${namesOf(other)} holds the data of ${other}: start the services there (cd ${shellQuote(other)}), not here.`);
+    } else {
+      lines.push(`${other} no longer exists; if its data is not needed, remove it with "${engine} volume rm ${namesOf(other)}".`);
+    }
+  }
+  lines.push('Or start this checkout on its own, new volume set: portler up --volume-set <name>');
+  throw new Error(lines.join('\n'));
+}
+
 /** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a worktree
  * with `worktrees.volumes: share` even with `force`: its volumes are the main checkout's. */
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {

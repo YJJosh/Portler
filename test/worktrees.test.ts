@@ -193,14 +193,18 @@ describe('volume set names', () => {
 
 describe('a volume another checkout uses', () => {
   // A fake `docker` whose `ps` prints the lines in `users` and whose `inspect` says running, for the project in `running`, once
-  // that file exists.
-  async function fakeDocker(): Promise<{ users: string; running: string; calls: string; psFails: string }> {
+  // that file exists. `volume inspect` prints `volumeLabels` once that file exists, else says there is no such volume.
+  async function fakeDocker(): Promise<{ users: string; running: string; calls: string; psFails: string; volumeLabels: string }> {
     const bin = path.join(dir, 'bin');
-    const files = { users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls'), psFails: path.join(dir, 'ps-fails') };
+    const files = {
+      users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls'), psFails: path.join(dir, 'ps-fails'),
+      volumeLabels: path.join(dir, 'volume-labels'),
+    };
     await write(files.users, '');
     await write(
       path.join(bin, 'docker'),
-      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && printf '{"id":"c","labels":{"portler.project":"%s","portler.service":"db"},"running":true}\\n' "$(cat ${files.running})" || exit 1 ;;\nesac\n`,
+      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n` +
+        `  volume) [ -e ${files.volumeLabels} ] && { cat ${files.volumeLabels}; exit 0; }; echo 'Error: No such volume' >&2; exit 1 ;;\n  inspect) [ -e ${files.running} ] && printf '{"id":"c","labels":{"portler.project":"%s","portler.service":"db"},"running":true}\\n' "$(cat ${files.running})" || exit 1 ;;\nesac\n`,
     );
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
@@ -251,6 +255,29 @@ describe('a volume another checkout uses', () => {
     const request = { mode: 'local' as const, requested: ['db'], modeExplicit: false, prod: undefined, setup: undefined, images: undefined };
     assert.equal(await restartAccepts(config, request, null, new Set()), false);
     await write(docker.users, '');
+    assert.equal(await restartAccepts(config, request, null, new Set()), true);
+  });
+
+  it('refuses a volume labelled as another checkout\'s before ports or setup, naming its label and the owner expected', async () => {
+    const docker = await fakeDocker();
+    const config = await loadConfig(await project('wt', `setup: echo ran > ${path.join(dir, 'setup-ran')}\n`));
+    const other = path.join(dir, 'other');
+    await fs.mkdir(other);
+    await write(docker.volumeLabels, JSON.stringify({ 'portler.project': other }));
+
+    const refused = new RegExp(`volume @data \\(\\S+-data\\) is labelled portler.project=${other}, but this checkout expects portler.project=${config.projectDir}`);
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), refused);
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), new RegExp(`holds the data of ${other}: start the services there`));
+    await write(docker.volumeLabels, 'null');
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /is not labelled portler.project, .*\n.*docker volume rm/);
+    await write(docker.volumeLabels, JSON.stringify({ 'portler.project': path.join(dir, 'gone') }));
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /gone no longer exists; if its data is not needed, remove it with "docker volume rm \S+-data"/);
+    await assert.rejects(fs.access(path.join(dir, 'setup-ran')), 'setup did not run');
+    await assert.rejects(fs.access(path.join(config.projectDir, '.portler', 'state.json')), 'no ports were taken');
+
+    const request = { mode: 'local' as const, requested: ['db'], modeExplicit: false, prod: undefined, setup: undefined, images: undefined };
+    assert.equal(await restartAccepts(config, request, null, new Set()), false, 'restart refuses it before it stops anything');
+    await write(docker.volumeLabels, JSON.stringify({ 'portler.project': config.volumeRoot }));
     assert.equal(await restartAccepts(config, request, null, new Set()), true);
   });
 

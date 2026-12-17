@@ -24,7 +24,7 @@ import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.t
 import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import { assertVolumesFree, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
+import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
 import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
@@ -452,6 +452,7 @@ export async function startPhase(
   checkLaunch(config, mode, selectedNames);
   // Before ports and setup: a worktree's setup must not run while another checkout's database holds the shared volume.
   await assertVolumesFree(config, selectedNames);
+  await assertVolumesOwned(config, selectedNames);
 
   // A proxy that is already running keeps its port, and takes its targets' new ports from state.json;
   // only start (and later stop) it when it is not up yet.
