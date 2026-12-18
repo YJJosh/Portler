@@ -112,6 +112,13 @@ describe('checkout in the lists of every project', () => {
     await record(claimed);
     const found = checkoutsByDir().get(claimed);
     assert.deepEqual([found?.kind, found?.main, found?.project], ['main', claimed, 'claimed']);
+    // An empty or relative path in the source names no clone, whatever folder Portler runs in.
+    const loose = await checkout(path.join(root, 'loose-source'));
+    await write(path.join(loose, '.git', 'config'), '[workler-workspace "a"]\n\tpath =\n[workler-workspace "b"]\n\tpath = .\n');
+    await workspace(loose, root, 'cwd');
+    await record(root);
+    assert.equal(checkoutsByDir().get(root)?.kind, 'main');
+    await fs.rm(path.join(root, '.git'), { recursive: true });
   });
 
   it('keeps workspaces that name each other as source as projects of their own', async () => {

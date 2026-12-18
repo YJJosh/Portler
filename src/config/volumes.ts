@@ -297,7 +297,7 @@ async function sourceListsClone(root: string, checkoutRoot: string, workler: str
   const repository = await gitRepository(root).catch(() => undefined);
   const sourceConfig = repository ? await fs.readFile(path.join(repository.commonDir, 'config'), 'utf8').catch(() => '') : '';
   const clones = configSection(sourceConfig, /^\s*\[workler-workspace\s+"[^"]*"\]\s*$/i).map((section) => configValue(section, 'path'));
-  return (await Promise.all(clones.map((clone) => clone !== undefined && samePath(clone, checkoutRoot)))).includes(true) ? 'target' : undefined;
+  return (await Promise.all(clones.map((clone) => clone !== undefined && path.isAbsolute(clone) && samePath(clone, checkoutRoot)))).includes(true) ? 'target' : undefined;
 }
 
 /** The git repository holding `dir`: its common dir (`.git`, a linked worktree's shared one, or a bare repository)
