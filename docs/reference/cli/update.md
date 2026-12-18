@@ -53,7 +53,7 @@ When the [admin policy](/guide/admin-policy) sets `updates.self_update: false`, 
 
 ## With the interactive app
 
-When the [interactive app](/guide/interactive) is installed for the version you run, `update` gets the one of the new release too. Both are downloaded and checked before anything is replaced: the new app file goes into a folder of its own, then the binary is renamed into place, then the old app file is deleted. When one part fails, the old binary and the old app stay and keep working. When the new release has no app, `update` stops; `portler interactive remove` first updates Portler alone.
+When the [interactive app](/guide/interactive) is installed for the version you run, `update` gets the one of the new release too. Both are downloaded and checked before anything is replaced: the new app file goes into a folder of its own, then the binary is renamed into place, then the old app file is deleted. When one part fails, the old binary and the old app stay and keep working. When the new release has no app, `update` stops; `portler interactive remove` first updates Portler alone. An own mirror (`PORTLER_RELEASES_URL`) must also hold `<url>/download/v<version>/SHA256SUMS` and `portler-interactive.js` next to it, or `update` stops when the app is installed.
 
 A `sudo portler update` does not write into the global folder of another user: it updates the binary only, and `portler -i` then offers the matching app.
 
