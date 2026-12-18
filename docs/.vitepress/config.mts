@@ -99,6 +99,7 @@ export default defineConfig({
             { text: 'portler lock', link: '/reference/cli/lock' },
             { text: 'portler init', link: '/reference/cli/init' },
             { text: 'portler update', link: '/reference/cli/update' },
+            { text: 'portler interactive', link: '/reference/cli/interactive' },
             { text: 'portler policy', link: '/reference/cli/policy' },
           ],
         },

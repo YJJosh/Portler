@@ -114,11 +114,12 @@ describe('release workflows', () => {
     assert.deepEqual(refs, ['${{ github.sha }}', '${{ github.sha }}', '${{ github.sha }}']);
   });
 
-  it('take the release files from the four expected artifacts by full path', () => {
+  it('take the release files from the five expected artifacts by full path', () => {
     const text = read('prepare-release.yml');
     assert.doesNotMatch(text, /merge-multiple/);
     assert.match(text, /cp "artifacts\/portler-\$\{target\}\/portler-\$\{target\}\.tar\.gz" "artifacts\/portler-\$\{target\}\/portler-\$\{target\}\.cdx\.json" release\//);
-    assert.match(text, /sha256sum portler-\*\.tar\.gz portler-\*\.cdx\.json install\.sh > SHA256SUMS/);
+    assert.match(text, /sha256sum portler-\*\.tar\.gz portler-\*\.cdx\.json portler-interactive\.js install\.sh > SHA256SUMS/);
+    assert.match(text, /cp artifacts\/portler-interactive\/portler-interactive\.js install\.sh release\//);
   });
 
   it('publish only a tarball whose manifest names portler at the release version, for the public registry', () => {

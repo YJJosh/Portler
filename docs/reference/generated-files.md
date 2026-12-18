@@ -42,12 +42,15 @@ Notes:
 ~/.portler/runs/             a copy of each project's .portler/pids.json while its services run, named by a hash of its path
 ~/.portler/projects/         a record of each project "up" or "restart" ran in (its folder and portler.yml), for "ps --all"
 ~/.portler/runtimes/         Language versions installed for "runtime:", and their release lists
+~/.portler/interactive/      the interactive app of the standalone binary: <version>/app.js, one per Portler version
 ~/.portler/secrets/          values of generate: true env entries and the key of the env checksum (env-checksum.key), one directory per project
 ```
 
 The registry records which project/service reserved which port and bind host, so concurrent `portler up` runs in different projects never hand out the same port. Stale entries (port free again on the recorded host, reservation more than five minutes old, service not running by its project's `pids.json`) are pruned automatically; `portler clean --global` forces a prune, and `portler clean --ports` releases the current project's reservations. If the registry itself is malformed, ordinary commands fail closed rather than discard unknown reservations; `portler clean --global --force` is the explicit reset path.
 
 A record in `projects/` is how [`portler ps --all`](/reference/cli/ps#all-projects-ps-all) knows a project that is not running: `up` and `restart` write it, `down` keeps it, and `clean --global` drops it once the folder is gone and nothing of it is recorded as running.
+
+[`portler interactive install`](/reference/cli/interactive) writes `interactive/<version>/app.js`, and only the standalone binary of that version runs it. A download lies in `interactive/.install-*` until it is checked; one left by a killed install is deleted by the next install or remove once it is an hour old. `portler interactive remove` deletes the files, `portler update` replaces the one of the version it updates, and `clean --global` leaves them alone.
 
 The copies in `runs/` are the record of what a project started once its folder is deleted or moved: [`portler clean --global`](/reference/cli/clean) stops those services by them. A copy goes with the project's last entry, and `clean` drops it with the rest of `.portler/`. When a folder is deleted and made again while its services run (a fresh clone, or `.portler/` removed), the next `up` there warns about each service of the earlier run that still runs and keeps them in a copy of their own (`<hash>.<time>.json`), which `clean --global` stops once the folder is gone and drops once none of it runs.
 

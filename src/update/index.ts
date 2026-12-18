@@ -5,7 +5,7 @@
  * ever waits on the network for it.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +19,7 @@ import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runt
 import { extractFileFromTarGz } from '../runtime/tar.ts';
 import { standalone } from '../standalone.ts';
 import { writeJsonFile } from '../util/json-file.ts';
+import { withInterruptCleanup, withStage } from './stage.ts';
 
 /**
  * `binary`: the standalone executable. `npm`: a global npm install. `project`: a dependency in a project's
@@ -33,8 +34,6 @@ export const CHECK_TIMEOUT_MS = 5_000;
 /** Far larger than the binary (about 120 MB): a broken archive fails instead of filling the disk. */
 const MAX_BINARY_BYTES = 512 * 1024 ** 2;
 const STAGE_PREFIX = '.portler-update-';
-// What fs.mkdtemp makes of STAGE_PREFIX: six letters or digits after it.
-const STAGE_NAME = /^\.portler-update-[A-Za-z0-9]{6}$/;
 
 /** How Portler was installed, from where `file` (this module) lies. */
 export function installKind(file?: string): InstallKind {
@@ -93,6 +92,11 @@ export function isNewer(candidate: string, current: string): boolean {
 /** The GitHub releases page, or the mirror install.sh also reads from PORTLER_RELEASES_URL. */
 export function releasesUrl(): string {
   return (process.env.PORTLER_RELEASES_URL || 'https://github.com/YJJosh/Portler/releases').replace(/\/+$/, '');
+}
+
+/** The folder with the files of release `version`. */
+export function releaseFiles(version: string): string {
+  return `${releasesUrl()}/download/v${version}`;
 }
 
 /** The `latest` entry of portler on the npm registry, or on the registry mirror in PORTLER_NPM_REGISTRY. */
@@ -171,50 +175,38 @@ export async function replaceProblem(target: string): Promise<string | undefined
  * Replaces the binary at `target` with release `version`, as install.sh installs it: the archive must match its
  * SHA256SUMS entry and the binary in it must run and report `version`. It is staged in a private folder next to
  * `target` and renamed over it, so a failure leaves the old binary, and processes still running it keep it.
+ * `swap.before` runs right before that rename, and when it throws, the old binary stays; `swap.after` right after it.
  */
-const INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-
-export async function replaceBinary(target: string, version: string, say: (line: string) => void = () => undefined): Promise<void> {
+export async function replaceBinary(
+  target: string,
+  version: string,
+  say: (line: string) => void = () => undefined,
+  swap: { before?: () => Promise<void>; after?: () => void } = {},
+): Promise<void> {
   const archive = `portler-${process.platform}-${process.arch}.tar.gz`;
-  const base = `${releasesUrl()}/download/v${version}`;
-  await removeStaleStages(path.dirname(target));
-  const tmp = await fs.mkdtemp(path.join(path.dirname(target), STAGE_PREFIX));
+  const base = releaseFiles(version);
   // The staged binary's `--version` run: our own child, still held, so an interrupt may end it.
   let versionRun: ChildProcess | undefined;
-  // Node exits on these without running `finally`, which would leave a large download next to the binary.
-  const interrupted = (signal: NodeJS.Signals): void => {
+  const endVersionRun = (): void => {
     if (versionRun && versionRun.exitCode === null && versionRun.signalCode === null) versionRun.kill('SIGKILL');
-    rmSync(tmp, { recursive: true, force: true });
-    process.exit(128 + os.constants.signals[signal]);
   };
-  for (const signal of INTERRUPTS) process.on(signal, interrupted);
-  try {
-    const sha256 = checksumFor(await fetchText(`${base}/SHA256SUMS`), archive);
-    await downloadVerified(`${base}/${archive}`, path.join(tmp, archive), { algorithm: 'sha256', hex: sha256 });
-    say(`Verified sha256 ${sha256}`);
-    const staged = path.join(tmp, 'portler');
-    await extractFileFromTarGz(path.join(tmp, archive), 'portler', staged, MAX_BINARY_BYTES);
-    await fs.chmod(staged, 0o755);
-    const reported = await runVersion(staged, (child) => (versionRun = child));
-    if (reported !== version) throw new Error(`the v${version} download contains portler ${JSON.stringify(reported)}; nothing was installed`);
-    // Renamed, never written in place: macOS kills a signed binary whose file changed under it.
-    await fs.rename(staged, target);
-  } finally {
-    for (const signal of INTERRUPTS) process.off(signal, interrupted);
-    await fs.rm(tmp, { recursive: true, force: true });
-  }
-}
-
-// An update cut short by SIGKILL or a power loss leaves its staging folder; an hour is far past any live update.
-async function removeStaleStages(dir: string): Promise<void> {
-  const names = await fs.readdir(dir).catch(() => []);
-  for (const name of names) {
-    if (!STAGE_NAME.test(name)) continue;
-    const stage = path.join(dir, name);
-    const stat = await fs.lstat(stage).catch(() => undefined);
-    const stale = stat?.isDirectory() && stat.uid === process.getuid?.() && Date.now() - stat.mtimeMs > 60 * 60 * 1000;
-    if (stale) await fs.rm(stage, { recursive: true, force: true }).catch(() => undefined);
-  }
+  await withStage(path.dirname(target), STAGE_PREFIX, (stage) =>
+    withInterruptCleanup(endVersionRun, async () => {
+      const sha256 = checksumFor(await fetchText(`${base}/SHA256SUMS`), archive);
+      await downloadVerified(`${base}/${archive}`, path.join(stage, archive), { algorithm: 'sha256', hex: sha256 });
+      say(`Verified sha256 ${sha256}`);
+      const staged = path.join(stage, 'portler');
+      await extractFileFromTarGz(path.join(stage, archive), 'portler', staged, MAX_BINARY_BYTES);
+      await fs.chmod(staged, 0o755);
+      const reported = await runVersion(staged, (child) => (versionRun = child));
+      if (reported !== version) throw new Error(`the v${version} download contains portler ${JSON.stringify(reported)}; nothing was installed`);
+      await swap.before?.();
+      // Renamed, never written in place: macOS kills a signed binary whose file changed under it. Synchronous, so no
+      // interrupt comes between the rename and `swap.after`.
+      renameSync(staged, target);
+      swap.after?.();
+    }),
+  );
 }
 
 interface Check {
@@ -293,7 +285,8 @@ export function selfUpdateRefusal(): string | undefined {
 /** Commands people read the output of. Others print for scripts (env, ports, run, render) or run as an entrypoint (start). */
 const NOTICE_COMMANDS = new Set(['up', 'down', 'restart', 'ps', 'logs', 'setup', 'clean', 'check', 'init', 'volumes']);
 
-function enabled(value: string | undefined): boolean {
+/** Whether an on/off environment variable such as CI is on. */
+export function enabled(value: string | undefined): boolean {
   return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
 }
 

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Runs a standalone portler binary through a real project lifecycle, on a machine that has no Node.js.
-# Usage: scripts/smoke-binary.sh <path/to/portler> <expected version> [share address]
-# The share address is an IP of this machine other than loopback; without one, `up --share` is skipped.
+# Usage: scripts/smoke-binary.sh <path/to/portler> <expected version> [share address] [portler-interactive.js]
+# The share address is an IP of this machine other than loopback; without one ("" too), `up --share` is skipped.
+# With the interactive app's file, the binary opens it in a pseudo-terminal (`script` on Linux, `expect` on macOS).
 set -euo pipefail
 
 portler="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 expected_version="$2"
 share_address="${3:-}"
+app="${4:+$(cd "$(dirname "$4")" && pwd)/$(basename "$4")}"
 
 fail() {
   echo "smoke: FAIL: $*" >&2
@@ -155,5 +157,49 @@ done
 kill "$supervisor" 2>/dev/null || true
 wait "$supervisor" 2>/dev/null || true
 grep -q 'port-forward' "$work/kubectl.calls" || fail "the forward supervisor never ran kubectl port-forward"
+
+if [ -n "$app" ]; then
+  step "the interactive app"
+  if "$portler" -i </dev/null >/dev/null 2>"$work/app.log"; then fail "-i ran without a terminal"; fi
+  grep -q 'run "portler interactive install"' "$work/app.log" || { cat "$work/app.log"; fail "-i does not say how to install the app"; }
+  mkdir -p "$PORTLER_GLOBAL_DIR/interactive/$expected_version"
+  cp "$app" "$PORTLER_GLOBAL_DIR/interactive/$expected_version/app.js"
+  [ "$("$portler" __interactive --version)" = "$expected_version" ] || fail "the app does not name version $expected_version"
+  export TERM=xterm-256color
+  status=0
+  if [ "$(uname -s)" = Darwin ]; then
+    # macOS `script` needs a terminal of its own; macOS has `expect`.
+    PORTLER_BIN="$portler" expect -c 'set timeout 60; spawn -noecho $env(PORTLER_BIN) -i
+      expect {
+        "R reload" {}
+        timeout { exit 98 }
+        eof { exit 99 }
+      }
+      send q
+      expect {
+        timeout { exit 97 }
+        eof {}
+      }
+      exit [lindex [wait] 3]' >"$work/app.log" 2>&1 || status=$?
+  else
+    mkfifo "$work/keys"
+    timeout 90 script -qec "'$portler' -i" /dev/null <"$work/keys" >"$work/app.log" 2>&1 &
+    terminal=$!
+    exec 4>"$work/keys"
+    for _ in $(seq 120); do
+      grep -q 'R reload' "$work/app.log" && break
+      kill -0 "$terminal" 2>/dev/null || break
+      sleep 0.5
+    done
+    # An app that already ended reads no keys: its exit code and log say why.
+    (trap '' PIPE; printf q >&4) 2>/dev/null || true
+    wait "$terminal" || status=$?
+    exec 4>&-
+  fi
+  grep -q 'R reload' "$work/app.log" || { cat "$work/app.log"; fail "the app never showed its screen"; }
+  [ "$status" = 0 ] || { cat "$work/app.log"; fail "the app exited $status after q"; }
+  "$portler" interactive remove >/dev/null || fail "interactive remove failed"
+  [ ! -e "$PORTLER_GLOBAL_DIR/interactive" ] || fail "interactive remove left files"
+fi
 
 step "ok"

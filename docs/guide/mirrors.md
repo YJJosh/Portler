@@ -1,6 +1,6 @@
 # Proxies and mirrors
 
-Portler downloads a few things itself: the tools of [`runtime:`](/guide/runtimes), the answers [`portler check`](/reference/cli/check) reads, and new releases for [`portler update`](/reference/cli/update). It also names the images Docker pulls and writes the Dockerfiles of [generated images](/guide/runtimes#in-docker-and-kubernetes-mode). In a company network these often may not go straight to the internet. Portler can go through an HTTP proxy, trust a company CA, and fetch everything from a mirror such as JFrog Artifactory or Nexus.
+Portler downloads a few things itself: the tools of [`runtime:`](/guide/runtimes), the answers [`portler check`](/reference/cli/check) reads, and new releases for [`portler update`](/reference/cli/update) and the [interactive app](/reference/cli/interactive). It also names the images Docker pulls and writes the Dockerfiles of [generated images](/guide/runtimes#in-docker-and-kubernetes-mode). In a company network these often may not go straight to the internet. Portler can go through an HTTP proxy, trust a company CA, and fetch everything from a mirror such as JFrog Artifactory or Nexus.
 
 | You have | Set |
 | --- | --- |
@@ -222,7 +222,7 @@ The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-d
 | What mise downloads for a [`mise:` entry](/guide/runtimes#any-tool-mise-installs) | Yes | Yes, as mise's `url_replacements`; username and password logins, and a token for `api.github.com` |
 | `portler check`: OSV.dev and endoflife.date | Yes | Yes; `PORTLER_OSV_API` and `PORTLER_ENDOFLIFE_API` also replace them |
 | `portler check`: a release's commit (`github.com/<owner>/<repo>.git/git-upload-pack`) | Yes | Yes. An Artifactory generic remote cannot serve it: keep your GitHub rule to `/releases/download/` paths |
-| `portler update` and its new release notice | Yes | Yes; `PORTLER_RELEASES_URL` also replaces the releases page |
+| `portler update`, its new release notice, and `portler interactive install` | Yes | Yes; `PORTLER_RELEASES_URL` also replaces the releases page |
 | `install.sh` | curl's own `HTTPS_PROXY` and CA store | `PORTLER_RELEASES_URL` |
 | Readiness checks (`ready: http://…`) | No: they ask your own services directly | No |
 | Images (`image:`, presets, a generated image's base) | Docker's own settings | `mirrors: images:` or `PORTLER_IMAGE_REPLACEMENTS`; the login is Docker's own (`docker login`) |

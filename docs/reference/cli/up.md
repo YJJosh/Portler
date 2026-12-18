@@ -9,7 +9,7 @@ portler up k8s [service...] [--detach] [--share <target>] [--image <service>=<im
 portler up -i
 ```
 
-`portler up -i` picks services, volume set and share in the [interactive app](/guide/interactive), then runs `portler up -d` with them. It takes no other arguments and needs a terminal and the `portler-interactive` package.
+`portler up -i` picks services, volume set and share in the [interactive app](/guide/interactive), then runs `portler up -d` with them. It takes no other arguments and needs a terminal and the [app](/guide/interactive#install).
 
 ## Behavior
 
