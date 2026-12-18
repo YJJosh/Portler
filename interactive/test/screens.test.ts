@@ -421,7 +421,8 @@ describe('after review', () => {
     const lines = app.render(30, 8);
     assert.equal(lines.length, 8);
     assert.match(lines.join('\n'), /Delete volume/);
-    assert.match(lines.at(-1)!, /y yes/);
+    assert.match(lines.at(-1)!, /terminal too small/, 'no yes to a command that does not show');
+    assert.match(app.render(30, 14).at(-1)!, /y yes/);
   });
 
   it('never draws more lines than the screen has, for a picker or a long confirm', () => {

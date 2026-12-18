@@ -101,6 +101,10 @@ describe('projects with their checkouts', () => {
     const group = groupProjects([moved, DEMO_MAIN])[0]!;
     assert.deepEqual(group.instances.map((instance) => instance.project.dir), [DEMO]);
     assert.equal((planGroup('stop', group) as Plan).steps.length, 1);
+    const stopped = { ...DEMO_MAIN, status: 'stopped' as const, services: [service('web')] };
+    assert.equal(groupProjects([moved, stopped])[0]!.instances[0]!.project.dir, moved.dir, 'the path its services run under');
+    const unknown = project('main', { dir: '/w/main', folder: 'gone' });
+    assert.equal(groupProjects([unknown])[0]!.instances[0]!.name, 'main');
   });
 
   it('groups hundreds of nested workspaces without scanning them for each other', () => {
@@ -202,6 +206,31 @@ describe('the grouped project list', () => {
     assert.match(press('d', 3), /too small/);
     press('y', 3);
     assert.equal(runs.length, 1);
+  });
+
+  it('takes no yes for lines skipped by keys that arrive together or by another width', () => {
+    const { app, runs } = start();
+    app.render(80, 5);
+    app.handleInput('d');
+    app.render(80, 5);
+    for (let count = 0; count < 12; count += 1) app.handleInput(DOWN);
+    assert.match(app.render(80, 5).at(-1)!, /down shows 2 more lines/, 'one step for each frame');
+    for (let count = 0; count < 4; count += 1) {
+      app.handleInput(DOWN);
+      app.render(30, 9);
+    }
+    const wide = app.render(80, 5).join('\n');
+    assert.match(wide, /down shows 3 more lines/, 'another width starts again');
+    app.render(8, 200);
+    app.render(80, 5);
+    app.handleInput('y');
+    assert.equal(runs.length, 0);
+  });
+
+  it('keeps the match selected when an arrow ends the filter', () => {
+    const { type, selected } = start();
+    type('/', ...'search'.split(''), DOWN);
+    assert.match(selected(), /^> {5}search/);
   });
 
   it('names the checkouts a filter hides too, as the action covers the whole project', () => {

@@ -80,15 +80,18 @@ class ListState {
   /** Filter typing and moving; true when the key was used. */
   key(key: string, count: number): boolean {
     if (this.typing) {
-      if (key === 'enter' || key === 'escape' || key === 'down' || key === 'up') this.typing = false;
-      else if (key === 'backspace') this.filter = this.filter.slice(0, -1);
+      if (key === 'enter' || key === 'escape' || key === 'down' || key === 'up') {
+        this.typing = false;
+        return key !== 'down' && key !== 'up';
+      }
+      if (key === 'backspace') this.filter = this.filter.slice(0, -1);
       else if (key === 'space') this.filter += ' ';
       else if (key.length === 1) this.filter += key;
       else return false;
       this.selected = 0;
       this.selectedKey = undefined;
       this.lost = false;
-      return key !== 'down' && key !== 'up';
+      return true;
     }
     if (key === '/') {
       this.typing = true;
@@ -242,10 +245,10 @@ abstract class GroupedScreen<Group extends { whole?: Group }, Item> implements S
       app.say(`The selected ${this.noun} left the list; check the selection and press again`);
       return;
     }
-    const { typing } = this.list;
+    const { filter } = this.list;
     if (this.list.key(key, rows.length)) {
       // Typing a filter selects the first match: an instance, when the project itself does not match.
-      const found = typing ? this.rows(app) : [];
+      const found = this.list.typing && this.list.filter !== filter ? this.rows(app) : [];
       if (found.length > 1 && found[0]!.group.whole) this.list.select(1, found.map((candidate) => this.key(candidate)));
       return;
     }

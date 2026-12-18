@@ -97,7 +97,7 @@ export async function readSnapshot(runner: Runner, cwd: string, onProjects?: (sn
   } else {
     warnings.push((volumes.reason as Error).message);
   }
-  return { ps: parsedPs, volumes: parsedVolumes, warnings };
+  return { ps: parsedPs, volumes: parsedVolumes, warnings: [...new Set(warnings)] };
 }
 
 /** The child a step runs, while it runs: SIGTERM and SIGHUP go to it before the app exits. */

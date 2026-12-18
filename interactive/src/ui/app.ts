@@ -38,12 +38,12 @@ interface ConfirmDialog {
   kind: 'confirm';
   question: string;
   detail: string[];
-  /** A yes counts only once the last line of `detail` was shown; arrows scroll them. */
-  readAll: boolean;
-  /** The first line of `detail` shown, and whether there is more below it. */
+  /** The first line of `detail` shown, and how many the last frame had below. */
   start: number;
   below: number;
-  read?: boolean;
+  /** A yes counts only once every line of `detail` was shown at this width. */
+  read: boolean;
+  width: number;
   onYes: () => void;
 }
 
@@ -214,13 +214,13 @@ export class App {
     };
     if (outcome.confirm) {
       const skipped = (outcome.skipped ?? []).map((reason) => `left out: ${reason}`);
-      this.confirm(outcome.confirm, [...outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), ...skipped], run, outcome.skipped !== undefined);
+      this.confirm(outcome.confirm, [...outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), ...skipped], run);
     }
     else run();
   }
 
-  confirm(question: string, detail: string[], onYes: () => void, readAll = false): void {
-    this.dialog = { kind: 'confirm', question, detail, readAll, start: 0, below: 0, onYes };
+  confirm(question: string, detail: string[], onYes: () => void): void {
+    this.dialog = { kind: 'confirm', question, detail, start: 0, below: 0, read: false, width: 0, onYes };
     // Until a frame shows the whole question, y does nothing (keys typed together arrive before the frame).
     this.confirmFits = false;
     this.host.requestRender();
@@ -271,8 +271,11 @@ export class App {
         this.dialog = undefined;
         dialog.onYes();
       } else if (key === 'n' || key === 'N' || key === 'enter') this.dialog = undefined;
-      else if (dialog.readAll && (key === 'down' || key === 'j') && dialog.below > 0) dialog.start += 1;
-      else if (dialog.readAll && (key === 'up' || key === 'k')) dialog.start = Math.max(0, dialog.start - 1);
+      else if ((key === 'down' || key === 'j') && dialog.below > 0) {
+        dialog.start += 1;
+        // Keys can arrive together: the next step waits for the frame that shows this one.
+        dialog.below = 0;
+      } else if ((key === 'up' || key === 'k')) dialog.start = Math.max(0, dialog.start - 1);
     } else if (dialog.kind === 'picker') {
       if (key === 'up' || key === 'k') dialog.selected = Math.max(0, dialog.selected - 1);
       else if (key === 'down' || key === 'j') dialog.selected = Math.min(dialog.options.length - 1, dialog.selected + 1);
@@ -349,24 +352,20 @@ export class App {
     // Wrapped, not cut: the volume or service names in a question must stay readable.
     const wrap = (line: string): string[] => wrapTextWithAnsi(line, Math.max(10, width));
     if (dialog.kind === 'confirm') {
-      // On a short screen the question stays and the command lines are cut, never the other way round.
+      // On a short screen the question stays and the commands scroll under it. Narrower than wrapped text can get, the
+      // frame cuts it.
       const whole = wrap(theme.bold(dialog.question));
       const question = whole.slice(0, maxLines);
-      // Narrower than wrapped text can get, the frame cuts it.
-      this.confirmFits = question.length === whole.length && width >= 10;
-      const room = maxLines - question.length - 1;
+      const room = Math.max(0, maxLines - question.length - 1);
       const detail = dialog.detail.flatMap((line) => wrap(theme.dim(line)));
-      if (dialog.readAll) {
-        // Once the end was shown, scrolling back up keeps the yes.
-        const lines = Math.max(0, room);
-        dialog.start = Math.max(0, Math.min(dialog.start, detail.length - lines));
-        dialog.below = lines === 0 ? 0 : detail.length - dialog.start - lines;
-        if (lines > 0 && dialog.below <= 0) dialog.read = true;
-        this.confirmFits &&= dialog.read === true;
-        return [...(room >= 0 ? [rule] : []), ...question, ...detail.slice(dialog.start, dialog.start + lines)];
-      }
-      const shown = detail.length > room ? [...detail.slice(0, Math.max(0, room - 1)), theme.dim(`${theme.ellipsis} ${detail.length - Math.max(0, room - 1)} more lines`)].slice(0, Math.max(0, room)) : detail;
-      return [...(room >= 0 ? [rule] : []), ...question, ...shown];
+      // Another width wraps the lines anew, so what was read no longer says what was seen.
+      if (dialog.width !== width) Object.assign(dialog, { width, start: 0, read: false });
+      dialog.start = Math.max(0, Math.min(dialog.start, detail.length - room));
+      dialog.below = room === 0 ? 0 : detail.length - dialog.start - room;
+      const readable = question.length === whole.length && width >= 10;
+      if (readable && room > 0 && dialog.below <= 0) dialog.read = true;
+      this.confirmFits = readable && dialog.read;
+      return [...(maxLines > question.length ? [rule] : []), ...question, ...detail.slice(dialog.start, dialog.start + room)];
     }
     if (dialog.kind === 'picker') {
       dialog.start = windowStart(dialog.selected, dialog.options.length, maxOptions, dialog.start);
@@ -389,7 +388,7 @@ export class App {
   private dialogKeys(dialog: Dialog): string {
     if (dialog.kind === 'confirm') {
       if (this.confirmFits) return 'y yes   n no';
-      return dialog.readAll && dialog.below > 0 ? `down shows ${dialog.below} more line${dialog.below === 1 ? '' : 's'}, then y   n no` : 'too small to show the question: make the terminal larger, or n';
+      return dialog.below > 0 ? `down shows ${dialog.below} more line${dialog.below === 1 ? '' : 's'}, then y   n no` : 'terminal too small   n no';
     }
     if (dialog.kind === 'picker') return 'enter pick   esc cancel';
     return 'enter done   esc cancel';

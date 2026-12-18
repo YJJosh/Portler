@@ -37,7 +37,7 @@ function instanceNames(checkouts: readonly Checkout[]): Map<string, string> {
   for (const checkout of byDir.values()) count.set(plain(checkout), (count.get(plain(checkout)) ?? 0) + 1);
   return new Map([...byDir].map(([dir, checkout]) => {
     const name = plain(checkout);
-    return [dir, checkout.kind === 'main' || count.get(name) === 1 ? name : `${name} (${path.relative(checkout.main, dir)})`];
+    return [dir, dir === checkout.main || count.get(name) === 1 ? name : `${name} (${path.relative(checkout.main, dir)})`];
   }));
 }
 
@@ -47,7 +47,7 @@ const STATE_RANK = { running: 0, unknown: 1, stopped: 2, gone: 2 } as const;
  * known by two paths (one a symbolic link) shows once: an action on the project runs there once. */
 function ordered(instances: Instance[]): Instance[] {
   const rank = (instance: Instance): number => (instance.checkout.kind === 'main' ? -1 : STATE_RANK[projectState(instance.project)]);
-  const sorted = [...instances].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || Number(a.project.dir !== a.checkout.dir) - Number(b.project.dir !== b.checkout.dir) || a.project.dir.localeCompare(b.project.dir));
+  const sorted = [...instances].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || STATE_RANK[projectState(a.project)] - STATE_RANK[projectState(b.project)] || Number(a.project.dir !== a.checkout.dir) - Number(b.project.dir !== b.checkout.dir) || a.project.dir.localeCompare(b.project.dir));
   const listed = new Set(sorted.map((instance) => instance.checkout.dir));
   const inside = new Map<string, Instance[]>();
   for (const instance of sorted) {

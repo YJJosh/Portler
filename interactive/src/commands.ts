@@ -22,8 +22,7 @@ export interface Plan {
   up?: boolean;
   /** For `down` then `up`: what the second step starts, which `u` runs again if a step fails. */
   again?: Relaunch;
-  /** For a whole project: checkouts the steps leave out, each with the reason. Such a question takes a yes only once
-   * all its commands were shown. */
+  /** For a whole project: checkouts the steps leave out, each with the reason. Shown with the question. */
   skipped?: string[];
 }
 
