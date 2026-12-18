@@ -2,7 +2,7 @@
  * docs/reference/configuration.md ("version"). */
 import { compareSemver } from '../compose/release.ts';
 import { VERSION } from '../constants.ts';
-import { adviseToUpdate, ISSUES_URL, updateAdvice, withoutAdvice } from '../update/hint.ts';
+import { adviseToUpdate, ISSUES_URL, updateAdvice, withoutAdvice, writtenForOlderLine } from '../update/hint.ts';
 import { installCommandsFor, installKind } from '../update/index.ts';
 import type { UnknownMap } from '../types/index.ts';
 
@@ -27,9 +27,15 @@ function releaseLine(version: string): string {
   return major === '0' ? `0.${minor}` : major!;
 }
 
-// `0.9.0` for the pre-release `0.9.0-rc.1`: the key takes releases only.
+// `0.9.0` for the pre-release `0.9.0-rc.1`: the key takes releases only, and a pre-release counts as its release.
 function releaseOf(version: string): string {
   return version.split(/[-+]/, 1)[0]!;
+}
+
+// The value a file takes for this Portler: its release, or the first one that knows the key.
+function versionToWrite(current: string): string {
+  const release = releaseOf(current);
+  return compareSemver(release, FIRST_WITH_VERSION) < 0 ? FIRST_WITH_VERSION : release;
 }
 
 /**
@@ -46,7 +52,7 @@ export function checkPortlerVersion(root: UnknownMap, fileName: string, current 
   if (typeof written !== 'string' || !RELEASE_VERSION.test(written)) {
     // `version: "3"` is what a Docker Compose file starts with.
     throw new Error(
-      `${key} must be a Portler release such as ${releaseOf(current)}, got ${JSON.stringify(written)}. ` +
+      `${key} must be a Portler release such as ${versionToWrite(current)}, got ${JSON.stringify(written)}. ` +
         `It is Portler's version, not the project's; most projects leave "${key}:" out`,
     );
   }
@@ -56,14 +62,14 @@ export function checkPortlerVersion(root: UnknownMap, fileName: string, current 
         'older releases know it as "min_portler_version"',
     );
   }
-  if (compareSemver(current, written) < 0) {
+  if (compareSemver(releaseOf(current), written) < 0) {
     throw new Error(`${fileName} is written for Portler ${written} ("${key}:"), but this is Portler ${current}. ${updateAdvice()}`);
   }
-  return releaseLine(current) === releaseLine(written) ? undefined : { key, file: fileName, written, current };
+  return releaseLine(releaseOf(current)) === releaseLine(written) ? undefined : { key, file: fileName, written, current };
 }
 
 function writtenFor({ file, key, written, current }: VersionNotice): string {
-  return `${file} is written for Portler ${written} ("${key}:") and this is Portler ${current}. Things may have changed or been removed since.`;
+  return writtenForOlderLine(file, key, written, current);
 }
 
 function installWritten({ written }: VersionNotice): string {
@@ -79,7 +85,7 @@ export function versionWarning(notice: VersionNotice): string {
   const { key, file, current } = notice;
   return [
     writtenFor(notice),
-    `  If the project works, set "version: ${releaseOf(current)}" in ${file}${key === 'version' ? '' : `, in place of "${key}"`}.`,
+    `  If the project works, set "version: ${versionToWrite(current)}" in ${file}${key === 'version' ? '' : `, in place of "${key}"`}.`,
     `  If it does not, ${installWritten(notice)}`,
     openIssue(notice),
   ].join('\n');

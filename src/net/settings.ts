@@ -354,8 +354,25 @@ function newerPolicyUpdates(root: Record<string, unknown>): { selfUpdate: boolea
   return typeof updates.message === 'string' && updates.message.trim() !== '' ? { selfUpdate, message: updates.message } : { selfUpdate };
 }
 
+let readingPolicy = false;
+
+/** True while a policy's text is read: it has no answer yet, and asking `currentPolicy` for one would read the file again. */
+export function policyIsBeingRead(): boolean {
+  return readingPolicy;
+}
+
 /** Reads a policy's text. Throws on anything Portler does not know, so a policy never half applies. */
 export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv = process.env): Policy {
+  const before = readingPolicy;
+  readingPolicy = true;
+  try {
+    return policyOf(text, file, env);
+  } finally {
+    readingPolicy = before;
+  }
+}
+
+function policyOf(text: string, file: string, env: NodeJS.ProcessEnv): Policy {
   const root = parseYaml(text, file);
   const version = root.version;
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) throw new Error(`${file}: needs "version: ${POLICY_VERSION}"`);
@@ -402,13 +419,6 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
   return { file, network, locked, updates };
 }
 
-let readingPolicy = false;
-
-/** True while `currentPolicy` reads the policy file: it has no answer yet, and asking for one would read the file again. */
-export function policyIsBeingRead(): boolean {
-  return readingPolicy;
-}
-
 let policyCache: { key: string; policy: Policy | undefined; newer?: NewerPolicyError; setAside?: boolean } | undefined;
 
 /**
@@ -436,7 +446,6 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
   if (found) {
     const text = readPolicyText(found.file, found.system);
     try {
-      readingPolicy = true;
       policy = parsePolicy(text, found.file, env);
     } catch (error) {
       if (error instanceof NewerPolicyError) {
@@ -445,8 +454,6 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
         throw newer;
       }
       throw new Error(beforeAdvice((error as Error).message, (problem) => `${problem}; ${POLICY_STOP}`));
-    } finally {
-      readingPolicy = false;
     }
   }
   policyCache = { key, policy };

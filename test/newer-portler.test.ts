@@ -1,23 +1,32 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, mock } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
+import { failedAfterStop, refusedAfterStop } from '../src/cli/commands/restart.ts';
 import { main } from '../src/cli/index.ts';
 import { assertReleaseMinVersion, parseReleaseManifest, type ReleaseManifest } from '../src/compose/release.ts';
 import { loadConfig } from '../src/config/loader.ts';
 import { warnOfNewerPortler } from '../src/config/portler-version.ts';
 import { VERSION } from '../src/constants.ts';
-import { parsePolicy } from '../src/net/settings.ts';
+import { assertRequiredEnv } from '../src/env/index.ts';
+import { currentPolicy, parsePolicy, resetNetworkSettings } from '../src/net/settings.ts';
 import { adviceOf, beforeAdvice, UnknownConfigError, withoutAdvice } from '../src/update/hint.ts';
-import { installCommandsFor, sourceUrl } from '../src/update/index.ts';
+import { installCommandsFor, isNewer, sourceUrl } from '../src/update/index.ts';
+import { busyVolumeMessage } from '../src/volumes/in-use.ts';
 import './own-global-dir.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const ISSUES = 'https://github.com/YJJosh/Portler/issues';
-const script = (version: string) => `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=${version} sh`;
+const INSTALL = "curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh";
+const script = (version: string) => `${INSTALL} | PORTLER_VERSION=${version} sh`;
+/** The `version:` this Portler tells a project to write: its own release, and no release older than the key. */
+const TO_WRITE = isNewer('0.8.0', VERSION.split('-')[0]!) ? '0.8.0' : VERSION.split('-')[0]!;
 const KEEPS_RUNNING = 'node -e "setInterval(() => {}, 1000)"';
 const UPDATE = 'To update, run: git pull';
 const hint = (update = UPDATE, newer = '') => [
@@ -35,8 +44,8 @@ async function project(text: string, files: Record<string, string> = {}): Promis
   return projectDir;
 }
 
-function portler(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): { status: number | null; stdout: string; stderr: string } {
-  return spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], {
+function portler(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}, nodeArgs: string[] = []): { status: number | null; stdout: string; stderr: string } {
+  return spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', ...nodeArgs, cli, ...args], {
     cwd,
     env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), PORTLER_NO_UPDATE_CHECK: '1', ...env },
     encoding: 'utf8',
@@ -51,11 +60,30 @@ async function policy(...lines: string[]): Promise<string> {
   return file;
 }
 
+/** Node arguments that make `portler` take itself for the standalone binary, which is what its install kind goes by. */
+async function asBinary(): Promise<string[]> {
+  const file = path.join(dir, 'as-binary.mjs');
+  await fs.writeFile(file, `globalThis.PORTLER_STANDALONE = ${JSON.stringify({ version: VERSION, presets: {} })};\n`);
+  return ['--import', pathToFileURL(file).href];
+}
+
+/** Runs `work` with PORTLER_POLICY_FILE set in this process. */
+async function underPolicy<T>(file: string, work: () => T | Promise<T>): Promise<T> {
+  process.env.PORTLER_POLICY_FILE = file;
+  resetNetworkSettings();
+  try {
+    return await work();
+  } finally {
+    delete process.env.PORTLER_POLICY_FILE;
+    resetNetworkSettings();
+  }
+}
+
 /** The warning for a file written for `written` under its old key, as `portler` prints it from a checkout. */
 function warning(written: string, install: string): string {
   return [
     `[portler] warning: portler.yml is written for Portler ${written} ("min_portler_version:") and this is Portler ${VERSION}. Things may have changed or been removed since.`,
-    `  If the project works, set "version: ${VERSION}" in portler.yml, in place of "min_portler_version".`,
+    `  If the project works, set "version: ${TO_WRITE}" in portler.yml, in place of "min_portler_version".`,
     `  If it does not, install Portler ${written}: ${install}`,
     `  If you think it should work with ${VERSION}, open an issue at ${ISSUES}`,
     '',
@@ -154,9 +182,35 @@ describe('a portler.yml with something this Portler does not know', () => {
     assert.equal(older.stderr, `[portler] error: portler.yml is written for Portler 999.0.0 ("version:"), but this is Portler ${VERSION}. Ask IT.\n`);
   });
 
-  it('gives the plain command for a mistake in the policy itself, which has no answer yet', async () => {
+  it('takes a policy message of several lines as one line', async () => {
+    const file = await policy('updates:', '  self_update: false', '  message: |', '    Ask IT to update Portler.', '    Call 123.');
+    const cwd = await project('services:\n  api: {command: x, future_key: 1}\n');
+    assert.deepEqual(portler(cwd, ['ports'], { PORTLER_POLICY_FILE: file }).stderr.split('\n').slice(1), [...hint('Ask IT to update Portler. Call 123.'), '']);
+    await fs.mkdir(path.join(cwd, '.portler'));
+    const down = portler(cwd, ['down'], { PORTLER_POLICY_FILE: file });
+    assert.equal(down.status, 0, down.stderr);
+    const lines = down.stderr.split('\n');
+    assert.match(lines[0]!, /^\[portler\] warning: unknown key "services\.api\.future_key"; .*; "down" goes by \.portler\/ alone$/);
+    assert.deepEqual(lines.slice(1), [...hint('Ask IT to update Portler. Call 123.'), '']);
+  });
+
+  it('says what a policy too new to apply says of updates, also where no command has set it aside', async () => {
+    const advice = async (...lines: string[]) => {
+      const file = await policy(...lines);
+      await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('version: 1', 'version: 2'));
+      return underPolicy(file, () => new UnknownConfigError('unknown key "x"').message.split('\n').slice(1));
+    };
+    assert.deepEqual(await advice('updates: {self_update: false, message: "Ask IT."}', 'future_key: 1'), hint('Ask IT.'));
+    assert.deepEqual(await advice('updates: {self_update: false}'), hint('The admin policy of this machine turns "portler update" off; ask whoever manages it.'));
+    assert.deepEqual(await advice('updates: {self_update: true}'), hint());
+    assert.deepEqual(await advice('future_key: 1'), hint());
+    assert.match((await advice('updates: {self_update: "no"}'))[0]!, /a newer release may support this\. The admin policy \S+ is newer than this Portler reads, .*so "portler update" does not replace Portler; ask whoever manages this machine\.$/);
+  });
+
+  it('names a command that runs for a mistake in the policy itself: the install script for the binary, the usual command otherwise', async () => {
     const stop = 'Portler does not run until the admin policy is fixed (ask whoever manages this machine)';
     const cwd = await project('services:\n  api: {command: x}\n');
+    const binary = await asBinary();
     for (const [line, problem] of [
       ['future_key: 1', 'unknown key "future_key"; use "version", "network", "updates"'],
       ['network: {locked: [mirrors, dns]}', 'network.locked must be a list of "mirrors", "proxy"'],
@@ -165,8 +219,31 @@ describe('a portler.yml with something this Portler does not know', () => {
       const run = portler(cwd, ['ports'], { PORTLER_POLICY_FILE: file });
       assert.equal(run.status, 1);
       assert.equal(run.stderr, [`[portler] error: ${file}: ${problem}; ${stop}`, ...hint(), ''].join('\n'));
+      // The binary's "portler update" reads the policy too, and stops at the same mistake.
+      for (const args of [['ports'], ['update']]) {
+        const run = portler(cwd, args, { PORTLER_POLICY_FILE: file }, binary);
+        assert.equal(run.status, 1);
+        assert.equal(run.stderr, [`[portler] error: ${file}: ${problem}; ${stop}`, ...hint(`To update, run: ${INSTALL} | sh`), ''].join('\n'));
+      }
     }
+    // A policy that reads has the binary's own command.
+    const fine = portler(await project('services:\n  api: {command: x, future_key: 1}\n'), ['ports'], { PORTLER_POLICY_FILE: await policy() }, binary);
+    assert.deepEqual(fine.stderr.split('\n').slice(1), [...hint('To update, run: portler update'), '']);
     assert.throws(() => parsePolicy('version: 1\nnetwork: {locked: mirrors}\n', 'policy.yml'), (error: Error) => error.message === 'policy.yml: network.locked must be a list of "mirrors", "proxy"');
+    assert.throws(() => parsePolicy('version: 1\nfuture_key: 1\n', 'policy.yml'), (error: Error) => error.message === ['policy.yml: unknown key "future_key"; use "version", "network", "updates"', ...hint()].join('\n'));
+  });
+
+  it('reads the policy file once for a mistake in it: the advice does not ask the policy while it is read', async () => {
+    const file = await policy('future_key: 1');
+    const open = mock.method(fsSync, 'openSync');
+    syncBuiltinESMExports();
+    try {
+      await underPolicy(file, () => assert.throws(() => currentPolicy(), /unknown key "future_key"/));
+      assert.equal(open.mock.calls.filter((call) => call.arguments[0] === file).length, 1);
+    } finally {
+      open.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('says it for a release manifest of a newer format, and how to update for one that needs a newer Portler', () => {
@@ -180,9 +257,16 @@ describe('a portler.yml with something this Portler does not know', () => {
     const advice = hint().join('\n');
     assert.equal(beforeAdvice(`a\n${advice}`, (fact) => `${fact}; b`), `a; b\n${advice}`);
     assert.equal(beforeAdvice('a', (fact) => `${fact}; b`), 'a; b');
-    // Several facts, one per line, are no advice.
+    assert.equal(beforeAdvice(`a\n${typoHint}`, (fact) => `${fact}; b`), `a; b\n${typoHint}`);
+    // Several facts, one per line, are no advice, and neither are indented lines that open none.
     assert.equal(withoutAdvice('a\nb'), 'a\nb');
     assert.equal(adviceOf('a\nb'), '');
+    const command = 'command "test ! \\\n  -e broken" failed';
+    assert.equal(beforeAdvice(command, (fact) => `${fact}; b`), `${command}; b`);
+    assert.equal(beforeAdvice(`${command}\n${advice}`, (fact) => `${fact}; b`), `${command}; b\n${advice}`);
+    const long = `a${'\n  b'.repeat(20_000)}`;
+    assert.equal(withoutAdvice(long), long);
+    assert.equal(adviceOf(`${long}\n${advice}`), `\n${advice}`);
 
     const lock = { 'portler.lock': '{"portlerLock": 99, "runtimes": {}}' };
     const env = portler(await project('runtime: node@24\nservices:\n  api: {command: x, port: 3000}\n', lock), ['env', 'api']);
@@ -214,6 +298,48 @@ describe('a portler.yml with something this Portler does not know', () => {
       portler(cwd, ['down']);
     }
   });
+
+  it('keeps a restart error with indented lines of its own whole, and what restart adds after it', async () => {
+    const cwd = await project('services:\n  db:\n    image: postgres:17\n    volumes: ["@data:/var/lib/postgresql/data"]\n');
+    const config = await loadConfig(cwd);
+    const busy = busyVolumeMessage(config, [{ name: 'data', fullName: 'shop_data', users: [{ container: 'other-db' }] }]);
+    assert.match(busy, /\n {2}portler volumes fork \S+ <name> && portler up --volume-set <name>$/);
+    let required = '';
+    try {
+      assertRequiredEnv('service "api"', ['API_KEY'], {}, new Set(), { descriptions: new Map([['API_KEY', 'the key of the payment API']]) });
+    } catch (error) {
+      required = (error as Error).message;
+    }
+    assert.match(required, /\n {2}API_KEY: the key of the payment API$/);
+    const advice = hint().join('\n');
+    for (const message of [busy, required]) {
+      const refused = `db exited on its own while restart was stopping api, and starting again is refused: ${message} Nothing was started, so api is stopped.`;
+      assert.equal(refusedAfterStop('db exited on its own while restart was stopping api', message, 'api is'), refused);
+      assert.equal(refusedAfterStop('db exited on its own while restart was stopping api', `${message}\n${advice}`, 'api is'), `${refused}\n${advice}`);
+      const failed = `${message}. Restart had stopped api before this; "portler ps" shows what runs now.`;
+      assert.equal(failedAfterStop(message, 'api'), failed);
+      assert.equal(failedAfterStop(`${message}\n${advice}`, 'api'), `${failed}\n${advice}`);
+    }
+  });
+
+  it('keeps a setup command of several lines whole in what restart says', async () => {
+    const service = (step: string) => `services:\n  api:\n    command: ${JSON.stringify(KEEPS_RUNNING)}\n    setup:\n      - {run: ${JSON.stringify(step)}, always: true}\n`;
+    const cwd = await project(service('true'));
+    try {
+      assert.equal(portler(cwd, ['up', '--detach']).status, 0);
+      await fs.writeFile(path.join(cwd, 'portler.yml'), service('test ! \\\n  -e broken'));
+      await fs.writeFile(path.join(cwd, 'broken'), '');
+      const run = portler(cwd, ['restart', '--setup', 'api']);
+      assert.equal(run.status, 1);
+      assert.equal(
+        run.stderr,
+        '[portler] error: setup service:api: command "test ! \\\n  -e broken" failed (exit code 1). Restart stopped nothing. api is still running. ' +
+          'If the step fails only because the old copy still runs (a file in use, ETXTBSY, a database it holds), run "portler down api", then "portler up -d --setup api".\n',
+      );
+    } finally {
+      portler(cwd, ['down']);
+    }
+  });
 });
 
 describe('version: in portler.yml', () => {
@@ -229,7 +355,7 @@ describe('version: in portler.yml', () => {
   it('refuses a release that does not know the key, and a value that is no Portler release', async () => {
     const stderr = async (line: string) => portler(await project(`${line}\nservices:\n  api: {command: x}\n`), ['ports']).stderr;
     assert.equal(await stderr('version: 0.7.0'), '[portler] error: version must be 0.8.0 or newer, the first Portler release that knows this key, got 0.7.0; older releases know it as "min_portler_version"\n');
-    assert.equal(await stderr('version: "3"'), `[portler] error: version must be a Portler release such as ${VERSION}, got "3". It is Portler's version, not the project's; most projects leave "version:" out\n`);
+    assert.equal(await stderr('version: "3"'), `[portler] error: version must be a Portler release such as ${TO_WRITE}, got "3". It is Portler's version, not the project's; most projects leave "version:" out\n`);
   });
 
   it('says nothing for the same release line', async () => {

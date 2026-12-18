@@ -4,24 +4,50 @@
  * daily update check's cached answer is used when there is one.
  */
 import { VERSION } from '../constants.ts';
-import { policyIsBeingRead } from '../net/settings.ts';
-import { installKind, knownNewerRelease, selfUpdateRefusal, updateCommandFor } from './index.ts';
+import { NewerPolicyError, policyIsBeingRead } from '../net/settings.ts';
+import { installKind, installScript, knownNewerRelease, newerPolicyRefusal, selfUpdateRefusal, updateCommandFor } from './index.ts';
 
 export const ISSUES_URL = 'https://github.com/YJJosh/Portler/issues';
 
-// The policy's answer is not there while its own file is read, and a policy that cannot be read gives none.
-function policyRefusal(): string | undefined {
-  if (policyIsBeingRead()) return undefined;
+// How each advice under an error opens. The texts and `opensAdvice` are both built from these.
+const INDENT = '  ';
+const UPDATE_OPENER = `You are on Portler ${VERSION}; a newer release may support this`;
+const TYPO_OPENER = `If that is not a typo, a newer Portler may support it (you are on ${VERSION}).`;
+const WRITTEN_FOR = ' is written for Portler ';
+const SINCE = ' Things may have changed or been removed since.';
+
+function opensAdvice(line: string): boolean {
+  if (!line.startsWith(INDENT)) return false;
+  const text = line.slice(INDENT.length);
+  return text.startsWith(UPDATE_OPENER) || text.startsWith(TYPO_OPENER) || (text.includes(WRITTEN_FOR) && text.endsWith(SINCE));
+}
+
+/** What Portler says first of a file written for an older release line than its own: a warning, or advice under an error. */
+export function writtenForOlderLine(file: string, key: string, written: string, current: string): string {
+  return `${file}${WRITTEN_FOR}${written} ("${key}:") and this is Portler ${current}.${SINCE}`;
+}
+
+// `broken`: the policy is being read or cannot be read, so no command runs that needs it, `portler update` included.
+function policyAnswer(): { refusal?: string; broken?: true } {
+  if (policyIsBeingRead()) return { broken: true };
+  let refusal: string | undefined;
   try {
-    return selfUpdateRefusal();
-  } catch {
-    return undefined;
+    refusal = selfUpdateRefusal();
+  } catch (error) {
+    // A policy too new to apply is not set aside yet when the first files are read; what it says of updates holds.
+    if (!(error instanceof NewerPolicyError)) return { broken: true };
+    refusal = newerPolicyRefusal(error);
   }
+  // An admin's message may span lines; advice is one line.
+  return refusal === undefined ? {} : { refusal: refusal.trim().replace(/\s*[\r\n]+\s*/g, ' ') };
 }
 
 /** How to update this install, as a sentence; where the admin policy turns `portler update` off, what it says instead. */
 export function updateAdvice(): string {
-  return policyRefusal() ?? `To update, run: ${updateCommandFor(installKind())}`;
+  const { refusal, broken } = policyAnswer();
+  if (refusal !== undefined) return refusal;
+  const kind = installKind();
+  return `To update, run: ${broken && kind === 'binary' ? installScript() : updateCommandFor(kind)}`;
 }
 
 let withAdvice = true;
@@ -36,11 +62,11 @@ export function adviseToUpdate(advise: boolean): void {
 
 function newerPortlerAdvice(typo: boolean): string {
   const update = updateAdvice();
-  if (typo) return `  If that is not a typo, a newer Portler may support it (you are on ${VERSION}). ${update}`;
+  if (typo) return `${INDENT}${TYPO_OPENER} ${update}`;
   const newer = knownNewerRelease();
   return [
-    `  You are on Portler ${VERSION}; a newer release may support this${newer ? ` (${newer} is out)` : ''}. ${update}`,
-    `  If it still fails on the newest Portler, open an issue at ${ISSUES_URL}`,
+    `${INDENT}${UPDATE_OPENER}${newer ? ` (${newer} is out)` : ''}. ${update}`,
+    `${INDENT}If it still fails on the newest Portler, open an issue at ${ISSUES_URL}`,
   ].join('\n');
 }
 
@@ -58,20 +84,29 @@ export class UnknownConfigError extends Error {
   }
 }
 
-// Advice is the indented lines a message ends with; a message of several facts has none indented.
-const ADVICE = /(?:\n {2}\S[^\n]*)+$/;
-
-/** A message without the advice lines it ends with. */
-export function withoutAdvice(message: string): string {
-  return message.replace(ADVICE, '');
+// Advice runs from the first line that opens one to the end. Other indented lines (a command, a list) are not advice.
+function adviceStart(message: string): number {
+  let at = message.indexOf('\n');
+  while (at !== -1) {
+    const end = message.indexOf('\n', at + 1);
+    if (opensAdvice(message.slice(at + 1, end === -1 ? undefined : end))) return at;
+    at = end;
+  }
+  return message.length;
 }
 
-/** The advice lines a message ends with, from their line break on; empty when it has none. */
+/** A message without the advice it ends with. */
+export function withoutAdvice(message: string): string {
+  return message.slice(0, adviceStart(message));
+}
+
+/** The advice a message ends with, from its line break on; empty when it has none. */
 export function adviceOf(message: string): string {
-  return ADVICE.exec(message)?.[0] ?? '';
+  return message.slice(adviceStart(message));
 }
 
 /** `message` with `reword` applied to what it says, so text added at its end stays before the advice. */
 export function beforeAdvice(message: string, reword: (fact: string) => string): string {
-  return `${reword(withoutAdvice(message))}${adviceOf(message)}`;
+  const at = adviceStart(message);
+  return `${reword(message.slice(0, at))}${message.slice(at)}`;
 }

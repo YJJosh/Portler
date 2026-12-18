@@ -486,8 +486,10 @@ describe('version', () => {
     assert.equal(check('0.8.0', '0.9.0')?.written, '0.8.0');
   });
 
-  it('reads a pre-release as older than its release, and never names one as a value', () => {
-    assert.throws(() => check('0.8.0', '0.8.0-rc.1'), /is written for Portler 0\.8\.0 \("version:"\), but this is Portler 0\.8\.0-rc\.1\. /);
+  it('takes a pre-release of this Portler for its release, and never names one as a value', () => {
+    assert.equal(check('0.8.0', '0.8.0-rc.1'), undefined);
+    assert.equal(check('0.9.0', '0.9.3-rc.1'), undefined);
+    assert.throws(() => check('0.8.1', '0.8.0-rc.1'), /is written for Portler 0\.8\.1 \("version:"\), but this is Portler 0\.8\.0-rc\.1\. /);
     const notice = check('0.7.0', '0.8.0-rc.1', 'min_portler_version')!;
     assert.deepEqual(notice, { key: 'min_portler_version', file: 'portler.yml', written: '0.7.0', current: '0.8.0-rc.1' });
     assert.deepEqual(versionWarning(notice).split('\n').filter((line) => !line.includes('install Portler')), [
@@ -496,7 +498,12 @@ describe('version', () => {
       '  If you think it should work with 0.8.0-rc.1, open an issue at https://github.com/YJJosh/Portler/issues',
     ]);
     assert.equal(versionWarning(check('0.8.0', '0.9.2')!).split('\n')[1], '  If the project works, set "version: 0.9.2" in portler.yml.');
-    assert.throws(() => check('3', '0.8.0-rc.1'), /^Error: version must be a Portler release such as 0\.8\.0, got "3"\. /);
+    assert.equal(versionWarning(check('0.8.0', '0.9.0-rc.1')!).split('\n')[1], '  If the project works, set "version: 0.9.0" in portler.yml.');
+    assert.throws(() => check('3', '0.9.0-rc.1'), /^Error: version must be a Portler release such as 0\.9\.0, got "3"\. /);
+  });
+  it('names no value older than the key itself, in the error and in the warning alike', () => {
+    assert.throws(() => check('3', '0.7.0'), /^Error: version must be a Portler release such as 0\.8\.0, got "3"\. /);
+    assert.equal(versionWarning(check('0.1.0', '0.7.0', 'min_portler_version')!).split('\n')[1], '  If the project works, set "version: 0.8.0" in portler.yml, in place of "min_portler_version".');
   });
 
   it('wants an x.y.z release, under one of its two names, and says whose version it is', () => {
@@ -506,7 +513,7 @@ describe('version', () => {
         (error: Error) => error.message === `version must be a Portler release such as 0.9.0, got ${JSON.stringify(value)}. It is Portler's version, not the project's; most projects leave "version:" out`,
       );
     }
-    assert.throws(() => check('3', '0.7.0', 'min_portler_version'), /^Error: min_portler_version must be a Portler release such as 0\.7\.0, got "3"\. .* leave "min_portler_version:" out$/);
+    assert.throws(() => check('3', '0.7.0', 'min_portler_version'), /^Error: min_portler_version must be a Portler release such as 0\.8\.0, got "3"\. .* leave "min_portler_version:" out$/);
     assert.throws(() => checkPortlerVersion({ version: '0.8.0', min_portler_version: '0.8.0' }, 'portler.yml', '0.8.0'), /sets both "version" and "min_portler_version"/);
   });
 
@@ -518,7 +525,7 @@ describe('version', () => {
     try {
       assert.deepEqual((await load('min_portler_version: 0.1.0\nservices:\n  api: {command: x}\n')).versionNotice!.split('\n'), [
         `portler.yml is written for Portler 0.1.0 ("min_portler_version:") and this is Portler ${VERSION}. Things may have changed or been removed since.`,
-        `  If the project works, set "version: ${VERSION}" in portler.yml, in place of "min_portler_version".`,
+        `  If the project works, set "version: ${Number(VERSION.split('.')[0]) === 0 && Number(VERSION.split('.')[1]) < 8 ? '0.8.0' : VERSION.split('-')[0]}" in portler.yml, in place of "min_portler_version".`,
         '  If it does not, install Portler 0.1.0: npm install -g portler@0.1.0',
         `  If you think it should work with ${VERSION}, open an issue at https://github.com/YJJosh/Portler/issues`,
       ]);

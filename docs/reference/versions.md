@@ -25,7 +25,7 @@ By default, a project does not say which Portler it needs. When `portler.yml`, a
   If it still fails on the newest Portler, open an issue at https://github.com/YJJosh/Portler/issues
 ```
 
-After a close match (`did you mean "command"?`) it is one line, as a typo is the likelier cause. Portler asks no server for this; when its daily update check has already found a newer release, the line names it. Where an [admin policy](/guide/admin-policy) turns `portler update` off, the line says what the policy says in place of the command.
+After a close match (`did you mean "command"?`) it is one line, as a typo is the likelier cause. Portler asks no server for this; when its daily update check has already found a newer release, the line names it. Where an [admin policy](/guide/admin-policy) turns `portler update` off, the line says what the policy says in place of the command. For a mistake in the policy file itself, the standalone binary's line names the install script, as `portler update` does not run until the policy is fixed.
 
 A project that only works with an older Portler, because a later one changed or removed something, can say so with [`version:`](/reference/configuration#version). Leave that key out unless you need it.
 
