@@ -26,7 +26,7 @@ export function interactiveArgs(rawArgs: readonly string[]): string[] | undefine
     if (rawArgs.length > 1) throw new UsageError(`-i takes no other arguments: "portler -i" opens the project list, "portler up -i" picks what to start here`);
     return [];
   }
-  if ((rawArgs[0] !== 'up' && !FLAGS.has(rawArgs[0] ?? '')) || !words.some((word) => FLAGS.has(word))) return undefined;
+  if (rawArgs[0] !== 'up' || !words.some((word) => FLAGS.has(word))) return undefined;
   if (rawArgs.length > 2) throw new UsageError('"portler up -i" takes no other arguments: pick services, volume set and share in the app');
   return ['up'];
 }
@@ -35,7 +35,7 @@ export function interactiveArgs(rawArgs: readonly string[]): string[] | undefine
 export function withoutInteractiveForHelp(rawArgs: readonly string[]): string[] {
   const end = rawArgs.indexOf('--');
   const words = end === -1 ? rawArgs : rawArgs.slice(0, end);
-  if (rawArgs[0] !== 'up' || !words.some((word) => word === '-h' || word === '--help')) return [...rawArgs];
+  if ((rawArgs[0] !== 'up' && !FLAGS.has(rawArgs[0] ?? '')) || !words.some((word) => word === '-h' || word === '--help')) return [...rawArgs];
   return rawArgs.filter((word, index) => !(FLAGS.has(word) && (end === -1 || index < end)));
 }
 
