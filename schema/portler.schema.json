@@ -5,10 +5,16 @@
   "description": "Portler configuration. See https://github.com/YJJosh/Portler/blob/main/docs/reference/configuration.md",
   "type": "object",
   "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$",
+      "description": "Leave this key out unless the project needs it. The Portler release this file was written for, e.g. 0.8.0 (Portler's version, not the project's). An older Portler refuses the project and says to update; a Portler of a newer release line warns and goes on."
+    },
     "min_portler_version": {
       "type": "string",
       "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$",
-      "description": "The oldest Portler release this project works with, e.g. 0.7.0. An older Portler refuses the project and says to update."
+      "deprecated": true,
+      "description": "The old name of \"version\", which Portler 0.7 knows the key by. Setting both is an error."
     },
     "name": {
       "type": "string",

@@ -15,6 +15,7 @@ import { NUMERIC } from './versions.ts';
 import { CONFIG_FILE_NAMES } from '../config/loader.ts';
 import { mirrorHosts } from '../net/mirrors.ts';
 import { shellQuote } from '../process/docker.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { isObject } from '../util/guards.ts';
 import { writeFileAtomic } from '../util/json-file.ts';
 
@@ -63,12 +64,12 @@ function parseDownload(value: unknown, where: string): LockedDownload {
   if (!isObject(value)) throw new Error(`${where} must be an object with url, algorithm and checksum`);
   const { url, algorithm, checksum } = value;
   if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new Error(`${where}.url must be an http(s) URL`);
-  if (typeof algorithm !== 'string' || !ALGORITHMS.has(algorithm as Checksum['algorithm'])) throw new Error(`${where}.algorithm must be sha256, sha512 or sha1`);
+  if (typeof algorithm !== 'string' || !ALGORITHMS.has(algorithm as Checksum['algorithm'])) {
+    throw new (typeof algorithm === 'string' ? UnknownConfigError : Error)(`${where}.algorithm must be sha256, sha512 or sha1`);
+  }
   if (typeof checksum !== 'string' || !/^[0-9a-f]+$/.test(checksum)) throw new Error(`${where}.checksum must be lowercase hex`);
   return { url, algorithm: algorithm as Checksum['algorithm'], checksum };
 }
-
-class NewerLockError extends Error {}
 
 function parseLock(file: string, text: string): RuntimeLock {
   const name = path.basename(file);
@@ -79,7 +80,7 @@ function parseLock(file: string, text: string): RuntimeLock {
     throw new Error(`${name} is not valid JSON (${(error as Error).message})`);
   }
   if (!isObject(root)) throw new Error(`${name} must hold a JSON object`);
-  if (typeof root.portlerLock === 'number' && root.portlerLock > FORMAT) throw new NewerLockError(`${name} was written by a newer Portler; update Portler`);
+  if (typeof root.portlerLock === 'number' && root.portlerLock > FORMAT) throw new UnknownConfigError(`${name} was written by a newer Portler`);
   if (root.portlerLock !== FORMAT) throw new Error(`${name} must have "portlerLock": ${FORMAT}`);
   if (!isObject(root.runtimes)) throw new Error(`${name} must have a "runtimes" object`);
   const runtimes = new Map<string, LockedRuntime>();
@@ -94,7 +95,7 @@ function parseLock(file: string, text: string): RuntimeLock {
       if (Object.keys(value.downloads).length === 0) throw new Error(`${where}.downloads names no machine`);
       locked.downloads = {};
       for (const [target, list] of Object.entries(value.downloads)) {
-        if (!TARGET_NAMES.has(target)) throw new Error(`${where}.downloads has an unknown machine "${target}"`);
+        if (!TARGET_NAMES.has(target)) throw new UnknownConfigError(`${where}.downloads has an unknown machine "${target}"`);
         if (!Array.isArray(list) || list.length === 0) throw new Error(`${where}.downloads["${target}"] must list at least one download`);
         locked.downloads[target] = list.map((item, index) => parseDownload(item, `${where}.downloads["${target}"][${index}]`));
       }
@@ -116,7 +117,8 @@ export async function readLock(file: string, config?: string): Promise<RuntimeLo
   try {
     return { ...parseLock(file, text), ...(config === undefined ? {} : { config }) };
   } catch (error) {
-    if (error instanceof NewerLockError) throw error;
+    // A newer Portler wrote it: the advice is to update, not to fix the file.
+    if (error instanceof UnknownConfigError) throw error;
     throw new Error(`${(error as Error).message}. Fix the file, or remove it and run "${lockCommand(config)}"`);
   }
 }

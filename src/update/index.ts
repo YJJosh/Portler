@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../constants.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
-import { currentPolicy, newerPolicy } from '../net/settings.ts';
+import { currentPolicy, newerPolicy, type NewerPolicyError } from '../net/settings.ts';
 import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
 import { selfCommand } from '../process/self.ts';
 import { displayUrl, downloadVerified, fetchText, redirectTarget } from '../runtime/http.ts';
@@ -67,6 +67,35 @@ export function updateCommandFor(kind: InstallKind): string {
     case 'source':
       // A checkout runs its TypeScript directly unless it runs the build in dist/ (`npm run dev:link`).
       return import.meta.url.endsWith('.ts') ? 'git pull' : 'git pull && npm run build';
+  }
+}
+
+/** The first release with a standalone binary, which is what install.sh installs; older ones are npm packages only. */
+const FIRST_BINARY_RELEASE = '0.6.0';
+
+const INSTALL_SCRIPT = "curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh";
+
+/** The command that installs the standalone binary, as the user types it: release `version`, or the newest. */
+export function installScript(version?: string): string {
+  return `${INSTALL_SCRIPT} | ${version === undefined ? '' : `PORTLER_VERSION=${version} `}sh`;
+}
+
+/** The commands that install release `version`, as the user types them: the one that fits `kind`, or both for a
+ * checkout, which does not tell how its users install Portler. Only npm commands for a release without a binary. */
+export function installCommandsFor(kind: InstallKind, version: string): string[] {
+  const npm = `npm install -g portler@${version}`;
+  const scripts = isNewer(FIRST_BINARY_RELEASE, version) ? [] : [installScript(version)];
+  switch (kind) {
+    case 'binary':
+      return scripts.length > 0 ? scripts : [npm];
+    case 'npm':
+      return [npm];
+    case 'project':
+      return [`npm install portler@${version} in the project that depends on it`];
+    case 'npx':
+      return [`npx portler@${version}`];
+    case 'source':
+      return [...scripts, npm];
   }
 }
 
@@ -264,22 +293,38 @@ export async function saveCheck(source: Source, change: Partial<Check>): Promise
   );
 }
 
+/** A release newer than this Portler that the last update check found, read from its cache; it asks no server. */
+export function knownNewerRelease(kind: InstallKind = installKind()): string | undefined {
+  try {
+    const latest = readCheck(readCache(), sourceOf(kind))?.latest;
+    return latest !== undefined && isNewer(latest, VERSION) ? latest : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function available(latest: string, kind: InstallKind): string {
   return `portler ${latest} is available (you have ${VERSION}). ${selfUpdateRefusal() ?? `Run: ${updateCommandFor(kind)}`}`;
 }
 
-/** What the admin policy says instead of updating, when it turns `portler update` off. A policy too new to apply still
- * counts here: its `updates.self_update: false` holds, and one Portler cannot read refuses too. */
+const SELF_UPDATE_OFF = 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
+
+/** What a policy too new to apply says instead of updating: its `updates.self_update: false` holds, and one Portler
+ * cannot read refuses too. */
+export function newerPolicyRefusal(newer: NewerPolicyError): string | undefined {
+  if (newer.selfUpdate === true) return undefined;
+  if (newer.selfUpdate === false) return newer.updateMessage ?? SELF_UPDATE_OFF;
+  return `The admin policy ${newer.file} is newer than this Portler reads, and its "updates" is not as this Portler reads it (updates.self_update must be true or false), so "portler update" does not replace Portler; ask whoever manages this machine.`;
+}
+
+/** What the admin policy says instead of updating, when it turns `portler update` off. A policy set aside as too new
+ * still counts here. */
 export function selfUpdateRefusal(): string | undefined {
   const newer = newerPolicy();
-  if (newer) {
-    if (newer.selfUpdate === true) return undefined;
-    if (newer.selfUpdate === false) return newer.updateMessage ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
-    return `The admin policy ${newer.file} is newer than this Portler reads, and its "updates" is not as this Portler reads it (updates.self_update must be true or false), so "portler update" does not replace Portler; ask whoever manages this machine.`;
-  }
+  if (newer) return newerPolicyRefusal(newer);
   const updates = currentPolicy()?.updates;
   if (updates?.selfUpdate !== false) return undefined;
-  return updates.message ?? 'The admin policy of this machine turns "portler update" off; ask whoever manages it.';
+  return updates.message ?? SELF_UPDATE_OFF;
 }
 
 /** Commands people read the output of. Others print for scripts (env, ports, run, render) or run as an entrypoint (start). */

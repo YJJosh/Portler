@@ -1,3 +1,4 @@
+import { UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { UnknownMap } from '../types/index.ts';
 
@@ -5,7 +6,7 @@ import type { UnknownMap } from '../types/index.ts';
 export const TOP_LEVEL_KEYS = [
   'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'min_portler_version', 'name', 'port_end', 'port_range',
   'port_start', 'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host',
-  'use_env', 'worktrees',
+  'use_env', 'version', 'worktrees',
 ] as const;
 export const SERVICE_KEYS = [
   'build', 'command', 'containerName', 'container_name', 'cwd', 'dependsOn', 'depends_on', 'docker', 'dockerfile',
@@ -20,8 +21,8 @@ function documentedFirst(keys: readonly string[]): string[] {
 }
 
 /**
- * Throws for the first key of `value` not in `allowed`, naming it as `${field}${key}`. `x-` keys pass unless
- * `notes` is false; `source` follows the key's name, e.g. " in preset ./db.yml".
+ * Throws an UnknownConfigError for the first key of `value` not in `allowed`, naming it as `${field}${key}`. `x-`
+ * keys pass unless `notes` is false; `source` follows the key's name, e.g. " in preset ./db.yml".
  */
 export function assertKnownKeys(
   value: UnknownMap,
@@ -31,9 +32,10 @@ export function assertKnownKeys(
 ): void {
   for (const key of Object.keys(value)) {
     if ((notes && key.startsWith('x-')) || allowed.includes(key)) continue;
-    throw new Error(
-      `unknown key "${field}${key}"${source}${didYouMean(key, documentedFirst(allowed))}; allowed keys: ${allowed.join(', ')}` +
-        (notes ? ' (or x-<anything> for notes)' : ''),
+    const suggestion = didYouMean(key, documentedFirst(allowed));
+    throw new UnknownConfigError(
+      `unknown key "${field}${key}"${source}${suggestion}; allowed keys: ${allowed.join(', ')}` + (notes ? ' (or x-<anything> for notes)' : ''),
+      { typo: suggestion !== '' },
     );
   }
 }

@@ -86,6 +86,7 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
   if (args.force && !['remove', 'rm', 'fork'].includes(subcommand)) {
     throw new UsageError('--force only applies to "portler volumes remove" and "portler volumes fork"');
   }
+  if (args.prod && subcommand === 'prune') throw new UsageError('"portler volumes prune" works on development volumes only; it does not take --prod');
 
   const config = applyProduction(await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet }), args.prod);
   const command = (rest: string): string => scopedVolumesCommand(config, rest);

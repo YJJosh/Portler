@@ -183,6 +183,8 @@ export interface DeclaredVolume {
 export type WorktreeVolumes = 'fork' | 'empty' | 'share';
 
 export interface PortlerConfig {
+  /** Set when the file's `version:` names an older release line than this Portler: the warning the CLI prints, for the caller to show. */
+  versionNotice?: string;
   setup?: SetupStep[];
   prod?: ProductionConfig;
   /** Top-level `runtime`: what top-level setup steps and tasks without a service run with. */

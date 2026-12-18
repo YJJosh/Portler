@@ -2,6 +2,7 @@ import { envEntrySecret, envEntryValue, isEnvSpec, mergeEnvMaps } from '../confi
 import { checkoutId, k8sName } from '../config/naming.ts';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { urlHostForm } from '../share/tailnet.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
@@ -37,8 +38,18 @@ export class MissingExportValueError extends Error {}
 /** The name before the dot of `portler.checkout_id`; no service can have it. */
 export const PORTLER_REFERENCE = 'portler';
 
-/** Text that reads as a reference but names nothing known: it may be meant as the text itself. */
-class UnknownReferenceError extends Error {}
+/** Text that reads as a reference but names nothing known: it may be meant as the text itself. `newer`: it names a
+ * property, which a newer Portler may know; `typo` when a close match was named. */
+class UnknownReferenceError extends Error {
+  newer?: { typo: boolean };
+}
+
+function unknownProperty(message: (suggestion: string) => string, property: string, known: Iterable<string>): UnknownReferenceError {
+  const suggestion = didYouMean(property, known);
+  const error = new UnknownReferenceError(message(suggestion));
+  error.newer = { typo: suggestion !== '' };
+  return error;
+}
 
 type ReferenceProperty =
   | 'url'
@@ -235,7 +246,7 @@ const PORTLER_PROPERTIES = ['checkout_id'];
 /** `portler.<property>`: a value of the project itself rather than of a service. */
 function portlerValue(reference: string, property: string, options: ResolveOptions): string {
   if (property !== 'checkout_id') {
-    throw new UnknownReferenceError(`unknown property "${property}" in "${reference}"${didYouMean(property, PORTLER_PROPERTIES)}. Valid properties of portler: ${PORTLER_PROPERTIES.join(', ')}.`);
+    throw unknownProperty((suggestion) => `unknown property "${property}" in "${reference}"${suggestion}. Valid properties of portler: ${PORTLER_PROPERTIES.join(', ')}.`, property, PORTLER_PROPERTIES);
   }
   if (!options.config) throw new Error(`cannot resolve "${reference}" without the project's portler.yml`);
   return checkoutId(options.config);
@@ -272,9 +283,12 @@ function resolveReference(reference: string, assignments: Assignments, options: 
     throw new UnknownReferenceError(`cannot resolve "${reference}": service "${serviceName}" does not exist${didYouMean(serviceName, [...Object.keys(config.services), PORTLER_REFERENCE])}.`);
   }
   const exportNames = exports ? Object.keys(exports) : [];
-  throw new UnknownReferenceError(
-    `unknown property "${property}" in service reference "${reference}"${didYouMean(property, [...REFERENCE_PROPERTIES, ...exportNames])}. ` +
+  throw unknownProperty(
+    (suggestion) =>
+      `unknown property "${property}" in service reference "${reference}"${suggestion}. ` +
       `Valid properties: ${PROPERTY_LIST}${exportNames.length > 0 ? `; exports of ${serviceName}: ${exportNames.join(', ')}` : ''}.`,
+    property,
+    [...REFERENCE_PROPERTIES, ...exportNames],
   );
 }
 
@@ -344,7 +358,7 @@ function orSayHowToKeepText(resolve: () => string, hint: string): string {
   try {
     return resolve();
   } catch (error) {
-    if (error instanceof UnknownReferenceError) throw new Error(`${error.message}${hint}`);
+    if (error instanceof UnknownReferenceError) throw error.newer ? new UnknownConfigError(`${error.message}${hint}`, error.newer) : new Error(`${error.message}${hint}`);
     throw error;
   }
 }

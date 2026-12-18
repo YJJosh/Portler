@@ -304,7 +304,7 @@ describe('a policy newer than this Portler', () => {
   it('applies none of its settings once set aside, but keeps its self_update for portler update', async () => {
     const file = await policy(['version: 2', 'network:', '  mirrors: { urls: { "https://nodejs.org/dist/": "https://policy.example/node/" } }',
       '  proxy: { https: "http://policy-proxy.example:3128" }', '  locked: [mirrors, proxy]', 'updates: { self_update: false, message: Use the package }']);
-    assert.throws(() => currentPolicy(), /is version 2, which needs a newer Portler .*until then only update, down, ps and logs run/);
+    assert.throws(() => currentPolicy(), /is version 2, which needs a newer Portler .*until then only update, down, ps, logs and interactive run/);
     assert.throws(() => mirrorRules(), NewerPolicyError, 'every later read stops too, until it is set aside');
     setNewerPolicyAside();
     assert.equal(currentPolicy(), undefined);
@@ -413,7 +413,7 @@ describe('portler policy and the commands', () => {
     for (const command of ['up', 'policy', 'env']) {
       const result = await run(file, command);
       assert.equal(result.status, 1, command);
-      assert.match(result.stderr, /is version 2, which needs a newer Portler \(this one reads version 1\); update Portler to a version that reads it, or ask whoever manages this machine; until then only update, down, ps and logs run/, command);
+      assert.match(result.stderr, /is version 2, which needs a newer Portler \(this one reads version 1\); update Portler to a version that reads it, or ask whoever manages this machine; until then only update, down, ps, logs and interactive run/, command);
       assert.doesNotMatch(result.stderr, NEWER_WARNING, command);
     }
   });

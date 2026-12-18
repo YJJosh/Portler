@@ -55,7 +55,9 @@ user documentation lives in [`docs/`](docs/).
   only Node's own modules, so the bundle must load nothing else; the build fails
   when it does. To try it without a release, copy it to
   `<PORTLER_GLOBAL_DIR>/interactive/<version>/app.js`, or serve a releases page
-  from localhost with `PORTLER_RELEASES_URL`.
+  from localhost with `PORTLER_RELEASES_URL`. Portler refuses a copy that the
+  group or others can write: give `interactive/` and `<version>/` mode 700 and
+  `app.js` mode 600 (`chmod`), as the install does.
 - The app groups checkouts by `checkout.main` of that JSON (`readCheckoutLink`,
   `src/config/checkouts.ts`); it never guesses a project from folder names.
 - The app reads `portler ps --all --json` and `portler volumes --all --json` and
@@ -139,6 +141,12 @@ network, on any cluster and under Cloudler without being edited.
 - Where Portler can work a value out by itself, prefer that to a setting.
 - `k8s.replicas`, `k8s.volume` and `k8s.env` predate this rule. Do not add
   keys next to them or build on them.
+- Refuse what a newer Portler may know (an unknown key, a value outside a
+  fixed list, an unknown preset or tool) with `UnknownConfigError`
+  (`src/update/hint.ts`): it adds how to update, in the same words everywhere.
+  A plain mistake (a wrong type, a missing value) stays an `Error`.
+- No example or sample sets `version:`. It is only for a project that breaks
+  on a newer Portler; see `docs/reference/configuration.md` ("version").
 
 ## Rules that must hold
 

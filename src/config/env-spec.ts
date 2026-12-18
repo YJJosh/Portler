@@ -1,4 +1,5 @@
 import { isObject } from '../util/guards.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { assertKnownKeys } from './keys.ts';
 import type { UnknownMap } from '../types/index.ts';
 
@@ -59,7 +60,7 @@ function normalizeEnvSpec(raw: UnknownMap, name: string): EnvSpec {
   }
   const required = raw.required;
   if (required !== undefined && required !== null && typeof required !== 'boolean' && required !== 'prod') {
-    throw new Error(`${name}.required must be true, false or "prod"`);
+    throw new (typeof required === 'string' ? UnknownConfigError : Error)(`${name}.required must be true, false or "prod"`);
   }
   if (raw.secret !== undefined && raw.secret !== null && typeof raw.secret !== 'boolean') throw new Error(`${name}.secret must be true or false`);
   if (raw.description !== undefined && raw.description !== null && typeof raw.description !== 'string') {

@@ -1,4 +1,5 @@
 import { applyK8sMode } from './k8s.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { assertKnownKeys } from './keys.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
@@ -110,7 +111,7 @@ export function normalizeTopLevelDockerConfig(
   const build = normalizeDockerBuild(rawService.build, rawService, serviceName);
   const explicitType = optionalString(rawService.type, `services.${serviceName}.type`);
   const volumes = normalizeStringArray(rawService.volumes, `services.${serviceName}.volumes`);
-  if (explicitType !== undefined && explicitType !== 'docker') throw new Error(`services.${serviceName}.type only supports "docker" right now`);
+  if (explicitType !== undefined && explicitType !== 'docker') throw new UnknownConfigError(`services.${serviceName}.type only supports "docker" right now`);
   const hasTopLevelDocker = Boolean(rawImage || build || volumes.length > 0 || explicitType === 'docker');
 
   if (!hasTopLevelDocker) return undefined;
