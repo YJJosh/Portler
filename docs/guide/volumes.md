@@ -1,10 +1,10 @@
 # Volumes
 
-Portler manages project-scoped Docker named volumes for you, with first-class support for **forking data** — made for the git-worktree workflow of testing a migration against a copy of your database.
+Portler manages project-scoped Docker named volumes for you, with built-in support for **forking data** — designed for testing a migration against a copy of your database.
 
 ## Managed `@` volumes
 
-Declare a managed volume by prefixing the source with `@`:
+Declare a managed volume by prefixing its source with `@`:
 
 ```yaml
 services:
@@ -15,54 +15,17 @@ services:
       - '@postgres-data:/var/lib/postgresql/data'
 ```
 
-The built-in [presets](/guide/databases) (`use: postgres@18`) declare one for you: `@<service>-data`.
+Built-in [database presets](/guide/databases) (such as `use: postgres@18`) declare `@<service>-data` for you automatically.
 
-`@postgres-data` becomes the Docker volume `portler-<project>-<hash>-postgres-data`, where `<project>` and `<hash>` come from the project root (under `--prod` with a top-level `name:` it is `portler-<name>--postgres-data` instead, so a release that unpacks into a new folder keeps it; see [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server)). Portler creates it with `portler.*` labels before the first run so it can find it again later. Before mounting it, Portler verifies that project label again (including after a concurrent create race); an unlabelled or foreign volume that merely has the expected name is refused rather than exposed to the service.
+How Portler names and verifies managed volumes:
+
+- **Default name:** `@postgres-data` becomes `portler-<project>-<hash>-postgres-data`, where `<project>` and `<hash>` come from the project root.
+- **Production with `name:`:** Under `--prod` with a top-level `name:`, it becomes `portler-<name>--postgres-data` so a release unpacked into a new folder keeps its data. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server).
+- **Ownership labels:** Portler creates each volume with `portler.*` labels before the first run so it can find it later. Before mounting, Portler re-verifies that project label (including after a concurrent create race) and refuses any unlabelled or foreign volume that merely shares the expected name.
 
 ::: tip Git worktrees and clones
-A git worktree or a Workler clone gets **its own copy** of the data on its first `up`; see [Git worktrees and clones](#git-worktrees-and-clones).
+A git worktree or Workler clone automatically gets **its own copy** of the data on its first `up`; see [Git worktrees and clones](#git-worktrees-and-clones).
 :::
-
-## Git worktrees and clones
-
-A *linked checkout* is a checkout made from another one:
-
-- a linked git worktree (`git worktree add`), made from the main checkout. A worktree of a bare repository is made from the bare repository, and a `portler.yml` in a subfolder from the same subfolder there.
-- a [Workler](https://github.com/YJJosh/Workler) clone, made from the checkout that `workler.root` in its `.git/config` names.
-
-Portler trusts such a link only when the other side confirms this checkout, as git and Workler do:
-
-- a git worktree: the main repository's entry for it (`.git/worktrees/<name>/gitdir`) points back to this folder. After moving a worktree, `git worktree repair` fixes it. Until then, `up`, `restart` and `volumes fork`/`fork-set` refuse to make the moved worktree's `@` volumes (also under `--prod`): they would not count as the worktree's, so the main checkout would never list or prune them. A worktree whose `.git` file names an entry that is not there (one made with `--relative-paths` and moved to another depth, or one whose main checkout moved) only gets a warning, since a copy on a machine without the main checkout looks the same: run `git worktree repair <worktree>` in the main checkout before its first `up`. Its data from before the move stays in the volumes made for the old folder (with `worktrees.volumes: share`, in the main checkout's); after the repair the main checkout lists the old folder as *gone*, and `volumes prune` offers those volumes. Volumes that an older Portler made in a moved worktree carry no link to the main checkout: `portler volumes --all` lists them.
-- a Workler clone: it sits in the source's `.workspaces/<name>` (`.worktrees/<name>` up to Workler 0.4), or, made with `--target` (Workler 0.5+), the source's `.git/config` lists it as `workler-workspace.<name>.path`, or it is a project group's member at `<group>/.workspaces/<workspace>/<project>`, with the source really at `<group>/<project>` and listed by a `project` line in the group's `.workler`. Every Workler version writes one of these, so existing workspaces keep their link; a clone moved by hand loses it, as it does for Workler itself.
-
-A folder with a `.git` file or `workler.root` that the other side does not confirm, such as a downloaded project or a plain copy (`cp -r`) of a worktree folder, is a project of its own: its own volumes, starting empty, and its own generated secrets. Portler prints one warning line naming the folder, why it is not trusted, and the command that fixes it when it really is a worktree or workspace. So a folder cannot claim another project's data or secrets by naming it. For `--prod` and renders, a worktree folder copied to a machine where its main checkout's path is missing or empty (a server) keeps the main checkout's volume names, as before.
-
-Containers, networks and ports are always per checkout. For `@` volumes, the top-level `worktrees.volumes` setting decides, in development:
-
-| `worktrees.volumes` | A linked checkout's `@` volumes |
-| --- | --- |
-| `fork` (default) | Its own. On its first `up`, each one it does not have yet is **copied** from the checkout it was made from (same volume set). One the source does not have starts empty. |
-| `empty` | Its own, starting empty. |
-| `share` | A git worktree uses the main checkout's volumes, so it sees and changes the same data. A Workler clone starts empty: Portler never writes to a clone's source. |
-
-```yaml
-worktrees:
-  volumes: fork
-```
-
-With `fork`, many worktrees can run at the same time, each on its own copy, and a migration on a branch never touches the main checkout's data. Setup steps run again on the copy, so they must be safe to run twice (migrations usually are).
-
-**Copying a running database.** A file copy of a database that is writing is broken, so while it copies Portler pauses (`docker pause`) the source's containers that use the volumes, once for all of them so data spread over several volumes is copied at one point in time, and unpauses them right after; `up` prints which ones. It only pauses containers Portler started for a checkout of the same repository; for any other container it refuses and asks you to stop it. Copies out of one source take turns: a checkout whose turn has not come waits as long as the copy before it runs (up to 30 minutes in all), and prints which checkout it waits for. Ctrl-C stops the copy, removes the partial copy and unpauses them. If Portler is killed during a copy, the next `portler up`, `down`, `restart`, `ps`, `start`, `logs` or `volumes` in any checkout unpauses what it left paused, and the next `up` of the checkout copies again instead of using the partial copy (with `empty` it refuses to start on it and tells you how to remove it). When one of several copies fails, the ones already done are removed too, so all volumes come from one point in time.
-
-**Generated secrets** (`generate: true`) of a git worktree are the main checkout's, and a Workler clone reads the source's (never writing there) before it generates its own, so a copied database keeps working with its password.
-
-**Every volume on this machine.** `portler volumes --all` lists every Portler volume with its project and folder (also when the folder is gone), size, and whether a running container, a stopped one or nothing uses it. It works from any folder and deletes nothing; see [`volumes --all`](/reference/cli/volumes#volumes-all).
-
-**Removed checkouts.** `portler volumes` in the main checkout also lists the volumes of its linked checkouts, with each one's checkout, and marks a checkout that no longer exists as *gone*. `portler volumes prune` lists the volumes of gone checkouts, and `portler volumes prune --yes` deletes them. Once three or more removed checkouts still have volumes, an `up` that copies volumes for a new checkout says so; see [Pruning volumes of removed checkouts](#pruning-volumes-of-removed-checkouts).
-
-With `share`, two databases on one data directory would corrupt it, so `up` refuses to mount a volume that a running container of another checkout or tool uses. It checks before it takes ports or runs setup, names the checkout that uses the volume and prints the commands that free it. Two checkouts that start on the same volume set at the same moment take turns, so only one of them gets the volume. `restart` checks this too, before it stops anything. A worktree's volumes are then the main checkout's, so `portler volumes remove` refuses to delete them from a worktree, even with `--force`, and prints the command to run in the main checkout instead.
-
-Worktrees of a main checkout made with `git init --separate-git-dir` count as separate checkouts, because git's files do not say where that checkout is. Under `--prod` and in `compose render` and `k8s render`, nothing of this applies: a worktree with `portler.yml` at its root uses the main checkout's volume names, and any other checkout its own, as before.
 
 ## Listing volumes
 
@@ -70,39 +33,52 @@ Worktrees of a main checkout made with `git init --separate-git-dir` count as se
 portler volumes
 ```
 
-Lists this project's volumes with their volume set, declaring services, size, the containers using them, and their checkout. In a checkout that linked checkouts were made from, it also lists their volumes, and marks a checkout that no longer exists as *gone*.
+Lists this project's volumes with their volume set, declaring services, size, the containers using them, and their checkout. In a checkout that linked checkouts were made from, it also lists their volumes and marks any checkout whose folder no longer exists as *gone*.
 
-## Forking a volume
+To inspect every Portler volume on this machine across all projects:
+
+```bash
+portler volumes --all
+```
+
+It lists each volume with its project and folder (even when the folder is gone), its size, and whether a running container, a stopped container, or nothing uses it. It works from any folder and deletes nothing; see [`volumes --all`](/reference/cli/volumes#volumes-all).
+
+## Forking a volume {#forking-a-volume}
 
 ```bash
 portler volumes fork <volume> <new-set>
 ```
 
-Clones a volume's data into a `<volume>--<new-set>` variant:
+Clones one volume's data into a `<volume>--<new-set>` variant:
 
 ```bash
 portler volumes fork postgres-data migration
 ```
 
-The copy runs `cp -a` inside a throwaway `alpine:3` container (through your [registry mirror](/guide/mirrors#docker-images), if an image rule names one), so the original is untouched. Copying the files of a running database can give a broken copy, so a volume that a running container mounts is refused: stop it first (`portler down postgres`), or pass `--force` to copy anyway. `<volume>` can be the short name from portler.yml, a `name--set` variant, or the full Docker volume name. Both the source and the newly-created target must carry this project's ownership label; a name match alone never authorizes reading, overwriting, or rollback-removing volume data. The target also gets a random `portler.fork-attempt` label: when two forks into the same new set race, only the one that created the target copies into it, the other stops with "another fork created target volume … at the same time", and a failed copy only removes a target its own attempt created.
+- `<volume>` can be the short name from `portler.yml`, a `name--set` variant, or the full Docker volume name.
+- Portler runs `cp -a` inside a throwaway `alpine:3` container (using your [registry mirror](/guide/mirrors#docker-images) if an image rule matches), leaving the original volume untouched.
+- **Running containers:** Copying files from a running database can corrupt the copy, so Portler refuses a volume mounted by a running container. Stop it first (`portler down postgres`), or pass `--force` to copy anyway.
+- **Ownership checks:** Both the source and the newly created target must carry this project's ownership label. A name match alone never authorizes reading, overwriting, or rollback-removing volume data.
+- **Concurrent forks:** The target gets a random `portler.fork-attempt` label. If two forks into the same new set race, only the creator copies into it while the other stops with `"another fork created target volume … at the same time"`. A failed copy removes only a target its own attempt created.
 
-## Volume sets
+## Volume sets {#volume-sets}
 
 ```bash
 portler up --volume-set <name>
 ```
 
-Runs the stack against the `--<name>` variants of **all** `@` volumes. Without `--volume-set` it runs on the **base set**, the volumes without a `--<name>` part (`-` in the SET column of `portler volumes`). `base` is not a way to name it: `--volume-set base` is a set of its own, and `up` says so when it would create it next to the base set. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
+Runs the stack against the `--<name>` variants of **all** `@` volumes.
 
-`portler restart` comes back on the set a service was started with (it records it), unless you give it another one with `--volume-set`.
-
-[Setup](/guide/setup-and-production) receipts are kept per volume set, so a migration step that ran against one set's database runs again the first time you start another set, such as a fresh empty one. The same happens when `up` creates a volume again after `portler volumes remove`: an empty volume makes every setup step of its set run again.
-
-Starting with a set that was never forked creates a fresh **empty** variant. When the base volume or other sets already exist for that volume — usually a sign of a typo — `up` prints a warning first (with a did-you-mean suggestion) but still proceeds; fork an existing volume instead if you wanted its data.
+- **Base set:** Without `--volume-set`, Portler uses the **base set** — the volumes without a `--<name>` suffix (shown as `-` in the `SET` column of `portler volumes`). `base` does not refer to it: `--volume-set base` is its own set, and `up` warns when it would create it next to the base set.
+- **Environment fallback:** `PORTLER_VOLUME_SET=<name>` sets a default volume set (useful per worktree, for example via direnv).
+- **Allowed names:** Characters `a-z0-9_.-`, no `--`, up to 40 characters long.
+- **`portler restart`:** Keeps the volume set a service was started with (recorded automatically) unless you pass another `--volume-set`.
+- **Setup receipts:** [Setup](/guide/setup-and-production) receipts are stored per volume set, so a migration step that ran on one set runs again the first time you start another set (such as an empty one). The same happens when `up` recreates a volume after `portler volumes remove`: an empty volume re-runs every setup step of its set.
+- **Unforked sets:** Starting a set that was never forked creates a fresh **empty** variant. When the base volume or other sets already exist — often a sign of a typo — `up` prints a warning with a did-you-mean suggestion, then proceeds. Fork an existing volume first if you wanted its data.
 
 ### A second dataset in one checkout
 
-Volume sets give one checkout several datasets, for example to try a destructive migration and keep the original:
+Volume sets let one checkout keep multiple datasets, for example to test a destructive migration while keeping the original data safe:
 
 ```bash
 portler down
@@ -113,9 +89,10 @@ portler down
 portler volumes remove-set migration --yes
 ```
 
-[`fork-set`](/reference/cli/volumes#volumes-fork-set-new-set) copies every volume of the active set (all or none); [`fork`](#forking-a-volume) copies one. [`remove-set`](/reference/cli/volumes#volumes-remove-set-set-yes) deletes a whole set again, never the base set.
+- [`fork-set`](/reference/cli/volumes#volumes-fork-set-new-set) copies every volume of the active set (all or none); [`fork`](#forking-a-volume) copies one.
+- [`remove-set`](/reference/cli/volumes#volumes-remove-set-set-yes) deletes a whole set, never the base set.
 
-A linked checkout does not need this: it gets its own copy anyway (see [Git worktrees and clones](#git-worktrees-and-clones)).
+A linked checkout does not need manual volume sets: it gets its own copy automatically (see [Git worktrees and clones](#git-worktrees-and-clones)).
 
 ## Removing volumes
 
@@ -123,19 +100,113 @@ A linked checkout does not need this: it gets its own copy anyway (see [Git work
 portler volumes remove <volume> [--force]
 ```
 
-Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume. In a linked git worktree with `worktrees.volumes: share` it refuses, because the volumes are the main checkout's; run it there.
+Removes a project volume:
 
-`portler volumes remove-set <set> --yes` removes every volume of one set this way, refusing the whole set while a container uses any of them.
+- Requires the project ownership label and refuses while a running container mounts the volume.
+- `--force` bypasses only the in-use check — it never authorizes deleting an unlabelled or foreign volume.
+- In a linked git worktree with `worktrees.volumes: share`, `remove` refuses (even with `--force`) because the volumes belong to the main checkout, and prints the command to run in the main checkout instead.
 
-## Pruning volumes of removed checkouts
+To remove every volume in a volume set:
+
+```bash
+portler volumes remove-set <set> --yes
+```
+
+It applies the same checks and refuses the whole set if a container uses any volume in it.
+
+**Legacy unlabelled volumes:** Older Portler versions could leave a managed-name volume unlabelled. Inspect it yourself with `docker volume inspect <name>`, confirm its data is disposable, and delete it manually with `docker volume rm <name>`. Portler deliberately provides no ownership bypass.
+
+## Git worktrees and clones {#git-worktrees-and-clones}
+
+A *linked checkout* is a checkout created from another one:
+
+- A linked git worktree (`git worktree add`), created from the main checkout. A worktree of a bare repository links to the bare repository, and a `portler.yml` in a subfolder links to the same subfolder there.
+- A [Workler](https://github.com/YJJosh/Workler) clone, created from the checkout named by `workler.root` in its `.git/config`.
+
+Containers, networks, and ports are always per checkout. For `@` volumes in development, top-level `worktrees.volumes` controls what a linked checkout gets:
+
+```yaml
+worktrees:
+  volumes: fork
+```
+
+| `worktrees.volumes` | A linked checkout's `@` volumes |
+| --- | --- |
+| `fork` (default) | Its own. On its first `up`, each volume it does not have yet is **copied** from the source checkout (same volume set). Any volume the source does not have starts empty. |
+| `empty` | Its own, starting empty. |
+| `share` | A git worktree uses the main checkout's volumes, seeing and changing the same data. A Workler clone starts empty: Portler never writes to a clone's source. |
+
+With `fork`, many worktrees can run at once on separate copies, and a branch migration never touches the main checkout's data. Setup steps run again on the copy, so they must be safe to run twice (migrations usually are).
+
+**Generated secrets (`generate: true`):** A git worktree shares the main checkout's generated secrets. A Workler clone reads the source's generated secrets (without writing there) before generating its own, so a copied database keeps working with its password.
+
+**Exceptions:**
+
+- Worktrees of a main checkout created with `git init --separate-git-dir` count as separate checkouts, because git's files do not record where that checkout lives.
+- Under `--prod`, `compose render`, and `k8s render`, `worktrees.volumes` does not apply: a worktree with `portler.yml` at its root uses the main checkout's volume names, and any other checkout uses its own, as before.
+
+### Copying from a running database (`fork`)
+
+File-copying a database while it writes corrupts the copy, so Portler coordinates the copy automatically:
+
+- **Consistent pause:** Portler pauses (`docker pause`) the source's containers using those volumes — once across all of them so multi-volume data comes from one point in time — and unpauses them right after. `up` prints which containers it paused.
+- **Only Portler containers:** Portler pauses only containers it started for a checkout of the same repository. If any other container uses the volume, Portler refuses and asks you to stop it.
+- **Taking turns:** Concurrent copies from the same source take turns. A waiting checkout waits as long as the previous copy runs (up to 30 minutes total) and prints which checkout it is waiting for.
+- **Ctrl-C and crash recovery:**
+  - Pressing Ctrl-C stops the copy, removes the partial copy, and unpauses the source containers.
+  - If Portler is killed mid-copy, the next `up`, `down`, `restart`, `ps`, `start`, `logs`, or `volumes` in any checkout unpauses any left-paused containers.
+  - The next `up` in the interrupted checkout copies again instead of using the partial copy. (With `empty`, Portler refuses to start on a partial copy and prints how to remove it.)
+  - If one of several copies fails, any volumes already copied in that run are removed too, so all volumes stay from one point in time.
+
+### Sharing volumes (`share`)
+
+Two databases writing to the same data directory would corrupt it, so `share` enforces single-writer access:
+
+- `up` refuses to mount a volume used by a running container from another checkout or tool. It checks before allocating ports or running setup, names the checkout using the volume, and prints the commands to free it.
+- Two checkouts starting on the same volume set at the same moment take turns so only one gets the volume.
+- `restart` runs the same check before stopping anything.
+- Because the volumes belong to the main checkout, `portler volumes remove` refuses to delete them from a worktree (even with `--force`) and prints the command to run in the main checkout.
+
+### How Portler verifies linked checkouts
+
+Portler trusts a linked checkout only when the other side confirms it, just as git and Workler do. This stops a downloaded archive or a plain `cp -r` copy of a worktree from claiming another project's data or secrets.
+
+If the other side does not confirm the link:
+
+- The folder is treated as its own project with empty volumes and its own generated secrets.
+- Portler prints one warning line naming the folder, why it is not trusted, and the command that fixes it if it really is a worktree or workspace.
+- Under `--prod` and renders, a worktree folder copied to a machine where its main checkout's path is missing or empty (such as a server) keeps the main checkout's volume names, as before.
+
+::: details Git worktree verification and moved worktrees
+- For a git worktree, the main repository's `.git/worktrees/<name>/gitdir` must point back to this folder.
+- **After moving a worktree:** Run `git worktree repair`. Until you do, `up`, `restart`, and `volumes fork`/`fork-set` refuse to create the moved worktree's `@` volumes (including under `--prod`) — otherwise they would not count as the worktree's and the main checkout could never list or prune them.
+- **Missing worktree entry:** If a worktree's `.git` file points to an entry that is not there (for example, created with `--relative-paths` and moved to another depth, or its main checkout moved), Portler prints only a warning because a copy on another machine looks the same. Run `git worktree repair <worktree>` in the main checkout before its first `up`.
+- **Pre-move data:** Data from before the move stays in the volumes made for the old folder (or in the main checkout's volumes under `worktrees.volumes: share`). After repair, the main checkout lists the old folder as *gone*, and `volumes prune` offers those volumes.
+- **Older Portler versions:** Volumes created in a moved worktree by an older Portler carry no link to the main checkout; `portler volumes --all` lists them.
+:::
+
+::: details Workler workspace verification
+Portler confirms a Workler clone when any of the following holds (every Workler version writes one of these):
+
+- It sits in the source's `.workspaces/<name>` (`.worktrees/<name>` up to Workler 0.4).
+- Created with `--target` (Workler 0.5+), it is listed in the source's `.git/config` as `workler-workspace.<name>.path`.
+- It is a project group member at `<group>/.workspaces/<workspace>/<project>`, with the source at `<group>/<project>` and listed by a `project` line in the group's `.workler`.
+
+Moving a Workler clone by hand breaks this link, just as it does for Workler itself.
+:::
+
+## Pruning volumes of removed checkouts {#pruning-volumes-of-removed-checkouts}
 
 ```bash
 portler volumes prune [--yes]
 ```
 
-Lists the volumes Portler made for linked checkouts of this repository whose folder no longer exists (and, for a git worktree, that git no longer lists either). With `--yes` it deletes them. It only touches a volume labelled as made for that checkout from this one, named for it, and unused; it checks the labels again right before deleting. A volume a container still uses is skipped, with the `docker stop` command for that container. A folder that is only missing (git still lists the worktree, or it may be on a disk that is not mounted: the nearest folder that still exists is empty, or is where a disk would be mounted, such as `/Volumes`, `/mnt` or `/media/<user>`) does not count as gone.
+Lists volumes Portler created for linked checkouts of this repository whose folder no longer exists (and, for a git worktree, that git no longer lists either). Pass `--yes` to delete them.
 
-Older Portler versions could leave a managed-name volume unlabelled. Inspect such a legacy volume yourself with `docker volume inspect <name>`; after confirming its data is disposable, remove it manually with `docker volume rm <name>`. Portler deliberately provides no ownership bypass.
+- **Reminder during `up`:** Once three or more removed checkouts still have volumes, an `up` that copies volumes for a new checkout tells you so.
+- **Safety checks:** `prune` only touches a volume labelled as made for that checkout from this one, named for it, and unused. It re-checks the labels right before deleting.
+- **In-use volumes:** Any volume still used by a container is skipped, with the `docker stop` command for that container.
+- **Missing vs gone:** A folder that is only missing does not count as gone — for instance, if git still lists the worktree, or if it may live on an unmounted disk (the nearest existing parent folder is empty, or is a mount point such as `/Volumes`, `/mnt`, or `/media/<user>`).
 
 ## Requirements
 
