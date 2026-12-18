@@ -211,11 +211,11 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     const names = dead.map((service) => service.name).join(', ');
     return { blocked: `${names} died; u with nothing new picked starts ${dead.length === 1 ? 'it' : 'them'} again as recorded, or run portler down first` };
   }
+  // The proxy of a `proxy:` block is a local process in either mode.
+  const live = runningServices(project).filter((service) => !(project.projectUrl !== null && service.name === PROXY));
   if (setChanged || shareChanged) {
     // `up docker` runs every service in a container, plain `up` only the ones with an image; the JSON does not say
     // which started the stack, so the app does not guess. (One local service means plain `up`.)
-    // The proxy of a `proxy:` block is a local process in either mode.
-    const live = runningServices(project).filter((service) => !(project.projectUrl !== null && service.name === PROXY));
     if (live.length > 0 && live.every((service) => service.mode === 'docker')) {
       return { blocked: `${title(project)} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
     }
@@ -242,8 +242,12 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ` and ${wanted.length === 1 ? 'mounts' : 'mount'} no volume of a set, so the set changes nothing` : '';
     return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already${noSet}; r restarts` };
   }
-  // `restart` replays each service's recorded set and --prod; a service that never ran with them needs them named.
-  return { up: true, steps: [step(project.dir, ['restart', ...toStart, ...prod, ...settingArgs({ volumeSet: target, share: null }, false), ...fileArgs(project)], env)] };
+  // `restart` replays each service's recorded run mode, set and --prod; one that never ran with them needs them named.
+  const modes = new Set(live.map((service) => service.runMode ?? (service.mode === 'docker' ? 'unknown' : 'local')));
+  if (modes.size > 1 || modes.has('unknown')) {
+    return { blocked: `Portler cannot tell whether ${title(project)} was started with "portler up docker"; run portler restart [docker] ${toStart.join(' ')} yourself` };
+  }
+  return { up: true, steps: [step(project.dir, ['restart', ...(modes.has('docker') ? ['docker'] : []), ...toStart, ...prod, ...settingArgs({ volumeSet: target, share: null }, false), ...fileArgs(project)], env)] };
 }
 
 /**

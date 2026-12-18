@@ -5,6 +5,8 @@ import path from 'node:path';
 export interface Service {
   name: string;
   mode: 'local' | 'docker' | 'k8s' | null;
+  /** `docker` when `up docker` started it; null or absent when not known. */
+  runMode?: 'local' | 'docker' | 'k8s' | null;
   prod: boolean;
   pid: number | null;
   status: 'running' | 'dead' | 'unknown' | 'stopped';

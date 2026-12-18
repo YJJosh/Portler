@@ -35,7 +35,7 @@ export function service(name: string, fields: Partial<Service> = {}): Service {
 }
 
 export function running(name: string, fields: Partial<Service> = {}): Service {
-  return service(name, { mode: 'local', pid: 100, status: 'running', via: 'pid', startedAt: '2026-12-17T08:00:00.000Z', ...fields });
+  return service(name, { mode: 'local', runMode: 'local', pid: 100, status: 'running', via: 'pid', startedAt: '2026-12-17T08:00:00.000Z', ...fields });
 }
 
 export function project(name: string, fields: Partial<Project> = {}): Project {

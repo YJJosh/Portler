@@ -14,6 +14,7 @@ import {
   type Outcome,
   type Plan,
 } from '../src/commands.ts';
+import type { Project } from '../src/data.ts';
 import { GONE, HOME, OLD, SHOP, TODO, VOLUMES, project, running, service, volume } from './fixtures.ts';
 
 function plan(outcome: Outcome): Plan {
@@ -28,6 +29,17 @@ function args(outcome: Outcome): string[][] {
 const keep = { services: [], volumeSet: undefined, share: undefined };
 
 describe('up', () => {
+  it('starts another service of a running stack in the mode the stack was started in, and never guesses it', () => {
+    const container = { mode: 'docker' as const, container: 'c' };
+    const stack = (...services: Project['services']): Project => project('box', { status: 'running', services: [...services, service('worker')] });
+    assert.deepEqual(args(planUp(stack(running('web', { ...container, runMode: 'docker' })), keep)), [['restart', 'docker', 'worker']]);
+    assert.deepEqual(args(planUp(stack(running('db', container)), keep)), [['restart', 'worker']], 'a container of a plain up');
+    for (const unclear of [stack(running('web', { ...container, runMode: null })), stack(running('web', { ...container, runMode: 'docker' }), running('api'))]) {
+      const outcome = planUp(unclear, keep);
+      assert.ok(isBlocked(outcome) && /cannot tell whether box was started with "portler up docker"/.test(outcome.blocked));
+    }
+  });
+
   it('starts a stopped project with up -d and the picked services, volume set and share, in its folder', () => {
     const outcome = planUp(OLD, { services: ['app'], volumeSet: 'feature-x', share: 'tailscale' });
     assert.deepEqual(args(outcome), [['up', '-d', 'app', '--volume-set', 'feature-x', '--share', 'tailscale']]);
