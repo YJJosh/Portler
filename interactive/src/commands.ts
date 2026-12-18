@@ -214,10 +214,10 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   // The proxy of a `proxy:` block is a local process in either mode.
   const live = runningServices(project).filter((service) => !(project.projectUrl !== null && service.name === PROXY));
   if (setChanged || shareChanged) {
-    // `up docker` runs every service in a container, plain `up` only the ones with an image; the JSON does not say
-    // which started the stack, so the app does not guess. (One local service means plain `up`.)
+    // A stack with only containers may come from `up docker` or from plain `up`; the app leaves starting it anew
+    // with other settings to the user.
     if (live.length > 0 && live.every((service) => service.mode === 'docker')) {
-      return { blocked: `${title(project)} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
+      return { blocked: `${title(project)} runs only in containers; to change its settings run portler down, then portler up -d (or portler up docker -d) with the new ones` };
     }
     if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${title(project)} runs with --prod, which takes no --share` };
     if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${title(project)}'s services run on different volume sets; pick one first` };

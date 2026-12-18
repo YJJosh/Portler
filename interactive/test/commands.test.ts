@@ -246,9 +246,9 @@ describe('what the project records', () => {
     assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; backspace clears the picks/);
   });
 
-  it('does not relaunch a stack that runs only in containers, as up and up docker look the same', () => {
+  it('does not relaunch a stack that runs only in containers with new settings', () => {
     const boxed = project('boxed', { status: 'running', services: [running('db', { mode: 'docker', container: 'b-db' }), running('cache', { mode: 'docker', container: 'b-c' })] });
-    assert.match((planUp(boxed, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers, maybe from "portler up docker"/);
+    assert.match((planUp(boxed, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers; .* portler up docker -d/);
     const proxied = project('boxed2', { status: 'running', projectUrl: 'http://localhost:51990', services: [running('db', { mode: 'docker', container: 'b2-db' }), running('proxy')] });
     assert.match((planUp(proxied, { services: [], volumeSet: undefined, share: 'tailscale' }, [], {}) as { blocked: string }).blocked, /only in containers/);
     const k8s = project('k2', { services: [service('web', { status: 'dead', mode: 'k8s' })] });
