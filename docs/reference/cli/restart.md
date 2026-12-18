@@ -8,7 +8,7 @@ portler restart [docker] [service...] [--prod] [--setup|--no-setup] [--image <se
 
 ## Behavior
 
-- Stops the named services (all by default) and starts them again **detached**, like `up -d`.
+- Stops the named services and starts them again **detached**, like `up -d`. Without names it stops every recorded service and starts every service in `portler.yml`, also ones that did not run.
 - Restarted services keep their previously assigned ports whenever they are still free.
 - `portler restart api` restarts a single service: dependencies that are **not** running are started too; running ones are left untouched. Running means what [`portler ps`](/reference/cli/ps) reports as running: a Docker dependency whose `docker run` process is gone but whose container runs on counts, and so does one whose container cannot be inspected, rather than having its container replaced.
 - `portler restart docker api` restarts in [Docker mode](/guide/docker#docker-mode-portler-up-docker).

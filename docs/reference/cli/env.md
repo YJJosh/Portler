@@ -35,12 +35,14 @@ Port assignments for running services are preserved when missing or stale state 
 
 ```bash
 $ portler env backend
-PORTLER_SERVICE_NAMES=backend,frontend,postgres
+DATABASE_URL="***"
+PORT=51235
 PORTLER_BACKEND_PORT=51235
 PORTLER_BACKEND_URL=http://localhost:51235
 ...
-DATABASE_URL="***"
-PORT=51235
+PORTLER_SERVICE_NAMES="backend,frontend,postgres"
 ```
+
+Keys are sorted by name. A value with other characters than letters, digits and `_ . / : @ -` is put in double quotes, so a shell can read the output.
 
 `DATABASE_URL` reads the preset's `POSTGRES_PASSWORD` through an export, so it is masked; `portler env backend --reveal` prints `DATABASE_URL=postgres://postgres:postgres@localhost:51234/app`.

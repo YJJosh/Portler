@@ -13,6 +13,7 @@ proxy:
 ```text
 $ portler up
 SERVICE   PORT   URL
+--------  -----  ----------------------
 ...
 [portler] project url: http://localhost:52000
 ```
@@ -41,52 +42,6 @@ Requests to `http://localhost:52000/api/...` go to `backend`; everything else go
 - WebSocket upgrades are proxied transparently, so dev-server HMR works through the project URL.
 - When a routed service is down, the proxy answers `502 Bad Gateway` with a message naming the service.
 - When `portler up api` or `portler restart api` starts a routed service on a new port (its old one was taken), a proxy that is already running follows it within a second.
-
-### Behind a TLS edge
-
-Portler can be the app-level single endpoint behind a separate TLS-terminating edge. It does **not** terminate TLS, authenticate clients, or replace a firewall. Keep backend ports private, and restrict network access to the proxy to your edge where possible:
-
-```yaml
-host: 127.0.0.1                 # backend assignments stay private
-proxy:
-  host: 0.0.0.0                 # only the proxy listens on external interfaces
-  port: 8080
-  allowed_hosts: [app.example]
-  trusted_proxies: [10.0.0.10]   # exact source IP Portler sees for your TLS edge
-  routes:
-    /api: backend
-    /: frontend
-services:
-  backend:
-    command: node api.js
-    port: 4000
-    port_env: PORT
-  frontend:
-    command: node web.js
-    port: 3000
-    port_env: PORT
-```
-
-Have the edge forward the public `Host: app.example`, and set `X-Forwarded-Proto: https`, `X-Forwarded-Host: app.example`, and a sanitized `X-Forwarded-For` IP chain. Configure applications to consume these headers **only from Portler**, not from arbitrary callers. For a same-machine edge, the proxy can stay bound to loopback; explicitly allowlist the edge's actual loopback source IP instead. A numeric proxy port is preferred, not guaranteed: if busy, Portler allocates another port. Check `portler ports` and point the edge at the assigned port.
-
-**Trust boundary:** `proxy.trusted_proxies` is an array of exact IPv4/IPv6 addresses, default `[]`. There is no implicit loopback trust, hostname resolution, wildcard, subnet/CIDR, or hop-count trust. IPv6 spellings are normalized, and IPv4-mapped IPv6 socket peers (such as `::ffff:10.0.0.10`) match the corresponding IPv4 entry. Do not include clients, shared/uncontrolled proxies, or an address shared by untrusted callers through NAT. The allowlist trusts the immediate peer to report original metadata honestly; it does not authenticate that metadata itself.
-
-::: warning Existing edge deployments
-Incoming forwarding headers are no longer passed through by default. If an existing TLS edge relied on that behavior, sanitize its headers and explicitly configure `trusted_proxies` so applications continue seeing the original HTTPS scheme and hostname. Local development needs no trust entries.
-:::
-
-**The edge must remove or overwrite client-supplied forwarding headers before setting its own.** In a multi-edge deployment, each trusted hop must sanitize input from untrusted peers; never blindly append a caller-supplied chain. Portler validates syntax, not the truth of an IP, scheme, or hostname. A compromised or misconfigured allowlisted edge can still spoof valid metadata. Backends must not blindly treat the leftmost IP as authenticated, and should use a trust policy that matches the actual edge/Portler chain.
-
-For both ordinary HTTP and WebSocket upgrades, Portler applies the same policy:
-
-| Header | Policy for an allowlisted socket peer |
-| --- | --- |
-| `X-Forwarded-Proto` | Preserve exactly one lowercase `http` or `https`. A list, duplicate, or other value is ignored; fallback is `http`. This preserves the original HTTPS secure origin through the plain-HTTP edge-to-Portler hop. |
-| `X-Forwarded-Host` | Preserve one valid hostname/IP authority, optionally with a port (IPv6 must be bracketed), only if it also passes `allowed_hosts` / the existing loopback and `url_host` policy. URLs, userinfo, lists, duplicates, invalid ports, and other malformed values are ignored; fallback is the checked transport `Host`. The actual request `Host` must independently pass the guard, even when forwarded host is valid. |
-| `X-Forwarded-For` | Preserve a comma-separated chain only if **every** entry is a plain IPv4/IPv6 literal (no ports, brackets, scope identifiers, quotes, or `unknown`), then append the socket peer IP. Multiple header lines are treated as one chain. If any entry is invalid, discard the whole incoming chain and use only the socket peer. |
-| `Forwarded`, `X-Real-IP`, other `X-Forwarded-*` | Always removed, even from trusted peers; only the three supported headers above are rebuilt. Portler does not parse RFC `Forwarded` or infer scheme from an unsupported header. |
-
-Validation/fallback is independent for each supported header. Forwarding values named by a request's hop-by-hop `Connection` header are not trusted. Untrusted peers get socket/Host-derived metadata regardless of what they send; configuring `allowed_hosts` does **not** grant forwarding trust. Malformed or repeated transport `Host` authorities are refused with `403`, not forwarded. The single checked transport `Host` is preserved even if a caller nominates it in `Connection`.
 
 ## Lifecycle
 
@@ -137,3 +92,52 @@ proxy:
 ```
 
 The project's own `url_host` is always allowed automatically, and so are the shared addresses and MagicDNS name of a stack started with [`--share`](/guide/sharing). WebSocket upgrades are checked the same way — they are not covered by the same-origin policy, so an unchecked `Host` there would reopen the hole.
+
+## Behind a TLS edge
+
+Portler can be the app-level single endpoint behind a separate TLS-terminating edge. It does **not** terminate TLS, authenticate clients, or replace a firewall. Keep backend ports private, and restrict network access to the proxy to your edge where possible:
+
+```yaml
+host: 127.0.0.1                 # backend assignments stay private
+proxy:
+  host: 0.0.0.0                 # only the proxy listens on external interfaces
+  port: 8080
+  allowed_hosts: [app.example]
+  trusted_proxies: [10.0.0.10]   # exact source IP Portler sees for your TLS edge
+  routes:
+    /api: backend
+    /: frontend
+services:
+  backend:
+    command: node api.js
+    port: 4000
+    port_env: PORT
+  frontend:
+    command: node web.js
+    port: 3000
+    port_env: PORT
+```
+
+Have the edge forward the public `Host: app.example`, and set `X-Forwarded-Proto: https`, `X-Forwarded-Host: app.example`, and a sanitized `X-Forwarded-For` IP chain. Configure applications to consume these headers **only from Portler**, not from arbitrary callers. For a same-machine edge, the proxy can stay bound to loopback; explicitly allowlist the edge's actual loopback source IP instead. A numeric proxy port is preferred, not guaranteed: if busy, Portler allocates another port. Check `portler ports` and point the edge at the assigned port.
+
+**Trust boundary:** `proxy.trusted_proxies` is an array of exact IPv4/IPv6 addresses, default `[]`. There is no implicit loopback trust, hostname resolution, wildcard, subnet/CIDR, or hop-count trust. IPv6 spellings are normalized, and IPv4-mapped IPv6 socket peers (such as `::ffff:10.0.0.10`) match the corresponding IPv4 entry. Do not include clients, shared/uncontrolled proxies, or an address shared by untrusted callers through NAT. The allowlist trusts the immediate peer to report original metadata honestly; it does not authenticate that metadata itself.
+
+::: warning Existing edge deployments
+Incoming forwarding headers are no longer passed through by default. If an existing TLS edge relied on that behavior, sanitize its headers and explicitly configure `trusted_proxies` so applications continue seeing the original HTTPS scheme and hostname. Local development needs no trust entries.
+:::
+
+**The edge must remove or overwrite client-supplied forwarding headers before setting its own.** In a multi-edge deployment, each trusted hop must sanitize input from untrusted peers; never blindly append a caller-supplied chain. Portler validates syntax, not the truth of an IP, scheme, or hostname. A compromised or misconfigured allowlisted edge can still spoof valid metadata. Backends must not blindly treat the leftmost IP as authenticated, and should use a trust policy that matches the actual edge/Portler chain.
+
+For both ordinary HTTP and WebSocket upgrades, Portler applies the same policy:
+
+| Header | Accepted from an allowlisted peer | Ignored / fallback |
+| --- | --- | --- |
+| `X-Forwarded-Proto` | One lowercase `http` or `https` (keeps the original HTTPS origin across the plain-HTTP edge hop) | Lists, duplicates, or other values → `http` |
+| `X-Forwarded-Host` | One valid hostname or IP authority (optional `:port`, bracketed IPv6) allowed by `allowed_hosts`, loopback, or `url_host` | URLs, userinfo, lists, duplicates, invalid ports, malformed or disallowed values → checked transport `Host` |
+| `X-Forwarded-For` | Comma-separated plain IPv4/IPv6 literals (multiple header lines joined); Portler appends the socket peer IP | Any port, bracket, scope ID, quote, `unknown`, or other invalid entry discards the whole chain → socket peer IP only |
+| `Forwarded`, `X-Real-IP`, other `X-Forwarded-*` | None — always stripped, even from trusted peers | Never parsed (including RFC `Forwarded`) or used to infer scheme; only the three headers above are rebuilt |
+
+- Validation and fallback are independent for each supported header.
+- The actual transport `Host` header must pass the allowed-host guard on its own, even when `X-Forwarded-Host` is valid. Malformed or repeated transport `Host` authorities are refused with `403`, not forwarded.
+- Forwarding headers named in a request's hop-by-hop `Connection` header are not trusted. The single checked transport `Host` is still preserved even if a caller nominates it in `Connection`.
+- Untrusted peers always get socket- and `Host`-derived metadata regardless of what they send; configuring `allowed_hosts` does **not** grant forwarding trust.

@@ -37,7 +37,7 @@ updates:
 | `network.locked` | `mirrors` and `proxy`: the settings named here come [first](#precedence), before the environment and the user config. A locked proxy is the whole proxy setting |
 | `updates.check` | `false`: no [notice](/reference/cli/update#new-release-notice) of a new release, and no daily lookup for it |
 | `updates.self_update` | `false`: [`portler update`](/reference/cli/update) refuses to replace the binary, and [`portler interactive install`](/reference/cli/interactive) and the question of `portler -i` to download the interactive app. `portler update --check` still works, and an app that is already installed still opens |
-| `updates.message` | What `portler update`, `portler interactive install` and the notice say instead of updating when `self_update` is `false` |
+| `updates.message` | What `portler update`, `portler interactive install`, the notice and the [update hint under an error](/reference/versions#when-a-project-needs-another-portler) say instead of updating when `self_update` is `false` |
 
 A policy holds no logins, as every user can read it. Logins stay in each user's [config](/guide/mirrors#the-user-config) or `~/.netrc`.
 
@@ -53,19 +53,20 @@ So a policy never half applies, and no other user can write one.
 
 ### A policy newer than Portler
 
-When the only problem is a `version` newer than this Portler reads, `portler update` (and `update --check`), `down`, `ps` and `logs` still run, so a machine can get the Portler that reads the policy and can stop what runs. They print a warning that the policy is newer and its mirror, CA and proxy settings do not apply. Keys this Portler does not know are expected in a newer version and are not checked. A `version` that is not a whole number still stops every command. Every other command stops and says to update Portler. Any other problem (owner, mode, symlink, YAML) still stops every command.
+When the only problem is a whole-number `version` newer than this Portler reads, Portler runs in a limited mode (any other problem — owner, mode, symlink, YAML, or a non-whole-number `version` — still stops every command):
 
-None of the policy applies then: no mirror rule, CA file or proxy of it, locked or not. `portler update` downloads as it would without a policy, through the environment's and the user config's proxy and mirrors, and the release is still checked against its `SHA256SUMS`. A locked proxy that is the only way out of the network then blocks the update, and the admin installs it another way.
-
-One setting still counts: `updates.self_update`, read as version 1 writes it, so an admin who turned `portler update` off is not surprised by it. `portler interactive install` follows the same setting, but also refuses when it is `true` or not there: update Portler first.
+- **Commands that still run:** `portler update` (and `update --check`), `down`, `ps`, and `logs` — so the machine can update Portler and stop running services. `portler interactive` and `portler -i` run too. Every other command stops and tells you to update Portler.
+- **Policy network settings do not apply:** unknown keys are skipped, and no mirror rule, CA file, or proxy from the policy applies (locked or not). `update`, `down`, `ps` and `logs` print a warning about this.
+- **How `portler update` downloads:** it uses the environment and user config as if there were no policy, and still checks `SHA256SUMS`. If a locked policy proxy was the only way out of the network, the update cannot connect and an admin must install Portler another way.
+- **`updates.self_update` still counts:** Portler reads it as in version 1 so an admin who turned `portler update` off is not surprised. `portler interactive install` follows `false`, and also refuses when `self_update` is `true` or absent (update Portler first).
 
 | `updates.self_update` in the newer policy | `portler update` |
 | --- | --- |
-| Not there (and no `updates` key Portler does not know), or `true` | Updates, with the warning |
-| `false` | Refuses with the policy's `message`, as with a version 1 policy |
-| Anything else: another value, an empty one, or an `updates` with a key Portler does not know | Refuses, and says it cannot read the setting |
+| Absent (and no `updates` key Portler does not know), or `true` | Updates, with the warning |
+| `false` | Refuses with the policy's `message`, as in version 1 |
+| Empty, another value, or an `updates` key Portler does not know | Refuses and says it cannot read the setting |
 
-So a later policy version must keep `updates.self_update` and `updates.message` as they are, and add update settings only where an older Portler refusing the update is the safe answer. `update --check` only looks and always works. The [new release notice](/reference/cli/update#new-release-notice) stays off while the policy is too new, as the warning already says to update.
+`update --check` only looks and always works. The [new release notice](/reference/cli/update#new-release-notice) stays off while the policy is too new, because the warning already says to update. Future policy versions must keep `updates.self_update` and `updates.message` unchanged and add new `updates` keys only where refusing the update is the safe fallback for older Portler releases.
 
 To try a policy without root, point `PORTLER_POLICY_FILE` at it. Portler reads it only when the system file does not exist, and it must belong to root or you. It is a test aid, not a way around the system file.
 

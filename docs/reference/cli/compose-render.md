@@ -72,7 +72,7 @@ A minimal release manifest:
 | `@name` managed volumes | Named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod`/`--release`) and `portler.*` labels; plain named volumes preserve their literal engine `name:` with `external: true` so `docker compose down -v` never deletes them |
 | `deploy.json` `name`, `version`, `source.commit` | `portler.release.name`, `portler.release.version`, `portler.release.commit` labels on each service that runs its `images.<service>.ref` |
 | `proxy:` routes | Service labels on routed services (`portler.proxy.routes`, `portler.proxy.target_port`, plus optional `portler.proxy.port`, `portler.proxy.allowed_hosts`, `portler.proxy.trusted_proxies`) |
-| `setup:` steps | Omitted with a warning on stderr (Docker Compose cannot run host setup steps); no warning for the steps of a service built from `runtime:`, which run in its image build, nor for top-level `setup:` when the other services run plain images ([details](/guide/docker)) |
+| `setup:` steps | Omitted with a warning on stderr (Docker Compose cannot run host setup steps); no warning for the steps of a service built from `runtime:`, which run in its image build, nor for top-level `setup:` when one service is built from `runtime:` and the others run plain images ([details](/guide/docker)) |
 
 ## Release labels
 

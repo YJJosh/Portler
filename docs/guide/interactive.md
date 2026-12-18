@@ -59,10 +59,13 @@ Give it any name you like, for example `port`, in `~/.zshrc` or `~/.bashrc`:
 alias port='portler -i'
 ```
 
-With the npm package you can also link its command, which takes `up` too (`port up`):
+That alias opens the project list (`port`). Running `port up` with it fails with exit code 2 because `-i` takes no other arguments.
+
+When `portler-interactive` is on your `PATH`, you can link it or alias it instead. Both support `port` and `port up`:
 
 ```bash
 ln -s "$(command -v portler-interactive)" ~/.local/bin/port   # a folder on your PATH
+# or: alias port='portler-interactive'
 ```
 
 MacPorts also installs a `port` command; pick another name if you use it.
@@ -71,10 +74,10 @@ MacPorts also installs a `port` command; pick another name if you use it.
 
 | Command | Opens |
 | --- | --- |
-| `portler -i`, `port` | The project list |
-| `portler up -i`, `port up` | The project in this folder: pick services, volume set and share, then `up` |
+| `portler -i`, `portler-interactive` | The project list |
+| `portler up -i`, `portler-interactive up` | The project in this folder: pick services, volume set and share, then `up` |
 
-Services are known once a project has run: in a folder that never ran, `portler up -i` picks only the volume set and share, and starts every service.
+Services are known once a project has run: in a folder that never ran, `portler up -i` picks only the volume set and share, and starts every service. After a successful start, `portler up -i` closes with exit code 0. If the start fails, the app stays open so you can try again.
 
 `-i` takes no other arguments (`portler up -i --help` prints the help of `up`). Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input or asks about an install. In CI (`CI` set) with a terminal it does not ask either. When the app is missing and not installed, it exits 1.
 
@@ -97,7 +100,7 @@ Services are known once a project has run: in a folder that never ran, `portler 
 - `WHERE` gives the folder of the project, of a git worktree, and of a Workler workspace made with `--target`. Any other workspace sits in `.workspaces/`. `c` copies the full folder of any row.
 - `space` folds and unfolds a project. Projects where nothing runs start folded.
 - `/` filters by project and instance name or folder, and keeps the project row of an instance it finds.
-- `enter` (or a click on the selected row) opens an instance; on a project row, its main checkout or its only instance.
+- `enter` (or a click on the selected row) opens an instance. On a project row, it opens the main checkout or the only instance; if the main checkout never ran and there are several instances, it unfolds the project and moves to the first instance.
 - `u`, `d` and `r` on a project row act on all its instances, after one question that names them and shows each command. It takes `y` once you have seen every command (`↓` scrolls on a short screen). Instances the action does not fit (already running, folder gone) are left out, with the reason. If one command fails, the ones after it do not run, and the app prints them.
 
 **A project.** Its services with mode, state, port and URL, then its **volume set** and **share**. `enter` on either opens a picker: the volume sets that exist for this project (from [`volumes --all`](/reference/cli/volumes#volumes-all)) or a new name, and `off`, `tailscale`, `tailscale-dns` or an IP address of this machine. `space` picks services; with none picked, an action applies to all. The line at the bottom shows the command `u` runs.
@@ -106,12 +109,18 @@ Services are known once a project has run: in a folder that never ran, `portler 
 
 ## What each key runs
 
-Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key (`q` or Ctrl-C quits). They run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows. A project started with `--file`, `--prod`, `--no-setup` or `--image` pins keeps them when the app starts it again; for a stack in Kubernetes the app runs `down k8s` and leaves starting it to `portler up k8s`. The app does not stop and start a stack that runs only in containers with a new set or share; run `portler down` and `portler up [docker] -d` yourself.
+Commands run in the project's folder, on the normal screen, as if typed. When a command ends, press a key to return to the app (`q` or Ctrl-C quits). In `portler up -i`, a successful start closes the app with exit code 0 instead; a failed start keeps the app open.
+
+Commands run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows.
+
+Flags a project started with (`--file`, `--prod`, `--no-setup`, `--image` pins) stay on `r`, on the app's own `down` then `up`, and when starting dead services. After `d` and then `u`, only `--file` stays, so a production stack comes back in development mode.
+
+For a stack in Kubernetes, the app runs `down k8s` and leaves starting it to `portler up k8s`. The app does not stop and start a stack that runs only in containers with a new set or share; run `portler down` and `portler up [docker] -d` yourself.
 
 | Key | Runs | Asks first |
 | --- | --- | --- |
-| `u` on a stopped project | `portler up -d [service...] [--volume-set <set>] [--share <target>]` | no |
-| `u` on a running project, same settings | `portler restart [docker] <service...>` for the picked services that do not run (`up` refuses running ones), with `docker` in a stack started by `up docker` | no |
+| `u` on a stopped project | `portler up -d [service...] [--volume-set <set>] [--share <target>] [--file <path>]` | no |
+| `u` on a running project, same settings | `portler restart [docker] <service...> [--prod] [--no-setup] [--volume-set <set>] [--file <path>]` for the picked services that do not run (`up` refuses running ones), with `docker` in a stack started by `up docker` | no |
 | `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings; if Portler cannot use Tailscale here, the project stays stopped | yes |
 | `u` after that failed | the same `down` and `up` again (the stack may be half down) | yes |
 | `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set); pick a service that did not run only after that | no |
@@ -119,9 +128,9 @@ Commands run in the project's folder, on the normal screen, as if typed; the app
 | `u`, `d`, `r` on a project row | the same command in each of its instances | yes |
 | `d` | `portler down [service...]` | yes |
 | `r` | `portler restart [service...]` for services that ran; `u` starts the others | no |
-| `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |
+| `l` (on a project's screen only) | `portler logs [service] --follow --tail 100 [--file <path>]` for the service under the cursor (move to **Volume set** or **Share** for all services). Ctrl-C ends the logs, then the app waits for a key | no |
 | `x` on a volume | `portler volumes remove <volume>` in its owner folder | yes |
-| `x` on a volume of a gone linked checkout | `portler volumes prune` in the checkout it came from, then `--yes` | yes, after the list |
+| `x` on a volume of a gone linked checkout | `portler volumes prune` in the checkout it came from, then `--yes`. This deletes the volumes of all gone checkouts of that source | yes, after the list |
 
 The app never passes `--force`, and runs nothing while it reads the lists. It offers to remove only a volume that no container uses, running or stopped, and Portler checks again before it deletes anything. It offers nothing for a production volume (remove it with `--prod` in its folder), a volume without Portler's labels, or one whose folder is gone and was no linked checkout.
 
@@ -129,17 +138,18 @@ The app never passes `--force`, and runs nothing while it reads the lists. It of
 
 | Key | Does |
 | --- | --- |
-| `↑` `↓`, `j` `k` | Move |
-| `enter` | Open a project, change the volume set or share |
-| `esc`, `q` | Back (quit on the first screen) |
+| `↑` `↓`, `j` `k` | Move (in lists, also `PageUp`/`PageDown`, `Home`/`End`, `g`/`G`) |
+| `enter`, `→` | Open a project (`enter` also picks a service, or changes the volume set or share) |
+| `esc`, `q`, `←` | Back (`esc` clears an active filter first; on the first screen, `esc` and `q` quit) |
 | `/` | Filter |
-| `R` | Read the lists again |
+| `R` | Read the lists again (lists do not refresh by themselves; they reload at startup, after each command, and with `R`) |
 | `space` | Fold or unfold a project; pick a service (on a project's screen) |
+| `x`, `delete` | Remove the selected volume (on the volumes screen) |
 | `c` | Copy the full folder: the main checkout's on a project row, else the instance's or the volume owner's |
 | `backspace` | Clear the picked services, volume set and share (on a project's screen) |
 | Ctrl-C | Quit |
 
-The mouse wheel moves, and a click selects (a second click opens). Colors follow [`NO_COLOR`](https://no-color.org); the selection stays visible without them. The app uses the terminal's alternate screen, as `less` and `htop` do, and works in tmux and over SSH.
+The mouse wheel moves, and a click selects (a second click opens; on a project's screen, the first click on **Volume set** or **Share** opens the picker right away). Colors follow [`NO_COLOR`](https://no-color.org); the selection stays visible without them. The app uses the terminal's alternate screen, as `less` and `htop` do, and works in tmux and over SSH.
 
 ## Copying a path
 
@@ -147,4 +157,4 @@ The mouse wheel moves, and a click selects (a second click opens). Colors follow
 
 ## For tools and agents
 
-Agents and scripts never use `-i`: they run the commands in the table above and read `--json`. `portler -i` sets `PORTLER_INTERACTIVE_PORTLER` to a JSON array (the file and arguments that run that Portler) for the app; set it to a command name, such as `devportler`, to run another Portler.
+Agents and scripts never use `-i`: they run the commands in the table above and read `--json`. `portler -i` always sets `PORTLER_INTERACTIVE_PORTLER` to a JSON array (the file and arguments that run that Portler), so setting this variable has no effect on `portler -i` or `portler up -i`. It only applies when you start `portler-interactive` by its own name, where you can set it to a command name such as `devportler`.

@@ -4,7 +4,7 @@ layout: home
 hero:
   name: Portler
   text: Ports that sort themselves out.
-  tagline: A process runner like a small docker compose, with automatic port assignment and environment resolution, from local development to production.
+  tagline: Run a project's services on free ports, locally, in Docker, or in Kubernetes, with automatic environment resolution and managed runtimes.
   image:
     src: /logo.svg
     alt: Portler
@@ -21,23 +21,23 @@ hero:
 
 features:
   - icon: 🔌
-    title: Automatic port assignment
-    details: Portler finds free localhost ports for every service, so two projects (or two worktrees) never fight over port 3000 again.
-  - icon: 🔗
-    title: Service references
-    details: Write backend.url or ${postgres.port} in your env values and Portler resolves them to the assigned addresses at startup.
+    title: Automatic ports & references
+    details: Every service gets a free port per checkout, and references like backend.url or ${postgres.database_url} resolve automatically.
+  - icon: 🧰
+    title: Built-in runtimes
+    details: "runtime: node@24 (Go, Python, Java, Rust, and more) downloads and checks the toolchain, runs commands with it, and builds Docker images."
   - icon: 🐳
     title: Local, Docker, or Kubernetes
-    details: The same portler.yml runs services as local processes, in Docker containers, or in a local Kubernetes cluster.
+    details: One portler.yml runs local processes, Docker or Podman containers, or a local Kubernetes cluster, and renders Compose or Kubernetes manifests.
   - icon: 🌐
-    title: One project URL
-    details: An optional built-in reverse proxy serves your whole stack behind a single origin — no CORS pain, HMR included.
+    title: Reverse proxy & sharing
+    details: Serve the stack behind one project URL with WebSockets, or share it over Tailscale with portler up --share tailscale.
   - icon: 💾
-    title: Managed volumes
-    details: Project-scoped Docker volumes. Each git worktree gets its own copy of the data, so a migration on a branch never touches the main checkout's.
+    title: Presets & managed volumes
+    details: "use: postgres@18 adds image, healthcheck, and a managed @ volume copied per git worktree and forkable into volume sets."
   - icon: 🚦
-    title: Dependency-ordered startup
-    details: depends_on plus tcp/http/command healthchecks start services in order and wait until they are actually ready.
+    title: Dependencies, setup & prod
+    details: Start in depends_on order with healthchecks, run setup steps (if_missing, watch), tasks, --prod overrides, and the portler -i terminal app.
 ---
 
 ## Quick taste
@@ -45,39 +45,52 @@ features:
 ::: code-group
 
 ```yaml [portler.yml]
+runtime: node@24                    # installs Node 24; also builds Docker images
+
+proxy:
+  routes:
+    /api: backend                   # one URL for the whole stack
+    /: frontend
+
 services:
   postgres:
-    use: postgres@18       # image, port, volume, healthcheck
+    use: postgres@18                # preset: image, port, @postgres-data volume, check
 
   backend:
-    command: npm run dev
     cwd: backend
+    command: npm run dev
+    setup:
+      - run: npm install
+        if_missing: node_modules
     port: 4000
     port_env: PORT
-    depends_on:
-      - postgres
+    depends_on: [postgres]
     env:
       DATABASE_URL: ${postgres.database_url}
 
   frontend:
-    command: npm run dev
     cwd: frontend
+    command: npm run dev
     port: 3000
     port_env: PORT
-    env:
-      VITE_API_URL: backend.url
+    depends_on: [backend]
 ```
 
 ```bash [terminal]
-$ npm install -g portler
+$ curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | sh
+# or: npm install -g portler
+
 $ portler up
 
-SERVICE    PORT    URL
-postgres   51234   http://localhost:51234
-backend    51235   http://localhost:51235
-frontend   51236   http://localhost:51236
+SERVICE   PORT   URL
+--------  -----  ----------------------
+postgres  51234  http://localhost:51234
+backend   51235  http://localhost:51235
+frontend  51236  http://localhost:51236
+proxy     51237  http://localhost:51237
+[portler] project url: http://localhost:51237
 ```
 
 :::
 
-Every service gets a free port, `backend.url` resolves to the backend's real address, and dependents wait for their dependencies to be ready.
+Portler installs Node 24, assigns free ports, resolves `${postgres.database_url}`, starts services in dependency order, and serves the stack at one project URL.

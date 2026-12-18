@@ -53,6 +53,8 @@ services:
 
 Adapt it to your project: each entry under `services:` is one process (or container) with a `command`, an `image` or a [preset](/guide/databases) (`use: postgres@18`), a `port` (the port inside a container; on this machine Portler picks a free one unless [`prefer_declared_port`](/guide/ports) is set), and its environment.
 
+Portler refuses a key it does not know and names the closest one. As a newer Portler may know the key, the error also says [how to update](/reference/versions#when-a-project-needs-another-portler).
+
 ::: warning Env files and folders must exist
 The sample lists `use_env: .env`, and every file listed in `use_env` is required — `portler up` fails with an error when one is missing. Create it first (`touch .env`) or remove the `use_env` line if you don't need it. The same goes for each service's `cwd:` folder (`backend/`, `frontend/` here): `init` does not create them.
 :::
@@ -66,10 +68,11 @@ portler up
 Portler assigns a free port to every service, prints a table, and starts everything in dependency order:
 
 ```text
-SERVICE    PORT    URL
-postgres   51234   http://localhost:51234
-backend    51235   http://localhost:51235
-frontend   51236   http://localhost:51236
+SERVICE   PORT   URL
+--------  -----  ----------------------
+postgres  51234  http://localhost:51234
+backend   51235  http://localhost:51235
+frontend  51236  http://localhost:51236
 ```
 
 What happened here:

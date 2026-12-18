@@ -68,11 +68,16 @@ An endpoint Portler **cannot read** (kubectl reports no server, or an unparseabl
 
 1. **Builds Docker images** for services with a `build` config (same resolution as `up docker`: the service's `docker:` key wins over top-level `image`/`build`).
 2. **Resolves and validates the cluster** from the active kubectl context and [records it](#later-commands-use-the-context-up-k8s-deployed-to), then loads locally built images into it (`kind load docker-image` / `k3d image import` / `minikube image load`; Docker Desktop, Rancher Desktop, OrbStack and colima share the host Docker daemon). No registry push is needed. Registry images like `postgres:16-alpine` are pulled by the cluster itself.
-3. **Generates manifests** into `.portler/k8s/`: a Namespace, plus per service a Deployment, a Service (when the service has a `port`), a PersistentVolumeClaim for each [`@name` volume](/guide/volumes) (or one for `k8s.volume`), and a Secret `<service>-env` (when an env value is secret). A preset database such as `use: postgres@18` keeps its data across pod restarts and `down k8s`. Pods mount no service account token and get no service link variables. `down k8s` deletes the Secret with the rest. A changed secret value changes the pod template's `portler.dev/env-checksum` annotation, so the pods start again with it. The annotation is keyed with a value kept on this machine (`env-checksum.key` next to the [generated values](/reference/configuration#env-entries)), so it tells nobody who can read Deployments anything about the values; the same stack applied from another machine restarts those pods once.
+3. **Generates manifests** into `.portler/k8s/`: a Namespace, and per service a Deployment, a Service (when the service has a `port`), a PersistentVolumeClaim for each [`@name` volume](/guide/volumes) (or one for `k8s.volume`), and a Secret `<service>-env` (when an env value is secret).
+   - Preset databases like `use: postgres@18` keep their data across pod restarts and `down k8s`; `down k8s` deletes the Secret with the rest.
+   - Pods mount no service account token and receive no service link variables.
+   - Changing a secret updates the pod template's `portler.dev/env-checksum` annotation so pods restart. That checksum is keyed with a local file (`env-checksum.key`, next to the [generated values](/reference/configuration#env-entries)), so Deployment readers learn nothing about the values; applying the same stack from another machine restarts those pods once.
 4. **Applies one dependency level at a time**: a service's manifests are not applied until every dependency's pods have rolled out, stayed stable (ready with no new restarts for a few seconds), and answered through their port-forward — mirroring local and Docker startup ordering.
 5. **Port-forwards each in-cluster Service** to its Portler-assigned localhost port, so generated URLs and env values keep working exactly like local and Docker modes. The supervisor re-establishes the forward when a pod restart kills it (capped backoff, a few retries) and keeps running after `up k8s -d` exits. Before reporting the stack up, Portler re-probes every forwarded port over TCP and fails loudly if one refuses connections.
 
-A foreground `up k8s` shows each pod's output, prefixed with its service, like a local foreground `up`, and stays until Ctrl+C, also when no selected service has a port. When a pod restarts it follows the new one. When its pods keep failing or are gone (scaled to zero), it says so once and checks again less often, up to every 16 seconds. On Ctrl+C it deletes what this run deployed. A service is already running when its port-forward runs, or, for a service without a port, when its Deployment exists; `up k8s` refuses it like `up` refuses a running local service. A Deployment that existed before the run (a service whose port-forward was gone) is applied again but never deleted by this run, not even when startup fails.
+A foreground `up k8s` streams each pod's output prefixed with its service name and stays open until Ctrl+C, even when no selected service has a `port`. When a pod restarts, it follows the new one. If pods keep failing or are scaled to zero, it reports that once and backs off its checks up to every 16 seconds. Ctrl+C deletes what this run deployed.
+
+A service counts as already running when its port-forward runs — or, without a `port`, when its Deployment exists — and `up k8s` refuses it just like `up` refuses a running local service. A Deployment that existed before the run (for example, after its port-forward died) is re-applied, but this run never deletes it, even if startup fails.
 
 ### Services without a port
 
@@ -88,17 +93,8 @@ Everything lives in a project-scoped namespace (`portler-<project>-<hash>`, over
 
 The `portler.dev/project` value is a **SHA-256 digest of the project directory** (truncated to 128 bits). It is what authorizes a delete, so it must not collide: under the short 32-bit hash Portler 0.1.x used, two project paths that collided would each have seen the other's namespace and Deployments as its own — and a 32-bit collision is brute-forceable in seconds.
 
-::: warning Kubernetes mode: 0.1.x resources are not adopted
-The ownership label changed value in 0.2.0, so resources deployed by a 0.1.x Portler are **not recognized as this project's**. `up k8s` and `down k8s` will refuse to touch that namespace (it reads as foreign) rather than adopt it.
-
-Kubernetes mode was beta in 0.1.x and there is no in-place migration. Clean up the old namespace once, by hand:
-
-```bash
-kubectl get namespace -l app.kubernetes.io/managed-by=portler   # find it
-kubectl delete namespace <the-old-portler-namespace>            # deletes its PVCs too
-```
-
-Then run `portler up k8s` again: the namespace is recreated with the new label, and nothing else changes. Back up any data in a PVC you care about first — deleting the namespace destroys it.
+::: warning Upgrading from Portler 0.1.x
+The `portler.dev/project` label format changed in 0.2.0, so `up k8s` and `down k8s` treat namespaces created by 0.1.x as foreign. Kubernetes mode was beta in 0.1.x and there is no in-place migration. Deleting the old namespace deletes its PVCs and their data too, so back up what you need first. Then delete the old namespace once (`kubectl delete namespace <namespace>` — find it with `kubectl get namespace -l app.kubernetes.io/managed-by=portler`), then run `portler up k8s` again.
 :::
 
 **Portler only ever touches a namespace it created.** If the namespace already exists without those labels, both `up k8s` and `down k8s` fail rather than adopting it. This is what stops `k8s_namespace: default` (or a shared team namespace) from turning `portler down k8s` into a cluster-wide deletion of other people's workloads.
@@ -164,7 +160,7 @@ services:
 
 - **`env`**: inside the cluster, services reach each other through Kubernetes DNS service names (`postgres:5432`), just like Docker network aliases in Docker mode. Host-facing URLs (`backend.url`, generated `PORTLER_*`) keep using the port-forwarded localhost ports. Deployment manifests include only env-file/config/generated keys Portler composed; inherited host `PORTLER_*` controls, paths, secrets, and internal package-manager defaults are not serialized.
 - **`volume`**: `mount_path` defaults to the container path of the first Docker volume, or `/data`. A plain string is shorthand for the size: `volume: 1Gi`.
-- **`@name` volumes**: each becomes a 1Gi `ReadWriteOnce` PVC named like the Docker volume, without a [volume set](/guide/volumes), unless it sits at or under the `k8s.volume` path, where it stays in that PVC. It is mounted with `subPath`, and the Deployment uses the `Recreate` strategy. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in, and `up k8s` warns about it. These are not mounted, with a warning: a volume of a service with more than one replica, and a PVC that two services, two volume names or a `k8s.volume` would share (a PVC belongs to one service). Bind mounts and plain Docker volume names are not mounted, with a warning.
+- **`@name` volumes**: each becomes a 1Gi `ReadWriteOnce` PVC named like the Docker volume, without a [volume set](/guide/volumes), unless it sits at or under the `k8s.volume` path, where it stays in that PVC. It is mounted with `subPath` (so Postgres does not fail on the `lost+found` folder of an ext4 disk), and the Deployment uses the `Recreate` strategy. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in, and `up k8s` warns about it. These are not mounted, with a warning: a volume of a service with more than one replica, and a PVC that two services, two volume names or a `k8s.volume` would share (a PVC belongs to one service). Bind mounts and plain Docker volume names are not mounted, with a warning.
 - **Security**: an image built from `runtime:` runs as user 10001 with the Pod Security "restricted" settings: not root, no privilege escalation, no capabilities, default seccomp. Other images run as they are, since most official database images start as root. For a real cluster, [`k8s render`](/reference/cli/k8s-render#security-settings) takes resources and these settings as flags.
 - `k8s: true` is shorthand for the defaults (`replicas: 1`, no overrides).
 
@@ -178,7 +174,14 @@ A service with `transport: udp` renders its container port and Service port as U
 
 `docker.command` becomes the container's `args`, so it replaces the image's `CMD` and keeps its `ENTRYPOINT`, as in Docker mode and `k8s render --prod`.
 
-Local Kubernetes mode (`up k8s`, and `portler k8s render` without `--prod` or `--release`) writes **no `readinessProbe`**, for any kind of healthcheck. `up k8s` waits for the Deployment rollout instead, then runs `http` and `tcp` healthchecks itself from this machine through the port-forward, as in local mode, plus a TCP check of each forward. A service without a `port` has no port-forward, so its healthcheck does not run there. An `http` healthcheck with a `url` of its own checks that URL as written, which reaches the pod only when it points at the forwarded port. `command` healthchecks are **ignored** there (they usually shell into Docker containers). [`k8s render --prod` and `--release`](#rendering-production-release-manifests) turn `http`, `tcp` and `command` healthchecks into a `readinessProbe`, except one that cannot work inside the pod (a URL that is not the pod's own, a secret in it, a `docker exec` into another container, or `accept` codes outside 200–399): for that one they print a warning and write no probe.
+Local Kubernetes mode (`up k8s`, and `portler k8s render` without `--prod` or `--release`) writes **no `readinessProbe`**:
+
+- `up k8s` waits for the Deployment rollout, checks each port-forward over TCP, and runs `http` and `tcp` healthchecks from this machine through the port-forward.
+- A service without a `port` has no port-forward, so its healthcheck does not run.
+- An `http` healthcheck with a custom `url` checks that URL as written; it reaches the pod only if it points at the forwarded port.
+- `command` healthchecks are **ignored** (they usually shell into Docker containers).
+
+[`k8s render --prod` and `--release`](#rendering-production-release-manifests) convert `http`, `tcp`, and `command` healthchecks into a `readinessProbe`. Checks that cannot work inside the pod — a URL pointing outside the pod, a secret in the check, a `docker exec` into another container, or `accept` codes outside 200–399 — are skipped with a warning.
 
 ## Rendering production & release manifests
 
@@ -191,14 +194,13 @@ portler k8s render --prod --release deploy.json \
   --tls-secret app-tls > manifests.yaml
 ```
 
-Unlike bare `portler k8s render` (which previews local `up k8s` manifests and writes `.portler/k8s/`), `--prod` and `--release` run a **pure, deterministic stdout renderer**:
+Unlike bare `portler k8s render` (which writes local `up k8s` manifests to `.portler/k8s/`), `--prod` and `--release` run a **pure, deterministic stdout renderer**: it pins images, omits `Namespace` and `Secret` objects, references secrets via `secretKeyRef`, sizes PVCs via `--pvc-size`, and emits an `Ingress` when `--ingress-host` is passed.
 
-- **Verified release input:** `--release` verifies `portler.sha256` when present (failing closed on mismatch and warning when an external config omits `portler.sha256`), checks `portler.minVersion`, rejects file-path `use:` presets inside embedded or hash-verified configs, and pins service images to `images.<service>.ref`. Services with unpinned `build:` or no explicit `image:` fail closed (use `--release` or `--image`).
-- **Dedicated namespace, no `Namespace` or `Secret` objects:** Portler expects one app per dedicated namespace, omits `metadata.namespace` unless you pass `--namespace <name>`, ignores `k8s_namespace:` from embedded releases, and never emits `kind: Namespace` or `kind: Secret` (so applying or deleting the file cannot adopt or delete your Namespace or Secret). Note that rendered manifests **do** include `PersistentVolumeClaim` objects for `@name` and `k8s.volume` storage — running `kubectl delete -f` deletes those PVCs and may delete their backing storage under a `Delete` reclaim policy.
-- **Secrets via `secretKeyRef`:** entries marked `secret: true` or `generate: true`, secret-named keys (unless `secret: false`), required production keys, secret-tainted exports (such as `DATABASE_URL: ${db.database_url}`), and literal URL passwords render as `valueFrom.secretKeyRef` pointing at `--secret <name>`. If any service needs a secret and `--secret` is omitted, rendering fails closed and lists the required keys; when `--secret` is passed, Portler prints the required key list to stderr.
-- **Storage & PVCs:** each `@name` managed volume needs an explicit size via `--pvc-size <name>=<size>` (or an unambiguous single-volume `k8s.volume.size`; `k8s.volume.mount_path` is ignored when `@name` volumes are declared). When no `@name` volumes are declared, `k8s.volume` defaults its mount path to the first Docker volume's mount path (or `/data`) and backs that path. PVCs use `ReadWriteOnce`, mount with `subPath` (avoiding ext4 `lost+found` errors in Postgres), and force `strategy: Recreate` with `replicas: 1`. Plain named volumes reference an existing PVC (`claimName`, validated as a Kubernetes resource name with a warning); bind mounts are rejected (no `hostPath`). Unlike Docker named volumes, a fresh Kubernetes PVC mounts **empty** without copying files from the image, so Portler warns on every `@name` mount.
-- **Ingress (`proxy:`):** `proxy.routes` become a `networking.k8s.io/v1` `Ingress` (`pathType: Prefix`, longest prefix first) only when `--ingress-host <fqdn>` is passed (with optional `--ingress-class` and `--tls-secret`). Partial service renders that omit a routed target fail closed so `/` cannot swallow omitted prefixes.
-- **Commands, probes, `depends_on`, and `setup:`:** `docker.command` renders as `container.args` (replacing `CMD` while keeping the image's `ENTRYPOINT`). `http`, `tcp`, and `command` healthchecks (with `docker exec ${self.container}` unwrapped, `${self.address}` resolved to loopback, and kubelet `$(VAR)`/`$$` escaped) map to `readinessProbe` only (no `livenessProbe`). `depends_on` orders the emitted documents and `setup:` steps are omitted with warnings, as in [Compose render](/guide/docker) (no warning for steps that a `runtime:` image build runs).
+A few details to note:
+
+- **Namespace:** `k8s_namespace:` is ignored (including in embedded releases); pass `--namespace <name>` to set `metadata.namespace`.
+- **Secrets:** secret-named keys can opt out with `secret: false`; literal URL passwords are also rendered as `secretKeyRef`.
+- **Partial renders:** omitting a service that `proxy.routes` targets fails closed so `/` cannot swallow omitted prefixes.
 
 See [`portler k8s render`](/reference/cli/k8s-render) for the full flag and mapping reference.
 

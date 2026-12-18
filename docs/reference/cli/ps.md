@@ -49,6 +49,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 ```bash
 $ portler ps
 SERVICE   MODE           PID   STATUS   PORT   URL                     CONTAINER
+--------  -------------  ----  -------  -----  ----------------------  -----------------------------
 postgres  docker (prod)  4321  running  51234  http://localhost:51234  portler-myapp-ab12cd-postgres
 backend   local (prod)   4322  running  51235  http://localhost:51235  -
 ```
@@ -126,7 +127,7 @@ Paths in it are real paths (symbolic links resolved, except in the project's sub
 
 Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 
-- `runMode`: how it was started: `local` (plain `up`, also for a service that runs in a container there), `docker` (`up docker`), `k8s`, or `null` when it does not run or an older Portler started it;
+- `runMode`: how it was started: `local` (plain `up`, also for a service that runs in a container there), `docker` (`up docker`), `k8s`, or `null` for a stopped service or one an older Portler started (a `dead` service keeps its recorded value);
 - `setup`: `false` when it was started with `--no-setup`, `true` otherwise, or `null` when nothing is recorded;
 - `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
 - `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;

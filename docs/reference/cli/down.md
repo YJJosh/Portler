@@ -7,14 +7,46 @@ portler down [docker|k8s] [service...] [--volumes] [--force]
 portler down --all [--yes]
 ```
 
+## Options
+
+| Flag | Description |
+| ---- | ----------- |
+| `--volumes` | **`down k8s` only.** Also delete stored data. Without service names it deletes the whole namespace with its PersistentVolumeClaims; with service names, the PersistentVolumeClaims of those services. |
+| `-a, --all` | Every project on this machine, from any folder: list what runs; with `--yes`, stop it ([below](#every-project-down-all)). |
+| `--yes` | With `--all`: stop what it lists. |
+| `--force` | **Dangerous last resort.** Signal the process group of a pid whose identity Portler cannot verify (see [PID safety](#pid-safety)). If the OS recycled that pid, this kills an unrelated process tree. Never signals a pid proven to belong to another process. |
+
+## Examples
+
+```bash
+portler down                 # stop everything (including the proxy)
+portler down backend         # stop one service
+portler down proxy           # stop only the reverse proxy
+portler down k8s             # remove workloads + port-forwards, keep volumes
+portler down k8s --volumes   # also delete the namespace and its PVCs
+portler down --all           # list what runs in every project
+portler down --all --yes     # and stop it
+```
+
 ## Behavior
 
 - Stops the selected services (all by default): local processes are signalled, Docker containers stopped and removed.
-- Stops dependents before what they depend on: with `api` and `worker` depending on `redis`, both are stopped (and given their grace period to drain: 10 s from SIGTERM to SIGKILL for a local service, as `docker stop -t 10` gives a container) before `redis` is. The order comes from the `depends_on` each service had when it started. The proxy and services nothing depends on go first. Ctrl+C on a foreground `up`, and `restart` when it stops several services, use the same order. If a service cannot be stopped, what it depends on is left running with it, and `down` names both and exits non-zero.
-- With service names, stops only those. Services that depend on them are left running; `down` names the ones still running (`warning: still running and depending on what was stopped: api (on db)`) so you can stop them too or bring the dependency back. It goes by the dependencies each running service recorded when it started, so editing `portler.yml` does not change who is warned. The suggested command repeats how the stopped services were started (mode, `--prod`, `--no-setup`, `--image`, `--volume-set`, and your `--file`). It is `portler up`, or `portler restart` while something the stopped services depend on is still running (`up` would refuse to start that again; `restart` leaves it alone). When no single command can bring them back (they were started differently, an entry from an older Portler does not say which volume set it was on, a running prerequisite was started another way, a stopped service's entry had to be kept because it is not fully stopped yet, or they ran in Kubernetes, whose entries do not record an `--image` pin), the warning says so instead of guessing. A service whose running container `down` removed counts even when its entry has to be kept, and `down k8s` counts a service whose Deployment it deleted from the cluster even when it had no port-forward (one with nothing deployed is not counted, and `down k8s` says it found nothing to delete).
+- **Order.** Dependents stop before what they depend on: with `api` and `worker` depending on `redis`, both are stopped before `redis` is. The proxy and services nothing depends on go first.
+  - Each service gets its grace period to drain: 10 s from SIGTERM to SIGKILL for a local service, as `docker stop -t 10` gives a container.
+  - The order comes from the `depends_on` each service had when it started.
+  - Ctrl+C on a foreground `up`, and `restart` when it stops several services, use the same order.
+  - If a service cannot be stopped, what it depends on is left running with it, and `down` names both and exits non-zero.
+- **With service names,** `down` stops only those. Services that depend on them are left running; `down` names the ones still running (`warning: still running and depending on what was stopped: api (on db)`) so you can stop them too or bring the dependency back.
+  - It goes by the dependencies each running service recorded when it started, so editing `portler.yml` does not change who is warned.
+  - The suggested command repeats how the stopped services were started (mode, `--prod`, `--no-setup`, `--image`, `--volume-set`, and your `--file`). It is `portler up`, or `portler restart` while something the stopped services depend on is still running (`up` would refuse to start that again; `restart` leaves it alone).
+  - When no single command can bring them back, the warning says so instead of guessing. That is the case when they were started differently, an entry from an older Portler does not say which volume set it was on, a running prerequisite was started another way, a stopped service's entry had to be kept because it is not fully stopped yet, or they ran in Kubernetes, whose entries do not record an `--image` pin.
+  - A service whose running container `down` removed counts even when its entry has to be kept, and `down k8s` counts a service whose Deployment it deleted from the cluster even when it had no port-forward (one with nothing deployed is not counted, and `down k8s` says it found nothing to delete).
 - Releases reservations only for services whose teardown completed. A service whose PID entry or Docker resource is kept after a failure keeps its reservation too, so another Portler run cannot claim its port while it may still bind or listen.
 - A plain `portler down` (without `k8s`) stops only the port-forwards of a Kubernetes stack, and warns that what `up k8s` deployed may still run in the cluster. `portler down <service>` warns the same for a selected service that `up k8s` may have deployed without a port.
-- `portler down k8s` additionally deletes the generated Kubernetes Deployments, Services and Secrets (for the whole project, or just the selected services) and stops the port-forwards. It deletes in the kubectl context `portler up k8s` deployed to, not in whichever one is active now (see [Kubernetes mode](/guide/kubernetes#later-commands-use-the-context-up-k8s-deployed-to)), and a full `down k8s` clears that record. If the kubeconfig `up k8s` read no longer has that context, it warns that nothing was deleted from a cluster and forgets it; if this command reads another kubeconfig (another `KUBECONFIG`, even with the same context name), it fails and keeps the record and the reservations.
+- `portler down k8s` additionally deletes the generated Kubernetes Deployments, Services and Secrets (for the whole project, or just the selected services) and stops the port-forwards.
+  - It deletes in the kubectl context `portler up k8s` deployed to, not in whichever one is active now (see [Kubernetes mode](/guide/kubernetes#later-commands-use-the-context-up-k8s-deployed-to)), and a full `down k8s` clears that record.
+  - If the kubeconfig `up k8s` read no longer has that context, it warns that nothing was deleted from a cluster and forgets it.
+  - If this command reads another kubeconfig (another `KUBECONFIG`, even with the same context name), it fails and keeps the record and the reservations.
 - With a [proxy](/guide/proxy) configured, `portler down` stops it too; `portler down proxy` stops **just** the proxy.
 - Captured log files in `.portler/logs/` are kept after `down` for post-mortem inspection.
 - If `portler.yml` cannot be loaded (a syntax error, or the file is gone) but `.portler/` exists, a plain `portler down` warns and stops everything `.portler/pids.json` records. Service names, `down k8s` and `--volumes` still need the config; a Kubernetes deployment stays in the cluster until `portler down k8s` runs with a working `portler.yml`.
@@ -55,15 +87,6 @@ Stopping 3 projects:
 - **Exit code.** Without `--yes`: 0. With `--yes`: 0 when everything listed was stopped, 1 when anything was left running, could not be stopped or was not checked.
 - Takes no service names, no `docker`/`k8s`, and no `--file`, `--force`, `--volumes` or `--json` (exit 2). `portler ps --all --json` lists what runs, for a script.
 
-## Options
-
-| Flag | Description |
-| ---- | ----------- |
-| `--volumes` | **`down k8s` only.** Also delete the namespace and its PersistentVolumeClaims — this destroys stored data. |
-| `-a, --all` | Every project on this machine, from any folder: list what runs; with `--yes`, stop it ([above](#every-project-down-all)). |
-| `--yes` | With `--all`: stop what it lists. |
-| `--force` | **Dangerous last resort.** Signal the process group of a pid whose identity Portler cannot verify (see [PID safety](#pid-safety)). If the OS recycled that pid, this kills an unrelated process tree. Never signals a pid proven to belong to another process. |
-
 ## Safety
 
 Portler only stops and deletes what it created.
@@ -78,7 +101,7 @@ So Portler records a **start token** — the kernel's own start time for that pi
 | --------- | ---------------- |
 | The token still matches | Signals the process group. |
 | The token differs (the pid was recycled) | **Never** signals it, with or without `--force`. Warns and clears the stale entry. |
-| No token recorded — a PID file written before Portler 0.2.0, or a token that could not be captured at spawn | **Not signalled.** Portler warns, keeps the entry so the service stays visible, and exits non-zero. Stop it yourself (see [Upgrading](#upgrading-from-portler-0-1-x)). |
+| No token recorded — a PID file written before Portler 0.2.0, or a token that could not be captured at spawn | **Not signalled.** Portler warns, keeps the entry so the service stays visible, and exits non-zero. Stop it yourself (see "Upgrading from Portler 0.1.x" below). |
 | The pid is gone but its process group still has members | Signals the group — but only when Portler proved that pid was its own earlier in the same `down`. The kernel keeps a pgid reserved while the group has members, so that number cannot have been recycled underneath us. |
 
 The identity check runs **twice**: immediately before `SIGTERM`, and again before `SIGKILL`. The pid can be released and recycled inside the grace window between them — precisely when Portler is about to signal it — so a service that matched at `SIGTERM` but is no longer provably ours at `SIGKILL` is left alone, is **not** reported as stopped, and keeps its PID entry.
@@ -108,8 +131,11 @@ kill -TERM -<pid>                        # signal its process group, once you ar
 
 Only reach for `portler down --force` when you have inspected the pid, are confident it is yours, and accept that Portler cannot verify it.
 
-### Upgrading from Portler 0.1.x
+### How Portler tells a process apart {#start-token}
 
+On **Linux** the token is the process start time in clock ticks from `/proc/<pid>/stat` — distinct for any process that started at a different tick. On **macOS** there is no `/proc`, so it comes from `ps -o lstart=,pgid=`: the start time only to the **second**, plus the process-group id. That is weaker: a process that took the recycled pid within the same second *and* leads its own process group would still pass. Pid reuse requires the pid counter to wrap first, so the residual risk is small — but it is not zero, and Portler does not claim otherwise.
+
+::: details Upgrading from Portler 0.1.x
 PID entries written by Portler 0.1.x have no start token, so Portler 0.2.0 cannot prove they are still its processes and will **not** signal them.
 
 **The clean path — do this before you upgrade:**
@@ -127,8 +153,7 @@ Then upgrade. Every service started by 0.2.0 records a start token, so this neve
 2. Check each pid: `ps -o pid,ppid,lstart,command -p <pid>`. If it is not your service (the command is something else entirely), the pid was recycled — do **not** signal it.
 3. Stop the ones that are yours: `kill -TERM -<pid>` (the leading `-` signals the process group, which is what Portler would have done).
 4. Re-run `portler down` to clean up the ports and the remaining bookkeeping; `portler clean --force` clears a `.portler/` directory whose entries are all dealt with.
-
-On **Linux** the token is the process start time in clock ticks from `/proc/<pid>/stat` — distinct for any process that started at a different tick. On **macOS** there is no `/proc`, so it comes from `ps -o lstart=,pgid=`: the start time only to the **second**, plus the process-group id. That is weaker: a process that took the recycled pid within the same second *and* leads its own process group would still pass. Pid reuse requires the pid counter to wrap first, so the residual risk is small — but it is not zero, and Portler does not claim otherwise.
+:::
 
 ### Docker and Kubernetes
 
@@ -147,15 +172,3 @@ portler down k8s --volumes    # destroys stored data
 
 With `--volumes`, Portler waits (up to 60s) for the namespace to finish terminating.
 :::
-
-## Examples
-
-```bash
-portler down                 # stop everything (including the proxy)
-portler down backend         # stop one service
-portler down proxy           # stop only the reverse proxy
-portler down k8s             # remove workloads + port-forwards, keep volumes
-portler down k8s --volumes   # also delete the namespace and its PVCs
-portler down --all           # list what runs in every project
-portler down --all --yes     # and stop it
-```

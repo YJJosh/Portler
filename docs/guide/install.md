@@ -19,23 +19,26 @@ curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases
 
 The script picks the build for your OS and CPU, checks it against the release's `SHA256SUMS`, and puts `portler` in `~/.local/bin`. It never uses `sudo` and never edits your shell profile. When that folder is not on `PATH`, it prints the line to add to your shell's profile (`~/.zshrc`, `~/.bashrc`, `~/.bash_profile` on macOS, `~/.profile`, or `fish_add_path` for fish), and it says when another `portler` comes first on `PATH`.
 
-It refuses to:
+It refuses:
 
-- run as root under `sudo` or `doas` when your home folder belongs to another user and no `PORTLER_INSTALL_DIR` is set, which would leave root-owned files in your home. Run it without `sudo`, or set `PORTLER_INSTALL_DIR` to a folder such as `/usr/local/bin`.
-- replace a `portler` that is a symlink (an npm install?) or a folder. Remove it, or pick another folder with `PORTLER_INSTALL_DIR`.
+- to run as root under `sudo` or `doas` when your home folder belongs to another user and no `PORTLER_INSTALL_DIR` is set, which would leave root-owned files in your home. Run it without `sudo`, or set `PORTLER_INSTALL_DIR` to a folder such as `/usr/local/bin`.
+- to replace a `portler` that is a symlink (an npm install?) or a folder. Remove it, or pick another folder with `PORTLER_INSTALL_DIR`.
+- to install on Linux with musl (such as Alpine), or on another system or CPU (binaries exist only for Linux and macOS on x64 and arm64).
+- a `PORTLER_VERSION` that is not a plain `x.y.z` version (a leading `v`, such as `v0.8.0`, is accepted), or a `PORTLER_RELEASES_URL` that does not start with `https://`, `file://`, or `http://` to `localhost`.
+- a download whose checksum does not match `SHA256SUMS` (or a binary that does not run or prints a different version).
 
 Settings:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PORTLER_VERSION` | latest release | Install this version, for example `0.6.0` |
+| `PORTLER_VERSION` | latest release | Install this version, for example `0.8.0` |
 | `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout. The script runs what the mirror serves, so use an `https://` mirror you trust (plain `http://` only to `localhost`, never through a proxy, and its redirects only to `https://`). A `file://` folder without `latest/download/` gets its newest `download/v<version>/` |
 | `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary. Use one that only you can write to |
 
 The script downloads with curl, so curl's own `HTTPS_PROXY` and CA store apply. Portler itself reads the same proxy settings; see [Proxies and mirrors](/guide/mirrors).
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.8.0 sh
 ```
 
 The script needs `curl`, `tar`, and `sha256sum` or `shasum`. To read it before you run it, download it first and open it.
@@ -75,7 +78,9 @@ gh attestation verify portler-linux-x64.tar.gz --repo YJJosh/Portler \
 
 ### The interactive app
 
-`portler -i` opens a [terminal app](/guide/interactive) for your projects. The binary does not contain it: the first `portler -i` offers to install it, or run `portler interactive install`. It is one file of about 0.5 MB, `portler-interactive.js` in the release, listed in `SHA256SUMS` and covered by the signed build record. `portler update` updates it with the binary.
+`portler -i` opens a [terminal app](/guide/interactive) for your projects. The binary does not contain it: the first `portler -i` offers to install it, or run `portler interactive install`. It is one file of about 0.5 MB, `portler-interactive.js` in the release, listed in `SHA256SUMS` and covered by the signed build record.
+
+`portler update` updates the app with the binary. Updating with `install.sh` does not touch the app: the next `portler -i` offers the new version's file, and the old file stays in `~/.portler/interactive/<old version>/` until you run `portler interactive remove`. A `sudo portler update` leaves the user's old file behind in the same way.
 
 ## npm package
 

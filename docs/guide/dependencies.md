@@ -67,11 +67,12 @@ healthcheck:
   command: ./scripts/check.sh    # for type: command ("test:" is an alias)
   timeout_ms: 60000        # give up after this long (default 60000)
   interval_ms: 500         # poll interval (default 500)
+  accept: [200, 401]       # http only: the statuses that mean ready (default: any 2xx or 3xx)
 ```
 
 `ready:` is accepted as an alias for `healthcheck:`.
 
-Healthcheck commands run with the service's full resolved environment, so `PORTLER_*` variables and references work — the sample uses `$PORTLER_POSTGRES_CONTAINER` to exec into the right container.
+Healthcheck commands run with the service's full resolved environment, so `PORTLER_*` variables and references work. The example above uses `$PORTLER_POSTGRES_CONTAINER` to exec into the right container.
 
 ::: info Kubernetes mode
 `command` healthchecks are ignored under `portler up k8s`: they usually shell into Docker containers that don't exist there. `http` and `tcp` healthchecks run from this machine through the port-forward, after the Deployment rollout; the manifests of local Kubernetes mode hold no `readinessProbe`. See [Kubernetes mode](/guide/kubernetes#ports-and-readiness).

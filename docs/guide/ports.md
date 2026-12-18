@@ -11,11 +11,16 @@ Every service that declares a `port:` gets a port assigned when the stack starts
 3. **Its previous assignment** from the project's `.portler/state.json`.
 4. **A scan of the port range** (`51000`–`59999` by default). The scan starts at an offset derived from a hash of the project directory and service name, so each service has a stable "home" in the range and different projects spread out instead of contending for the same low ports.
 
-Freeness is verified by temporarily binding the port on each of the service's transports (TCP by default; see [UDP ports](#udp-ports)). A service that binds `127.0.0.1` or `0.0.0.0` but whose URL says `localhost` (the default) also needs the port free on `::1` and the IPv6 wildcard: browsers, curl and Node try `localhost` there first, so a process listening on `[::1]:<port>` or `[::]:<port>` would get the service's requests. Each address is checked together with its family's wildcard (`0.0.0.0` or `::`), and a wildcard together with its loopback (`::` also with `0.0.0.0` and `127.0.0.1`, as it usually takes IPv4 too), because macOS lets a program bind `127.0.0.1` while another one holds `0.0.0.0` on the same port: a port another program holds on either counts as taken. On Linux the wildcard check also finds a port taken on any other address of that family, so such a port is skipped too. Services that are **currently running** keep their port verbatim — their port is busy precisely because they're listening on it.
+Portler verifies that a port is free by temporarily binding it on each of the service's transports (TCP by default; see [UDP ports](#udp-ports)):
+
+- **`localhost` URLs:** if a service binds `127.0.0.1` or `0.0.0.0` while its URL uses `localhost` (the default), Portler also checks `::1` and `::`. Browsers, curl, and Node try `localhost` over IPv6 first, so a listener on `[::1]:<port>` or `[::]:<port>` would get the service's requests.
+- **Wildcards and loopbacks:** each address is checked together with its family's wildcard (`0.0.0.0` or `::`), and each wildcard with its loopback (`::` also with `0.0.0.0` and `127.0.0.1`, since it usually accepts IPv4 too). On macOS, one program can bind `127.0.0.1` while another holds `0.0.0.0` on the same port, so Portler treats either as taken. On Linux, the wildcard check also catches a port held on any other address of that family, so those ports are skipped too.
+
+Services that are **currently running** keep their port verbatim — their port is busy because they are listening on it.
 
 The result: ports are **sticky**. Restarting a stack normally reproduces the same ports, and a stack that's already running is never disturbed.
 
-## The declared port is a preference
+## What the declared port does {#the-declared-port-is-a-preference}
 
 ```yaml
 services:
@@ -25,7 +30,9 @@ services:
     port_env: PORT
 ```
 
-`port: 4000` documents the service's conventional port, but Portler does not insist on it — if 4000 is busy (another project, another worktree), the backend simply gets a different free port. Your app must therefore read its port from the environment, which is what `port_env` is for: Portler sets `PORT` to the assigned port before starting the command.
+`port: 4000` tells Portler this service needs a port (and documents its conventional port). By default, Portler does **not** try `4000` — it picks a free port from the port range (`51000`–`59999`), even when `4000` is free, so projects and git worktrees never collide. Your app must read its assigned port from the environment via `port_env`: Portler sets `PORT` to the assigned port before starting the command.
+
+To have Portler try `4000` first and fall back to the port range only when it is busy, set `prefer_declared_port: true` (see below).
 
 `port_env` accepts one name or a list:
 
@@ -62,7 +69,14 @@ port_range:
 
 `port_start` / `port_end` at the top level are accepted as a flat alternative. The default range is `51000`–`59999`.
 
-Every port Portler picks comes from this range. After you narrow it, a stopped service moves to a port inside it at the next `up`, and a range with no free port is an error that says why each port could not be used: reserved by Portler, in use by another program, or not allowed for this user (on Linux only root may open a port below 1024). A `host` this machine does not have fails at once, before Portler looks at the range. A declared port with `prefer_declared_port` is your own choice, so it may lie outside the range. A service that is running keeps its port until it stops.
+Every port Portler picks comes from this range, with two exceptions:
+
+- A declared port with `prefer_declared_port: true` is your own choice and may lie outside the range.
+- A service that is already running keeps its port until it stops.
+
+After you narrow the range, a stopped service moves to a port inside the new range on the next `up`. A `host` this machine does not have fails at once, before Portler looks at the range.
+
+If no port in the range is free, Portler fails with an error saying why each port could not be used: reserved by Portler, in use by another program, or not allowed for this user (on Linux, only root may open a port below 1024).
 
 ## The global registry
 

@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Portler
-        run: curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/download/v0.6.0/install.sh | PORTLER_VERSION=0.6.0 sh
+        run: curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/download/v0.8.0/install.sh | PORTLER_VERSION=0.8.0 sh
       - name: Cache the runtimes
         uses: actions/cache@v4
         with:
@@ -29,7 +29,7 @@ jobs:
 
 - **Pin the version** in the install URL and `PORTLER_VERSION` (or use `npm install -g portler@<version>`), so a new release does not change a build. The install script checks the download against the release's `SHA256SUMS`; see [Install](/guide/install).
 - **The new release notice** stays off in CI (`CI` is set), so it never adds output.
-- **Runtimes** (`runtime: node@24`) download into `~/.portler/runtimes` on first use. Cache that folder, or set `PORTLER_NODE_MIRROR` and `PORTLER_GO_MIRROR` to a mirror inside your network; see [Environment variables](/reference/environment).
+- **Runtimes** (`runtime: node@24`) download into `~/.portler/runtimes` on first use. Cache that folder, or send the downloads to a mirror inside your network with [mirror rules](/guide/mirrors#mirrors) (`PORTLER_URL_REPLACEMENTS`, or the user config).
 - **Ports** are picked from free ones as on a laptop, so jobs that share a machine do not collide.
 - **`portler down`** in an `always()` step stops what the job started, also after a failure. A throwaway runner does not need it, a reused one does.
 

@@ -9,6 +9,7 @@ portler update [--check [--json] | --force]
 | Flag | Meaning |
 | --- | --- |
 | `--check` | Only say whether a newer release exists |
+| `--json` | With `--check`: print the answer as JSON |
 | `--force` | Reinstall when this version is the latest, for example to repair a damaged binary. It never installs an older version |
 
 `--check` and `--force` do not go together.
@@ -52,7 +53,7 @@ When the [admin policy](/guide/admin-policy) sets `updates.self_update: false`, 
 
 ## With the interactive app
 
-When the [interactive app](/guide/interactive) is installed for the version you run, `update` gets the one of the new release too. Both are downloaded and checked before anything is replaced: the new app file goes into a folder of its own, then the binary is renamed into place, then the old app file is deleted. When one part fails, the old binary and the old app stay and keep working. When the new release has no app, `update` stops; `portler interactive remove` first updates Portler alone.
+When the [interactive app](/guide/interactive) is installed for the version you run, `update` gets the one of the new release too. Both are downloaded and checked before anything is replaced: the new app file goes into a folder of its own, then the binary is renamed into place, then the old app file is deleted. When one part fails, the old binary and the old app stay and keep working. When the new release has no app, `update` stops; `portler interactive remove` first updates Portler alone. An own mirror (`PORTLER_RELEASES_URL`) must also hold `<url>/download/v<version>/SHA256SUMS` and `portler-interactive.js` next to it, or `update` stops when the app is installed.
 
 A `sudo portler update` does not write into the global folder of another user: it updates the binary only, and `portler -i` then offers the matching app.
 
@@ -74,7 +75,8 @@ There is no notice, and no lookup:
 
 - after a command that failed;
 - when stdout or stderr is not a terminal, so scripts and piped output never see it;
-- in commands whose output scripts read: `env`, `ports`, `run`, `start`, `compose render`, `k8s render` and `volumes --json`;
+- in commands whose output scripts read or that run something else: `env`, `ports`, `run`, `exec`, `start`, `lock`, `policy`, `update`, `interactive`, `compose render` and `k8s render`;
+- with `--json`, and with `--all`;
 - in CI (the `CI` variable is set), with `PORTLER_NO_UPDATE_CHECK=1`, or when `NO_UPDATE_NOTIFIER` is set to any value;
 - as root, with or without `sudo`;
 - when the [admin policy](/guide/admin-policy) sets `updates.check: false`;

@@ -66,9 +66,15 @@ tasks:
   cache-keys: redis-cli --scan --pattern "${portler.checkout_id}:*"
 ```
 
-It works wherever references do (env values, setup steps, healthchecks, tasks), and services, setup steps and tasks also get it as `PORTLER_CHECKOUT_ID`, like the other [generated variables](/reference/environment). A service's own `command` resolves no references, so write `$PORTLER_CHECKOUT_ID` there; setup steps that run in the build of an image made from [`runtime:`](/guide/runtimes) are written into it as they are, so they get neither. It holds only lowercase letters and digits, at most 7 of them.
+- **Format:** lowercase letters and digits, at most 7 characters.
+- **Where it works:** anywhere references resolve (env values, setup steps, healthchecks, tasks). Services, setup steps, and tasks also receive it as `PORTLER_CHECKOUT_ID`, like other [generated variables](/reference/environment).
+- **Limits:** a service's own `command` does not resolve references, so use `$PORTLER_CHECKOUT_ID` there. Setup steps that run in the build of a [`runtime:`](/guide/runtimes) image are written into the image as is, so they get neither.
 
-It is the hash Portler already puts into this folder's container and network names (`portler-<folder>-<id>-<service>`), so a container and its database name tell the same checkout. A checkout keeps it while it stays in the same folder; a moved folder gets a new one, as its containers do. Under `--prod` with [`name:`](/guide/setup-and-production), containers take the name instead of the hash, and the id is a hash of the name: every release folder gets the same one, and it differs from the development one. Without `name:` it stays the folder's. `compose render` and `k8s render` resolve it by the same rule, and a render of a `--release` by the name its volumes carry (`name:`, else the release's), so it is the same in any folder. A rendered file carries only `env:` entries, not the generated `PORTLER_*` variables, so for a command that must also work there, give it an env entry such as `DB_SUFFIX: ${portler.checkout_id}` and read `$DB_SUFFIX`. It is not the hash in volume names, which [`worktrees.volumes: share`](/guide/volumes#git-worktrees-and-clones) makes the same for worktrees.
+How the id is chosen:
+
+- **Development:** the same path hash Portler uses in container and network names (`portler-<folder>-<id>-<service>`), so a container and its database name identify the same checkout. It stays stable while the checkout stays in the same folder; moving the folder gives a new id (just as it does for containers). It is separate from the hash in volume names, which [`worktrees.volumes: share`](/guide/volumes#git-worktrees-and-clones) shares across worktrees.
+- **`--prod` and renders:** with [`name:`](/guide/setup-and-production), containers use the name and the id hashes `name:`, so every release folder gets the same id (distinct from development). Without `name:`, it stays the folder hash. `compose render` and `k8s render` follow the same rule; `--release` hashes the name its volumes carry (`name:`, else the release name), so it stays the same in any folder.
+- **In rendered files:** rendered files include only `env:` entries, not generated `PORTLER_*` variables. For a command that must also work there, add an env entry such as `DB_SUFFIX: ${portler.checkout_id}` and read `$DB_SUFFIX`.
 
 ::: tip Typos don't leak through
 A bare dotted value like `example.com` stays literal, but if either half looks like a reference (`backnd.port`, `backend.prot`), Portler raises an error with a did-you-mean suggestion instead of silently passing the typo to your app.
@@ -106,7 +112,9 @@ The last row works out of the box on Docker Desktop. On Linux, the local process
 
 So the copies of `DATABASE_URL` that `docker.env` and `k8s.env` used to need are not needed any more. Keep `url` for addresses a browser opens on your machine, such as `VITE_API_URL: backend.url`.
 
-`compose render` (with or without flags) and `k8s render --prod` or `--release` allocate no host ports, so there is no host-side value to give. There, `url`, `url_host`, `local_url`, `host` and `port` are the in-network ones, like `address`: `${backend.url}` becomes `http://backend:8080` (service name and declared `port`), which a browser cannot open. For a browser-facing value in a deployment, set the public URL in `prod.env` (`VITE_API_URL: https://api.example.com`), or leave it blank there so the deployment supplies it, and render with `--prod`: `--release` alone does not apply `prod.env`.
+`compose render` (with or without flags) and `k8s render --prod` or `--release` allocate no host ports, so there are no host-side values. There, `url`, `url_host`, `local_url`, `host`, and `port` resolve to in-network values like `address`: `${backend.url}` becomes `http://backend:8080` (service name and declared `port`), which a browser cannot open.
+
+For a browser-facing URL in a deployment, set the public URL in `prod.env` (for example `VITE_API_URL: https://api.example.com`), or leave it blank so the deployment supplies it. Render with `--prod`, because `--release` alone does not apply `prod.env`.
 
 ### Exports
 
@@ -136,7 +144,13 @@ Each service's final environment is composed from (lowest to highest precedence)
 
 On top of that, `port_env` keys are set to the service's port. Local services receive the **assigned host port**; Docker services receive their declared **container port** (the Docker port mapping translates between the two).
 
-**Production.** With `--prod` (and always in `portler start`) the deployment wins over `portler.yml`: the order becomes top-level `env:`, the service's `env:`, then `.env` files, then your shell's environment. Generated `PORTLER_*` values and `port_env` keys are still Portler's own. A config value the deployment overrides is not resolved, so a reference that only works in development cannot block it. In production a container receives only the keys `portler.yml` names for it: root and service `env` (with `prod.env`), `prod.require`, generated values and `port_env`; in development the `use_env` files' keys are forwarded too. See [Setup & production](/guide/setup-and-production).
+**Production** (`--prod`, and always in `portler start`):
+
+- **Precedence flips** so the deployment wins over `portler.yml`: top-level `env:`, then the service's `env:`, then `.env` files, then your shell's environment. Generated `PORTLER_*` values and `port_env` keys stay Portler's own.
+- **Overridden values are not resolved:** if the deployment overrides a config entry, Portler skips resolving it, so a development-only reference cannot block production.
+- **Container env:** in production, a container receives only the keys `portler.yml` names for it — root and service `env` (with `prod.env`), `prod.require`, generated values, and `port_env`. In development, keys from `use_env` files are forwarded too.
+
+See [Setup & production](/guide/setup-and-production).
 
 Inspect the result at any time:
 
@@ -206,3 +220,30 @@ When you select services for `up`, their dependencies are included automatically
 ::: warning Reserved names
 `docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self`, `env` and `portler` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
 :::
+
+## Tasks
+
+Top-level `tasks:` defines named shell commands that [`portler run`](/reference/cli/run) executes on your machine with the right environment and [`runtime`](/guide/runtimes) tools:
+
+```yaml
+tasks:
+  psql: docker exec -it ${db.container} psql -U postgres app
+  migrate:
+    run: pnpm db:migrate
+    service: api                    # use api's env, runtime tools, and cwd
+    description: Apply database migrations
+```
+
+```bash
+portler run                         # list the tasks
+portler run migrate
+portler run migrate -- --dry-run    # extra arguments are appended
+portler run api -- pnpm prisma studio   # any command with api's env
+```
+
+- A task can be a plain shell command string or a mapping with `run`, optional `service`, and optional `description`. Without `service`, it runs in the project root with the project's env, top-level `runtime`, and generated `PORTLER_*` variables.
+- [References](#service-references) in `run` (such as `${db.container}` or `${db.address}`) resolve as seen from this machine, even when the service runs in Docker or Kubernetes.
+- A task with `service:` uses the run mode that service was last started in (or an explicit `docker`, `k8s`, or `--prod`). A task without `service:` gets the development env unless you pass `--prod`, so run `portler run psql --prod` against a stack started with `--prod`.
+- Task names cannot match a service name, `docker`, or `k8s`. A `portler.yml` can also define `tasks:` without any `services:`.
+
+See [`tasks`](/reference/configuration#tasks) and [`portler run`](/reference/cli/run) for the full details (and [Databases & presets](/guide/databases#tasks) for database examples).

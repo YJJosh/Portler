@@ -32,4 +32,4 @@ The first line names the policy file and the settings it locks, or says there is
 
 `policy` is `null` without a policy file; `from` is `PORTLER_POLICY_FILE` for a policy read from there.
 
-Like every command, `portler policy` stops with an error when the policy file is one Portler [does not run with](/guide/admin-policy#when-portler-stops).
+`portler policy` stops with an error when the policy file is one Portler [does not run with](/guide/admin-policy#when-portler-stops), as every command but `help` and `--version` does. That includes a policy that is only [newer than this Portler reads](/guide/admin-policy#a-policy-newer-than-portler).
