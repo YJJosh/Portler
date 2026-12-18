@@ -41,7 +41,10 @@ tasks:
 
 Each one keeps its data in a [managed volume](/guide/volumes) named `@<service>-data` and waits for the server to accept connections before dependents start.
 
-The passwords are development defaults only. Under `--prod` and in `portler start` the deployment must supply them (the presets mark them `generate: true`), so `up --prod` stops with the key's name instead of starting a database with a known password. A value the service sets itself in `env`, or in `prod.env` under `--prod`, is used instead; its own `default:` stays a development default. A database stores its password when its volume is first created: a production volume made with the development password keeps it. For a database that already has data, supply the password it was created with (`postgres`; for MySQL `app` and `mysql`), or change it in the database first. [`up --share`](/guide/sharing#what-is-shared) leaves a preset database on this machine unless its service sets `share: true`.
+- **Passwords are development defaults only.** Presets mark them `generate: true`, so under `--prod` and in `portler start` the deployment must supply them. If a password is missing, `up --prod` stops and names the key instead of starting a database with a known password.
+- **Overrides:** a value set in the service's `env` (or `prod.env` under `--prod`) replaces the default; a `default:` entry you add stays a development default.
+- **Existing volumes:** a database stores its password when its volume is first created, so a production volume created with the development password keeps it. For a volume that already has data, supply the password it was created with (`postgres`, or for MySQL `app` and `mysql`), or change it in the database first.
+- **Sharing:** [`up --share`](/guide/sharing#what-is-shared) leaves a preset database on this machine unless the service sets `share: true`.
 
 Anything the service sets itself wins. `env` and `exports` merge key by key, so you only write what differs:
 
@@ -55,7 +58,7 @@ db:
     volume: 1Gi
 ```
 
-The env defaults are `default:` entries, so a `POSTGRES_PASSWORD` in your shell or `.env` replaces them without touching `portler.yml`. The export puts the user and password into the URL as they are, so a password with `@`, `/`, `:` or `#` breaks `database_url`: pick one without them, or override the export.
+The env defaults are `default:` entries, so a `POSTGRES_PASSWORD` in your shell or `.env` replaces them without touching `portler.yml`. Exports do not URL-encode the user or password, so a password containing `@`, `/`, `:`, or `#` breaks `database_url`: use a plain password without those characters, or override the export.
 
 ### Versions
 
@@ -141,8 +144,6 @@ A service on your machine reaches Postgres at `localhost:51234`, a container at 
 
 The password comes from the database's own env, so it is written once. `portler env api` hides the whole URL because it contains a `secret: true` value; `--reveal` shows it.
 
-A password with `@`, `:` or `/` in it would need URL encoding, which exports don't do. Use a plain password for development.
-
 ## Migrations
 
 The database's migration table is what knows which migrations ran. Portler only has to run your migrate command at the right moment, and the command must be safe to run again. Two good places:
@@ -164,7 +165,9 @@ api:
       watch: [migrations]
 ```
 
-Setup steps run on your machine even when `api` runs in a container, and they see `${db.address}` as `localhost:<port>`. The exception is an `api` whose image Portler builds from `runtime:` (no `image:`, `build:` or `dockerfile` of its own, also when a `docker:` block only adds env, volumes or a command) when it runs in a container: its steps run in the image build, without env and without the database, so a migration step fails there ([Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)). Give such a service its own image or build, or run the migration as a [task](/reference/configuration#tasks). A step's receipt belongs to the [volume set](/guide/volumes#volume-sets), so `portler up --volume-set fresh` against an empty database runs the migrations there too, and so does the next `up` after `portler volumes remove db-data`.
+- Setup steps run on your machine even when `api` runs in a container, so `${db.address}` resolves to `localhost:<port>`.
+- **Exception for `runtime:`-built images:** when `api` runs in a container built from `runtime:` (no `image:`, `build:`, or `dockerfile:` of its own — including when `docker:` only adds env, volumes, or a command), its setup steps run during the image build without env or the database, so a migration fails ([Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)). Give that service its own image or build, or run the migration as a [task](/reference/configuration#tasks).
+- **Volume sets:** a step's receipt belongs to the active [volume set](/guide/volumes#volume-sets), so `portler up --volume-set fresh` against an empty database — or the next `up` after `portler volumes remove db-data` — runs the migrations again.
 
 A seed step can use `if_missing:` with a marker file, or live in a task you run by hand.
 
@@ -192,4 +195,13 @@ portler run api -- pnpm prisma studio   # any command with api's env
 
 ## Copying a database
 
-`portler volumes fork-set experiment` copies every `@` volume of the active set (the database's and any others, all at one point in time) into the set `experiment`, so a branch can try a destructive migration with `portler up --volume-set experiment`, and `portler volumes remove-set experiment --yes` throws it away after. `portler volumes fork db-data experiment` copies just the database's volume. Copying files under a running database can give a broken copy, so both refuse while a running container uses the volume: stop the database first (`portler down db`); only `fork` takes `--force`, if you accept the risk. See [Volumes](/guide/volumes#forking-a-volume).
+```bash
+portler down db                              # stop the database for a clean copy
+portler volumes fork-set experiment          # copy every @ volume in the active set together
+portler up --volume-set experiment           # try a destructive migration on the copy
+portler volumes remove-set experiment --yes  # throw the copy away after
+```
+
+To copy just the database's volume instead of the whole set, run `portler volumes fork db-data experiment`.
+
+Copying files under a running database can produce a broken copy, so both commands refuse while a running container uses the volume. Only `fork` accepts `--force`, if you accept that risk. See [Volumes](/guide/volumes#forking-a-volume).
