@@ -122,7 +122,7 @@ A project can run from several checkouts: its main checkout, [git worktrees and 
 | `sourceName` | The `name` of that source, or `null` when it is the main checkout |
 | `target` | `true` for a Workler workspace made with `--target`, so in a folder of its own instead of `.workspaces/` |
 
-Paths in it are real paths (symbolic links resolved). A link counts only when the other checkout confirms it, as for [volume copies](/guide/volumes#git-worktrees-and-clones); without one, a folder is the main checkout of its own project. For a folder that is gone or cannot be checked, `checkout` is what `up` or `restart` recorded, or `null` without such a record (an older Portler ran there last).
+Paths in it are real paths (symbolic links resolved, except in the project's subfolder of another checkout). A link counts only when the other checkout confirms it, as for [volume copies](/guide/volumes#git-worktrees-and-clones); without one, a folder is the main checkout of its own project. For a folder that is gone or cannot be checked, `checkout` is what `up` or `restart` recorded, or `null` without such a record (an older Portler ran there last).
 
 Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 

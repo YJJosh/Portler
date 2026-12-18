@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { visibleWidth } from '@earendil-works/pi-tui';
-import { planGroup, type Blocked, type Plan } from '../src/commands.ts';
+import { planGroup, planRemoveVolume, type Blocked, type Plan } from '../src/commands.ts';
 import { copyText, runTool, type Clipboard } from '../src/clipboard.ts';
 import { filterGroups, groupProjects, groupVolumes, groupWhere, instanceWhere, volumeInstance } from '../src/groups.ts';
 import { parsePsAll, parseVolumesAll } from '../src/data.ts';
@@ -122,8 +122,10 @@ describe('projects with their checkouts', () => {
     const { projects, problems } = parsePsAll({ projects: [project('odd', { dir: odd }), project('twin', { dir: `${HOME}/dev/a?b` }), project('wt', { checkout: linked('worktree', 'wt', odd) })], problems: [] });
     assert.deepEqual(projects.map((item) => [item.name, item.checkout === null]), [['twin', false], ['wt', true]]);
     assert.match(problems[0]!, /a\?b has a control character/);
-    const parsed = parseVolumesAll({ engine: VOLUMES.engine, volumes: [volume('portler-a', 'd', { owner: odd, ownerKind: 'folder' })], problems: [] });
+    const parsed = parseVolumesAll({ engine: VOLUMES.engine, volumes: [volume('portler-a', 'd', { owner: odd, ownerKind: 'folder' }), volume('portler-b', 'd', { owner: '/x/y', ownerKind: 'folder', ownerFolder: 'gone', source: odd })], problems: [] });
     assert.deepEqual([parsed.volumes.length, parsed.problems.length], [0, 1]);
+    assert.equal(parsePsAll({ projects: [project('file', { config: { file: `${odd}/x.yml`, error: null } })], problems: [] }).projects.length, 0);
+    assert.match((planRemoveVolume(volume('portler-c', 'd', { owner: '/x/y', ownerKind: 'folder', ownerFolder: 'gone', source: 'src' }), HOME, () => true) as Blocked).blocked, /no linked checkout/);
   });
 
   it('keeps every project on its own with a Portler that prints no checkout', () => {

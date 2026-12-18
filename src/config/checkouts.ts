@@ -22,7 +22,7 @@ export interface CheckoutLink {
   target: boolean;
 }
 
-export async function realPath(dir: string): Promise<string> {
+async function realPath(dir: string): Promise<string> {
   return fs.realpath(dir).catch(() => dir);
 }
 

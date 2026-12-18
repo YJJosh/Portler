@@ -511,7 +511,7 @@ describe('after review', () => {
   });
 
   it('shows control characters from the JSON as "?"', () => {
-    const ps = parsePsAll({ projects: [{ ...project('evil\u001b[2J', { dir: '/x/evil' }), services: [running('web')] }], problems: [] });
+    const ps = parsePsAll({ projects: [{ ...project('evil\u001b[2J', { dir: '/x/evil', config: { file: null, error: null } }), services: [running('web')] }], problems: [] });
     const { app } = start();
     app.setSnapshot({ ps, volumes: VOLUMES, warnings: [] });
     assert.match(text(app), /evil\?\[2J/);

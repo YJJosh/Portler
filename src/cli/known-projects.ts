@@ -7,7 +7,8 @@ import path from 'node:path';
 import { isCheckoutLink, readCheckoutLink, type CheckoutLink } from '../config/checkouts.ts';
 import { readProjectName } from '../config/loader.ts';
 import { isBareRepository } from '../config/volumes.ts';
-import { assertUsablePortlerDir } from '../state/index.ts';
+import { portlerDir } from '../state/index.ts';
+import { isWithin } from '../util/fs.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { readRegistry } from '../ports/registry.ts';
 import { isPidsFile, runCopyKind } from '../process/pids.ts';
@@ -83,9 +84,11 @@ export function checkoutReader(): (dir: string, folder: FolderState, source?: st
     const link = await linkOf(dir, folder, source);
     if (!link) return null;
     const project = await once(names, link.main, async () => {
-      // As for every read of another project: never through a link in its `.portler/`, where `--file` may point.
-      const safe = await assertUsablePortlerDir(link.main, { stopOnly: true }).then(() => true, () => false);
-      const name = safe ? await readProjectName(link.main, (await readProjectRecord(link.main))?.file) : undefined;
+      const file = (await readProjectRecord(link.main))?.file;
+      // Never read through a symbolic link to another project: a subfolder, or a "--file" in `.portler/`.
+      const own = [link.main, ...(file && isWithin(file, portlerDir(link.main)) ? [file] : [])];
+      const real = await Promise.all(own.map((target) => fs.realpath(target).catch(() => undefined)));
+      const name = own.every((target, index) => real[index] === target) ? await readProjectName(link.main, file) : undefined;
       return name ?? (await isBareRepository(link.main).catch(() => false) ? bareLabel(link.main) : projectLabel(link.main));
     });
     return { ...link, project };

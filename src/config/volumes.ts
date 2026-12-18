@@ -235,7 +235,7 @@ function configSection(gitConfig: string, header: RegExp): string[] {
 }
 
 function configValue(section: string, key: string): string | undefined {
-  const raw = new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`, 'im').exec(section)?.[1];
+  const raw = new RegExp(`^[ \\t]*${key}[ \\t]*=[ \\t]*(.*?)[ \\t]*$`, 'im').exec(section)?.[1];
   return raw === undefined ? undefined : raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
 }
 

@@ -84,18 +84,19 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * The list without entries whose folder has a control character in its name: shown as "?", it could be the name of
- * another folder. `left` says so for each.
+ * The list without entries that name a path with a control character: shown as "?", it could be the name of another
+ * one, where a command would run. `left` says so for each.
  */
-function withoutOddFolders(raw: unknown, list: string, field: string): { known: unknown; left: string[] } {
+function withoutOddPaths(raw: unknown, list: string, paths: (entry: Record<string, unknown>) => unknown[]): { known: unknown; left: string[] } {
   if (!isObject(raw) || !Array.isArray(raw[list])) return { known: raw, left: [] };
   const odd = (value: unknown): value is string => typeof value === 'string' && printable(value) !== value;
   const entries = raw[list] as unknown[];
-  const left = new Set(entries.flatMap((entry) => (isObject(entry) && odd(entry[field]) ? [entry[field]] : [])));
+  const oddPaths = (entry: unknown): string[] => (isObject(entry) ? paths(entry).filter(odd) : []);
+  const left = new Set(entries.flatMap(oddPaths));
   const kept = entries
-    .filter((entry) => !isObject(entry) || !odd(entry[field]))
+    .filter((entry) => oddPaths(entry).length === 0)
     .map((entry) => (isObject(entry) && isObject(entry.checkout) && [entry.checkout.main, entry.checkout.source, entry.checkout.dir].some(odd) ? { ...entry, checkout: null } : entry));
-  return { known: { ...raw, [list]: kept }, left: [...left].map((dir) => `${printable(dir)} has a control character in its name and is not listed; use portler itself there`) };
+  return { known: { ...raw, [list]: kept }, left: [...left].map((odd) => `${printable(odd)} has a control character in its name and is not listed; use portler itself there`) };
 }
 
 // Every string in Portler's JSON reaches the screen.
@@ -108,7 +109,7 @@ function printableDeep(value: unknown): unknown {
 
 /** Throws when the value is not what `ps --all --json` prints, for example from a Portler without `--all`. */
 export function parsePsAll(raw: unknown): PsAll {
-  const { known, left } = withoutOddFolders(raw, 'projects', 'dir');
+  const { known, left } = withoutOddPaths(raw, 'projects', (project) => [project.dir, isObject(project.config) ? project.config.file : null]);
   const value = printableDeep(known);
   if (!isObject(value) || !Array.isArray(value.projects)) throw new Error('"portler ps --all --json" printed something this app does not know');
   for (const project of value.projects) {
@@ -121,7 +122,7 @@ export function parsePsAll(raw: unknown): PsAll {
 
 /** Throws when the value is not what `volumes --all --json` prints. */
 export function parseVolumesAll(raw: unknown): VolumesAll {
-  const { known, left } = withoutOddFolders(raw, 'volumes', 'owner');
+  const { known, left } = withoutOddPaths(raw, 'volumes', (volume) => [volume.owner, volume.source]);
   const value = printableDeep(known);
   if (!isObject(value) || !Array.isArray(value.volumes) || !isObject(value.engine)) {
     throw new Error('"portler volumes --all --json" printed something this app does not know');

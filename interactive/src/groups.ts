@@ -50,11 +50,14 @@ function ordered(instances: Instance[]): Instance[] {
   const sorted = [...instances].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || STATE_RANK[projectState(a.project)] - STATE_RANK[projectState(b.project)] || Number(a.project.dir !== a.checkout.dir) - Number(b.project.dir !== b.checkout.dir) || a.project.dir.localeCompare(b.project.dir));
   const listed = new Set(sorted.map((instance) => instance.checkout.dir));
   const inside = new Map<string, Instance[]>();
+  const nested = new Set<Instance>();
   for (const instance of sorted) {
     const { source, main } = instance.checkout;
-    if (source !== null && source !== main && listed.has(source)) inside.set(source, [...(inside.get(source) ?? []), instance]);
+    if (source === null || source === main || !listed.has(source)) continue;
+    inside.set(source, inside.get(source) ?? []);
+    inside.get(source)!.push(instance);
+    nested.add(instance);
   }
-  const nested = new Set([...inside.values()].flat());
   const result: Instance[] = [];
   const done = new Set<string>();
   const add = (instance: Instance, depth: number): void => {

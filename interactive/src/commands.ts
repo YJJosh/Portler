@@ -372,7 +372,7 @@ export function planRemoveVolume(volume: Volume, home: string, exists: (dir: str
       steps: [step(volume.owner, ['volumes', 'remove', volume.fullName], env)],
     };
   }
-  if (volume.ownerFolder === 'gone' && volume.source) {
+  if (volume.ownerFolder === 'gone' && volume.source && path.isAbsolute(volume.source)) {
     if (!exists(volume.source)) return { blocked: `${shortPath(volume.source, home)}, the checkout ${name} was copied from, is gone too` };
     return {
       steps: [

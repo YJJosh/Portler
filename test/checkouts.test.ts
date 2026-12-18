@@ -125,22 +125,26 @@ describe('checkout in the lists of every project', () => {
     const self = path.join(root, 'self');
     await fs.symlink(self, path.join(root, 'self-link'));
     await workspace(path.join(root, 'self-link'), self, '');
+    const blank = await workspace(shop, path.join(shop, '.workspaces', 'blank'), '');
+    await fs.appendFile(path.join(blank, '.git', 'config'), '\tgroup = /tmp/example\n');
+    await record(blank);
     await fs.appendFile(path.join(self, '.git', 'config'), `[workler-workspace "self"]\n\tpath = ${self}\n`);
     await record(self);
     const found = checkoutsByDir();
     assert.deepEqual([found.get(one)?.main, found.get(two)?.main], [one, two]);
     assert.equal(found.get(self)?.kind, 'main');
+    assert.equal(found.get(blank)?.name, 'blank');
   });
 
   it('does not follow a subfolder that is a symbolic link in the main checkout to another project', async () => {
     const mono = await checkout(path.join(root, 'mono'), null);
-    const other = await checkout(path.join(root, 'other'));
+    const other = await checkout(path.join(root, 'other'), 'name: unrelated\nservices: {}\n');
     await fs.symlink(other, path.join(mono, 'api'));
     const tree = await worktree(mono, path.join(root, 'mono-wt'), 'ref: refs/heads/wt');
     await write(path.join(tree, 'api', 'portler.yml'), 'services: {}\n');
     await record(path.join(tree, 'api'));
     const found = checkoutsByDir().get(path.join(tree, 'api'));
-    assert.deepEqual([found?.name, found?.main], ['wt', path.join(mono, 'api')]);
+    assert.deepEqual([found?.name, found?.main, found?.project], ['wt', path.join(mono, 'api'), 'api']);
   });
 
   it('names bare repositories, reftable worktrees, and a bare repository inside another checkout', async () => {
@@ -187,6 +191,16 @@ describe('checkout in the lists of every project', () => {
     await fs.symlink(path.join(root, 'secret.yml'), path.join(custom, '.portler', 'custom.yml'));
     await recordKnownProject(custom, path.join(custom, '.portler', 'custom.yml'));
     assert.equal(checkoutsByDir().get(custom)?.project, 'custom');
+    const sub = path.join(custom, '.portler', 'sub');
+    await fs.mkdir(sub);
+    await fs.rename(path.join(custom, '.portler', 'custom.yml'), path.join(sub, 'custom.yml'));
+    await recordKnownProject(custom, path.join(sub, 'custom.yml'));
+    await fs.chmod(sub, 0o111);
+    assert.equal(checkoutsByDir().get(custom)?.project, 'custom');
+    await fs.chmod(sub, 0o755);
+    await fs.rm(path.join(sub, 'custom.yml'));
+    await write(path.join(sub, 'custom.yml'), 'name: preset\nservices: {}\n');
+    assert.equal(checkoutsByDir().get(custom)?.project, 'preset');
 
     const piped = await checkout(path.join(root, 'piped'), null);
     spawnSync('mkfifo', [path.join(piped, 'portler.yml')]);
