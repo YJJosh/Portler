@@ -31,7 +31,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     flags: [
       ['-d, --detach', 'Start in the background. "portler down" stops the services'],
       ['-i, --interactive', 'Pick services, volume set and share in the terminal app, then start. Takes no other arguments and needs a terminal ("portler help interactive")'],
-      ['--share <target>', 'Also listen on another network, so other machines can open the URLs. <target>: tailscale, tailscale-dns, an IP address of this machine, or none. Stays on for "restart" and a later "up", until "down". Env: PORTLER_SHARE'],
+      ['--share <target>', 'Also listen on another network, so other machines can open the URLs. <target>: tailscale, tailscale-dns, an IP address of this machine, or none. Stays on for "restart" and a later "up", until "down". Not with --prod. Env: PORTLER_SHARE'],
       ['--image <service>=<image>', 'Run that Docker service from this image instead of building it (repeatable)'],
       ['', 'Not for "up k8s":'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of each managed "@" volume. Env: PORTLER_VOLUME_SET'],
@@ -48,7 +48,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['portler up -d --share tailscale', 'reachable from your tailnet'],
     ],
     notes: [
-      '"up" does not start a service that still runs. Use "portler restart" for that.',
+      '"up" refuses when a service it would start still runs. Use "portler restart" for that.',
       'Ctrl-C while "up" still starts things, also with -d (not "up k8s -d"), stops what this run started and frees its ports. What ran before stays.',
       'A git worktree or Workler clone gets its own copy of the "@" volumes on its first "up".',
     ],
@@ -111,7 +111,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Run',
     summary: 'Run setup steps without starting anything',
     usage: ['setup [docker] [service...] [--prod] [--volume-set <name>]'],
-    about: 'Runs the setup steps (installs, builds, code generation) of the project and of the services you name again. In a portler.yml without services, only the top-level setup runs.',
+    about: 'Runs the setup steps (installs, builds, code generation) of the project and of the services you name again, with the services they depend on. Without names: of every service. In a portler.yml without services, only the top-level setup runs.',
     flags: [
       ['--prod', 'Use the "prod:" overrides'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of each managed "@" volume'],
@@ -302,7 +302,10 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['--restricted <service>', 'Turn the Pod Security "restricted" settings on. They are on by default for an image built from "runtime:"'],
       ['--no-restricted <service>', 'Turn them off'],
     ],
-    examples: ['portler k8s render > k8s.yml', 'portler k8s render --prod --namespace shop --secret shop-env > k8s.yml'],
+    examples: [
+      ['portler k8s render', 'secrets print as ***; real files: .portler/k8s/'],
+      'portler k8s render --prod --namespace shop --secret shop-env > k8s.yml',
+    ],
   },
   lock: {
     group: 'Deploy',

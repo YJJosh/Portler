@@ -65,7 +65,7 @@ Portler options go after the command (`portler ps --file other.yml`; `portler -f
 
 | Flag | Applies to | Description |
 | --- | --- | --- |
-| `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes`, `compose render`, `k8s render` | Use production overrides (not `up k8s`). `restart --prod` switches the services it restarts, and refuses when one they depend on would keep running without them |
+| `--prod` | `setup`, `start`, `up`, `restart`, `env`, `run`, `volumes`, `compose render`, `k8s render` | Use production overrides (not `up k8s`). `restart --prod` switches the services it restarts, and refuses when a service they depend on would keep running in development mode |
 | `--release <path>` | `compose render`, `k8s render` | Render from a `deploy.json` release manifest (verifies embedded `portler.yml` SHA-256 and pins image digests) |
 | `--setup` / `--no-setup` | `up`, `restart` | Force / skip setup (not Kubernetes) |
 | `-d, --detach` | `up` | Start services in the background |
