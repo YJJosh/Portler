@@ -439,7 +439,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
   return policy;
 }
 
-const NEWER_STOP = 'update Portler to a version that reads it, or ask whoever manages this machine; until then only update, down, ps and logs run';
+const NEWER_STOP = 'update Portler to a version that reads it, or ask whoever manages this machine; until then only update, down, ps, logs and interactive run';
 
 /**
  * Lets this process run without the policy `currentPolicy` found too new: from now on it reads as no policy at all

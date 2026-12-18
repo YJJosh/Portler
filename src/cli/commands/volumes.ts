@@ -145,6 +145,7 @@ export async function commandVolumes(args: ParsedArgs): Promise<number> {
     case 'prune':
       if (rest.length > 0) throw new UsageError('usage: portler volumes prune [--yes]');
       if (args.volumeSet !== undefined) throw new UsageError('"portler volumes prune" covers every volume set; it does not take --volume-set');
+      if (args.prod) throw new UsageError('"portler volumes prune" works on development volumes only; it does not take --prod');
       return pruneCheckoutVolumes(config, args.yes);
 
     default:

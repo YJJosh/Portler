@@ -240,7 +240,7 @@ describe('managed volume destructive-operation ownership', () => {
     const config = makeConfig();
     const fullName = projectVolumeName(volumeRoot, 'data');
 
-    await assert.rejects(removeVolume(config, 'data', false), /is in use by api-container/);
+    await assert.rejects(removeVolume(config, 'data', false), /is in use by api-container\. Stop the services that use it \(portler down\), then remove it again\.$/);
     assert.equal((await calls()).some(isRemove), false);
 
     assert.equal(await removeVolume(config, 'data', true), fullName);
