@@ -46,36 +46,7 @@ For Docker services, `port:` is the **internal container port**. Portler maps a 
 
 ## Environment
 
-You can use either `env:` or the Docker-Compose-style `environment:` for environment variables — mapping or `KEY=value` list form. Portler forwards exactly the variables it composed (env files, config env, generated values, `port_env`) into the container; your shell's unrelated variables don't leak in. An inherited `PORTLER_*` prefix does not make a host variable explicit, so host paths, Kubernetes safety overrides, arbitrary Portler secrets, and Portler's internal package-manager defaults stay outside the container. Generated `PORTLER_*` values and keys you deliberately declare are still forwarded.
-
-### Names the docker command reads itself
-
-A container may need its own `PATH`, `HOME` or `DOCKER_HOST`. The `docker` command that starts the container reads variables of those names too: with the container's `HOME` it would lose your registry login, with the container's `DOCKER_HOST` it would talk to another daemon. So for these names the container gets the value from `portler.yml`, and everything on your machine keeps the value your shell or a [`use_env`](/reference/configuration) file gives it (or none):
-
-- `PATH`, `HOME`, `TMPDIR`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REGISTRY_AUTH_FILE`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`
-- the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, also in lower case
-- Docker's own: `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_AUTH_CONFIG`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CUSTOM_HEADERS`, `DOCKER_HIDE_LEGACY_COMMANDS`, and every name that starts with `DOCKER_TLS`, `DOCKER_CONTENT_TRUST`, `DOCKER_CLI_`, `BUILDKIT_` or `BUILDX_`
-- Podman's own: `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `CONTAINER_SSHKEY`, `CONTAINER_PASSPHRASE`, and every name that starts with `CONTAINER_TLS_`, `CONTAINERS_`, `PODMAN_` or `BUILDAH_`
-- every name that starts with `XDG_` or `DYLD_`
-
-Other names that only look alike, such as `DOCKER_USERNAME` or `CONTAINER_NAME`, are ordinary keys.
-
-| Who reads the variable | Gets |
-| --- | --- |
-| The container | The value Portler composed for it, as before |
-| The `docker` command Portler runs | Your machine's value |
-| The service's setup steps, command healthcheck (`docker exec ...`) and [`portler run <service>`](/reference/cli/run), which run on your machine | Your machine's value |
-
-All other keys reach those commands as before. A service that runs on your machine, without a container, is not affected: its `PATH` from `env:` is its `PATH`.
-
-To steer the `docker` command itself, for example with `DOCKER_DEFAULT_PLATFORM`, `DOCKER_BUILDKIT` or a proxy, set the variable in your shell or a `use_env` file: a value in `env:` is for the container only.
-
-Two limits, for one of these names when `portler.yml` gives the container another value than your machine has, and for the names a shell sets itself (`PWD`, `IFS`, `PS1` and the like), because Portler hands those values to Docker in an env file:
-
-- The value must be one line, and `KEY=value` together at most 65 535 bytes. `up` and `restart` stop with an error that names the key otherwise, before anything is started or stopped.
-- Podman 4.7.0 reads an env file its own way: a `#` ends the value, for example, and quotes around a value are not always kept. Use Podman 4.7.1 or later; Docker and every other Podman version pass the value unchanged.
-
-Variables that other helper programs of Docker read are not in the list, for example `AWS_PROFILE` and `AWS_ACCESS_KEY_ID` for the Amazon ECR credential helper. A value you set for a container under such a name also reaches the `docker` command and its helpers.
+You can use either `env:` or the Docker-Compose-style `environment:` for environment variables — mapping or `KEY=value` list form. Portler forwards exactly the variables it composed (env files, config env, generated values, `port_env`) into the container; your shell's unrelated variables don't leak in. An inherited `PORTLER_*` prefix does not make a host variable explicit, so host paths, Kubernetes safety overrides, arbitrary Portler secrets, and Portler's internal package-manager defaults stay outside the container. Generated `PORTLER_*` values and keys you deliberately declare are still forwarded. For variables such as `PATH`, `HOME`, and `DOCKER_HOST` that the `docker` CLI reads itself, see [Names the docker command reads itself](#names-the-docker-command-reads-itself).
 
 ## Volumes
 
@@ -154,7 +125,11 @@ Env values under `docker:` are merged **over** the service's env in Docker mode,
 portler up docker -d --image api=ghcr.io/org/api@sha256:3dc17e…
 ```
 
-`--image <service>=<image>` replaces that service's `image` and drops its `build`, so nothing is built and Docker pulls the reference when it is not present locally. Everything else still comes from `portler.yml`: the command, env, ports, volumes, dependencies and healthchecks. The flag is repeatable, works with `up`, `up docker`, `up k8s` and `restart`, and can also pin a plain `image:` service to a digest. The service must run in Docker in the chosen mode, so a service whose only Docker configuration is a `docker:` block takes the flag under `up docker`, not under plain `up`. The target also has to be a service the command starts: `restart api` leaves an already-running dependency untouched, and plain `up` never starts over a running service, so pinning that dependency there is an error rather than a flag that changes nothing (restart it as well, or stop it first), and `restart` checks this before it stops anything.
+`--image <service>=<image>` replaces that service's `image` and drops its `build`, so Docker pulls the image when it is not present locally. Everything else still comes from `portler.yml`: command, env, ports, volumes, dependencies, and healthchecks.
+
+- **Where it works:** repeatable with `up`, `up docker`, `up k8s`, and `restart`, and can also pin a plain `image:` service to a digest.
+- **Mode requirement:** the service must run in Docker in the chosen mode. A service whose only Docker config is a `docker:` block takes `--image` under `up docker`, not plain `up`.
+- **Running services:** the target must be a service the command actually starts. `restart api` leaves an already-running dependency untouched, and plain `up` never restarts a running service, so pinning that service there is an error instead of a no-op (restart it too, or stop it first). `restart` checks this before stopping anything.
 
 This is how a server runs exactly what CI built, with no toolchain on the host: check out the commit the images were built from, so `portler.yml` matches, then start the stack from the pinned references. A digest reference is immutable, so the same command starts the same bytes every time. Docker pulls with the login of the user running Portler, so `docker login` to a private registry first. Under `up k8s` a pinned image is not loaded into the cluster; the cluster pulls it, so it must be reachable from there.
 
@@ -164,23 +139,50 @@ A pin is recorded in `pids.json` and replayed: a `restart` of that service witho
 
 ## Rendering Docker Compose
 
-When a server or orchestrator deploys ordinary Docker Compose stacks, render a portable `compose.yaml` directly from `portler.yml` or from a Cloudler-style `deploy.json` release manifest:
+When a server or orchestrator deploys ordinary Docker Compose stacks, render a portable `compose.yaml` from `portler.yml` or a Cloudler-style `deploy.json` release manifest:
 
 ```bash
 portler compose render --prod --release deploy.json > compose.yaml
 ```
 
-- **Verified release input:** with `--release`, Portler checks `portler.sha256` against the embedded `portler.config` (or against the raw bytes of the external `portler.yml` when an older manifest omits `portler.config`) and fails closed on mismatch. Embedded release configs, and external ones that `portler.sha256` verifies, allow built-in presets only, rejecting file-path `use:` presets outside the verified hash. Every matching service's image is pinned to `images.<service>.ref` (`repository@sha256:…`), dropping its `build:` block.
-- **Fixed container ports, no host ports:** services render `expose:` with their fixed container port(s) (including `/udp` for UDP services) and set `port_env` to that container port. No Portler port allocation runs and no host ports are published by default, so databases stay private on the Compose network and the server, reverse proxy, or user picks which host ports to expose.
-- **Deterministic and secret-safe:** `compose render` never reads your shell environment (including `PORTLER_VOLUME_SET`), `.env` files, or `~/.portler/secrets/`, and never writes `.portler/` state. Entries with `secret: true` or `generate: true` (and, under `--prod` or `--release`, secret-looking names and literal URL passwords unless `secret: false`) render as `${KEY:?required}` (or `${KEY}` for optional entries without a value) — including inside preset exports such as `${db.database_url}` — so secrets are supplied by the deployment's Compose environment instead of printed into `compose.yaml`.
-- **Managed `@` volumes:** `@name` mounts become named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod` or `--release`, falling back to `deploy.json`'s `name` when `portler.yml` sets no `name:`) and `portler.*` labels. Plain named volumes keep their literal Docker volume `name:` and are marked `external: true` so `docker compose down -v` never deletes user-managed volumes.
-- **Release labels:** with `--release`, each service that runs its pinned image gets `portler.release.name`, `portler.release.version` and `portler.release.commit` labels from `deploy.json`, so tools can tell which release runs. Fields that are missing or not plain identifiers get no label; see [Release labels](/reference/cli/compose-render#release-labels).
-- **Proxy routes as labels:** rather than injecting an unpinned reverse-proxy image into a digest-pinned release, `proxy:` routes are emitted as labels on each routed service (`portler.proxy.routes` as a longest-prefix-first JSON array, `portler.proxy.target_port`, plus `portler.proxy.port`, `portler.proxy.allowed_hosts`, and `portler.proxy.trusted_proxies` when set) so a stack deployer or edge proxy can wire up routing without extra containers.
-- **Healthchecks and `depends_on`:** `command` healthchecks — including `docker exec ${self.container} …` checks from the `postgres`, `mysql`, and `redis` presets, which are unwrapped to run inside the container — render as Compose `healthcheck:` blocks (`healthcheck: none` renders `disable: true`). In an image built from [`runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode), the check runs in a login shell (`[CMD, sh, -lc, ...]`), so the tools are on `PATH` as they are for the command. Host-side `http` and `tcp` checks are omitted with a warning on stderr because minimal images (scratch, distroless, slim) often lack `sh`, `curl`, `wget`, or `nc`. `depends_on` uses `condition: service_healthy` for `ready` dependencies that have an active healthcheck, and `service_started` otherwise.
-- **`setup:` steps:** Docker Compose cannot run host `setup:` steps, so any remaining top-level or per-service `setup:` steps are omitted with a warning on stderr. The steps of a service whose image Portler builds from `runtime:` run in that image build, so they get no warning: a pinned image of it (`--image`, `--release`) is expected to hold them. Top-level `setup:` runs in those builds too, so it gets no warning when every selected service is built from `runtime:` or runs a plain image (such as a `use:` preset); a service with its own Dockerfile, a pinned image of one (or of a service that runs a command on the machine), or a plain image that mounts a project folder (`./dist`), keeps it. `up docker` also runs top-level setup on this machine; a rendered deployment never does, so a step that must run outside the image (a migration) needs its own job. Bake build steps into the container image and run database migrations as a one-off job or container entrypoint (and set `prod.setup: []` when nothing needs to run on the host).
+The output is deterministic and secret-safe: it reads no host environment or `.env` files, verifies `portler.sha256` on `--release` inputs, pins release images by digest, emits fixed container ports with `expose:` (no host ports published), turns `proxy:` routes into service labels, adds release labels, and renders secrets as `${KEY:?required}`. Under `--prod` or `--release`, managed `@` volumes use `portler-<name>--<volume>` (falling back to `deploy.json`'s `name` when `portler.yml` omits `name:`).
+
+A few details to keep in mind when moving from `up docker` to Compose:
+
+- **Healthchecks:** in images built from [`runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode), `command` healthchecks run in a login shell (`["CMD", "sh", "-lc", ...]`) so runtime tools are on `PATH`. Host-side `http` and `tcp` checks are omitted with a warning because minimal images (scratch, distroless, slim) often lack `sh`, `curl`, `wget`, or `nc`.
+- **`setup:` steps:** Docker Compose never runs host `setup:` steps. Steps on a `runtime:`-built image run in its image build (a pinned `--image` or `--release` image is expected to hold them). Top-level `setup:` still warns when any selected service has its own Dockerfile, pins a non-`runtime:` image (or a local command service), or mounts a project folder such as `./dist`. Bake build steps into the image, run migrations as a one-off job or container entrypoint, and set `prod.setup: []` when nothing needs to run on the host.
 
 See [`portler compose render`](/reference/cli/compose-render) for the full flag and mapping reference.
 
 ## Requirements & failure behavior
 
 Docker services need the Docker daemon; when it is not running, commands that need it fail with a clear error. `portler down` stops and removes the project's containers.
+
+## Names the docker command reads itself
+
+A container may need its own `PATH`, `HOME` or `DOCKER_HOST`. The `docker` command that starts the container reads variables of those names too: with the container's `HOME` it would lose your registry login, with the container's `DOCKER_HOST` it would talk to another daemon. So for these names the container gets the value from `portler.yml`, and everything on your machine keeps the value your shell or a [`use_env`](/reference/configuration) file gives it (or none):
+
+- `PATH`, `HOME`, `TMPDIR`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REGISTRY_AUTH_FILE`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`
+- the proxy variables `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, also in lower case
+- Docker's own: `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_AUTH_CONFIG`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CUSTOM_HEADERS`, `DOCKER_HIDE_LEGACY_COMMANDS`, and every name that starts with `DOCKER_TLS`, `DOCKER_CONTENT_TRUST`, `DOCKER_CLI_`, `BUILDKIT_` or `BUILDX_`
+- Podman's own: `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `CONTAINER_SSHKEY`, `CONTAINER_PASSPHRASE`, and every name that starts with `CONTAINER_TLS_`, `CONTAINERS_`, `PODMAN_` or `BUILDAH_`
+- every name that starts with `XDG_` or `DYLD_`
+
+Other names that only look alike, such as `DOCKER_USERNAME` or `CONTAINER_NAME`, are ordinary keys.
+
+| Who reads the variable | Gets |
+| --- | --- |
+| The container | The value Portler composed for it, as before |
+| The `docker` command Portler runs | Your machine's value |
+| The service's setup steps, command healthcheck (`docker exec ...`) and [`portler run <service>`](/reference/cli/run), which run on your machine | Your machine's value |
+
+All other keys reach those commands as before. A service that runs on your machine, without a container, is not affected: its `PATH` from `env:` is its `PATH`.
+
+To steer the `docker` command itself, for example with `DOCKER_DEFAULT_PLATFORM`, `DOCKER_BUILDKIT` or a proxy, set the variable in your shell or a `use_env` file: a value in `env:` is for the container only.
+
+Two limits, for one of these names when `portler.yml` gives the container another value than your machine has, and for the names a shell sets itself (`PWD`, `IFS`, `PS1` and the like), because Portler hands those values to Docker in an env file:
+
+- The value must be one line, and `KEY=value` together at most 65 535 bytes. `up` and `restart` stop with an error that names the key otherwise, before anything is started or stopped.
+- Podman 4.7.0 reads an env file its own way: a `#` ends the value, for example, and quotes around a value are not always kept. Use Podman 4.7.1 or later; Docker and every other Podman version pass the value unchanged.
+
+Variables that other helper programs of Docker read are not in the list, for example `AWS_PROFILE` and `AWS_ACCESS_KEY_ID` for the Amazon ECR credential helper. A value you set for a container under such a name also reaches the `docker` command and its helpers.
