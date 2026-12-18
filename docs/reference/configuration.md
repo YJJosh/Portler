@@ -59,7 +59,7 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | `runtime` | string \| list | top-level `runtime` | `tool@version` entries added to the top-level ones; an entry for the same tool replaces the top-level one. In Docker and Kubernetes mode a service with a runtime, a `command` and no image or build of its own runs in an image Portler builds (also with `volumes`, `env` or a `docker:` block without an image or build; with top-level `volumes` in plain `up` too). See [Runtimes](/guide/runtimes) |
 | `cwd` | string | `.` | Working directory, relative to the project root: the folder Portler runs in, which `--file` does not change. A folder that does not exist stops `up`, `restart`, `setup` and `start` before anything runs |
 | `port` | integer | — | Declared port (local; tried first only with `prefer_declared_port`, see [Ports](/guide/ports)) / internal container port (Docker). Services without a port get no assignment and cannot be referenced |
-| `port_env` | string \| list | `[]` | Env variable name(s) that receive the port |
+| `port_env` | string \| list | `[]` | Env variable name(s) that receive the port. Alias: `portEnv` |
 | `transport` | `tcp` \| `udp` \| `tcp+udp` | `tcp` | Which protocols the port uses; needs `port`. See [UDP ports](/guide/ports#udp-ports) |
 | `env` | mapping \| list | `{}` | Service env; wins over root env and `.env` files in development, except `default:` entries. Entries as in [env entries](#env-entries). Alias: `environment`. For a Docker service, `PATH`, `HOME`, `DOCKER_HOST` and [similar names](/guide/docker#names-the-docker-command-reads-itself) reach only the container; commands on your machine keep their own |
 | `host` | string | top-level `host` | Bind/probe host override |
@@ -67,7 +67,7 @@ Each entry under `services:` accepts the options below. Service names must be 1�
 | `share` | boolean | `true` (`false` for the built-in database presets) | `false` keeps this service's port on this machine under [`up --share`](/guide/sharing#what-is-shared) |
 | `protocol` | string | top-level `protocol` | URL scheme override |
 | `prefer_declared_port` | boolean | top-level value | Try the declared `port:` first when free |
-| `depends_on` | string \| list \| mapping | `[]` | Dependencies; see [depends_on](#depends-on) |
+| `depends_on` | string \| list \| mapping | `[]` | Dependencies; see [depends_on](#depends-on). Alias: `dependsOn` |
 | `healthcheck` | string \| object \| `none`/`false` | tcp when `port` is set | Readiness check; see [healthcheck](#healthcheck). Alias: `ready` |
 | `image` | string | — | Docker image; makes this a Docker service. A name Docker cannot pull or tag (`x:::`, uppercase in the repository path, a short digest, empty) is refused when the file loads |
 | `build` | string \| object | — | Docker build config; makes this a Docker service. See [build](#build) |
@@ -104,20 +104,67 @@ setup:
 
 | Step | When it runs |
 | --- | --- |
-| `<command>` or `{run: <command>}` | Once per checkout. A receipt in `.portler/setup.json` records the success, per run mode, dev or prod, and [volume set](/guide/volumes#volume-sets) when the project has managed `@` volumes (a migration that ran against one set's database has not run against another's). When `up` is about to create a managed volume that does not exist (a new set, or one removed with `volumes remove` or `docker volume rm`), it forgets the receipts of that set in every mode sharing the volume, so every step runs again against the empty volume. Without `name:`, dev and prod share volumes and both lose their receipts; with `name:`, their scopes are separate. This also happens with `--no-setup`; the step runs again when its command or cwd changes, with `up --setup`, or on `portler setup`. Identical commands in one list are separate steps, told apart by their position among all entries with that command; adding or removing one of them runs every entry with that command again. A step that is removed loses its receipt before the next `up` or `setup`, even when its service is not part of that run, and so does every step of a service that leaves the config. |
-| `{run, if_missing: <path>}` | Only while nothing exists at `<path>`, resolved against the step's cwd. A file, a folder, or a link whose target exists all count. No receipt: the path is the receipt, so deleting what the step produced runs it again, and `--setup` does not override it. |
-| `{run, always: true}` | On every `up` (unless `--no-setup`) and every `setup`. No receipt. |
-| `{run, watch: [paths]}` | Like a plain step, with the content of the listed files and folders (relative to the step's cwd) folded into its receipt: the step runs again when one of them changes, appears or disappears. A folder counts every file under it by path and content, so adding, changing or removing a file in it counts; a symlink inside it counts by its target path and is not followed. The files are read when the step is reached, so a change an earlier step made in the same run counts, and recorded as they are once the step succeeds, so a step that rewrites its own input (an install updating its lockfile) does not run again for that. A listed path that exists but cannot be read (no permission) stops setup with an error instead of counting as absent. |
+| `<command>` or `{run: <command>}` | Once per checkout. Again when its command or cwd changes, with `up --setup`, or on `portler setup` |
+| `{run, if_missing: <path>}` | Only while nothing exists at `<path>` |
+| `{run, always: true}` | On every `up` (unless `--no-setup`) and every `setup`. No receipt |
+| `{run, watch: [paths]}` | Like a plain step, and again when one of the listed files or folders changes, appears or disappears |
 
 Every command, bare or as `run`, must be non-empty; `if_missing`, `always` and `watch` cannot be combined with each other; other keys are rejected.
 
-[References](#service-references) in a command resolve as seen from this machine, like in a healthcheck command (`${db.address}` is `localhost:<port>`); `self` works only in a service's own setup. `if_missing` and `watch` paths are read as written. Receipts and the printed command use the text as written, so a new port does not run a step again. A reference that does not resolve stops `up` and `setup` before any step runs. A command with references runs as `eval` of its resolved text, which the shell reads from its env, so the `sh -c` command line `ps` shows every local user holds no resolved value (a password in `${db.database_url}`); the command means the same as if written out. A program you hand a value to as an argument (`psql "${db.database_url}"`) still shows it in its own command line: give such a tool a secret through its env (`PGPASSWORD`) or stdin instead. The same holds for [tasks](#tasks) and healthcheck commands. A step that runs in an image build from [`runtime`](/guide/runtimes#setup-steps-run-in-the-build) runs as written.
+### Plain steps and receipts {#setup-receipts}
 
-Top-level `prod` accepts `setup`, `env`, `require` and `services`; service `prod` accepts `setup`, `env`, `command` and `require`. Unknown keys are rejected. With `--prod`, setup and command replace their ordinary definitions, while env merges over env at the same level. Omitted overrides inherit ordinary values; `setup: []` disables an inherited setup.
+- A receipt in `.portler/setup.json` records the success, per run mode, dev or prod, and [volume set](/guide/volumes#volume-sets) when the project has managed `@` volumes (a migration that ran against one set's database has not run against another's).
+- **A new volume runs the steps again.** When `up` is about to create a managed volume that does not exist (a new set, or one removed with `volumes remove` or `docker volume rm`), it forgets the receipts of that set in every mode sharing the volume, so every step runs again against the empty volume. Without `name:`, dev and prod share volumes and both lose their receipts; with `name:`, their scopes are separate. This also happens with `--no-setup`.
+- **Identical commands** in one list are separate steps, told apart by their position among all entries with that command; adding or removing one of them runs every entry with that command again.
+- **A step that is removed** loses its receipt before the next `up` or `setup`, even when its service is not part of that run, and so does every step of a service that leaves the config.
 
-`prod.env` wins over Docker-mode env. `prod.command` only replaces a container command that comes from `command` (top-level `image`/`build` services); a `docker:` block keeps `docker.command` or the image `CMD`, except in the image Portler builds from `runtime:`, which runs `command` or `prod.command` when the block has no command. With `--prod` and in `portler start`, the deployment wins over config: process env, then the `use_env` file (a missing one is skipped), then config env. `up k8s` and a plain `k8s render` apply no production overrides and run no setup; production/setup flags are rejected in `up k8s`. `k8s render --prod`/`--release` and `compose render --prod` apply the overrides and leave setup out, with a warning. `prod` is a config key but **not** a reserved service name or positional mode; use `--prod`. See [Setup & production](/guide/setup-and-production).
+### `if_missing`
 
-`prod.require` lists variables the deployment must supply: with `--prod`, `up`, `setup`, `start` and `restart` fail before anything runs or is stopped when one of them is missing or empty, naming it. A required key is always taken from the deployment (process env or the `use_env` file); its config value is not used, and neither is a value Portler sets itself (`PORTLER_*`, a `port_env` name such as `PORT`), so a blank `prod.env` entry, a `require` entry and an env entry marked `required: prod` (see [env entries](#env-entries)) mean the same, and required keys reach containers whether or not an `env:` names them. A blank top-level `prod.env` entry belongs to the env each service and the top-level setup steps see: it is required by each service that does not set the key itself, and by the project only while its top-level setup steps run. A top-level `prod.require` holds always, and so does a top-level `required: prod`, even for a service that sets the key in its own `prod.env`: that service opts out with `required: false` on its own entry. Top-level `prod.services` lists the services that run under `--prod`; the rest are external to the deployment: they are not started, dependencies on them are dropped, a proxy route to one is an error, and naming one on the command line is an error. Without it every service runs.
+- The path is resolved against the step's cwd. A file, a folder, or a link whose target exists all count.
+- No receipt: the path is the receipt, so deleting what the step produced runs it again, and `--setup` does not override it.
+
+### `watch`
+
+- The content of the listed files and folders (relative to the step's cwd) is folded into the step's receipt.
+- A folder counts every file under it by path and content, so adding, changing or removing a file in it counts; a symlink inside it counts by its target path and is not followed.
+- The files are read when the step is reached, so a change an earlier step made in the same run counts.
+- They are recorded as they are once the step succeeds, so a step that rewrites its own input (an install updating its lockfile) does not run again for that.
+- A listed path that exists but cannot be read (no permission) stops setup with an error instead of counting as absent.
+
+### References in setup commands
+
+- [References](#service-references) in a command resolve as seen from this machine, like in a healthcheck command (`${db.address}` is `localhost:<port>`); `self` works only in a service's own setup.
+- `if_missing` and `watch` paths are read as written.
+- Receipts and the printed command use the text as written, so a new port does not run a step again.
+- A reference that does not resolve stops `up` and `setup` before any step runs.
+- A step that runs in an image build from [`runtime`](/guide/runtimes#setup-steps-run-in-the-build) runs as written.
+
+::: details Secrets in a command line
+A command with references runs as `eval` of its resolved text, which the shell reads from its env, so the `sh -c` command line `ps` shows every local user holds no resolved value (a password in `${db.database_url}`); the command means the same as if written out. A program you hand a value to as an argument (`psql "${db.database_url}"`) still shows it in its own command line: give such a tool a secret through its env (`PGPASSWORD`) or stdin instead. The same holds for [tasks](#tasks) and healthcheck commands.
+:::
+
+### `prod`
+
+Top-level `prod` accepts `setup`, `env`, `require` and `services`; service `prod` accepts `setup`, `env`, `command` and `require`. Unknown keys are rejected. `prod` is a config key but **not** a reserved service name or positional mode; use `--prod`. See [Setup & production](/guide/setup-and-production).
+
+- **`setup` and `command`** replace their ordinary definitions with `--prod`. Omitted overrides inherit ordinary values; `setup: []` disables an inherited setup.
+- **`env`** merges over env at the same level, and wins over Docker-mode env.
+- **`prod.command`** only replaces a container command that comes from `command` (top-level `image`/`build` services); a `docker:` block keeps `docker.command` or the image `CMD`, except in the image Portler builds from `runtime:`, which runs `command` or `prod.command` when the block has no command.
+- **The deployment wins over config** with `--prod` and in `portler start`: process env, then the `use_env` file (a missing one is skipped), then config env.
+- **Kubernetes and Compose:** `up k8s` and a plain `k8s render` apply no production overrides and run no setup; production/setup flags are rejected in `up k8s`. `k8s render --prod`/`--release` and `compose render --prod` apply the overrides and leave setup out, with a warning.
+
+### `prod.require`
+
+`prod.require` lists variables the deployment must supply: with `--prod`, `up`, `setup`, `start` and `restart` fail before anything runs or is stopped when one of them is missing or empty, naming it.
+
+- A required key is always taken from the deployment (process env or the `use_env` file); its config value is not used, and neither is a value Portler sets itself (`PORTLER_*`, a `port_env` name such as `PORT`).
+- So a blank `prod.env` entry, a `require` entry and an env entry marked `required: prod` (see [env entries](#env-entries)) mean the same, and required keys reach containers whether or not an `env:` names them.
+- A blank top-level `prod.env` entry belongs to the env each service and the top-level setup steps see: it is required by each service that does not set the key itself, and by the project only while its top-level setup steps run.
+- A top-level `prod.require` holds always, and so does a top-level `required: prod`, even for a service that sets the key in its own `prod.env`: that service opts out with `required: false` on its own entry.
+
+### `prod.services`
+
+Top-level `prod.services` lists the services that run under `--prod`; the rest are external to the deployment: they are not started, dependencies on them are dropped, a proxy route to one is an error, and naming one on the command line is an error. Without it every service runs.
 
 ## env entries
 
@@ -162,7 +209,15 @@ A key the deployment must supply (`prod.require`, `required: prod`, `generate: t
 
 ### Generated values
 
-A generated value lives in `~/.portler/secrets/<project>-<hash>/<KEY>` (`<key>.<hash>` for a key with lowercase letters, so they stay apart on macOS; `PORTLER_GLOBAL_DIR` moves the directory), keyed by the project directory; a git worktree uses the main checkout's, and a Workler clone reads the source's before it generates its own (see [git worktrees and clones](/guide/volumes#git-worktrees-and-clones)), and [`portler clean`](/reference/cli/clean) keeps it, so a database volume keeps working with the password it was created with. [`portler env --reveal`](/reference/cli/env) shows it. To use your own value, write it into that file as one line (Portler makes the file readable only by you, and uses it as written, so it must not contain `${`; a value that is exactly a reference such as `db.port` is resolved like one written in portler.yml), or set the key in a `use_env` file; to get a new one, delete the file. A database stores its password in its volume when it first starts, so a new value does not reach an existing volume: when you add `generate: true` to a database that already has data, write its current password into that file. With a [preset](#use-presets), the preset's `default` (`postgres`) stays in development, and only the deployment's value changes.
+A generated value lives in `~/.portler/secrets/<project>-<hash>/<KEY>`, keyed by the project directory. [`portler env --reveal`](/reference/cli/env) shows it.
+
+- **File name:** `<key>.<hash>` for a key with lowercase letters, so they stay apart on macOS. `PORTLER_GLOBAL_DIR` moves the directory.
+- **Other checkouts:** a git worktree uses the main checkout's value, and a Workler clone reads the source's before it generates its own (see [git worktrees and clones](/guide/volumes#git-worktrees-and-clones)).
+- **[`portler clean`](/reference/cli/clean) keeps it,** so a database volume keeps working with the password it was created with.
+- **Your own value:** write it into that file as one line, or set the key in a `use_env` file. Portler makes the file readable only by you, and uses it as written, so it must not contain `${`; a value that is exactly a reference such as `db.port` is resolved like one written in portler.yml.
+- **A new value:** delete the file.
+- **A database that already has data:** a database stores its password in its volume when it first starts, so a new value does not reach an existing volume. When you add `generate: true` to a database that already has data, write its current password into that file.
+- **With a [preset](#use-presets),** the preset's `default` (`postgres`) stays in development, and only the deployment's value changes.
 
 Portler 0.5 and older refuse `generate:`, so everyone working on the project needs a Portler that knows it.
 
@@ -186,7 +241,11 @@ services:
 | `mysql` | 9.7, 8.4, 8.0 | `mysql:<version>` | 3306 | `database_url` |
 | `redis` | 8, 7 | `redis:<version>-alpine` | 6379 | `redis_url` |
 
-Each built-in preset declares a managed volume `@<service>-data`, a readiness command, `share: false` (so [`up --share`](/guide/sharing#what-is-shared) leaves the database on this machine) and env entries with development defaults. Passwords are marked `secret: true` and `generate: true`: development keeps the default, and under `--prod` and in `portler start` the deployment must supply them, so a production database never falls back to the development password. A value the service sets itself in `env`, or in `prod.env` under `--prod`, is used instead (its own `default:` is not). A database stores its password when its volume is first created, so a volume made with the development password keeps it until you change it in the database. The files live in [`presets/`](https://github.com/YJJosh/Portler/tree/main/presets).
+Each built-in preset declares a managed volume `@<service>-data`, a readiness command, `share: false` (so [`up --share`](/guide/sharing#what-is-shared) leaves the database on this machine) and env entries with development defaults. The files live in [`presets/`](https://github.com/YJJosh/Portler/tree/main/presets).
+
+- Passwords are marked `secret: true` and `generate: true`: development keeps the default, and under `--prod` and in `portler start` the deployment must supply them, so a production database never falls back to the development password.
+- A value the service sets itself in `env`, or in `prod.env` under `--prod`, is used instead (its own `default:` is not).
+- A database stores its password when its volume is first created, so a volume made with the development password keeps it until you change it in the database.
 
 - The service's own keys replace the preset's, except `env` and `exports`, which merge key by key (as [env layers](#env-entries) do). A list such as `volumes:` replaces the preset's list.
 - Apart from its `@version`, a value is a path when it contains `/` or ends in `.yml`/`.yaml`; anything else is a built-in name.
@@ -291,7 +350,13 @@ healthcheck:                  # object form
   accept: [200, 401]          # http only: statuses that mean ready (default: any 2xx or 3xx)
 ```
 
-Type inference: `command`/`test` present → `command`; `url` present → `http`; otherwise `tcp`. Default for a service with a `port` is a TCP check on the assigned port, and no check for a `transport: udp` port, which Portler cannot probe without speaking the app's protocol (use a `command` check for that). For services that run in a container, the connection must also stay open for a moment (200 ms) or the peer must send something, because Docker's port proxy accepts connections even while nothing listens inside the container and never sends data itself; a `timeout_ms` shorter than that can never pass for a container whose listener stays silent. An explicit `command` check requires a command, an explicit `tcp` check requires a service port that is not UDP only, and an `http` check requires either a URL or a service port that is not UDP only. The URL must be a full `http://` or `https://` one with a host: a path alone (`/health`), a url without a scheme (`healthz`, `localhost:3000/health`), another scheme (`ftp://`) or no host (`http:///health`) is refused when the file loads; write `http://localhost:${self.port}/health`, or leave `url` out to check the port. A url that starts with a reference (`${api.url}/health`) or is exactly one (`api.url`) is checked once it resolves: if it is no such URL then, `up` fails at once instead of waiting for the timeout. An `http` check counts a 2xx or 3xx response as ready; a 401 or 404 is not (the server is up, but the route or the credentials are not), unless `accept:` lists the statuses that count, for example `accept: [200, 404]`. `ready:` is an alias for `healthcheck:`. Timings must be positive and no greater than `2147483647`ms (Node clamps larger timers to 1ms).
+- **Type:** `command`/`test` present → `command`; `url` present → `http`; otherwise `tcp`. `ready:` is an alias for `healthcheck:`.
+- **Default:** a service with a `port` gets a TCP check on the assigned port. A `transport: udp` port gets no check, since Portler cannot probe it without speaking the app's protocol (use a `command` check for that).
+- **What each type needs:** an explicit `command` check requires a command, an explicit `tcp` check requires a service port that is not UDP only, and an `http` check requires either a URL or a service port that is not UDP only.
+- **`http` status:** a 2xx or 3xx response counts as ready; a 401 or 404 does not (the server is up, but the route or the credentials are not), unless `accept:` lists the statuses that count, for example `accept: [200, 404]`.
+- **`url`** must be a full `http://` or `https://` one with a host: a path alone (`/health`), a url without a scheme (`healthz`, `localhost:3000/health`), another scheme (`ftp://`) or no host (`http:///health`) is refused when the file loads; write `http://localhost:${self.port}/health`, or leave `url` out to check the port. A url that starts with a reference (`${api.url}/health`) or is exactly one (`api.url`) is checked once it resolves: if it is no such URL then, `up` fails at once instead of waiting for the timeout.
+- **Timings** (`timeout_ms`, `interval_ms`; aliases `timeoutMs`, `intervalMs`) must be positive and no greater than `2147483647`ms (Node clamps larger timers to 1ms).
+- **Containers:** for services that run in a container, the connection must also stay open for a moment (200 ms) or the peer must send something, because Docker's port proxy accepts connections even while nothing listens inside the container and never sends data itself; a `timeout_ms` shorter than that can never pass for a container whose listener stays silent.
 
 ## build
 
@@ -308,7 +373,13 @@ build:                        # object form
 
 A `dockerfile:` on the service itself takes precedence over `build.dockerfile`. Built images default to the name `portler-<project>-<hash>-<service>`.
 
-Build arg names must be variable names (letters, digits and `_`, not starting with a digit), and not a name the `docker` or `podman` command reads itself: `PATH`, `HOME`, `BUILDX_*`, and `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_TLS*`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CONTENT_TRUST*`, `DOCKER_CLI_*` and `DOCKER_CUSTOM_HEADERS`; for Podman `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `CONTAINER_SSHKEY`, `CONTAINER_PASSPHRASE`, `CONTAINERS_*`, `REGISTRY_AUTH_FILE`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME`. Portler hands their values to `docker build` through its environment, never on the command line, so `ps` never shows them. A value still ends up in the image's history, so don't pass a real secret as a build arg.
+Build arg names must be variable names (letters, digits and `_`, not starting with a digit), and not a name the `docker` or `podman` command reads itself:
+
+- `PATH`, `HOME`, `BUILDX_*`;
+- for Docker: `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_TLS*`, `DOCKER_CERT_PATH`, `DOCKER_API_VERSION`, `DOCKER_BUILDKIT`, `DOCKER_DEFAULT_PLATFORM`, `DOCKER_CONTENT_TRUST*`, `DOCKER_CLI_*` and `DOCKER_CUSTOM_HEADERS`;
+- for Podman: `CONTAINER_HOST`, `CONTAINER_CONNECTION`, `CONTAINER_SSHKEY`, `CONTAINER_PASSPHRASE`, `CONTAINERS_*`, `REGISTRY_AUTH_FILE`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME`.
+
+Portler hands the values of build args to `docker build` through its environment, never on the command line, so `ps` never shows them. A value still ends up in the image's history, so don't pass a real secret as a build arg.
 
 ## volumes
 
@@ -360,7 +431,7 @@ k8s:
     mount_path: /var/lib/postgresql/data   # default: first Docker volume's container path, or /data
 ```
 
-`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service, not at or under that path, becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A volume of a service with several replicas, a PVC two services or volume names would share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
+`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (alias `mountPath`; default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service, not at or under that path, becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A volume of a service with several replicas, a PVC two services or volume names would share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
 
 Resources, the pod's user and the Pod Security settings are not keys here: they differ between a laptop and each cluster, so whoever deploys passes them to [`k8s render`](/reference/cli/k8s-render#why-these-are-flags) as flags. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs restricted as user 10001 without any of them, in `up k8s` too; see [Security settings](/reference/cli/k8s-render#security-settings).
 
@@ -385,22 +456,45 @@ proxy:
 - Every route must target a known service that declares a `port`.
 - Duplicate prefixes are an error.
 - `host` overrides only the proxy bind address (default: root `host`), not backend binds or advertised URLs. Use root `host: 127.0.0.1` with `proxy.host: 0.0.0.0` to expose one app endpoint while retaining loopback backend assignments. The listener remains plain HTTP; terminate TLS at a separate edge.
-- `trusted_proxies` is an array of exact IPv4/IPv6 peer addresses, default `[]`. No hostnames, wildcards, CIDRs, ports, or scope identifiers; loopback is not implicitly trusted. Equivalent IPv6 and IPv4-mapped IPv6 identities match. Only allowlist controlled edges that **sanitize client forwarding headers**. Trusted peers may supply a single `http`/`https` scheme, a valid allowed hostname authority, and an IP-only client chain. Portler validates each independently, appends the socket IP to a valid chain, and otherwise falls back to socket/checked `Host` metadata. Untrusted incoming metadata is discarded. `Forwarded`, `X-Real-IP`, and unsupported `X-Forwarded-*` headers are always removed, identically for HTTP and WebSocket upgrades. See the [full forwarding/trust policy](/guide/proxy#behind-a-tls-edge) before enabling trust.
-- `allowed_hosts` extends the `Host` headers the proxy accepts. Loopback names (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), the project's `url_host` and, with [`up --share`](/guide/sharing), the shared addresses and MagicDNS name are always allowed; everything else gets a `403`. See [DNS-rebinding protection](/guide/proxy#allowed-hosts-dns-rebinding-protection).
+- `trusted_proxies` is an array of exact IPv4/IPv6 peer addresses, default `[]`. See the [full forwarding/trust policy](/guide/proxy#behind-a-tls-edge) before enabling trust.
+  - No hostnames, wildcards, CIDRs, ports, or scope identifiers; loopback is not implicitly trusted. Equivalent IPv6 and IPv4-mapped IPv6 identities match.
+  - Only allowlist controlled edges that **sanitize client forwarding headers**.
+  - Trusted peers may supply a single `http`/`https` scheme, a valid allowed hostname authority, and an IP-only client chain. Portler validates each independently, appends the socket IP to a valid chain, and otherwise falls back to socket/checked `Host` metadata.
+  - Untrusted incoming metadata is discarded. `Forwarded`, `X-Real-IP`, and unsupported `X-Forwarded-*` headers are always removed, identically for HTTP and WebSocket upgrades.
+- `allowed_hosts` (alias `allowedHosts`) extends the `Host` headers the proxy accepts. Loopback names (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`), the project's `url_host` and, with [`up --share`](/guide/sharing), the shared addresses and MagicDNS name are always allowed; everything else gets a `403`. See [DNS-rebinding protection](/guide/proxy#allowed-hosts-dns-rebinding-protection).
 
 See [Proxy: one project URL](/guide/proxy).
 
 ## Service references
 
-Env values (top-level and per-service) can reference other services, either as the whole value (`backend.url`) or interpolated (`${postgres.port}`). Valid properties: `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports). `self` names the service whose env, setup, healthcheck or exports it is (`${self.port}`). `${portler.checkout_id}` is an id of this checkout, different in each worktree or clone ([one value per checkout](/guide/services#one-value-per-checkout)); `portler` is no service's name. `$${a.b}` gives the text `${a.b}` instead of resolving it. In an env value (and a build arg or export), `${}` and a `${a.b` with no `}` before the next `$` are errors; write `$${}` or `$${a.b` for that text. Commands (`setup`, `healthcheck`, `tasks`) pass them on as written, `$${}` too, since a shell or script may mean them. Any other `$$` stays as written.
+Env values (top-level and per-service) can reference other services, either as the whole value (`backend.url`) or interpolated (`${postgres.port}`).
 
-`address` is `host:port` as the reader sees it: `localhost:<assigned port>` from a process on your machine (including setup steps, healthcheck commands and `portler run`), `<service>:<port>` from a container on the project network or from a pod in [Kubernetes mode](/guide/kubernetes), and `host.docker.internal:<assigned port>` from a container reaching a local process. `url`, `port` and `host` are the host-side values while Portler runs the project and in a plain `k8s render`; `compose render` and `k8s render --prod` or `--release` allocate no host ports, so there they, `url_host` and `local_url` are the in-network ones (`http://<service>:<port>`), like `address`. See [Services & environment](/guide/services#one-address-for-every-mode). With [`up --share`](/guide/sharing#references-between-services), `url` and `url_host` give the shared address and `local_url` the one this machine uses; without it `local_url` equals `url`. See [Services & environment](/guide/services#service-references).
+- **Properties:** `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports).
+- **`self`** names the service whose env, setup, healthcheck or exports it is (`${self.port}`).
+- **`${portler.checkout_id}`** is an id of this checkout, different in each worktree or clone ([one value per checkout](/guide/services#one-value-per-checkout)); `portler` is no service's name.
+- **Escaping:** `$${a.b}` gives the text `${a.b}` instead of resolving it. In an env value (and a build arg or export), `${}` and a `${a.b` with no `}` before the next `$` are errors; write `$${}` or `$${a.b` for that text. Commands (`setup`, `healthcheck`, `tasks`) pass them on as written, `$${}` too, since a shell or script may mean them. Any other `$$` stays as written.
+
+`address` is `host:port` as the reader sees it:
+
+| Reader | `address` |
+| --- | --- |
+| A process on your machine (including setup steps, healthcheck commands and `portler run`) | `localhost:<assigned port>` |
+| A container on the project network, or a pod in [Kubernetes mode](/guide/kubernetes) | `<service>:<port>` |
+| A container reaching a local process | `host.docker.internal:<assigned port>` |
+
+- `url`, `port` and `host` are the host-side values while Portler runs the project and in a plain `k8s render`. `compose render` and `k8s render --prod` or `--release` allocate no host ports, so there they, `url_host` and `local_url` are the in-network ones (`http://<service>:<port>`), like `address`. See [Services & environment](/guide/services#one-address-for-every-mode).
+- With [`up --share`](/guide/sharing#references-between-services), `url` and `url_host` give the shared address and `local_url` the one this machine uses; without it `local_url` equals `url`.
+
+See [Services & environment](/guide/services#service-references).
 
 On native Linux Docker, Portler adds a `host.docker.internal:host-gateway` mapping. A local process reached from a container must listen on an interface reachable from the Docker bridge (for example `0.0.0.0`), not only loopback. Keep the host firewall restricted as appropriate. Docker Desktop supplies its own host gateway.
 
 ## Complete example
 
 ```yaml
+name: shop                      # stable names under --prod
+runtime: node@24                # installed by Portler, first on PATH
+
 setup: npm install
 prod:
   setup:
@@ -408,6 +502,7 @@ prod:
     - npm run build
   env:
     NODE_ENV: production
+  require: [SESSION_SECRET]     # the deployment must supply it
 
 use_env: .env
 prefer_declared_port: false
@@ -442,6 +537,8 @@ services:
     port_env: PORT
     depends_on:
       - postgres
+    healthcheck:
+      url: http://localhost:${self.port}/health
     setup:
       - npm run generate
       - run: npm run migrate
