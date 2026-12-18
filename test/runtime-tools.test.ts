@@ -32,8 +32,10 @@ import { madeByRetiredKeyTooLate, verifyGradleSignature } from '../src/runtime/t
 import { trustTestKey } from '../src/runtime/pgp.ts';
 import { hostTarget, targetName as targetNameOf } from '../src/runtime/platform.ts';
 import { hostPlatform } from '../src/runtime/tools/swift.ts';
-import { lockedPlan, lockEntry, lockMismatch } from '../src/runtime/lock.ts';
+import { lockedPlan, lockEntry, lockMismatch, missingMachine } from '../src/runtime/lock.ts';
 import { signDetached, TEST_KEY } from './fixtures/pgp.ts';
+import { elixirOtpBuilds, elixirOtpMismatch } from '../src/runtime/tools/elixir.ts';
+import { assertErlangForElixir, withRuntime } from '../src/runtime/index.ts';
 
 trustTestKey(TEST_KEY);
 
@@ -238,7 +240,21 @@ describe('runtime tools: Swift', () => {
     assert.equal(await read('ID=arch\n', { PORTLER_SWIFT_PLATFORM: 'debian12' }), 'debian12');
     assert.equal(await read('ID=ubuntu\nVERSION_ID="24.04"\n', { PORTLER_SWIFT_PLATFORM: '../ubuntu' }), undefined);
     assert.equal(await hostPlatform({}, [path.join(dir, 'missing')]), undefined);
-    await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet/);
+    // Docker Hub tags Swift by major.minor (swift:6.1) or full version, never as swift:6.
+    await assert.rejects(resolveImageRuntimes(['swift@6'], undefined), /swift@6: a generated image cannot install swift yet, .* \(such as a swift:6\.<minor> tag\)/);
+    await assert.rejects(resolveImageRuntimes(['swift@6.1'], undefined), /\(such as swift:6\.1\)/);
+    await assert.rejects(resolveImageRuntimes(['swift@6.1.3'], undefined), /\(such as swift:6\.1\.3\)/);
+  });
+
+  it('says Portler installs Swift on Linux only, with Xcode\'s on macOS, before it reads any list', async () => {
+    const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['swift@6', { version: '6.0.3' }]]) };
+    for (const [target, reason] of [[MAC_ARM64, /Portler installs swift on Linux only, and on macOS Swift comes with Xcode, so on this machine a swift entry works only for services that run in Docker with their own image/], [MUSL_X64, /swift\.org has no build for musl Linux/]] as const) {
+      await assert.rejects(planVersion('swift', '6', target), new RegExp(`^Error: swift@6: ${reason.source}`));
+      await assert.rejects(lockedPlan('swift@6', lock, target), new RegExp(`^Error: swift@6: ${reason.source}`));
+    }
+    // `lock` works on every machine: one Portler never installs swift on does not hide a version that does not exist.
+    serve('https://www.swift.org/api/v1/install/releases.json', LIST);
+    await assert.rejects(lockEntry('swift@99'), /no swift release matches swift@99/);
   });
 
   it('installs a build signed with a Swift release key, and refuses another signature or another build in the file', { skip: targetNameOf(hostTarget()) !== 'linux-x64' && 'needs Linux x64 with glibc' }, async () => {
@@ -295,12 +311,12 @@ describe('runtime tools: Swift', () => {
       assert.equal((await lockedPlan('swift@6', lock, LINUX_X64)).installed, true);
 
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
-      await assert.rejects(planVersion('swift', '6', LINUX_X64), /swift 6\.0\.3 \(swift@6\) has no download for linux-x64: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM/);
+      await assert.rejects(planVersion('swift', '6', LINUX_X64), /swift 6\.0\.3 \(swift@6\) has no download for linux-x64: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM to a build it has: ubuntu24\.04, ubi9 \(it may need libraries of that distribution\)$/);
       await assert.rejects(lockEntry('swift@6'), /has no build of it for debian99/, 'no version of another machine');
       process.env.PORTLER_SWIFT_PLATFORM = 'Ubuntu-24';
       await assert.rejects(planVersion('swift', '6', LINUX_X64), /PORTLER_SWIFT_PLATFORM is "Ubuntu-24", not a build name such as ubuntu24\.04/);
       process.env.PORTLER_SWIFT_PLATFORM = 'debian99';
-      await assert.rejects(lockedPlan('swift@6', lock, LINUX_X64), /^Error: swift@6: the swift release list has no 6\.0\.3 for linux-x64, which portler\.lock names: swift\.org has no build of it for debian99/);
+      await assert.rejects(lockedPlan('swift@6', lock, LINUX_X64), /^Error: swift@6: the swift release list has no 6\.0\.3 for linux-x64, which portler\.lock names: swift\.org has no build of it for debian99\. Set PORTLER_SWIFT_PLATFORM to a build it has: ubuntu24\.04, ubi9 /);
       await assert.rejects(swift.artifacts(LINUX_X64), /swift 6\.0\.3 has no build for debian99 on x64; swift\.org builds it for ubuntu24\.04, ubi9\. Set PORTLER_SWIFT_PLATFORM/);
     } finally {
       if (previous === undefined) delete process.env.PORTLER_SWIFT_PLATFORM;
@@ -329,6 +345,27 @@ describe('runtime tools: Python, Java, Rust', () => {
       { url: `https://github.com/astral-sh/python-build-standalone/releases/download/20250612/${file}`, checksum: { algorithm: 'sha256', hex: sum('f') }, format: 'tar.gz', root: 'python' },
     ]);
     assert.equal(python.has(LINUX_ARM64), false);
+  });
+
+  it('a tool with no musl build at all says so on Alpine, instead of naming one release', async () => {
+    const MUSL_X64: RuntimeTarget = { os: 'linux', arch: 'x64', libc: 'musl' };
+    for (const name of ['ruby', 'deno', 'erlang']) {
+      await assert.rejects(planVersion(name, '3', MUSL_X64), new RegExp(`^Error: ${name}@3: ${name} has no builds for musl Linux \\(such as Alpine\\); use a glibc base image such as Debian, or the system's ${name} without an entry for it$`));
+      assert.equal(tool(name).unsupported!(LINUX_X64), undefined);
+    }
+    assert.match(tool('swift').unsupported!(MUSL_X64)!, /^swift\.org has no build for musl Linux \(such as Alpine\)/);
+    assert.match(tool('ruby').unsupported!(MAC_X64)!, /^ruby has no builds for Intel Macs/);
+    assert.equal(tool('ruby').unsupported!(MAC_ARM64), undefined);
+  });
+
+  it('Python: a release without a build for this machine names that, and the newest of its line that has one', async () => {
+    const MUSL_ARM64: RuntimeTarget = { os: 'linux', arch: 'arm64', libc: 'musl' };
+    const list = (triple: string, versions: string[]) =>
+      gzipSync(versions.map((version) => `cpython-${version}+20250612-${triple}-install_only_stripped.tar.gz`).join('\n'));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-musl.gz', list('aarch64-unknown-linux-musl', ['3.12.9', '3.13.18']));
+    serve('https://mise-versions.jdx.dev/tools/python-precompiled-aarch64-unknown-linux-gnu.gz', list('aarch64-unknown-linux-gnu', ['3.13.5', '3.13.18']));
+    await assert.rejects(planVersion('python', '3.13.5', MUSL_ARM64), /^Error: python 3\.13\.5 \(python@3\.13\.5\) has no download for linux-arm64-musl: the newest 3\.13 with one is 3\.13\.18 \(python@3\.13\)$/);
+    await assert.rejects(planVersion('python', '3.11.2', MUSL_ARM64), /^Error: no python release matches python@3\.11\.2/);
   });
 
   it('Java: a vendor and version, Temurin without one, Java 8\'s 8u names, and builds compared by number', () => {
@@ -411,6 +448,28 @@ describe('runtime tools: Python, Java, Rust', () => {
     assert.match((await tool('java').parseIndex(variants)[0]!.artifacts(LINUX_X64))[0]!.url, /jbrsdk_nomod/, 'the plain JDK, not the DCEVM build');
   });
 
+  it('Rust: the helpers in lib/rustlib find libLLVM, also in an install made before', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-rust-home-'));
+    try {
+      const rust = runtimeTool('rust');
+      for (const [target, triple, name] of [
+        [MAC_ARM64, 'aarch64-apple-darwin', 'libLLVM.dylib'],
+        [LINUX_ARM64, 'aarch64-unknown-linux-gnu', 'libLLVM.so.23.1-rust-1.100.1-stable'],
+      ] as const) {
+        const helperLib = path.join(home, 'lib', 'rustlib', triple, 'lib');
+        await fs.mkdir(helperLib, { recursive: true });
+        await fs.writeFile(path.join(home, 'lib', name), 'llvm');
+        await rust.prepare!(home, target);
+        await rust.prepare!(home, target);
+        assert.equal(await fs.readFile(path.join(helperLib, name), 'utf8'), 'llvm', 'rust-objcopy and rust-lld load it from their ../lib');
+        assert.equal(await fs.readlink(path.join(helperLib, name)), `../../../${name}`);
+      }
+      await assert.rejects(fs.lstat(path.join(home, 'lib', 'rustlib', 'aarch64-apple-darwin', 'lib', 'libLLVM.so.23.1-rust-1.100.1-stable')), { code: 'ENOENT' });
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('Rust: the components of the manifest, into one folder, without what each archive repeats', async () => {
     const table = (pkg: string, target: string, available = true) =>
       [
@@ -464,6 +523,14 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
       },
     });
 
+  it('Ruby: advisories by commit look up the tag form of each version, underscores before 4.0 and dots from it', () => {
+    const tags = (version: string) => tool('ruby').osv?.(version).map((entry) => entry.tag);
+    assert.deepEqual(tags('3.4.9'), ['v3_4_9']);
+    assert.deepEqual(tags('3.5.0-preview1'), ['v3_5_0_preview1']);
+    assert.deepEqual(tags('4.0.10'), ['v4.0.10']);
+    assert.deepEqual(tags('4.0.0-preview2'), ['v4.0.0-preview2']);
+  });
+
   it('Ruby: the newest build of each version from the tags, its file from the provenance, none for musl or Intel Macs', async () => {
     const list = refs(['3.4.4', '3.4.4-2', '3.4.4-1', '3.4.5', '4.0.0-preview2', 'maint']);
     assert.deepEqual(tool('ruby').parseIndex(list).map((entry) => entry.version), ['3.4.4', '3.4.5', '4.0.0-preview2']);
@@ -483,7 +550,11 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
   it('Erlang: the Hex.pm builds with their sums on Linux, set up by their Install script; the erlef builds on macOS', async () => {
     const builds = [`OTP-27.0 ${'a'.repeat(40)} 2024-05-20T09:54:18Z`, `OTP-28.1 ${'b'.repeat(40)} 2025-09-17T00:00:00Z ${sum('9')}`, `maint-28 ${'c'.repeat(40)} 2025-09-18T00:00:00Z ${sum('0')}`].join('\n');
     assert.equal(tool('erlang').indexUrl(LINUX_ARM64), 'https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/builds.txt');
-    assert.deepEqual(tool('erlang').parseIndex(builds).map((entry) => entry.version), ['28.1'], 'a build without a checksum and a branch are left out');
+    assert.deepEqual(tool('erlang').parseIndex(builds).map((entry) => entry.version), ['27.0', '28.1'], 'a branch is left out');
+    const unchecked = release('erlang', builds, '27.0');
+    assert.equal(unchecked.has(LINUX_X64), false, 'a build without a checksum is not installed');
+    assert.match(unchecked.unchecked!(LINUX_X64)!, /Hex\.pm lists its Linux build without a checksum/);
+    assert.equal(release('erlang', builds, '28.1').unchecked?.(LINUX_X64), undefined);
     assert.deepEqual(await release('erlang', builds, '28.1').artifacts(LINUX_ARM64), [
       { url: 'https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/OTP-28.1.tar.gz', checksum: { algorithm: 'sha256', hex: sum('9') }, format: 'tar.gz', root: 'OTP-28.1' },
     ]);
@@ -498,6 +569,92 @@ describe('runtime tools: Ruby, Erlang, Elixir', () => {
     assert.deepEqual(await mac[0]!.artifacts(MAC_X64), [
       { url: 'https://github.com/erlef/otp_builds/releases/download/OTP-28.1/otp-x86_64-apple-darwin.tar.gz', checksum: { algorithm: 'sha256', hex: sum('6') }, format: 'tar.gz', root: '' },
     ]);
+  });
+
+  it('Erlang: a release Hex.pm lists without a checksum says so, names the nearest one, and lock leaves Linux out by name', async () => {
+    const line = (version: string, checksum?: string) => `OTP-${version} ${'a'.repeat(40)} 2024-01-01T00:00:00Z${checksum ? ` ${checksum}` : ''}`;
+    const builds = [line('26.0.2'), line('26.2.5.6'), line('26.2.5.7', sum('7')), line('26.2.5.21', sum('8')), line('27.0', sum('9')), line('27.2'), line('27.2.4', sum('a'))].join('\n');
+    serve('https://builds.hex.pm/builds/otp/ubuntu-22.04/builds.txt', builds);
+    serve('https://builds.hex.pm/builds/otp/arm64/ubuntu-22.04/builds.txt', builds);
+    await assert.rejects(planVersion('erlang', '26.0.2', LINUX_X64), /^Error: erlang 26\.0\.2 \(erlang@26\.0\.2\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 26 with one is 26\.2\.5\.21 \(erlang@26\)$/);
+    await assert.rejects(planVersion('erlang', '26.2.5.6', LINUX_X64), /without a checksum, so Portler does not install it; the newest 26\.2 with one is 26\.2\.5\.21 \(erlang@26\.2\)$/);
+    await assert.rejects(planVersion('erlang', '27.2.0', LINUX_X64), /^Error: erlang 27\.2 \(erlang@27\.2\.0\) has no download for linux-x64: Hex\.pm lists its Linux build without a checksum, so Portler does not install it; the newest 27\.2 with one is 27\.2\.4 \(erlang@27\.2\)$/, 'a release named with two numbers');
+    await assert.rejects(planVersion('erlang', '23.3', LINUX_X64), /^Error: no erlang release matches erlang@23\.3 \(the oldest here is 26\.2\.5\.7, the newest 27\.2\.4\); erlang versions are a version such as 28, 28\.1 or 28\.1\.1/);
+    // macOS has builds from OTP 25 on: a version only Linux lists has no macOS build, and is not a version that does not exist.
+    serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-27.0', 'OTP-28.1']));
+    await assert.rejects(planVersion('erlang', '26.2.5.6', MAC_ARM64), /^Error: erlang 26\.2\.5\.6 \(erlang@26\.2\.5\.6\) has no download for darwin-arm64: only the Linux release list has it$/);
+    await assert.rejects(planVersion('erlang', '23.3', MAC_ARM64), /^Error: no erlang release matches erlang@23\.3 \(the oldest here is 27\.0, the newest 28\.1\);/, 'a version no list has');
+
+    serve('https://github.com/erlef/otp_builds.git/info/refs?service=git-upload-pack', refs(['OTP-26.0.2']));
+    serve('https://github.com/erlef/otp_builds/releases/download/OTP-26.0.2/otp-x86_64-apple-darwin.tar.gz.sigstore', bundle({ 'otp.tar.gz': sum('1') }));
+    serve('https://github.com/erlef/otp_builds/releases/download/OTP-26.0.2/otp-aarch64-apple-darwin.tar.gz.sigstore', bundle({ 'otp.tar.gz': sum('2') }));
+    const leftOut: string[] = [];
+    const locked = await lockEntry('erlang@26.0.2', undefined, (machine, reason) => leftOut.push(`${machine}: ${reason}`));
+    assert.equal(locked.version, '26.0.2');
+    assert.deepEqual(Object.keys(locked.downloads!).sort(), ['darwin-arm64', 'darwin-x64']);
+    assert.deepEqual(leftOut.sort(), ['linux-arm64', 'linux-x64'].map((machine) => `${machine}: Hex.pm lists its Linux build without a checksum, so Portler does not install it`));
+    assert.equal(missingMachine('erlang@26.0.2', locked, LINUX_X64), 'erlang 26.0.2 has no download for this machine (linux-x64)');
+    assert.equal(missingMachine('erlang@26.0.2', locked, MAC_ARM64), undefined);
+    assert.equal(missingMachine('swift@6', { version: '6.0.3' }, LINUX_X64), undefined, 'a tool that checks its own signature has no downloads in the lock');
+  });
+
+  it('Elixir: a release with builds per OTP only is its oldest one, and a build says which Erlang it cannot run on', async () => {
+    const line = (ref: string, char: string) => `${ref} ${'a'.repeat(40)} d ${sum(char)}`;
+    const builds = [
+      line('v1.18.4', 'c'), line('v1.18.4-otp-25', 'd'), line('v1.18.4-otp-28', 'e'),
+      line('v1.18.6', '1'), line('v1.18.6-otp-25', '2'), line('v1.18.6-otp-26', '3'), line('v1.18.6-otp-27', '4'),
+      line('v1.19.0-otp-27', '5'), line('v1.19.0-otp-26', '6'), line('v1.19.0-otp-28', '7'),
+      line('v1.20.5', '8'), line('v1.20.5-otp-27', '9'), line('v1.20.5-otp-28', 'a'), line('v1.20.5-otp-29', 'b'),
+    ].join('\n');
+    const releases = tool('elixir').parseIndex(builds);
+    assert.deepEqual(await release('elixir', builds, '1.19.0').artifacts(LINUX_X64), [
+      { url: 'https://builds.hex.pm/builds/elixir/v1.19.0-otp-26.zip', checksum: { algorithm: 'sha256', hex: sum('6') }, format: 'zip', root: '' },
+    ]);
+    assert.equal(releases.filter((entry) => entry.version === '1.18.6').length, 1, 'a plain build is kept as it is');
+    assert.deepEqual(elixirOtpBuilds(releases, '1.19.0'), [26, 27, 28]);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 27, 'erlang@27'), undefined);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 28, 'erlang@28'), undefined, 'its line has a build for OTP 28 (1.18.4), so it runs there too');
+    assert.equal(elixirOtpMismatch(releases, '1.19.0', 28, 'erlang@28'), undefined);
+    assert.equal(elixirOtpMismatch(releases, '1.20.5-otp-28', 29, 'erlang@29'), undefined, 'a build for OTP 28 runs on a newer OTP that release supports');
+    assert.equal(
+      elixirOtpMismatch(releases, '1.20.5-otp-28', 27, 'erlang@27.3.4 (27.3.4)'),
+      'elixir 1.20.5-otp-28 is built for Erlang/OTP 28, and erlang@27.3.4 (27.3.4) is OTP 27: list erlang@28, or elixir@1.20.5-otp-27',
+    );
+    assert.equal(
+      elixirOtpMismatch(releases, '1.18.6', 29, 'erlang@29 (29.0)'),
+      'elixir 1.18.6 runs on Erlang/OTP 25 to 28, and erlang@29 (29.0) is OTP 29: list an erlang in that range, or another elixir',
+    );
+    assert.match(elixirOtpMismatch([], '1.20.5-otp-28', 27, 'erlang@27')!, /built for Erlang\/OTP 28, and erlang@27 is OTP 27: list erlang@28$/, 'without the list, the build still names its own OTP');
+    assert.equal(elixirOtpMismatch([], '1.18.6', 29, 'erlang@29'), undefined, 'without the list, a plain build is not judged');
+    assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25')!, /^elixir 1\.19\.0 runs on Erlang\/OTP 26 to 28, and erlang@25 is OTP 25/);
+    assert.equal(elixirOtpMismatch(releases, '1.18.6', 29, 'erlang@29', false), undefined, 'an old list may predate builds for a newer OTP');
+    assert.match(elixirOtpMismatch(releases, '1.19.0', 25, 'erlang@25', false)!, /runs on Erlang\/OTP 26 to 28/, 'an old list still tells the oldest');
+    assert.equal(
+      elixirOtpMismatch(releases.filter((release) => release.version !== '1.18.4-otp-28'), '1.18.4-otp-28', 28, 'erlang@28'),
+      undefined,
+      'a list without the build itself still lets it run on its own OTP',
+    );
+    assert.match(elixirOtpMismatch(releases, '1.19.0-otp-28', 29, 'erlang@29')!, /^elixir 1\.19\.0-otp-28 runs on Erlang\/OTP 28, and erlang@29 is OTP 29/, 'a build for one OTP starts there');
+  });
+
+  it('Elixir without an erlang entry, on a machine without erl, is refused before anything is downloaded', async () => {
+    const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'portler-no-erl-'));
+    const saved = process.env.PATH;
+    process.env.PATH = empty;
+    try {
+      await assert.rejects(withRuntime({ PATH: empty }, ['elixir@1.18'], { filePath: path.join(empty, 'portler.yml') }), /^Error: elixir@1\.18 runs on Erlang, and this machine has no erl on PATH: list erlang@<version> next to it$/);
+      // The command's PATH counts, not Portler's own: a project may put its Erlang there in .env.
+      await fs.writeFile(path.join(empty, 'erl'), '#!/bin/sh\n', { mode: 0o755 });
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}${empty}`);
+      assert.throws(() => assertErlangForElixir(['elixir@1.18'], '/nowhere'), /no erl on PATH/);
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}tools/bin`);
+      assertErlangForElixir(['elixir@1.18'], `/nowhere${path.delimiter}`);
+      assertErlangForElixir(['erlang@28', 'elixir@1.18'], '/nowhere');
+      assertErlangForElixir(['mise:erlang@28', 'elixir@1.18'], '/nowhere');
+    } finally {
+      process.env.PATH = saved;
+      await fs.rm(empty, { recursive: true, force: true });
+    }
   });
 
   it('Elixir: tagged builds only, for any OTP or one', async () => {
@@ -609,7 +766,7 @@ describe('runtime tools: Maven, Gradle', () => {
     assert.equal((await planVersion('maven', '3', LINUX_X64)).version, '3.10.3');
     assert.equal((await planVersion('maven', '3.9', MUSL_X64)).version, '3.9.9');
     assert.equal((await planVersion('maven', '4.0.0-rc-7', MAC_ARM64)).version, '4.0.0-rc-7');
-    await assert.rejects(planVersion('maven', '4', LINUX_X64), /no maven release matches maven@4; maven versions are .*3\.9\.1 and later/);
+    await assert.rejects(planVersion('maven', '4', LINUX_X64), /no maven release matches maven@4 \(the newest is 3\.\d+\.\d+\); maven versions are .*3\.9\.1 and later/);
     await assert.rejects(planVersion('maven', '3.8', LINUX_X64), /no maven release matches maven@3\.8/);
 
     const file = 'apache-maven-3.9.9-bin.tar.gz';
@@ -918,14 +1075,18 @@ describe('runtime tools: images', () => {
     });
     const both = (arch: string) => JSON.stringify([jdk('21.0.8+9', arch), jdk('21.0.9+10', arch)]);
     for (const os of ['linux', 'macosx']) for (const arch of ['x86_64', 'aarch64']) serve(`https://mise-java.jdx.dev/jvm/ga/${os}/${arch}.json`, both(arch));
-    // The Linux arm64 list kept an hour ago, before 21.0.9 came out.
-    const url = 'https://mise-java.jdx.dev/jvm/ga/linux/aarch64.json';
+    // A Linux image list that is not this machine's own, kept from before 21.0.9 came out. This machine's own list
+    // picks the version, so on Linux arm64 the stale list is the x64 one.
+    const [cpu, image] = process.platform === 'linux' && process.arch === 'arm64' ? ['x86_64', 'amd64'] as const : ['aarch64', 'arm64'] as const;
+    const url = `https://mise-java.jdx.dev/jvm/ga/linux/${cpu}.json`;
     await fs.mkdir(path.join(globalDir, 'runtimes', 'java'), { recursive: true });
-    await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', 'aarch64')]));
+    await fs.writeFile(path.join(globalDir, 'runtimes', 'java', `index-${fnv1aBase36(rewriteUrl(url))}.json`), JSON.stringify([jdk('21.0.8+9', cpu)]));
     const java = (await resolveImageRuntimes(['java@21'], undefined)).get('java@21')!;
     assert.equal(java.version, 'temurin-21.0.9+10');
     assert.deepEqual(Object.keys(java.downloads).sort(), ['amd64', 'arm64']);
-    assert.equal(java.downloads.arm64![0]!.url, 'https://example.test/jdk-21.0.9+10-aarch64.tar.gz');
+    assert.equal(java.downloads[image]![0]!.url, `https://example.test/jdk-21.0.9+10-${cpu}.tar.gz`);
+    // Releases of all vendors sort by vendor first, so none of them is named as the newest for java@99.
+    await assert.rejects(planVersion('java', '99', LINUX_X64), (error: Error) => /no java release matches java@99; java versions are/.test(error.message));
   });
 });
 
@@ -1080,6 +1241,17 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     }
   });
 
+  it('names the files of a forge release when none of them names this machine', async () => {
+    const assets = (tag: string, names: string[]) => names.map((name) => ({ name, browser_download_url: `https://github.com/acme/plain/releases/download/${tag}/${name}`, digest: `sha256:${'a'.repeat(64)}` }));
+    serve('https://api.github.com/repos/acme/plain/releases?per_page=100', JSON.stringify([
+      { tag_name: '3.29.1', assets: assets('3.29.1', ['plain', 'plain.sigstore', 'checksums.txt']) },
+      { tag_name: '3.28.2', assets: assets('3.28.2', ['plain-3.28.2.dmg']) },
+      { tag_name: '3.28.1', assets: assets('3.28.1', ['plain-linux-amd64']) },
+    ]));
+    await assert.rejects(planVersion('github:acme/plain', '3.29', LINUX_X64), /^Error: github:acme\/plain 3\.29\.1 \(github:acme\/plain@3\.29\) has no download for linux-x64: none of its files \(plain, plain\.sigstore\) is an archive or program for linux x64 by its name; the newest 3 with one is 3\.28\.1 \(github:acme\/plain@3\)$/);
+    await assert.rejects(planVersion('github:acme/plain', '3.28.2', LINUX_X64), /: none of its files \(plain-3\.28\.2\.dmg\) is an archive or program for linux x64 by its name; the newest 3\.28 with one is 3\.28\.1 \(github:acme\/plain@3\.28\)$/);
+  });
+
   it('installs a bare program from Codeberg checked by the release\'s checksum list, and refuses a file without one', async () => {
     const program = Buffer.from('#!/bin/sh\necho hi\n');
     const base = 'https://codeberg.org/acme/hi/releases/download/2.0.0';
@@ -1121,6 +1293,34 @@ describe('runtime tools: release files on GitHub, GitLab and Forgejo', () => {
     // e-darwin-arm64.tar.gz.sha256 and f-darwin-arm64.sha256 are not served: they belong to other files (even one not
     // in the release) and are not read.
     assert.equal((await files('e-linux-amd64.tar.gz', 'e-darwin-arm64.tar.gz', 'e-darwin-arm64.tar.gz.sha256', 'f-darwin-arm64.sha256', 'SHA256SUMS'))[0]!.checksum!.hex, sum('5'));
+  });
+
+  it('takes one file under two names when the release\'s checksum file gives both one sum, and lock names a machine it leaves out', async () => {
+    const base = 'https://codeberg.org/acme/twins/releases/download/1.7.1';
+    const names = ['twins-linux-amd64', 'twins-macos-amd64', 'twins-osx-amd64', 'twins-macos-arm64', 'twins-osx-arm64'];
+    serve('https://codeberg.org/api/v1/repos/acme/twins/releases?limit=50', JSON.stringify([
+      { tag_name: 'twins-1.7.1', assets: [...names, 'sha256sum.txt'].map((name) => ({ name, browser_download_url: `${base}/${name}` })) },
+    ]));
+    serve(`${base}/sha256sum.txt`, [
+      `${sum('1')}  twins-linux-amd64`, `${sum('2')}  twins-macos-amd64`, `${sum('2')}  twins-osx-amd64`,
+      `${sum('3')}  twins-macos-arm64`, `${sum('4')}  twins-osx-arm64`, '',
+    ].join('\n'));
+    const leftOut: string[] = [];
+    const locked = await lockEntry('forgejo:acme/twins@1.7', undefined, (machine, reason) => leftOut.push(`${machine}: ${reason}`));
+    assert.deepEqual(locked.downloads!['darwin-x64'], [{ url: `${base}/twins-macos-amd64`, algorithm: 'sha256', checksum: sum('2') }]);
+    assert.equal(locked.downloads!['darwin-arm64'], undefined, 'two different files fit');
+    assert.deepEqual(leftOut, ['darwin-arm64: forgejo:acme/twins 1.7.1: more than one file fits this machine: twins-macos-arm64, twins-osx-arm64']);
+  });
+
+  it('never takes tied files for one when their checksum list cannot be read or they share a name', async () => {
+    const forge = runtimeTool('forgejo:acme/unread');
+    const base = 'https://codeberg.org/acme/unread/releases/download/1.0.0';
+    const tied = (names: string[], urls = names.map((name) => `${base}/${name}`)) => forge.parseIndex(JSON.stringify([
+      { tag_name: '1.0.0', assets: [...names.map((name, index) => ({ name, browser_download_url: urls[index] })), { name: 'sha256sum.txt', browser_download_url: `${base}/sha256sum.txt` }] },
+    ]))[0]!.artifacts(MAC_X64);
+    await assert.rejects(tied(['t-macos-amd64', 't-osx-amd64']), (error: Error) => !/more than one file/.test(error.message), 'a list that cannot be read is not a tie');
+    serve(`${base}/sha256sum.txt`, `${sum('7')}  t-macos-amd64\n`);
+    await assert.rejects(tied(['t-macos-amd64', 't-macos-amd64'], [`${base}/a/t-macos-amd64`, `${base}/b/t-macos-amd64`]), /more than one file fits/, 'one line for two files of one name');
   });
 
   it('unpacks the one folder of an archive as the install, and checks its links where they end up', async () => {

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { checkoutId, defaultDockerContainer } from '../src/config/naming.ts';
 import { buildGeneratedEnv } from '../src/env/generate.ts';
-import { resolveEnvMap, resolveEnvValue } from '../src/env/resolve.ts';
+import { fnv1aBase36 } from '../src/util/hash.ts';
+import { resolveEnvMap, resolveEnvValue, resolveShellCommand } from '../src/env/resolve.ts';
 import { normalizeEnvSpecs } from '../src/config/env-spec.ts';
 import { parseDotEnv } from '../src/parse/dotenv.ts';
-import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
+import { assertProductionRequirements, assertRequiredEnv, buildEffectiveEnv, composeProjectEnv, buildPrintableEnv, buildServiceEnv, maskSecrets, requiredEnvKeys } from '../src/env/service.ts';
 import type { Assignments, PortlerConfig, ServiceConfig } from '../src/types/index.ts';
 
 const base = { host: '127.0.0.1', urlHost: 'localhost', protocol: 'http' } as const;
@@ -62,6 +64,29 @@ describe('resolveEnvValue', () => {
     for (const [value, expected] of cases) assert.equal(resolveEnvValue(value, assignments), expected, String(value));
   });
 
+  it('in an env value, rejects ${} and an unclosed ${a.b}, keeps them as text escaped with $$, and leaves ${a.b + 1} alone', () => {
+    const value = { envValue: true };
+    assert.throws(() => resolveEnvValue('${}', assignments, value), { message: '"${}" names no reference; write a service and property, like ${web.port}. If you mean the text "${}" itself, write "$${}".' });
+    assert.throws(() => resolveEnvValue('x ${api.port', assignments, value), { message: '"${api.port" has no closing "}"; write ${api.port}. If you mean the text "${api.port" itself, write "$${api.port".' });
+    assert.throws(() => resolveEnvValue('${api.', assignments, value), { message: '"${api." names no property; write one and a closing "}", like ${api.port}. If you mean the text "${api." itself, write "$${api.".' });
+    // A `}` further on, after another reference, does not close it.
+    assert.throws(() => resolveEnvValue('${api.port ${api.port}', assignments, value), /"\$\{api\.port" has no closing "\}"/);
+    assert.equal(resolveEnvValue('$${} $${api.port', assignments, value), '${} ${api.port');
+    assert.equal(resolveEnvValue('$${api.port ${api.port}', assignments, value), '${api.port 52001');
+    assert.equal(resolveEnvValue('$${api.port}', assignments, value), '${api.port}');
+    assert.equal(resolveEnvValue('node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" ${api.port}', assignments, value), 'node -e "console.log(`${process.env.PORT} ${a.b + 1}`)" 52001');
+    assert.deepEqual(resolveEnvMap({ A: '$${}', B: '${api.port}' }, assignments), { A: '${}', B: '52001' }, 'env maps are env values');
+    assert.throws(() => resolveEnvMap({ A: '${}' }, assignments), /names no reference/);
+  });
+
+  it('passes ${} and an unclosed ${a.b on as written in a command, where a shell or script may mean them', () => {
+    for (const command of ["node -e 'console.log(/[.*+?^${}()|]/)'", 'echo ${api.port', 'echo $${} $${api.port']) {
+      assert.equal(resolveEnvValue(command, assignments), command);
+      assert.deepEqual(resolveShellCommand(command, assignments), { command, env: {} });
+    }
+    assert.equal(resolveEnvValue('echo ${api.port} $${api.port}', assignments), 'echo 52001 ${api.port}');
+  });
+
   it('rejects unknown properties and services without assignments, whole or interpolated', () => {
     assert.throws(() => resolveEnvValue('api.prot', assignments), /unknown property "prot" in service reference/);
     assert.throws(() => resolveEnvValue('backnd.port', assignments), /service "backnd" has no assigned port/);
@@ -102,7 +127,7 @@ describe('resolveEnvValue', () => {
     // The hint names the text that failed, once: inside an export, not the reference that reads the export.
     const config = { services: { api: { name: 'api', exports: { conn: 'x-${spring.profile}' } } } } as unknown as PortlerConfig;
     const nested = message('${api.conn}', { config });
-    assert.match(nested, /^in export "api\.conn": unknown property "profile"/);
+    assert.match(nested, /^in export "api\.conn": cannot resolve "spring\.profile": service "spring" does not exist\./);
     assert.equal(nested.match(/itself, write/g)?.length, 1);
     assert.match(nested, /write "\$\$\{spring\.profile\}"\.$/);
     // A reference that is one, but cannot resolve here, is not text.
@@ -113,6 +138,34 @@ describe('resolveEnvValue', () => {
     assert.doesNotMatch(message('worker.port', { config: withWorker }), /read as a reference/);
     assert.doesNotMatch(message('${proxy.url}', { config: { services: {}, proxy: {} } as unknown as PortlerConfig }), /itself, write/);
     assert.match(message('${proxy.url}', { config: { services: {} } as unknown as PortlerConfig }), /itself, write/);
+  });
+});
+
+describe('the checkout id', () => {
+  it('is the hash in the folder\'s container names, different per folder, and under --prod with name: the same in every folder', () => {
+    const main = makeConfig({ api: makeService() });
+    const worktree = { ...main, projectDir: '/project/.worktrees/feature' };
+    assert.equal(checkoutId(main), fnv1aBase36('/project'));
+    assert.ok(defaultDockerContainer('/project', 'api').includes(`-${checkoutId(main)}-`));
+    assert.notEqual(checkoutId(worktree), checkoutId(main));
+    assert.equal(resolveEnvValue('app_${portler.checkout_id}', {}, { config: worktree }), `app_${checkoutId(worktree)}`);
+    assert.equal(resolveEnvValue('portler.checkout_id', {}, { config: main }), checkoutId(main), 'a bare reference resolves too');
+    assert.equal(checkoutId({ ...main, name: 'shop' }), checkoutId(main), 'name: counts only under --prod');
+    assert.equal(checkoutId({ ...worktree, name: 'shop', production: true }), checkoutId({ ...main, name: 'shop', production: true }));
+    assert.equal(checkoutId({ ...main, production: true }), checkoutId(main), 'without name:, --prod keeps the folder\'s, as container names do');
+    assert.equal(buildGeneratedEnv({}, worktree).PORTLER_CHECKOUT_ID, checkoutId(worktree));
+    withProcessEnv({ PORTLER_CHECKOUT_ID: 'old' }, () => {
+      for (const config of [worktree, { ...worktree, production: true }]) {
+        assert.equal(composeProjectEnv(config, {}, {}).env.PORTLER_CHECKOUT_ID, checkoutId(worktree), 'top-level setup gets the generated value, not the shell\'s');
+      }
+    });
+    assert.throws(() => resolveEnvValue('${portler.checkout}', {}, { config: main }), /unknown property "checkout" in "portler\.checkout"\. Valid properties of portler: checkout_id\./);
+    assert.throws(() => resolveEnvValue('${portler.checkout_id}', {}), /cannot resolve "portler\.checkout_id" without the project's portler\.yml/);
+    assert.equal(resolveEnvValue('portler.example', {}, { config: main }), 'portler.example', 'other text stays text');
+    assert.throws(() => resolveEnvValue('portler.checkot_id', {}, { config: main }), /unknown property "checkot_id" in "portler\.checkot_id" \(did you mean "checkout_id"\?\)/, 'a typo is no text');
+    assert.throws(() => resolveEnvValue('portler.port', {}, { config: main }), /unknown property "port" in "portler\.port"/);
+    assert.throws(() => resolveEnvValue('portlr.checkout_id', {}, { config: main }), /cannot resolve "portlr\.checkout_id": service "portlr" does not exist \(did you mean "portler"\?\)/);
+    assert.equal(resolveEnvValue('stripe.checkout_id', {}, { config: main }), 'stripe.checkout_id', 'another name with that property stays text');
   });
 });
 

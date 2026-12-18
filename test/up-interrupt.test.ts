@@ -187,3 +187,58 @@ for (const held of ['lifecycle', 'registry'] as const) {
     }
   });
 }
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  it(`detached up rolls back its startup on ${signal}`, { timeout: 30_000 }, async () => {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-interrupt-detach-')));
+    const globalDir = path.join(dir, 'global');
+    const env = { ...process.env, PORTLER_GLOBAL_DIR: globalDir };
+    let output = '';
+    let child: ReturnType<typeof spawn> | undefined;
+    let servicePid: number | undefined;
+    try {
+      // Listens on nothing, so its TCP check never passes.
+      await fs.writeFile(path.join(dir, 'portler.yml'), `
+services:
+  slow:
+    command: exec "${process.execPath}" -e 'setInterval(() => {}, 1000)'
+    port: 18373
+    healthcheck: {timeout_ms: 60000}
+`);
+      child = spawn(process.execPath, ['--experimental-strip-types', cli, 'up', '-d'], { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      child.stdout!.on('data', (chunk) => { output += chunk; });
+      child.stderr!.on('data', (chunk) => { output += chunk; });
+      const exited = once(child, 'exit');
+      for (let i = 0; i < 600 && servicePid === undefined; i++) {
+        servicePid = (await readPids(dir).catch(() => null))?.services.slow?.pid;
+        if (servicePid === undefined) await sleep(25);
+      }
+      assert.ok(servicePid !== undefined, output);
+      const holder = JSON.parse(await fs.readFile(path.join(dir, '.portler/lifecycle.lock/owner'), 'utf8'));
+      assert.equal(holder.purpose, 'portler up is starting services', 'a command waiting for the lock is told what holds it');
+      child.kill(signal);
+      let timer: NodeJS.Timeout | undefined;
+      const result = await Promise.race([
+        exited,
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`cancellation hung: ${output}`)), 8000); }),
+      ]).finally(() => clearTimeout(timer));
+      assert.deepEqual(result, [signal === 'SIGINT' ? 130 : 143, null], output);
+      assert.match(output, /startup failed.*releasing allocated ports/);
+      assert.deepEqual(Object.keys((await readPids(dir))?.services ?? {}), [], output);
+      assert.equal(isPidAlive(servicePid), false, 'the started service was stopped');
+      const registry = JSON.parse(await fs.readFile(path.join(globalDir, 'ports.json'), 'utf8'));
+      assert.deepEqual(registry.ports, {}, 'its port was released');
+      await assert.rejects(fs.access(path.join(dir, '.portler/lifecycle.lock')), 'the lifecycle lock was released');
+    } finally {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL');
+        await once(child, 'exit');
+      }
+      for (const pid of [servicePid, ...Object.values((await readPids(dir))?.services ?? {}).map((info) => info.pid)]) {
+        if (pid === undefined) continue;
+        try { process.kill(-pid, 'SIGKILL'); } catch { /* Already stopped. */ }
+      }
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+}

@@ -8,8 +8,8 @@ import { loadConfig } from '../src/config/loader.ts';
 import { applyProduction } from '../src/config/production.ts';
 import { normalizeVolumeSet, releaseVolumeRoot, resolveVolumeRoot } from '../src/config/volumes.ts';
 import { restartAccepts } from '../src/cli/commands/restart.ts';
-import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere } from '../src/volumes/in-use.ts';
-import { removeVolume } from '../src/volumes/manager.ts';
+import { busyVolumeMessage, startWithVolumesLocked, volumesBusyElsewhere, waitForContainerRunning } from '../src/volumes/in-use.ts';
+import { assertVolumesOwned, forkVolume, removeVolume } from '../src/volumes/manager.ts';
 import { sleep } from '../src/util/sleep.ts';
 
 let dir: string;
@@ -73,6 +73,56 @@ describe('worktree detection', () => {
     const bareWorktree = path.join(dir, 'bare-wt');
     await linkedWorktree(bareWorktree, bare, 'bare-wt');
     assert.equal(await resolveVolumeRoot(bareWorktree), bare);
+  });
+
+  it('refuses to make volumes in a worktree moved before "git worktree repair", and not in a copy or after the repair', async () => {
+    const main = path.join(dir, 'main');
+    await fs.mkdir(path.join(main, '.git'), { recursive: true });
+    const old = path.join(dir, 'worktrees', 'wt3');
+    await linkedWorktree(old, path.join(main, '.git'), 'wt3');
+    const yaml = 'services:\n  db: {image: example/db, volumes: ["@data:/data"]}\n  web: {command: x}\n';
+    await write(path.join(old, 'app', 'portler.yml'), yaml);
+    const moved = path.join(dir, 'wt3 mv');
+    // Its folder is left empty: not a sign of a disk that is not mounted.
+    await fs.rename(old, moved);
+    const app = path.join(moved, 'app');
+
+    const reason =
+      `${moved} looks like a git worktree moved from ${old}: git's entry still names that folder. If it is, run "git -C '${moved}' worktree repair" ` +
+      `first, so the main checkout can track its volumes. If ${old} still exists on a disk that is not connected, connect it instead. ` +
+      'If this folder is no worktree, remove its .git file.';
+    const config = await loadConfig(app);
+    const withData = `${reason} Its data from before the move stays in the volumes made for ${path.join(old, 'app')}.`;
+    await assert.rejects(assertVolumesOwned(config, ['db', 'web']), { message: withData });
+    await assertVolumesOwned(config, ['web']);
+    await assert.rejects(assertVolumesOwned(applyProduction(config, true), ['db']), { message: reason }, '--prod names them for this folder too; its data was the main checkout\'s');
+    await assert.rejects(forkVolume(config, 'data', 'copy'), { message: withData });
+    await write(path.join(app, 'portler.yml'), `worktrees: {volumes: share}\n${yaml}`);
+    await assert.rejects(assertVolumesOwned(await loadConfig(app), ['db']), { message: reason }, 'shared volumes are the main checkout\'s');
+    await write(path.join(app, 'portler.yml'), yaml);
+
+    // A copy, while the worktree it was copied from is still there.
+    await fs.cp(moved, old, { recursive: true });
+    assert.equal((await loadConfig(app)).unlinkedWorktree, undefined);
+    await fs.rm(old, { recursive: true });
+
+    // Named on a disk that is not mounted: this folder may be a copy of it.
+    await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), '/Volumes/portler-test-no-such-disk/wt3/.git\n');
+    assert.equal((await loadConfig(app)).unlinkedWorktree, undefined);
+
+    // What `git worktree repair` writes.
+    await write(path.join(main, '.git', 'worktrees', 'wt3', 'gitdir'), `${path.join(moved, '.git')}\n`);
+    const repaired = await loadConfig(app);
+    assert.deepEqual([repaired.unlinkedWorktree, repaired.checkoutSource], [undefined, path.join(main, 'app')]);
+
+    // `git worktree add --relative-paths`, then moved one folder deeper: its `.git` names an entry that is not there, as
+    // a copy on a machine without the main checkout does. That stays a project of its own.
+    await write(path.join(moved, '.git'), 'gitdir: ../main/.git/worktrees/wt3\n');
+    const deeper = path.join(dir, 'deep', 'wt3');
+    await fs.mkdir(path.dirname(deeper));
+    await fs.rename(moved, deeper);
+    const copy = await loadConfig(path.join(deeper, 'app'));
+    assert.deepEqual([copy.unlinkedWorktree, copy.volumeRoot], [undefined, path.join(deeper, 'app')]);
   });
 
   it('keeps its own directory outside git, in a submodule, and when git files cannot be read', async () => {
@@ -193,14 +243,18 @@ describe('volume set names', () => {
 
 describe('a volume another checkout uses', () => {
   // A fake `docker` whose `ps` prints the lines in `users` and whose `inspect` says running, for the project in `running`, once
-  // that file exists.
-  async function fakeDocker(): Promise<{ users: string; running: string; calls: string; psFails: string }> {
+  // that file exists. `volume inspect` prints `volumeLabels` once that file exists, else says there is no such volume.
+  async function fakeDocker(): Promise<{ users: string; running: string; calls: string; psFails: string; volumeLabels: string }> {
     const bin = path.join(dir, 'bin');
-    const files = { users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls'), psFails: path.join(dir, 'ps-fails') };
+    const files = {
+      users: path.join(dir, 'users'), running: path.join(dir, 'running'), calls: path.join(dir, 'calls'), psFails: path.join(dir, 'ps-fails'),
+      volumeLabels: path.join(dir, 'volume-labels'),
+    };
     await write(files.users, '');
     await write(
       path.join(bin, 'docker'),
-      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n  inspect) [ -e ${files.running} ] && printf '{"id":"c","labels":{"portler.project":"%s","portler.service":"db"},"running":true}\\n' "$(cat ${files.running})" || exit 1 ;;\nesac\n`,
+      `#!/bin/sh\necho "$*" >> ${files.calls}\ncase "$1" in\n  ps) [ -e ${files.psFails} ] && { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }; cat ${files.users} ;;\n` +
+        `  volume) [ -e ${files.volumeLabels} ] && { cat ${files.volumeLabels}; exit 0; }; echo 'Error: No such volume' >&2; exit 1 ;;\n  inspect) [ -e ${files.running} ] && printf '{"id":"c","labels":{"portler.project":"%s","portler.service":"db"},"running":true}\\n' "$(cat ${files.running})" || exit 1 ;;\nesac\n`,
     );
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
@@ -254,6 +308,29 @@ describe('a volume another checkout uses', () => {
     assert.equal(await restartAccepts(config, request, null, new Set()), true);
   });
 
+  it('refuses a volume labelled as another checkout\'s before ports or setup, naming its label and the owner expected', async () => {
+    const docker = await fakeDocker();
+    const config = await loadConfig(await project('wt', `setup: echo ran > ${path.join(dir, 'setup-ran')}\n`));
+    const other = path.join(dir, 'other');
+    await fs.mkdir(other);
+    await write(docker.volumeLabels, JSON.stringify({ 'portler.project': other }));
+
+    const refused = new RegExp(`volume @data \\(\\S+-data\\) is labelled portler.project=${other}, but this checkout expects portler.project=${config.projectDir}`);
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), refused);
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), new RegExp(`holds the data of ${other}: run Portler there to use it\\.`));
+    await write(docker.volumeLabels, 'null');
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /is not labelled portler.project, .*\nTo run this checkout on its own new, empty data, add --volume-set <name> to the same command\.\n.*made by hand.*only once its owner agrees.*docker volume rm/);
+    await write(docker.volumeLabels, JSON.stringify({ 'portler.project': path.join(dir, 'gone') }));
+    await assert.rejects(startPhase(config, 'local', ['db'], { detach: true }), /gone, which no longer exists\. Deleting it destroys its data: only once its owner agrees.*"docker volume rm \S+-data"/);
+    await assert.rejects(fs.access(path.join(dir, 'setup-ran')), 'setup did not run');
+    await assert.rejects(fs.access(path.join(config.projectDir, '.portler', 'state.json')), 'no ports were taken');
+
+    const request = { mode: 'local' as const, requested: ['db'], modeExplicit: false, prod: undefined, setup: undefined, images: undefined };
+    assert.equal(await restartAccepts(config, request, null, new Set()), false, 'restart refuses it before it stops anything');
+    await write(docker.volumeLabels, JSON.stringify({ 'portler.project': config.volumeRoot }));
+    assert.equal(await restartAccepts(config, request, null, new Set()), true);
+  });
+
   it('lets only one of two checkouts starting at once through, under one lock', async () => {
     const docker = await fakeDocker();
     const first = await loadConfig(await project('first'));
@@ -264,7 +341,7 @@ describe('a volume another checkout uses', () => {
       await sleep(100);
       await write(docker.users, `${config.services.db!.docker!.containerName}\t${config.projectDir}\tdb\n`);
       await write(docker.running, config.projectDir);
-    }, () => false);
+    }, () => waitForContainerRunning(config.services.db!.docker!.containerName, config.projectDir, 'db', () => false));
 
     const results = await Promise.allSettled([start(first), start(second)]);
     assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
@@ -277,16 +354,18 @@ describe('the volume lock held through an image pull or build', () => {
   it('asks Docker less often the longer the container takes to run', async () => {
     const bin = path.join(dir, 'bin');
     const calls = path.join(dir, 'calls');
-    await write(path.join(bin, 'docker'), `#!/bin/sh\necho "$1" >> ${calls}\n[ "$1" = inspect ] && exit 1\nexit 0\n`);
+    await write(path.join(bin, 'docker'), `#!/bin/sh\necho "$1" >> ${calls}\n[ "$1" = inspect ] && exit 1\n[ "$1" = volume ] && { echo 'Error: No such volume' >&2; exit 1; }\nexit 0\n`);
     await fs.chmod(path.join(bin, 'docker'), 0o755);
     process.env.PATH = `${bin}${path.delimiter}${saved.PATH}`;
     const projectDir = path.join(dir, 'slow');
     await write(path.join(projectDir, 'portler.yml'), "services:\n  db:\n    image: postgres\n    volumes: ['@data:/var/lib/data']\n");
     const config = await loadConfig(projectDir);
     let done = false;
-    await startWithVolumesLocked(config, 'db', async () => {}, () => done);
+    const waiting = waitForContainerRunning(config.services.db!.docker!.containerName, config.projectDir, 'db', () => done);
+    await startWithVolumesLocked(config, 'db', async () => {}, () => waiting);
     await sleep(3_200);
     done = true;
+    assert.equal(await waiting, false, 'the wait ends without a running container once told to');
     const inspects = (await fs.readFile(calls, 'utf8')).split('\n').filter((line) => line === 'inspect').length;
     assert.ok(inspects >= 6 && inspects <= 10, `${inspects} docker inspect runs in 3 s: every 200 ms for 1 s, then less often`);
     await sleep(2_100);

@@ -74,6 +74,52 @@ describe('--json', () => {
     assert.equal(ports.projectUrl, byName.proxy!.url);
   });
 
+  it('ports lists only the services portler.yml still has', async () => {
+    const removed = path.join(dir, 'removed');
+    await fs.mkdir(removed);
+    const file = path.join(removed, 'portler.yml');
+    const service = (name: string) => `  ${name}:\n    command: node -e ""\n    port: 4000\n`;
+    await fs.writeFile(file, `services:\n${service('a')}${service('b')}`);
+    const run = (...args: string[]) =>
+      spawnSync(process.execPath, ['--experimental-strip-types', cli, ...args], {
+        cwd: removed,
+        env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+        encoding: 'utf8',
+      });
+    assert.equal(run('env', 'a').status, 0);
+    await fs.writeFile(file, `services:\n${service('a')}`);
+
+    const table = run('ports');
+    assert.equal(table.status, 0, table.stderr);
+    assert.match(table.stdout, /^a\s+\d+/m);
+    assert.doesNotMatch(table.stdout, /^b\s/m);
+    const json = JSON.parse(run('ports', '--json').stdout) as { services: Array<{ name: string }> };
+    assert.deepEqual(json.services.map(({ name }) => name), ['a']);
+  });
+
+  it('env moves a stopped service into a since narrowed port_range instead of reusing its cached port', async () => {
+    const narrowed = path.join(dir, 'narrowed');
+    await fs.mkdir(narrowed);
+    const file = path.join(narrowed, 'portler.yml');
+    const services = 'services:\n  a:\n    command: node -e ""\n    port: 4000\n';
+    await fs.writeFile(file, `port_range: {start: 31000, end: 31099}\n${services}`);
+    const env = () =>
+      spawnSync(process.execPath, ['--experimental-strip-types', cli, 'env', 'a', '--json'], {
+        cwd: narrowed,
+        env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global') },
+        encoding: 'utf8',
+      });
+    const before = Number((JSON.parse(env().stdout) as Record<string, string>).PORTLER_A_PORT);
+    assert.ok(before >= 31000 && before <= 31099, `first port ${before}`);
+    // The half of the range without the first port.
+    const [start, end] = before < 31050 ? [31050, 31099] : [31000, 31049];
+    await fs.writeFile(file, `port_range: {start: ${start}, end: ${end}}\n${services}`);
+    const result = env();
+    assert.equal(result.status, 0, result.stderr);
+    const after = Number((JSON.parse(result.stdout) as Record<string, string>).PORTLER_A_PORT);
+    assert.ok(after >= start && after <= end, `${after} is outside ${start}-${end}`);
+  });
+
   it('ps lists recorded services with null for what does not apply', async () => {
     assert.deepEqual(JSON.parse(portler('ps', '--json').stdout), { services: [] });
     const token = await readProcessStartToken(process.pid);
@@ -91,7 +137,7 @@ describe('--json', () => {
     assert.deepEqual(JSON.parse(result.stdout), {
       services: [
         {
-          name: 'api', mode: 'local', prod: false, pid: process.pid, status: 'running', via: 'pid', port: 51234, transport: 'tcp',
+          name: 'api', mode: 'local', prod: false, pid: process.pid, status: 'running', via: 'pid', starting: false, port: 51234, transport: 'tcp',
           url: 'http://localhost:51234', shared: null, container: null, image: null,
         },
       ],

@@ -11,6 +11,7 @@ import {
   volumeLabelArgs,
   volumeScope,
 } from '../config/index.ts';
+import { CONFIG_FILE_NAMES } from '../config/loader.ts';
 import { ownershipVerdict, parseInspectLabels, PROJECT_LABEL } from '../process/ownership.ts';
 import type { OwnershipVerdict } from '../process/ownership.ts';
 import { shellQuote } from '../process/docker.ts';
@@ -138,7 +139,7 @@ async function volumeSizes(): Promise<Map<string, string>> {
 
 // A failed query throws: it is no proof that nothing uses the volume, so fork and remove refuse.
 // `bestEffort` (the `volumes` listing) shows nobody instead.
-async function containersUsing(fullName: string, bestEffort = false): Promise<string[]> {
+export async function containersUsing(fullName: string, bestEffort = false): Promise<string[]> {
   const query = ['ps', '--filter', `volume=${fullName}`, '--format', '{{.Names}}'];
   let output: string;
   if (bestEffort) {
@@ -209,6 +210,7 @@ async function volumeExists(fullName: string): Promise<boolean> {
 /** Copies a volume into a new `--<set>` variant. Refuses a source a running container mounts unless `force`;
  * rolls back the target if the copy fails. */
 export async function forkVolume(config: PortlerConfig, volumeArg: string, rawNewSet: string, force = false): Promise<ForkResult> {
+  refuseUnlinkedWorktree(config);
   await ensureDockerRunning();
 
   const newSet = normalizeVolumeSet(rawNewSet);
@@ -412,23 +414,111 @@ export async function volumeLabels(fullName: string, options: DockerCommandOptio
   return parseInspectLabels(result.stdout);
 }
 
+/** The set a `volumes fork-set` copies into `target` while its batch is not done, from its copy record, when `labels`
+ * (the target's) carry that copy's attempt: a volume `up` made later under the name is not that copy. */
+export async function unfinishedForkSet(target: string, labels: Record<string, string>): Promise<string | undefined> {
+  let record: { attempt?: unknown; batch?: unknown; forkSet?: unknown };
+  try {
+    record = JSON.parse(await fs.readFile(copyRecordPath(target), 'utf8')) as typeof record;
+  } catch {
+    return undefined;
+  }
+  if (typeof record.forkSet !== 'string' || typeof record.batch !== 'string' || labels[FORK_ATTEMPT_LABEL] !== record.attempt) return undefined;
+  return existsSync(copyBatchPath(record.batch)) ? record.forkSet : undefined;
+}
+
+/** `portler volumes <rest>` with the `--file` and `--prod` that give `config`'s volume scope. */
+export function scopedVolumesCommand(config: PortlerConfig, rest: string): string {
+  // Without --file, Portler reads the first of these that exists; any other file must be named again.
+  const found = CONFIG_FILE_NAMES.map((name) => path.join(config.projectDir, name)).find((filePath) => existsSync(filePath));
+  const file = config.filePath === found ? [] : ['--file', shellQuote(path.relative(config.projectDir, config.filePath))];
+  return ['portler', 'volumes', rest, ...file, ...(config.production ? ['--prod'] : [])].join(' ');
+}
+
+/** Throws for a git worktree whose link git cannot follow, while its volumes would be named for its own folder: one
+ * made now would never carry the source's label, so after the repair no checkout lists it and `volumes prune` never
+ * deletes it. Under --prod on a server copy the volumes are named for the main checkout's path, which is fine. */
+export function refuseUnlinkedWorktree(config: PortlerConfig): void {
+  const unlinked = config.unlinkedWorktree;
+  if (unlinked === undefined || volumeScope(config).owner !== config.projectDir) return;
+  // Its development volumes; with `share` and under --prod they were the main checkout's.
+  const earlier = unlinked.from !== undefined && !config.production && config.worktreeVolumes !== 'share';
+  throw new Error(earlier ? `${unlinked.reason} Its data from before the move stays in the volumes made for ${unlinked.from}.` : unlinked.reason);
+}
+
+/** Throws, naming each volume, its `portler.project` label and the owner expected, when an `@` volume of the services
+ * exists in the active set but is not labelled as this project's: the `docker run` script would refuse it and the
+ * service would die at once, or when one holds part of a `volumes fork-set` copy, and for a moved git worktree before
+ * `git worktree repair`. Volumes that do not exist yet pass. */
+export async function assertVolumesOwned(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
+  const dockerNames = serviceNames.filter((name) => config.services[name]?.docker !== undefined);
+  if (managedVolumesFor(config, dockerNames).length > 0) refuseUnlinkedWorktree(config);
+  const { prefix, owner } = volumeScope(config);
+  const foreign: Array<{ name: string; fullName: string; label: string | undefined }> = [];
+  for (const name of managedVolumesFor(config, dockerNames)) {
+    const fullName = volumeFullName(prefix, name, config.volumeSet);
+    const labels = await volumeLabels(fullName);
+    if (labels === null) continue;
+    if (ownershipVerdict(labels, owner) !== 'owned') {
+      foreign.push({ name, fullName, label: labels[PROJECT_LABEL] });
+      continue;
+    }
+    const forkSet = await unfinishedForkSet(fullName, labels);
+    if (forkSet !== undefined) {
+      throw new Error(
+        `volume @${name} (${fullName}) holds only part of a copy by "portler volumes fork-set", which is still running or was ` +
+          `cut short. Once it is not running, remove the set with "${scopedVolumesCommand(config, `remove-set ${shellQuote(forkSet)} --yes`)}" and fork it again.`,
+      );
+    }
+  }
+  if (foreign.length === 0) return;
+
+  const engine = engineCommandHint();
+  const lines = foreign.map((volume) =>
+    `volume @${volume.name} (${volume.fullName}) is ${volume.label === undefined ? `not labelled ${PROJECT_LABEL}` : `labelled ${PROJECT_LABEL}=${volume.label}`}, ` +
+      `but this checkout expects ${PROJECT_LABEL}=${owner}, so Portler does not mount it.`);
+  lines.push('To run this checkout on its own new, empty data, add --volume-set <name> to the same command.');
+  const namesOf = (label: string | undefined): string =>
+    foreign.filter((volume) => volume.label === label).map((volume) => shellQuote(volume.fullName)).join(' ');
+  const byHand = (names: string): string =>
+    `Deleting it destroys its data: only once its owner agrees, check it with "${engine} volume inspect ${names}" and remove it with "${engine} volume rm ${names}".`;
+  for (const other of new Set(foreign.map((volume) => volume.label))) {
+    if (other === undefined) {
+      lines.push(`${namesOf(other)} was made by hand, by another tool or by an old Portler. ${byHand(namesOf(other))}`);
+    } else if (!path.isAbsolute(other)) {
+      // A production volume's owner is the project's `name:`, not a folder.
+      lines.push(`${namesOf(other)} holds the data of the production project "${other}".`);
+    } else if (existsSync(other)) {
+      lines.push(`${namesOf(other)} holds the data of ${other}: run Portler there to use it.`);
+    } else {
+      lines.push(`${namesOf(other)} holds the data of ${other}, which no longer exists. ${byHand(namesOf(other))}`);
+    }
+  }
+  throw new Error(lines.join('\n'));
+}
+
+/** In development, a worktree with `worktrees.volumes: share` uses the main checkout's volumes: throws, naming `what`
+ * and the command that deletes it from the main checkout (`portler volumes <rest>`). */
+export function refuseSharedRemoval(config: PortlerConfig, what: string, rest: string, dockerNames: string): void {
+  if (config.production || config.volumeRoot === config.projectDir) return;
+  const configFile = path.relative(config.projectDir, config.filePath);
+  const mainHasConfig = existsSync(path.join(config.volumeRoot, configFile));
+  const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : `--file ${shellQuote(configFile)} `;
+  throw new Error(
+    `${what} shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
+      'from this worktree. ' +
+      (mainHasConfig
+        ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes ${fileArg}${rest}`
+        : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "${engineCommandHint()} volume inspect ` +
+          `${dockerNames}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: ${engineCommandHint()} volume rm ${dockerNames}`),
+  );
+}
+
 /** Refuses while a running container mounts the volume, unless `force`. In development, refuses in a worktree
  * with `worktrees.volumes: share` even with `force`: its volumes are the main checkout's. */
 export async function removeVolume(config: PortlerConfig, volumeArg: string, force: boolean): Promise<string> {
   const fullName = resolveVolumeName(config, volumeArg);
-  if (!config.production && config.volumeRoot !== config.projectDir) {
-    const configFile = path.relative(config.projectDir, config.filePath);
-    const mainHasConfig = existsSync(path.join(config.volumeRoot, configFile));
-    const fileArg = ['portler.yml', 'portler.yaml'].includes(configFile) ? '' : `--file ${shellQuote(configFile)} `;
-    throw new Error(
-      `volume ${fullName} is shared with ${config.volumeRoot} and all its worktrees, so Portler does not delete it ` +
-        'from this worktree. ' +
-        (mainHasConfig
-          ? `To delete it, run: cd ${shellQuote(config.volumeRoot)} && portler volumes remove ${fileArg}${shellQuote(fullName)}`
-          : `There is no ${path.basename(config.filePath)} there to run Portler in. Check with "${engineCommandHint()} volume inspect ` +
-            `${fullName}" that it is labelled ${PROJECT_LABEL}=${config.volumeRoot} and that no worktree needs it, then run: ${engineCommandHint()} volume rm ${shellQuote(fullName)}`),
-    );
-  }
+  refuseSharedRemoval(config, `volume ${fullName} is`, `remove ${shellQuote(fullName)}`, shellQuote(fullName));
   await ensureDockerRunning();
 
   if (!(await volumeExists(fullName))) {
@@ -521,7 +611,7 @@ export async function missingManagedVolumes(config: PortlerConfig, serviceNames:
 }
 
 /** A mistyped `--volume-set` creates an empty variant, which looks like data loss: warns when the variant is missing
- * but the base or other sets exist. Never throws on Docker errors; they surface when the services start. */
+ * but the default or other sets exist. Never throws on Docker errors; they surface when the services start. */
 export async function warnMissingVolumeSetVariants(config: PortlerConfig, serviceNames: readonly string[]): Promise<void> {
   if (!config.volumeSet) return;
   // A linked checkout copies a missing set from its source first (seedCheckoutVolumes), which says when there is none.
@@ -548,9 +638,12 @@ export async function warnMissingVolumeSetVariants(config: PortlerConfig, servic
     const suggestion = didYouMean(config.volumeSet, otherSets);
     process.stderr.write(
       `[portler] warning: volume set "${config.volumeSet}" does not exist for "${name}" — creating a new EMPTY volume. ` +
-        `Existing sets: ${[...otherSets, ...(hasBase ? ['base'] : [])].join(', ')}.` +
+        `Existing sets: ${[...otherSets, ...(hasBase ? ['the base set (no --volume-set)'] : [])].join(', ')}.` +
         (suggestion ? ` Did you mean "${suggestion}"?` : '') +
-        ` Fork one first with "portler volumes fork" if you wanted its data.\n`,
+        (hasBase && config.volumeSet === 'base'
+          ? ' "base" names a set of its own: for the base set, leave out --volume-set (and unset PORTLER_VOLUME_SET).'
+          : '') +
+        ` Fork one first with "portler volumes fork-set" (or "portler volumes fork") if you wanted its data.\n`,
     );
   }
 }

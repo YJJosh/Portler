@@ -3,18 +3,21 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadConfig } from '../../config/index.ts';
+import { ConfigNotFoundError } from '../../config/loader.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
 import { pidsPath } from '../../process/pids.ts';
 import { launchContextPath, launchedServices, readLaunchContext } from '../../k8s/index.ts';
 import { assertUsablePortlerDir, portlerDir, readState, statePath } from '../../state/index.ts';
+import { lifecycleLockHolder, STARTING_PURPOSES } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
 import { printable } from '../../util/terminal.ts';
+import { fitEnd, fitMiddle } from '../../util/text-width.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
-import { folderState, home, knownProjects, type FolderState, type KnownProject } from '../known-projects.ts';
+import { folderState, home, knownProjects, projectLabel, type FolderState, type KnownProject } from '../known-projects.ts';
 import { printJson, printTable, portLabel } from '../table.ts';
 import { clusterRows, modeOf, sharedLabel, statusLabel, transportFromConfig } from './ps.ts';
 
@@ -40,12 +43,17 @@ interface ServiceView {
   share: string | null;
   startedAt: string | null;
   earlierRun: boolean;
+  /** The run that recorded it still waits for it to be ready (as in `ps`). */
+  starting: boolean;
   /** For the table: the ps status label. */
   label: string;
 }
 
 interface ProjectView {
+  /** `name:` from portler.yml, else the folder's name (the JSON `name`). */
   name: string;
+  /** What every list of all projects calls it (`projectLabel`). */
+  folderName: string;
   dir: string;
   folder: FolderState;
   status: 'running' | 'unknown' | 'stopped';
@@ -56,6 +64,8 @@ interface ProjectView {
   problems: string[];
   /** The cluster `up k8s` deployed to could not be asked. */
   clusterUnreachable: boolean;
+  /** An `up` or `restart` holds the project's lifecycle lock now: what it does, for the table. */
+  startingBy: string | null;
 }
 
 type EntryCheck = 'absent' | 'file' | 'unusable';
@@ -80,7 +90,15 @@ async function checkEntry(target: string, problems: string[], kind: 'directory' 
   return 'file';
 }
 
-interface ProjectState {
+// In the machine's time zone, as `ls -l` shows times; `--json` keeps the ISO time in UTC.
+function localMinute(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '-';
+  const two = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
+}
+
+export interface ProjectState {
   /** undefined: pids.json exists but could not be read, so what runs there is not known. */
   pids: PidsFile | null | undefined;
   /** state.json may be read. */
@@ -89,7 +107,7 @@ interface ProjectState {
   k8s: EntryCheck;
 }
 
-async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
+export async function readProjectState(dir: string, problems: string[]): Promise<ProjectState> {
   const root = await checkEntry(portlerDir(dir), problems, 'directory');
   if (root === 'absent') return { pids: null, state: false, k8s: 'absent' };
   // Nothing in it is read, so nothing is known of a cluster either: the project is unknown through `pids`.
@@ -112,11 +130,13 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
   const file = known.record?.file;
   try {
     // This shell's PORTLER_VOLUME_SET is not another project's.
-    const config = await loadConfig(known.dir, file, { volumeSetEnv: false });
+    // A project without services lists what .portler/ still records, as in its own folder.
+    const config = await loadConfig(known.dir, file, { volumeSetEnv: false, allowNoServices: true });
     return { config, file: config.filePath, error: null };
   } catch (error) {
     // loadConfig speaks of the current directory, which is not this project's.
-    return { config: null, file: file ?? null, error: (error as Error).message.replace('in the current directory', `in ${known.dir}`) };
+    const message = error instanceof ConfigNotFoundError ? error.fact : (error as Error).message;
+    return { config: null, file: file ?? null, error: message.replace('in the current directory', `in ${known.dir}`) };
   }
 }
 
@@ -127,6 +147,7 @@ function recordedService(
   liveness: ServiceLiveness,
   shared: string,
   earlierRun: boolean,
+  starting: boolean,
 ): ServiceView {
   const mode = modeOf(info);
   return {
@@ -136,6 +157,7 @@ function recordedService(
     pid: info.pid,
     status: liveness.status,
     via: liveness.status === 'running' ? liveness.via : null,
+    starting,
     port: info.port ?? null,
     transport: info.port === undefined ? null : mode === 'k8s' ? 'tcp' : transportFromConfig(config, name),
     url: info.url ?? null,
@@ -147,13 +169,13 @@ function recordedService(
     share: info.share?.target ?? null,
     startedAt: info.startedAt,
     earlierRun,
-    label: statusLabel(liveness),
+    label: starting ? 'starting' : statusLabel(liveness),
   };
 }
 
 function clusterService(name: string, status: 'running' | 'unknown'): ServiceView {
   return {
-    name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', port: null, transport: null, url: null,
+    name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', starting: false, port: null, transport: null, url: null,
     shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false,
     label: status === 'running' ? 'running (cluster)' : 'unknown (cluster unreachable)',
   };
@@ -162,7 +184,7 @@ function clusterService(name: string, status: 'running' | 'unknown'): ServiceVie
 function stoppedService(config: PortlerConfig, name: string, state: StateFile | null): ServiceView {
   const assignment = state?.services[name];
   return {
-    name, mode: null, prod: false, pid: null, status: 'stopped', via: null,
+    name, mode: null, prod: false, pid: null, status: 'stopped', via: null, starting: false,
     port: assignment?.port ?? null,
     transport: assignment ? assignment.transport ?? 'tcp' : name === PROXY_SERVICE_NAME ? 'tcp' : transportFromConfig(config, name),
     url: assignment?.url ?? null,
@@ -207,7 +229,11 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     if (entry.status === 'running' && entry.via === 'group') problems.push(`${name}: ${entry.message}`);
   }
   const shared = await Promise.all(kept.map(({ name, info, liveness: entry }) => sharedLabel(config, name, info, entry)));
-  const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) => recordedService(config, name, info, entry, shared[index]!, earlierRun));
+  // Also with nothing recorded yet: `up` may still be in its setup steps.
+  const holder = folder === 'present' && unsafe === null ? await lifecycleLockHolder(known.dir).catch(() => null) : null;
+  const startingBy = holder?.purpose !== undefined && STARTING_PURPOSES.includes(holder.purpose) ? `${holder.purpose}, pid ${holder.pid}` : null;
+  const services = kept.map(({ name, info, liveness: entry, earlierRun }, index) =>
+    recordedService(config, name, info, entry, shared[index]!, earlierRun, holder !== null && !earlierRun && info.startingBy === holder.pid && entry.status === 'running'));
 
   let clusterUnreachable = false;
   // As `ps`: the cluster is asked only while `up k8s` has a launch record. One that cannot be read may name a cluster
@@ -263,7 +289,9 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
 
   const statuses = new Set(services.map((service) => service.status));
   return {
+    // As before this field had a folder name too ("" for /): scripts may compare it.
     name: config?.name ?? path.basename(known.dir),
+    folderName: projectLabel(known.dir),
     dir: known.dir,
     folder,
     // A pids.json that cannot be read may record services that run; a cluster that cannot be asked may run some.
@@ -274,6 +302,7 @@ async function inspectProject(known: KnownProject, run: CommandRunner): Promise<
     services,
     problems,
     clusterUnreachable,
+    startingBy,
   };
 }
 
@@ -289,7 +318,36 @@ const STATUS_ORDER = { running: 0, unknown: 1, stopped: 2 } as const;
 function folderNote(project: ProjectView): string {
   if (project.folder === 'gone') return project.status === 'stopped' ? 'folder gone' : 'folder gone; "portler clean --global" stops what still runs';
   if (project.folder === 'unknown') return 'folder cannot be checked';
-  return project.config.error ? 'portler.yml cannot be loaded' : '';
+  if (project.config.error) return 'portler.yml cannot be loaded';
+  return project.status === 'stopped' && project.startingBy ? project.startingBy : '';
+}
+
+/** The folder's name, and the `name:` from portler.yml when that differs. */
+// Longer names and folders are cut, so one of them does not widen every row; --json has them whole.
+const NAME_COLUMNS = 40;
+const FOLDER_COLUMNS = 80;
+
+// Escaped before it is measured and cut, with tabs and line breaks as spaces, so a cell is one line of known width.
+function cell(text: string): string {
+  return printable(text).replace(/[\t\r\n]/g, ' ');
+}
+
+function nameText(project: ProjectView): string {
+  const folderName = fitEnd(cell(project.folderName), NAME_COLUMNS);
+  return project.name === project.folderName || project.name === path.basename(project.dir) ? folderName : `${folderName} (name: ${fitEnd(cell(project.name), NAME_COLUMNS)})`;
+}
+
+function folderText(project: ProjectView): string {
+  return fitMiddle(cell(home(project.dir)), FOLDER_COLUMNS);
+}
+
+/** folderText, but whole for folders that would look the same once cut. */
+function folderTexts(projects: readonly ProjectView[]): Map<ProjectView, string> {
+  const cut = new Map(projects.map((project) => [project, folderText(project)]));
+  const counts = new Map<string, number>();
+  for (const text of cut.values()) counts.set(text, (counts.get(text) ?? 0) + 1);
+  for (const [project, text] of cut) if ((counts.get(text) ?? 0) > 1) cut.set(project, cell(home(project.dir)));
+  return cut;
 }
 
 function printProjects(projects: ProjectView[]): void {
@@ -297,6 +355,7 @@ function printProjects(projects: ProjectView[]): void {
     process.stdout.write('[portler] no projects known on this machine yet. "portler up" in a project adds it.\n');
     return;
   }
+  const folders = folderTexts(projects);
   const active = projects.filter((project) => project.status !== 'stopped');
   for (const project of active) {
     // Only an entry whose container mounts "@" volumes records a set.
@@ -308,7 +367,7 @@ function printProjects(projects: ProjectView[]): void {
       ...(project.projectUrl ? [`url: ${project.projectUrl}`] : []),
       ...(folderNote(project) ? [folderNote(project)] : []),
     ];
-    process.stdout.write(`${printable(project.name)}  ${project.status}  ${printable(home(project.dir))}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
+    process.stdout.write(`${nameText(project)}  ${project.status}  ${folders.get(project)!}${notes.length > 0 ? `  (${printable(notes.join(', '))})` : ''}\n`);
     const rows = project.services
       .filter((service) => service.status !== 'stopped')
       .map((service) => {
@@ -330,9 +389,9 @@ function printProjects(projects: ProjectView[]): void {
     printTable(
       ['STOPPED', 'LAST UP', 'FOLDER'],
       stopped.map((project) => [
-        printable(project.name),
-        project.lastUpAt ? project.lastUpAt.slice(0, 16).replace('T', ' ') : '-',
-        `${printable(home(project.dir))}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
+        nameText(project),
+        project.lastUpAt ? localMinute(project.lastUpAt) : '-',
+        `${folders.get(project)!}${folderNote(project) ? ` (${folderNote(project)})` : ''}`,
       ]),
     );
   }
@@ -346,14 +405,14 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
   const known = await knownProjects(problems);
   const run = runnerWithDeadline(INSPECT_DEADLINE_MS);
   const projects = (await Promise.all(known.map((project) => inspectProject(project, run)))).sort(
-    (left, right) => STATUS_ORDER[left.status] - STATUS_ORDER[right.status] || left.name.localeCompare(right.name) || left.dir.localeCompare(right.dir),
+    (left, right) => STATUS_ORDER[left.status] - STATUS_ORDER[right.status] || left.folderName.localeCompare(right.folderName) || left.dir.localeCompare(right.dir),
   );
 
   for (const problem of problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   for (const project of projects) {
-    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${printable(project.name)} (${printable(project.dir)}): ${printable(problem)}\n`);
+    for (const problem of project.problems) process.stderr.write(`[portler] warning: ${nameText(project)} (${folderText(project)}): ${printable(problem)}\n`);
     if (project.config.error && project.folder === 'present') {
-      process.stderr.write(`[portler] warning: ${printable(project.name)} (${printable(project.dir)}): ${printable(project.config.error)}\n`);
+      process.stderr.write(`[portler] warning: ${nameText(project)} (${folderText(project)}): ${printable(project.config.error)}\n`);
     }
   }
 
@@ -361,12 +420,14 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
     printJson({
       projects: projects.map((project) => ({
         name: project.name,
+        folderName: project.folderName,
         dir: project.dir,
         folder: project.folder,
         status: project.status,
         config: project.config,
         projectUrl: project.projectUrl,
         lastUpAt: project.lastUpAt,
+        starting: project.startingBy !== null,
         services: project.services.map(serviceJson),
         problems: project.problems,
       })),

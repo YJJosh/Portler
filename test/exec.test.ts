@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { loadRuntimeConfig } from '../src/config/runtime-project.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 const SERVICES = 'services:\n  api:\n    command: node server.js\n';
@@ -48,6 +49,14 @@ function alive(pid: number): boolean {
 }
 
 describe('portler exec', () => {
+  it('reads the runtime of a portler.yml that has no services', async () => {
+    const dir = await write('repo/portler.yml', 'runtime: [node@24]\n');
+    const project = await loadRuntimeConfig(path.join(dir, 'portler.yml'), dir);
+    assert.deepEqual([project.runtime, project.serviceNames, Object.keys(project.services)], [['node@24'], [], []]);
+    const empty = await write('other/portler.yml', 'env:\n  A: b\n');
+    assert.match(exec(empty, 'exec', '--', 'true').stderr, /portler\.yml must contain a top-level "services:" mapping with at least one service, or "tasks:"/);
+  });
+
   it('runs the command in the current folder, passes on its exit status, and keeps stdout the command\'s', async () => {
     const dir = await write('repo/portler.yml', `env:\n  KEY: { generate: true }\n${SERVICES}`);
     await write('repo/.git/HEAD', 'ref: refs/heads/main\n');
@@ -73,7 +82,7 @@ describe('portler exec', () => {
     const viaFile = exec(sub, 'exec', '--file', '../portler.yml', '--service', 'db', '--', 'true');
     assert.equal(viaFile.status, 0, viaFile.stderr);
     assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gone', '--', 'true').stderr, /services\.gone\.use: .*missing\.yml/);
-    assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gon', '--', 'true').stderr, /unknown service "gon".*Services: api, db, gone, draft, odd\./);
+    assert.match(exec(sub, 'exec', '--file', '../portler.yml', '--service', 'gon', '--', 'true').stderr, /unknown service "gon".*Available services: api, db, gone, draft, odd\./);
     const bad = await write('bad/portler.yml', `runtime: node\n${SERVICES}`);
     const result = exec(bad, 'exec', '--', 'true');
     assert.equal(result.status, 1);
@@ -145,8 +154,8 @@ describe('portler exec', () => {
     assert.equal(exec(dir, 'exec', '--').status, 2);
     assert.equal(exec(dir, 'exec').status, 2);
     const unknown = exec(dir, 'exec', '--service', 'ap', '--', 'true');
-    assert.equal(unknown.status, 1);
-    assert.match(unknown.stderr, /unknown service "ap".*Services: api\./);
+    assert.equal(unknown.status, 2, 'a usage error');
+    assert.match(unknown.stderr, /unknown service "ap".*Available services: api\./);
     assert.match(exec(dir, 'exec', '--prod', '--', 'true').stderr, /--prod does not apply to "portler exec"/);
     assert.match(exec(dir, 'run', '--service', 'api', '--', 'true').stderr, /--service does not apply to "portler run"/);
   });

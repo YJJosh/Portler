@@ -15,25 +15,40 @@ export function optionalBoolean(value: unknown, name: string, fallback: boolean)
   return value;
 }
 
-export function optionalNumber(value: unknown, name: string): number | undefined {
+/** How an error names a YAML value: `the text "5080"` for a quoted number, so the quotes show as the problem. */
+function describeValue(value: unknown): string {
+  if (typeof value === 'string') {
+    const hint = /^\s*-?\d+\s*$/.test(value) ? ' (write it without quotes)' : '';
+    return `the text ${JSON.stringify(value)}${hint}`;
+  }
+  if (Array.isArray(value)) return 'a list';
+  if (typeof value === 'object' && value !== null) return 'a mapping';
+  return String(value);
+}
+
+export function optionalNumber(value: unknown, name: string, example = 2): number | undefined {
   if (value === undefined || value === null) return undefined;
+  if (typeof value === 'number' && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+    throw new Error(`${name} must be between ${Number.MIN_SAFE_INTEGER} and ${Number.MAX_SAFE_INTEGER}, got ${value}`);
+  }
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
-    throw new Error(`${name} must be an integer within JavaScript's safe range`);
+    throw new Error(`${name} must be a whole number such as ${example}, got ${describeValue(value)}`);
   }
   return value;
 }
 
 /** Throws outside 1-65535. Port 0 means "any port" to the OS, which would defeat allocation. */
 export function optionalPort(value: unknown, name: string): number | undefined {
-  const port = optionalNumber(value, name);
-  if (port === undefined) return undefined;
-  if (port < 1 || port > 65_535) throw new Error(`${name} must be a port between 1 and 65535, got ${port}`);
-  return port;
+  // Before optionalNumber, so 1e20 gets the port range, not JavaScript's integer limit.
+  if (typeof value === 'number' && Number.isInteger(value) && (value < 1 || value > 65_535)) {
+    throw new Error(`${name} must be a port between 1 and 65535, got ${value}`);
+  }
+  return optionalNumber(value, name, 5080);
 }
 
 /** Milliseconds, greater than 0. */
 export function optionalPositiveDuration(value: unknown, name: string): number | undefined {
-  const duration = optionalNumber(value, name);
+  const duration = optionalNumber(value, name, 1000);
   if (duration === undefined) return undefined;
   if (duration <= 0) throw new Error(`${name} must be greater than 0, got ${duration}`);
   // Node turns a larger setTimeout delay into 1ms, so a slow poll would become a busy loop.

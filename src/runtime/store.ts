@@ -9,12 +9,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { displayUrl, downloadVerified, fetchBytes, type Checksum } from './http.ts';
-import { targetName, type RuntimeTarget } from './platform.ts';
+import { ALL_TARGETS, targetName, type RuntimeTarget } from './platform.ts';
 import { extractArchive, singleTopFolder, unpackState } from './archive.ts';
-import { keepFile } from './tool.ts';
+import { InstallerError, keepFile } from './tool.ts';
 import { findTool, runtimeTool, toolFolder, type Artifact, type Release, type RuntimeTool } from './tools.ts';
 import { NUMERIC, type VersionScheme } from './versions.ts';
 import { rewriteUrl } from '../net/mirrors.ts';
+import { UserConfigError } from '../net/settings.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { fnv1aBase36 } from '../util/hash.ts';
 import { withDirLock } from '../util/lock.ts';
@@ -35,6 +36,35 @@ export interface Marker {
   lts: boolean;
   /** Where each file came from, and its checksum. */
   artifacts: Array<{ url: string; algorithm: string; checksum: string }>;
+  /** The size of each of the tool's programs (RuntimeTool.bins) once installed, so a self-update (`bun upgrade`) that
+   * replaces one in this shared folder is noticed. Not its time, which a copy of the folder changes. */
+  bins?: Record<string, { size: number }>;
+}
+
+async function binStamps(tool: RuntimeTool, home: string): Promise<NonNullable<Marker['bins']>> {
+  const stamps: NonNullable<Marker['bins']> = {};
+  for (const bin of tool.bins) {
+    const stat = await fs.stat(path.join(home, ...bin.split('/')));
+    stamps[bin] = { size: stat.size };
+  }
+  return stamps;
+}
+
+/** The programs of the install in `dir` that are no longer the files Portler installed; empty for an install made
+ * before Portler kept their sizes. */
+export async function changedBins(tool: RuntimeTool, dir: string): Promise<string[]> {
+  const recorded: unknown = (await readMarker(dir))?.bins;
+  // A marker from before Portler kept the sizes, or one edited by hand, is not judged.
+  if (typeof recorded !== 'object' || recorded === null) return [];
+  const home = tool.home?.(dir) ?? dir;
+  const changed: string[] = [];
+  for (const [bin, stamp] of Object.entries(recorded as Record<string, unknown>)) {
+    const size = (stamp as { size?: unknown } | null)?.size;
+    if (typeof size !== 'number') continue;
+    const stat = await fs.stat(path.join(home, ...bin.split('/'))).catch(() => undefined);
+    if (stat?.size !== size) changed.push(bin);
+  }
+  return changed;
 }
 
 function versionsOf(tool: RuntimeTool): VersionScheme {
@@ -112,9 +142,13 @@ export interface IndexRead {
 
 const indexes = new Map<string, Promise<IndexRead>>();
 
+// Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
+function keptIndexFile(tool: RuntimeTool, url: string): string {
+  return path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+}
+
 async function readIndex(tool: RuntimeTool, url: string, selector: string, signal: AbortSignal | undefined, refresh: boolean): Promise<IndexRead> {
-  // Keyed by where the list really comes from, so switching to or from a mirror never serves the other's copy.
-  const file = path.join(runtimesDir(), ...toolFolder(tool.name).split('/'), `index-${fnv1aBase36(rewriteUrl(url))}.json`);
+  const file = keptIndexFile(tool, url);
   let cached: { releases: Release[]; age: number } | undefined;
   try {
     const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
@@ -132,8 +166,24 @@ async function readIndex(tool: RuntimeTool, url: string, selector: string, signa
     return { releases };
   } catch (error) {
     if (signal?.aborted) throw error;
-    if (!cached) throw new Error(`could not read the ${tool.name} release list: ${(error as Error).message}`);
+    if (!cached) throw error instanceof InstallerError ? error : new Error(`could not read the ${tool.name} release list: ${(error as Error).message}`);
     return { releases: cached.releases, stale: (error as Error).message };
+  }
+}
+
+/** The release list this process has read, else the copy kept on disk, of any age; undefined when there is none. Never
+ * asks the server. `current` is false for a copy older than a day, or one kept because the server could not be read. */
+export async function keptReleases(tool: RuntimeTool, target: RuntimeTarget): Promise<{ releases: Release[]; current: boolean } | undefined> {
+  const url = tool.indexUrl(target);
+  const read = indexes.get(url);
+  if (read) return read.then((index) => ({ releases: index.releases, current: index.stale === undefined }), () => undefined);
+  try {
+    const file = keptIndexFile(tool, url);
+    const [text, stat] = await Promise.all([fs.readFile(file, 'utf8'), fs.stat(file)]);
+    const age = Date.now() - stat.mtimeMs;
+    return { releases: tool.parseIndex(text), current: age >= 0 && age < INDEX_MAX_AGE_MS };
+  } catch {
+    return undefined;
   }
 }
 
@@ -186,6 +236,8 @@ function selectorLabel(tool: string, selector: string): string {
  */
 export async function planVersion(toolName: string, selector: string, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const tool = runtimeTool(toolName);
+  const unsupported = tool.unsupported?.(target);
+  if (unsupported) throw new Error(`${selectorLabel(tool.name, selector)}: ${unsupported}`);
   const scheme = versionsOf(tool);
   const installed = await installedReleases(tool.name, target);
   const plan = (version: string, release?: Release): Plan => ({
@@ -202,8 +254,9 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   try {
     index = await releaseIndex(tool, target, signal, false, selector);
   } catch (error) {
-    if (signal?.aborted) throw error;
+    if (signal?.aborted || error instanceof UserConfigError) throw error;
     const fallback = await installedMatch(tool, selector, target);
+    if (fallback === undefined && error instanceof InstallerError) throw error;
     if (fallback === undefined) throw new Error(`${(error as Error).message}. No installed version matches ${selectorLabel(tool.name, selector)} either.`);
     log(`${(error as Error).message}; using the installed ${tool.name} ${fallback}`);
     return plan(fallback);
@@ -232,12 +285,70 @@ export async function planVersion(toolName: string, selector: string, target: Ru
   if (best && (tool.listVersions || !(index.stale && fallback !== undefined && scheme.compare(fallback, best.version) > 0))) return plan(best.version, best);
 
   if (fallback !== undefined) return plan(fallback);
+  // A tool with a list per machine (Python) lists a release only where it has a build: another machine's list tells
+  // a release without one here from a version that does not exist.
+  let elsewhere: RuntimeTarget | undefined;
+  if (matching.length === 0) ({ matching, elsewhere } = await matchingElsewhere(tool, target, (releases) => pick(releases).matching, signal));
   if (matching.length > 0) {
     const latest = newest(scheme, matching.map((release) => release.version))!;
-    const why = tool.noBuild?.(target);
+    const latestRelease = matching.find((release) => release.version === latest);
+    // A release only another OS lists (Erlang 24 on macOS) has no build here at all; why that list lacks one says nothing here.
+    const missing = elsewhere ? `only the ${OS_NAMES[elsewhere.os]} release list has it` : (latestRelease?.unchecked?.(target) ?? latestRelease?.missing?.(target));
+    const nearest = newestInLineHere(tool, scheme, latest, index.releases, target);
+    const why = tool.noBuild?.(target, latestRelease) ?? ([missing, nearest].filter(Boolean).join('; ') || undefined);
     throw new Error(`${tool.name} ${latest} (${selectorLabel(tool.name, selector)}) has no download for ${targetName(target)}${why ? `: ${why}` : ''}`);
   }
-  throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}; ${tool.name} versions are ${tool.selectorHelp}`);
+  throw new Error(`no ${tool.name} release matches ${selectorLabel(tool.name, selector)}${tool.versions ? '' : releaseRange(scheme, selector, index.releases, target)}; ${tool.name} versions are ${tool.selectorHelp}`);
+}
+
+/** What a selector that matches nothing could have named: the newest release here, and the oldest when the selector is below
+ * it. Only for plain version numbers: a scheme of its own (Java's vendors) orders releases that are no choice for it. */
+function releaseRange(scheme: VersionScheme, selector: string, releases: readonly Release[], target: RuntimeTarget): string {
+  const here = releases.filter((release) => release.has(target) && scheme.isStable(release.version)).map((release) => release.version).sort((a, b) => scheme.compare(a, b));
+  if (here.length === 0) return '';
+  const below = here.length > 1 && /^\d+(\.\d+)*$/.test(selector) && scheme.compare(selector, here[0]!) < 0;
+  return below ? ` (the oldest here is ${here[0]}, the newest ${here.at(-1)})` : ` (the newest is ${here.at(-1)})`;
+}
+
+const OS_NAMES: Record<RuntimeTarget['os'], string> = { linux: 'Linux', darwin: 'macOS' };
+
+/** The releases another machine's list has that match; `elsewhere` is set when only another OS lists them. */
+async function matchingElsewhere(
+  tool: RuntimeTool,
+  target: RuntimeTarget,
+  match: (releases: readonly Release[]) => Release[],
+  signal?: AbortSignal,
+): Promise<{ matching: Release[]; elsewhere?: RuntimeTarget }> {
+  const read = new Set([tool.indexUrl(target)]);
+  // This OS first, the other C library before the other arch: the likeliest to have the build. Then the other OS,
+  // whose list may have a release this one has no build of at all. Only on the way to an error.
+  const others = ALL_TARGETS.filter((other) => other.os === target.os).sort((a, b) => Number(b.arch === target.arch) - Number(a.arch === target.arch));
+  others.push(...ALL_TARGETS.filter((other) => other.os !== target.os && other.libc !== 'musl'));
+  for (const other of others) {
+    if (read.has(tool.indexUrl(other))) continue;
+    read.add(tool.indexUrl(other));
+    let releases: Release[];
+    try {
+      releases = (await releaseIndex(tool, other, signal)).releases;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      continue;
+    }
+    const found = match(releases);
+    if (found.length > 0) return { matching: found, ...(other.os === target.os ? {} : { elsewhere: other }) };
+  }
+  return { matching: [] };
+}
+
+// `the newest 3.13 with one is 3.13.18 (python@3.13)`, for a numbered version whose line has a build for this machine.
+function newestInLineHere(tool: RuntimeTool, scheme: VersionScheme, version: string, releases: readonly Release[], target: RuntimeTarget): string | undefined {
+  // `26.0` first, then `26`: Erlang's older 26.0 releases have no build Portler takes, its later 26.2 ones do.
+  const lines = [/^\d+\.\d+/.exec(version)?.[0], /^\d+(?=\.)/.exec(version)?.[0]].filter((line): line is string => line !== undefined);
+  for (const line of lines) {
+    const here = newest(scheme, releases.filter((release) => release.has(target) && scheme.isStable(release.version) && scheme.matches(release.version, line)).map((release) => release.version));
+    if (here !== undefined) return `the newest ${line} with one is ${here} (${tool.name}@${line})`;
+  }
+  return undefined;
 }
 
 // ----------------------------------------------------------------------------------------------------------- install
@@ -265,13 +376,14 @@ async function isRunnable(file: string): Promise<boolean> {
   return stat !== undefined && stat.isFile() && (await fs.access(file, fsConstants.X_OK).then(() => true, () => false));
 }
 
-function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[], checksums: readonly Checksum[]): string {
+function markerFor(tool: RuntimeTool, release: Release, target: RuntimeTarget, artifacts: readonly Artifact[], checksums: readonly Checksum[], bins: Marker['bins']): string {
   const marker: Marker = {
     tool: tool.name,
     version: release.version,
     target: targetName(target),
     lts: release.lts,
     artifacts: artifacts.map((artifact, index) => ({ url: artifact.url, algorithm: checksums[index]!.algorithm, checksum: checksums[index]!.hex })),
+    bins,
   };
   return `${JSON.stringify(marker, null, 2)}\n`;
 }
@@ -286,7 +398,7 @@ async function installInPlace(tool: RuntimeTool, release: Release, target: Runti
     for (const bin of tool.bins) {
       if (!(await isRunnable(path.join(dir, ...bin.split('/'))))) throw new Error(`the install has no ${bin}; nothing was installed`);
     }
-    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, [], []), { mode: 0o644 });
+    await fs.writeFile(path.join(dir, MARKER), markerFor(tool, release, target, [], [], await binStamps(tool, tool.home?.(dir) ?? dir)), { mode: 0o644 });
   } catch (error) {
     await fs.rm(dir, { recursive: true, force: true });
     throw error;
@@ -362,7 +474,7 @@ export async function installRelease(tool: RuntimeTool, release: Release, target
         for (const bin of tool.bins) {
           if (!(await isRunnable(path.join(home, ...bin.split('/'))))) throw new Error(`${artifacts[0]!.url} has no ${bin}; nothing was installed`);
         }
-        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts, checksums), { mode: 0o644 });
+        await fs.writeFile(path.join(unpacked, MARKER), markerFor(tool, release, target, artifacts, checksums, await binStamps(tool, home)), { mode: 0o644 });
         // A folder without the marker is a leftover from before the marker was written; it is not in use.
         await fs.rm(dir, { recursive: true, force: true });
         await fs.rename(unpacked, dir);

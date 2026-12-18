@@ -17,7 +17,8 @@ import { k8sForwardConfig } from './up-k8s.ts';
 function listTasks(config: PortlerConfig): number {
   const tasks = Object.entries(config.tasks ?? {});
   if (tasks.length === 0) {
-    process.stdout.write('[portler] no tasks. Define them under "tasks:" in portler.yml, or run "portler run <service> -- <command>".\n');
+    const instead = Object.keys(config.services).length > 0 ? '"portler run <service> -- <command>"' : '"portler exec -- <command>"';
+    process.stdout.write(`[portler] no tasks. Define them under "tasks:" in portler.yml, or run ${instead}.\n`);
     return 0;
   }
   const width = Math.max(...tasks.map(([name]) => name.length));
@@ -35,7 +36,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const named = args.passthrough ? args.positionals.slice(0, args.positionals.length - args.passthrough.length) : args.positionals;
   const { mode: requestedMode, requested } = parseRunMode(named);
   const modeExplicit = requested.length < named.length;
-  const loadedConfig = await loadConfig(process.cwd(), args.file);
+  const loadedConfig = await loadConfig(process.cwd(), args.file, { allowNoServices: true });
   if (requested.length === 0) {
     if (args.passthrough !== undefined) throw new UsageError('usage: portler run <task|service> [-- <command>...]');
     return listTasks(loadedConfig);
@@ -46,10 +47,13 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
   const serviceName = task ? task.service : name;
   if (!task && !loadedConfig.services[name]) {
     const known = [...Object.keys(loadedConfig.tasks ?? {}), ...Object.keys(loadedConfig.services)];
-    throw new Error(`unknown task or service "${name}"${didYouMean(name, known)}. Tasks: ${Object.keys(loadedConfig.tasks ?? {}).join(', ') || '(none)'}.`);
+    const list = (names: string[]) => names.join(', ') || '(none)';
+    throw new UsageError(
+      `unknown task or service "${name}"${didYouMean(name, known)}. Tasks: ${list(Object.keys(loadedConfig.tasks ?? {}))}. Available services: ${list(Object.keys(loadedConfig.services))}.`,
+    );
   }
   const extra = args.passthrough ?? [];
-  if (!task && extra.length === 0) throw new Error(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
+  if (!task && extra.length === 0) throw new UsageError(`"${name}" is a service: put the command to run after "--", e.g. portler run ${name} -- env`);
 
   const { runEnv, runtime, owner, project, cwd, command } = await withLifecycleLock(loadedConfig.projectDir, async () => {
     // Like `portler env`: a service is seen as it was last started, with its --prod and --image pins, unless a mode
@@ -108,7 +112,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     return {
       runEnv: { ...runEnv, ...carried },
       runtime: service ? service.runtime : runConfig.runtime,
-      owner: service ? `service "${service.name}"` : 'the project',
+      owner: service ? `service "${service.name}"` : 'top-level runtime',
       project: runConfig,
       cwd: service ? resolveServiceCwd(runConfig, service) : runConfig.projectDir,
       command: line,

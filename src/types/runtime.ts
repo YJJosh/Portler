@@ -60,6 +60,9 @@ export interface PidServiceInfo {
    * newer run needs. Absent before 0.2.2.
    */
   dependsOn?: string[];
+  /** The pid of the Portler run that wrote the entry and still waits for the service to be ready (an image pull, a
+   * healthcheck); it counts only while that run holds the lifecycle lock. */
+  startingBy?: number;
   startedAt: string;
 }
 

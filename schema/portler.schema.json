@@ -21,7 +21,8 @@
       "type": "string"
     },
     "protocol": {
-      "type": "string"
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*$"
     },
     "port_range": {
       "type": "object",
@@ -252,8 +253,11 @@
     }
   },
   "additionalProperties": false,
-  "required": [
-    "services"
+  "anyOf": [
+    { "required": ["services"], "properties": { "services": { "minProperties": 1 } } },
+    { "required": ["tasks"], "properties": { "tasks": { "minProperties": 1 } } },
+    { "required": ["runtime"], "properties": { "runtime": { "minLength": 1, "minItems": 1 } } },
+    { "required": ["setup"], "properties": { "setup": { "minLength": 1, "minItems": 1 } } }
   ],
   "patternProperties": {
     "^x-": {}
@@ -616,7 +620,8 @@
           "description": "false keeps this service's port on this machine under \"portler up --share\". Default: true."
         },
         "protocol": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*$"
         },
         "prefer_declared_port": {
           "type": "boolean"
@@ -730,7 +735,8 @@
           "$ref": "#/$defs/healthcheck"
         },
         "image": {
-          "type": "string"
+          "type": "string",
+          "minLength": 1
         },
         "build": {
           "oneOf": [
@@ -781,10 +787,12 @@
           "const": "docker"
         },
         "container_name": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"
         },
         "containerName": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"
         },
         "docker": {
           "oneOf": [
@@ -798,7 +806,8 @@
               "type": "object",
               "properties": {
                 "image": {
-                  "type": "string"
+                  "type": "string",
+                  "minLength": 1
                 },
                 "build": {
                   "oneOf": [
@@ -846,10 +855,12 @@
                   ]
                 },
                 "container_name": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"
                 },
                 "containerName": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"
                 },
                 "env": {
                   "$ref": "#/$defs/env"

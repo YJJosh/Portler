@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fullSlug, slug, SLUG_MAX_LENGTH, VOLUME_SET_SEPARATOR } from './naming.ts';
-import type { DeclaredVolume, DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
+import { onUnmountedDisk } from '../util/mounts.ts';
+import type { DeclaredVolume, DockerConfig, PortlerConfig, ServiceConfig, UnlinkedWorktree } from '../types/index.ts';
 
 /** `name` of an `@name:/path` entry; undefined for bind mounts and plain Docker volumes. */
 export function managedVolumeName(volumeEntry: string): string | undefined {
@@ -103,8 +104,12 @@ export interface LinkedCheckout {
 }
 
 /** Reads git's files, never runs git. Undefined for a main checkout, outside git, and when the files cannot be read.
- * `onUntrusted` gets one line when a link names another checkout that does not confirm it. */
-export async function resolveLinkedCheckout(projectDir: string, onUntrusted?: (message: string) => void): Promise<LinkedCheckout | undefined> {
+ * `onUntrusted` gets one line when a link names another checkout that does not confirm it, and for a git worktree whose
+ * link git cannot follow (moved before `git worktree repair`) why Portler makes no volumes for it. */
+export async function resolveLinkedCheckout(
+  projectDir: string,
+  onUntrusted?: (message: string, unlinked?: UnlinkedWorktree) => void,
+): Promise<LinkedCheckout | undefined> {
   try {
     let checkoutRoot = projectDir;
     for (;;) {
@@ -121,22 +126,40 @@ export async function resolveLinkedCheckout(projectDir: string, onUntrusted?: (m
     const match = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(path.join(checkoutRoot, '.git'), 'utf8'));
     if (!match) return undefined;
     const gitDir = path.resolve(checkoutRoot, match[1]!);
+    if (path.basename(path.dirname(gitDir)) === 'worktrees' && (await missing(gitDir))) {
+      // A worktree made with `--relative-paths` and moved to another depth, one whose main checkout moved, or a copy
+      // on a machine without the main checkout, which stays a project of its own: only a warning.
+      onUntrusted?.(
+        `${checkoutRoot}/.git names git's worktree entry ${gitDir}, which does not exist. On a copy without its main checkout that is ` +
+          `expected; if the worktree or its main checkout was moved, run "git worktree repair ${shellWord(checkoutRoot)}" in the main checkout before "portler up".`,
+      );
+      return undefined;
+    }
     const commonDir = path.resolve(gitDir, (await fs.readFile(path.join(gitDir, 'commondir'), 'utf8')).trim());
     // The back-pointer counts only inside the common dir's own `worktrees/`: a folder could ship its own git dir.
-    if (!(await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'))) || !(await gitDirPointsBack(gitDir, checkoutRoot))) {
+    const inWorktrees = await samePath(path.dirname(gitDir), path.join(commonDir, 'worktrees'));
+    if (!inWorktrees || !(await gitDirPointsBack(gitDir, checkoutRoot))) {
+      // Only where a repair would link it: a `--separate-git-dir` main checkout is never a source.
+      const oldRoot = inWorktrees && (await mainCheckout(commonDir)) !== undefined ? await movedFrom(gitDir) : undefined;
+      if (oldRoot !== undefined) {
+        const repair = `git -C ${shellWord(checkoutRoot)} worktree repair`;
+        onUntrusted?.(`${checkoutRoot} looks like a git worktree moved from ${oldRoot} (git's entry still names that folder). If it is, run: ${repair}`, {
+          reason:
+            `${checkoutRoot} looks like a git worktree moved from ${oldRoot}: git's entry still names that folder. If it is, run "${repair}" ` +
+            `first, so the main checkout can track its volumes. If ${oldRoot} still exists on a disk that is not connected, connect it instead. ` +
+            'If this folder is no worktree, remove its .git file.',
+          from: path.join(oldRoot, path.relative(checkoutRoot, projectDir)),
+        });
+        return undefined;
+      }
       onUntrusted?.(
         `${checkoutRoot} is not confirmed as a git worktree of ${commonDir} (git's entry there does not point back to it), so it ` +
           `gets its own volumes and secrets. If it is a worktree that was moved, run: git -C ${checkoutRoot} worktree repair`,
       );
       return undefined;
     }
-    let mainRoot = path.dirname(commonDir);
-    if (path.basename(commonDir) !== '.git') {
-      // A main checkout made with `git init --separate-git-dir` is not named in git's files, so its worktrees cannot find it.
-      const gitConfig = await fs.readFile(path.join(commonDir, 'config'), 'utf8');
-      if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return undefined;
-      mainRoot = commonDir;
-    }
+    const mainRoot = await mainCheckout(commonDir);
+    if (mainRoot === undefined) return undefined;
     return { kind: 'worktree', source: path.join(mainRoot, path.relative(checkoutRoot, projectDir)) };
   } catch {
     return undefined;
@@ -153,6 +176,35 @@ async function gitDirPointsBack(gitDir: string, checkoutRoot: string): Promise<b
   // The folders, not the `.git` entries: a `.git` symlink to a real worktree's `.git` would resolve to that one.
   const named = path.resolve(gitDir, text.trim());
   return path.basename(named) === '.git' && (await samePath(path.dirname(named), checkoutRoot));
+}
+
+/** The main checkout of a repository's common dir: the folder holding `.git`, or a bare repository itself. Undefined
+ * for a main checkout made with `git init --separate-git-dir`, which git's files do not name. */
+async function mainCheckout(commonDir: string): Promise<string | undefined> {
+  if (path.basename(commonDir) === '.git') return path.dirname(commonDir);
+  const gitConfig = await fs.readFile(path.join(commonDir, 'config'), 'utf8').catch(() => '');
+  return /^\s*bare\s*=\s*true\s*$/im.test(gitConfig) ? commonDir : undefined;
+}
+
+async function missing(file: string): Promise<boolean> {
+  return fs.stat(file).then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+}
+
+/** The worktree folder git's entry names, when it no longer exists; undefined while it exists or cannot be checked. */
+async function movedFrom(gitDir: string): Promise<string | undefined> {
+  const text = await fs.readFile(path.join(gitDir, 'gitdir'), 'utf8').catch(() => undefined);
+  if (text === undefined) return undefined;
+  const named = path.resolve(gitDir, text.trim());
+  if (path.basename(named) !== '.git') return undefined;
+  const folder = path.dirname(named);
+  // On a disk that is not mounted, this folder may be a copy of it: a repair would take git's entry from it. An empty
+  // folder above it is more likely the one the worktree was moved out of.
+  return (await missing(folder)) && !(await onUnmountedDisk(folder, { emptyFolder: false })) ? folder : undefined;
+}
+
+/** A path as one shell word, for a command in a message. */
+function shellWord(value: string): string {
+  return /^[\w./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 async function samePath(left: string, right: string): Promise<boolean> {

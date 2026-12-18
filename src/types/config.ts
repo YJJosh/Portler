@@ -29,6 +29,8 @@ export interface DockerBuildConfig {
   args: UnknownMap;
   /** Portler writes this Dockerfile from the service's `runtime`, setup steps and cwd, and builds it before the service starts. */
   generated?: true;
+  /** restart built it before its stop: the service shell does not build it again. */
+  prebuilt?: true;
 }
 
 export interface DockerConfig {
@@ -49,6 +51,8 @@ export interface DockerConfig {
   commandFromService?: true;
   /** Portler derived this container from the service's `runtime`: its setup steps belong to the image, also when `--image` pins one. */
   fromRuntime?: true;
+  /** A pinned image (`--image`, `--release`) stands in for the service's own build: its own Dockerfile, or a command it ran on the machine. */
+  pinnedBuild?: true;
 }
 
 export interface K8sVolumeConfig {
@@ -192,6 +196,9 @@ export interface PortlerConfig {
   dockerNetworkExplicit?: true;
   /** Set by applyProduction: the deployment (process env, then use_env files) wins over config env. */
   production?: boolean;
+  /** Set for a render of a `--release`: the name that scopes its volumes (`name:`, else the release's), and so its
+   * `portler.checkout_id`. */
+  releaseScope?: string;
   /** Set by applyDockerMode and applyK8sMode; absent for a plain (local) run. */
   runMode?: 'docker' | 'k8s';
   filePath: string;
@@ -210,6 +217,9 @@ export interface PortlerConfig {
   /** For a linked checkout (git worktree or Workler clone) that owns its volumes, in development: the checkout it was
    * made from. `fork` copies `@` volumes from there on first use; volumes are labelled with it (SOURCE_LABEL). */
   checkoutSource?: string;
+  /** A git worktree whose link git cannot follow (moved before `git worktree repair`): why, and how to fix it. Its
+   * volumes would not be labelled as its source's linked checkout's, so Portler refuses to make them (assertVolumesOwned). */
+  unlinkedWorktree?: UnlinkedWorktree;
   /** `worktrees.volumes`: what a linked checkout's `@` volumes start from. Default `fork`. */
   worktreeVolumes?: WorktreeVolumes;
   /** Keys generated secrets when it differs from volumeRoot: a worktree at its repository root shares the main checkout's. */
@@ -244,4 +254,13 @@ export interface ShareSettings {
   hostNames: string[];
   /** Refuse peers outside Tailscale's address ranges: on Linux and macOS a LAN neighbour can route to the tailnet IP. */
   tailnetOnly: boolean;
+}
+
+/** A git worktree whose link git cannot follow: volumes made now would never carry its source's label, so its source
+ * would never list them and `volumes prune` never delete them (assertVolumesOwned refuses to make them). */
+export interface UnlinkedWorktree {
+  /** Why, and the git command that fixes it. */
+  reason: string;
+  /** For a moved worktree: the project folder it was moved from, whose volumes hold its earlier data. */
+  from?: string;
 }

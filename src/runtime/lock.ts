@@ -3,6 +3,7 @@
  * each download. Only `portler lock` writes it. With one next to portler.yml, Portler installs exactly what it names
  * and refuses anything else; mirror rules still apply when downloading, as the lock holds only upstream URLs.
  */
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { Checksum } from './http.ts';
@@ -11,7 +12,9 @@ import { exactRelease, installDir, installedReleases, planVersion, releaseIndex,
 import { NoDownloadError, type Artifact } from './tool.ts';
 import { runtimeTool, splitEntry } from './tools.ts';
 import { NUMERIC } from './versions.ts';
+import { CONFIG_FILE_NAMES } from '../config/loader.ts';
 import { mirrorHosts } from '../net/mirrors.ts';
+import { shellQuote } from '../process/docker.ts';
 import { isObject } from '../util/guards.ts';
 import { writeFileAtomic } from '../util/json-file.ts';
 
@@ -35,6 +38,18 @@ export interface LockedRuntime {
 export interface RuntimeLock {
   file: string;
   runtimes: Map<string, LockedRuntime>;
+  /** The config file it is for, so a message names the `portler lock` that updates this lock. */
+  config?: string;
+}
+
+/** `portler lock`, with `--file` when the config is not the one Portler reads without it. */
+export function lockCommand(configFile: string | undefined): string {
+  if (configFile === undefined) return 'portler lock';
+  const dir = path.dirname(configFile);
+  // Without --file, Portler reads the first of these in the folder it runs in.
+  const found = CONFIG_FILE_NAMES.map((name) => path.join(dir, name)).find((candidate) => existsSync(candidate));
+  const named = dir === process.cwd() && found === configFile ? '' : ` --file ${shellQuote(path.relative(process.cwd(), configFile) || configFile)}`;
+  return `portler lock${named}`;
 }
 
 /** `portler.lock` for `portler.yml`, `staging.portler.lock` for `staging.yml`: next to the config file, and never
@@ -90,7 +105,7 @@ function parseLock(file: string, text: string): RuntimeLock {
 }
 
 /** The lock at `file`; undefined when there is none. Throws when it cannot be read or is not a lock. */
-export async function readLock(file: string): Promise<RuntimeLock | undefined> {
+export async function readLock(file: string, config?: string): Promise<RuntimeLock | undefined> {
   let text: string;
   try {
     text = await fs.readFile(file, 'utf8');
@@ -99,16 +114,16 @@ export async function readLock(file: string): Promise<RuntimeLock | undefined> {
     throw new Error(`could not read ${file}: ${(error as Error).message}`);
   }
   try {
-    return parseLock(file, text);
+    return { ...parseLock(file, text), ...(config === undefined ? {} : { config }) };
   } catch (error) {
     if (error instanceof NewerLockError) throw error;
-    throw new Error(`${(error as Error).message}. Fix the file, or remove it and run "portler lock"`);
+    throw new Error(`${(error as Error).message}. Fix the file, or remove it and run "${lockCommand(config)}"`);
   }
 }
 
 /** The lock of the project whose config is `config.filePath`. */
 export function projectLock(config: { filePath: string }): Promise<RuntimeLock | undefined> {
-  return readLock(lockPath(config.filePath));
+  return readLock(lockPath(config.filePath), config.filePath);
 }
 
 export function renderLock(runtimes: ReadonlyMap<string, LockedRuntime>): string {
@@ -143,19 +158,28 @@ export function lockMismatch(entry: string, locked: LockedRuntime): string | und
   return scheme.matches(locked.version, selector) ? undefined : `${locked.version} is not a ${tool.name} ${selector} release`;
 }
 
+/** Why `locked` cannot run on `target` (this machine): it names downloads, none of them for it. Undefined when it
+ * can, or when Portler never installs the tool there. */
+export function missingMachine(entry: string, locked: LockedRuntime, target: RuntimeTarget): string | undefined {
+  const tool = runtimeTool(splitEntry(entry)[0]);
+  if (!locked.downloads || tool.unsupported?.(target) !== undefined) return undefined;
+  const machine = targetName(target);
+  return locked.downloads[machine] ? undefined : `${tool.name} ${locked.version} has no download for this machine (${machine})`;
+}
+
 /** Throws unless a release that is `lts` or not is one the entry's named selector (`node@lts`) takes; lockMismatch
  * cannot tell, as the lock does not say. */
 function assertNamedFits(entry: string, lock: RuntimeLock, version: string, lts: boolean): void {
   const [name, selector] = splitEntry(entry);
   const named = runtimeTool(name).named?.(selector, [{ version, lts, security: false, has: () => true, artifacts: async () => [] }]);
-  if (named?.length === 0) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${name} ${version} is not a ${selector} release; run "portler lock" to resolve it again`);
+  if (named?.length === 0) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${name} ${version} is not a ${selector} release; run "${lockCommand(lock.config)}" to resolve it again`);
 }
 
 function lockedEntry(lock: RuntimeLock, entry: string): LockedRuntime {
   const locked = lock.runtimes.get(entry);
-  if (!locked) throw new Error(`${entry} is not in ${path.basename(lock.file)}; run "portler lock" to add it`);
+  if (!locked) throw new Error(`${entry} is not in ${path.basename(lock.file)}; run "${lockCommand(lock.config)}" to add it`);
   const mismatch = lockMismatch(entry, locked);
-  if (mismatch) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${mismatch}; run "portler lock" to resolve it again`);
+  if (mismatch) throw new Error(`${entry}: ${path.basename(lock.file)} does not fit it, as ${mismatch}; run "${lockCommand(lock.config)}" to resolve it again`);
   return locked;
 }
 
@@ -168,8 +192,15 @@ function assertUpstream(entry: string, url: string): void {
   if (mirrorHosts().has(host)) throw new Error(`${entry}: the release names a download on the mirror ${host}, not upstream; a lock holds only upstream URLs`);
 }
 
-/** Resolves `entry` for every machine: what `portler lock` records. Needs the network. */
-export async function lockEntry(entry: string, signal?: AbortSignal): Promise<LockedRuntime> {
+/** Resolves `entry` for every machine: what `portler lock` records. Needs the network. `onLeftOut` hears each machine
+ * whose release has a build Portler cannot take (two files fit, no checksum), which the lock then leaves out. */
+export async function lockEntry(
+  entry: string,
+  signal?: AbortSignal,
+  onLeftOut?: (machine: string, reason: string) => void,
+  /** Lock this version again, as the release lists have it now, instead of the newest one that fits. */
+  version?: string,
+): Promise<LockedRuntime> {
   const [name, selector] = splitEntry(entry);
   const tool = runtimeTool(name);
   // Fresh lists, read once each: a kept one may predate a release, and one that cannot be read must not look like a
@@ -182,13 +213,15 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
     if (read.stale) throw new Error(`could not read the ${tool.name} release list: ${read.stale}`);
   }
   // The version this machine would run; when it has no build of it, the first machine's that has one.
-  let plan: Plan | undefined;
+  let plan: Pick<Plan, 'version'> | undefined = version === undefined ? undefined : { version };
   let failure: unknown;
   const own = targetName(hostTarget());
   // A tool that can say why this machine has no build (Swift: one per Linux distribution) takes no other's version.
   const ownOnly = tool.noBuild?.(hostTarget()) !== undefined;
-  const targets = [...ALL_TARGETS].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
-  for (const target of ownOnly ? targets.slice(0, 1) : targets) {
+  // A machine Portler never installs the tool on (Swift on macOS) would hide why the others have no release.
+  const installable = ALL_TARGETS.filter((target) => tool.unsupported?.(target) === undefined);
+  const targets = [...(installable.length > 0 ? installable : ALL_TARGETS)].sort((a, b) => Number(targetName(b) === own) - Number(targetName(a) === own));
+  for (const target of plan || ownOnly ? targets.slice(0, plan ? 0 : 1) : targets) {
     try {
       plan = await planVersion(name, selector, target, signal);
       break;
@@ -204,20 +237,34 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
   }
   if (tool.install || tool.signedOnly) return { version: plan.version };
   const downloads: Record<string, LockedDownload[]> = {};
+  const leftOut: string[] = [];
   for (const target of ALL_TARGETS) {
     const release = await exactRelease(tool, plan.version, target, signal);
-    if (!release?.has(target)) continue;
+    if (!release?.has(target)) {
+      const missing = release?.unchecked?.(target);
+      if (missing) {
+        leftOut.push(`${targetName(target)}: ${missing}`);
+        onLeftOut?.(targetName(target), missing);
+      }
+      continue;
+    }
     let artifacts: Artifact[];
     try {
       artifacts = await release.artifacts(target, signal);
     } catch (error) {
-      if (error instanceof NoDownloadError) continue;
+      if (error instanceof NoDownloadError) {
+        leftOut.push(`${targetName(target)}: ${(error as Error).message}`);
+        onLeftOut?.(targetName(target), (error as Error).message);
+        continue;
+      }
       throw new Error(`${tool.name} ${plan.version} for ${targetName(target)}: ${(error as Error).message}`);
     }
     for (const artifact of artifacts) assertUpstream(entry, artifact.url);
     downloads[targetName(target)] = downloadsOf(artifacts);
   }
-  if (Object.keys(downloads).length === 0) throw new Error(`${tool.name} ${plan.version} has no download for any machine`);
+  if (Object.keys(downloads).length === 0) {
+    throw new Error(`${tool.name} ${plan.version} has no download for any machine${leftOut.length > 0 ? ` (${leftOut.join('; ')})` : ''}`);
+  }
   return { version: plan.version, downloads };
 }
 
@@ -229,6 +276,8 @@ export async function lockEntry(entry: string, signal?: AbortSignal): Promise<Lo
 export async function lockedPlan(entry: string, lock: RuntimeLock, target: RuntimeTarget, signal?: AbortSignal): Promise<Plan> {
   const locked = lockedEntry(lock, entry);
   const tool = runtimeTool(splitEntry(entry)[0]);
+  const unsupported = tool.unsupported?.(target);
+  if (unsupported) throw new Error(`${entry}: ${unsupported}`);
   const { version } = locked;
   const dir = installDir(tool.name, version, target);
   const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === version);
@@ -244,7 +293,7 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
     if (marker) return { tool, version, dir, installed: true };
     const release = await exactRelease(tool, version, target, signal);
     if (!release?.has(target)) {
-      const why = release && tool.noBuild?.(target);
+      const why = release && tool.noBuild?.(target, release);
       throw new Error(`${entry}: the ${tool.name} release list has no ${version} for ${targetName(target)}, which ${path.basename(lock.file)} names${why ? `: ${why}` : ''}`);
     }
     return { tool, version, dir, release, installed: false };
@@ -252,10 +301,18 @@ export async function lockedPlan(entry: string, lock: RuntimeLock, target: Runti
   const want = locked.downloads?.[targetName(target)];
   if (!want) throw new Error(`${entry}: ${tool.name} ${version} in ${path.basename(lock.file)} has no download for ${targetName(target)}`);
   if (marker) {
+    const installed = markerDownloads(marker);
     // A marker of Portler 0.6 has no list of downloads.
-    if (!Array.isArray(marker.artifacts) || !sameDownloads(want, marker.artifacts as LockedDownload[])) {
+    if (!installed) {
       throw new Error(
         `${entry}: the ${tool.name} ${version} installed in ${dir} is not the download ${path.basename(lock.file)} names; it is left as it is, since other projects may use it. Remove that folder to install the locked one`,
+      );
+    }
+    if (!sameDownloads(want, installed)) {
+      throw new Error(
+        `${entry}: ${path.basename(lock.file)} names another download for ${tool.name} ${version} on ${targetName(target)} than the one ` +
+          `installed in ${dir}. Run "${lockCommand(lock.config)}" to see which one the release has: it writes the entry again when ` +
+          `${path.basename(lock.file)} is wrong (a hand edit or a merge), and says to remove that folder when the install is.`,
       );
     }
     assertNamedFits(entry, lock, version, marker.lts === true);
@@ -281,12 +338,36 @@ export async function lockedArtifacts(entry: string, lock: RuntimeLock, target: 
   assertNamedFits(entry, lock, locked.version, release.lts);
   const artifacts = await release.artifacts(target, signal);
   if (!sameDownloads(want, downloadsOf(artifacts))) {
-    throw new Error(`${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names (a different URL or checksum)`);
+    throw new Error(
+      `${entry}: the ${tool.name} ${locked.version} download for ${targetName(target)} is not the one ${path.basename(lock.file)} names ` +
+        `(a different URL or checksum). If ${path.basename(lock.file)} was edited by hand or in a merge, restore it from git, or remove ` +
+        `its "${entry}" entry and run "${lockCommand(lock.config)}", which locks the newest ${entry} release.`,
+    );
   }
   return artifacts;
 }
 
-/** The locked version of `entry`, for an image. */
+/** Where `locked`'s version of `entry` is installed for `target` when the lock names other downloads for it than that
+ * install, which was checked against the release; undefined when they agree, or nothing (or a 0.6 install) is there. */
+export async function installDisagrees(entry: string, locked: LockedRuntime, target: RuntimeTarget): Promise<string | undefined> {
+  const tool = runtimeTool(splitEntry(entry)[0]);
+  const want = locked.downloads?.[targetName(target)];
+  if (!want || tool.install || tool.signedOnly) return undefined;
+  const marker = (await installedReleases(tool.name, target)).find((installed) => installed.version === locked.version);
+  const installed = marker && markerDownloads(marker);
+  if (!installed || sameDownloads(want, installed)) return undefined;
+  return installDir(tool.name, locked.version, target);
+}
+
+/** The downloads an install's marker lists; undefined for one of Portler 0.6, which has none, or a damaged one. */
+function markerDownloads(marker: { artifacts?: unknown }): LockedDownload[] | undefined {
+  const { artifacts } = marker;
+  if (!Array.isArray(artifacts)) return undefined;
+  const valid = artifacts.every((item) => isObject(item) && typeof item.url === 'string' && typeof item.algorithm === 'string' && typeof item.checksum === 'string');
+  return valid ? (artifacts as LockedDownload[]) : undefined;
+}
+
+/** The locked version of `entry`, whatever downloads the lock has for this machine: for an image, or `check`. */
 export function lockedVersion(lock: RuntimeLock, entry: string): string {
   return lockedEntry(lock, entry).version;
 }

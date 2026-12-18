@@ -5,7 +5,7 @@ import { shellQuote } from '../../process/docker.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { findTool } from '../../runtime/tools.ts';
-import { didYouMean } from '../../util/suggest.ts';
+import { unknownService } from '../services.ts';
 import { printable } from '../../util/terminal.ts';
 import { isWithin } from '../../util/fs.ts';
 import type { EnvMap } from '../../types/index.ts';
@@ -57,11 +57,11 @@ export async function commandExec(args: ParsedArgs): Promise<number> {
   const service = args.service === undefined ? undefined : project.services[args.service];
   if (args.service !== undefined && !service) {
     const known = project.serviceNames;
-    throw new Error(`unknown service "${args.service}"${didYouMean(args.service, known)}. Services: ${known.join(', ') || '(none)'}.`);
+    throw unknownService(args.service, known);
   }
   const entries = service ? service.runtime : project.runtime;
-  const owner = args.service === undefined ? 'the project' : `service "${args.service}"`;
-  if (!entries?.length) process.stderr.write(`[portler] ${printable(owner)} has no "runtime:" entries in ${printable(filePath)}; the command runs with this shell's PATH\n`);
+  const owner = args.service === undefined ? 'top-level runtime' : `service "${args.service}"`;
+  if (!entries?.length) process.stderr.write(`[portler] ${printable(args.service === undefined ? 'the project' : owner)} has no "runtime:" entries in ${printable(filePath)}; the command runs with this shell's PATH\n`);
   if (!service) {
     // A program given by its path (./go) is not one of the tools.
     const program = command[0]!.includes('/') ? '' : command[0]!;

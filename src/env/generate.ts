@@ -1,5 +1,6 @@
+import { checkoutId } from '../config/naming.ts';
 import { localUrl } from './resolve.ts';
-import type { Assignments, EnvMap } from '../types/index.ts';
+import type { Assignments, EnvMap, PortlerConfig } from '../types/index.ts';
 
 function upperSnake(input: string): string {
   return input
@@ -24,11 +25,13 @@ export const GENERATED_SERVICE_ENV_SUFFIXES = [
   '_IMAGE',
 ] as const;
 
-/** PORTLER_* variables exposing every assigned port, URL, host and Docker metadata to services. */
-export function buildGeneratedEnv(assignments: Assignments): EnvMap {
+/** PORTLER_* variables exposing every assigned port, URL, host and Docker metadata to services, and with `config`
+ * PORTLER_CHECKOUT_ID. */
+export function buildGeneratedEnv(assignments: Assignments, config?: Pick<PortlerConfig, 'projectDir' | 'name' | 'production' | 'releaseScope'>): EnvMap {
   const env: EnvMap = {};
   const serviceNames = Object.keys(assignments).sort();
 
+  if (config) env.PORTLER_CHECKOUT_ID = checkoutId(config);
   env.PORTLER_SERVICE_NAMES = serviceNames.join(',');
 
   for (const serviceName of serviceNames) {

@@ -721,10 +721,11 @@ describe('watchProjectRecord', () => {
     const stopStopped = watchProjectRecord(stopped, 4242, () => calls++, { intervalMs: 20 });
     try {
       await tick();
+      // Stopped before its folder goes: a slow rm would otherwise give two checks in a row the time to miss it.
+      stopStopped();
       await fs.rm(never, { recursive: true });
       await fs.rm(inactive, { recursive: true });
       await fs.rm(stopped, { recursive: true });
-      stopStopped();
       await tick();
       assert.equal(calls, 0);
     } finally {
@@ -746,26 +747,36 @@ describe('watchProjectRecord', () => {
     }
   });
 
-  it('starts over after a single miss, or on a record it cannot read', async () => {
-    const pids = async (project: string, text: string) => fs.writeFile(path.join(project, '.portler', 'pids.json'), text);
+  it('starts over after a single miss, or on a record it cannot read', async (t) => {
+    // Each check reads pids.json once. The reads are scripted, so no timer decides which check sees which record.
+    const listed = JSON.stringify({ services: { proxy: { pid: 4242 } } });
+    const miss = JSON.stringify({ services: {} });
     const flaky = await recorded(4242);
     const garbled = await recorded(4242);
+    const scripts = new Map([
+      [flaky, [listed, miss, listed, miss, listed, miss, listed, miss, listed]],
+      [garbled, [listed, miss, JSON.stringify({ services: 'bad' }), miss, '{"services":', miss, JSON.stringify({ services: 'bad' }), miss, '{"services":']],
+    ]);
+    const reads = new Map([[flaky, 0], [garbled, 0]]);
+    const readFile = fs.readFile;
+    t.mock.method(fs, 'readFile', async (file: Parameters<typeof fs.readFile>[0], ...rest: unknown[]) => {
+      const project = [...scripts.keys()].find((dir) => String(file).startsWith(`${dir}${path.sep}`));
+      if (project === undefined) return (readFile as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+      const script = scripts.get(project)!;
+      const count = reads.get(project)!;
+      reads.set(project, count + 1);
+      return script[Math.min(count, script.length - 1)];
+    });
     let calls = 0;
     const stops = [
-      watchProjectRecord(flaky, 4242, () => calls++, { intervalMs: 100 }),
-      watchProjectRecord(garbled, 4242, () => calls++, { intervalMs: 100 }),
+      watchProjectRecord(flaky, 4242, () => calls++, { intervalMs: 5 }),
+      watchProjectRecord(garbled, 4242, () => calls++, { intervalMs: 5 }),
     ];
     try {
-      await tick();
-      // At most one check sees each miss, and at least one listed or unreadable check follows it.
-      for (let round = 0; round < 4; round++) {
-        await pids(flaky, JSON.stringify({ services: {} }));
-        await pids(garbled, JSON.stringify({ services: {} }));
-        await new Promise((resolve) => setTimeout(resolve, 60));
-        await pids(flaky, JSON.stringify({ services: { proxy: { pid: 4242 } } }));
-        await pids(garbled, round % 2 ? '{"services":' : JSON.stringify({ services: 'bad' }));
-        await new Promise((resolve) => setTimeout(resolve, 250));
-      }
+      // Every scripted record read, and two more checks of the last one.
+      const deadline = Date.now() + 20_000;
+      while ([...scripts].some(([dir, script]) => reads.get(dir)! < script.length + 2) && Date.now() < deadline) await tick();
+      assert.deepEqual([...reads.values()].map((count) => count >= 11), [true, true], 'each watcher checked every record');
       assert.equal(calls, 0);
     } finally {
       for (const stop of stops) stop();

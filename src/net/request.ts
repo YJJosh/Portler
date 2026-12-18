@@ -1,24 +1,27 @@
 /**
- * One HTTP request for Portler's downloads, with node:http and node:https instead of fetch: through the proxy in
- * HTTPS_PROXY / HTTP_PROXY (an https target through a CONNECT tunnel), and trusting the CAs in ca.ts. Local readiness
- * probes keep using fetch and never go through a proxy.
+ * One HTTP request for Portler's downloads, with node:http and node:https instead of fetch: through the proxy the
+ * caller names (an https target through a CONNECT tunnel), and trusting the CAs in ca.ts. Local readiness probes keep
+ * using fetch and never go through a proxy.
  */
-import http from 'node:http';
+import http, { STATUS_CODES } from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import { trustedCertificates } from './ca.ts';
-import { proxyAuthorization, proxyFor, proxyLabel } from './proxy.ts';
+import { proxyAuthorization } from './proxy.ts';
 
 export interface RequestOptions {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
   signal: AbortSignal;
+  /** From proxyFor; undefined for a direct connection. */
+  proxy: URL | undefined;
 }
 
-/** The server could not be reached, as opposed to an answer Portler did not want. */
+/** The server could not be reached, as opposed to an answer Portler did not want. The message says why, without the
+ * URL or the proxy: the caller names those. */
 export class ConnectionError extends Error {}
 
 function hostOf(url: URL): string {
@@ -34,9 +37,14 @@ function servername(host: string): string | undefined {
   return net.isIP(host) ? undefined : host;
 }
 
-function describe(error: unknown): string {
+// Node rejects with an AggregateError without a message when every address of a host fails (autoSelectFamily).
+export function describeNetworkError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException).code;
-  const message = (error as Error).message;
+  let message = (error as Error).message;
+  if (!message && error instanceof AggregateError && error.errors.length > 0) {
+    message = `every address failed: ${[...new Set(error.errors.map((inner) => describeNetworkError(inner)))].join('; ')}`;
+  }
+  if (!message) message = 'the connection failed';
   return code && !message.includes(code) ? `${message} (${code})` : message;
 }
 
@@ -59,14 +67,14 @@ function tunnel(proxy: URL, target: URL, signal: AbortSignal): Promise<Duplex> {
     request.once('connect', (response, socket, head) => {
       if (response.statusCode !== 200) {
         socket.destroy();
-        reject(new ConnectionError(`the proxy ${proxyLabel(proxy)} answered ${response.statusCode} ${response.statusMessage ?? ''} to CONNECT ${authority}`.trim()));
+        reject(new ConnectionError(`the proxy answered ${response.statusCode} ${STATUS_CODES[response.statusCode ?? 0] ?? ''} to CONNECT ${authority}`.replace(/ +to CONNECT/, ' to CONNECT')));
         return;
       }
       if (head.length > 0) socket.unshift(head);
       resolve(socket);
     });
     request.once('error', (error) => {
-      reject(signal.aborted ? signal.reason : new ConnectionError(`could not reach the proxy ${proxyLabel(proxy)}: ${describe(error)}`));
+      reject(signal.aborted ? signal.reason : new ConnectionError(`cannot connect to the proxy: ${describeNetworkError(error)}`));
     });
     request.end();
   });
@@ -74,7 +82,7 @@ function tunnel(proxy: URL, target: URL, signal: AbortSignal): Promise<Duplex> {
 
 /** Sends one request and resolves with the answer's head; the body is the returned stream. Redirects are the caller's. */
 export async function request(url: URL, options: RequestOptions): Promise<http.IncomingMessage> {
-  const proxy = proxyFor(url);
+  const proxy = options.proxy;
   const headers: Record<string, string> = { ...options.headers };
   if (options.body !== undefined) headers['content-length'] = String(Buffer.byteLength(options.body));
   let requestOptions: https.RequestOptions;
@@ -108,7 +116,7 @@ export async function request(url: URL, options: RequestOptions): Promise<http.I
     outgoing.once('response', resolve);
     outgoing.once('error', (error) => {
       if (options.signal.aborted) reject(options.signal.reason);
-      else reject(new ConnectionError(`could not reach ${url.origin}${url.pathname}${proxy ? ` through the proxy ${proxyLabel(proxy)}` : ''}: ${describe(error)}`));
+      else reject(new ConnectionError(describeNetworkError(error)));
     });
     outgoing.end(options.body);
   });

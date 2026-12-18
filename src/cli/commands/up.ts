@@ -1,14 +1,19 @@
-import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, proxyServiceConfig, type RunMode } from '../../config/index.ts';
+import fs from 'node:fs/promises';
+import { writeFileAtomic } from '../../util/json-file.ts';
+import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, managedVolumeName, proxyServiceConfig, type RunMode } from '../../config/index.ts';
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { buildProjectEnv, forgetVolumeSetupReceipts, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
-import { allocateAssignments, releasePorts } from '../../ports/index.ts';
-import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
+import { allocateAssignments, predictAssignments, releasePorts, servicesToAllocate } from '../../ports/index.ts';
+import { assertContainerEnv, dockerHostEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
+import { assertEngineReachable } from '../../process/ownership.ts';
+import { clearStarting, processGroupAlive } from '../../process/pids.ts';
 import {
   isPidAlive,
   liveServiceNames,
+  ownedContainerLiveness,
   pidInfoFor,
   readPids,
   serviceLogPath,
@@ -21,13 +26,13 @@ import {
 } from '../../process/index.ts';
 import type { ForegroundTeardownOptions, ServiceLiveness, StopResult } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
-import { DOCKER_TCP_HOLD_MS, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
-import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
-import { withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
-import { assertVolumesFree, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
+import { DOCKER_TCP_HOLD_MS, exitStatus, logLocationHint, serviceExitedError, waitForServiceReady } from '../../readiness/index.ts';
+import { projectStatePath, readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
+import { UP_PURPOSE, withLifecycleLock, withLifecycleLockForTeardown } from '../../state/lock.ts';
+import { assertVolumesFree, assertVolumesOwned, missingManagedVolumes, seedCheckoutVolumes, startWithVolumesLocked, waitForContainerRunning, warnMissingVolumeSetVariants } from '../../volumes/index.ts';
 import { applyShare, chooseShare } from '../../share/settings.ts';
 import { buildServiceImages } from '../../k8s/index.ts';
-import { withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
+import { resolveGeneratedRuntimes, withOwnerRuntime, writeGeneratedDockerfiles } from '../../runtime/index.ts';
 import { reportShare } from '../../share/report.ts';
 import { readinessProvesListening, waitForSharedPort } from '../../share/ready.ts';
 import { shareForwardSpec } from '../../share/command.ts';
@@ -39,6 +44,7 @@ import { portlerDirGone, startWatcher, type RunWatcher } from '../reap.ts';
 import { commandUpK8s } from './up-k8s.ts';
 import { printPortTable } from '../table.ts';
 import {
+  assertImageTargets,
   dependencyLevels,
   endOfLifeWarnings,
   ensureNoOverlap,
@@ -47,11 +53,33 @@ import {
   reportImageOverrides,
   selectServiceNames,
   servicesNeedingReadiness,
+  recordedRunMode,
   servicesWithPorts,
   validateDockerMode,
   validateGeneratedBuilds,
+  validateImages,
   validateImageOverrideTargets,
 } from '../services.ts';
+
+// The `docker run` script prints its notices before the container starts, so the start of the log holds them.
+const LOG_START_BYTES = 64 * 1024;
+
+// Best effort: a log that cannot be read only means no notice is relayed, never a failed start.
+async function readLogStart(logFilePath: string): Promise<string> {
+  const file = await fs.open(logFilePath, 'r').catch(() => undefined);
+  if (!file) return '';
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(LOG_START_BYTES), 0, LOG_START_BYTES, 0);
+    return buffer.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return '';
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
+
+// After this long without its container, a start says it still waits (an image pull, most often).
+const CONTAINER_WAIT_NOTICE_MS = 10_000;
 
 function warnMissingPortEnv(config: PortlerConfig, selectedNames: string[]): void {
   for (const serviceName of selectedNames) {
@@ -119,6 +147,24 @@ async function recordPidEntry(config: PortlerConfig, serviceName: string, info: 
   });
 }
 
+
+/** Clears the starting marks of one run, one write at a time (best effort: a mark counts only while its run holds the
+ * lifecycle lock). `stop` waits for the write under way and drops later ones, for a rollback. */
+export function readyMarks(projectDir: string): { record: (serviceName: string, info: PidServiceInfo) => Promise<void>; stop: () => Promise<void> } {
+  let writes: Promise<void> = Promise.resolve();
+  let stopped = false;
+  return {
+    record: (serviceName, info) => {
+      writes = writes.then(() => (stopped ? undefined : clearStarting(projectDir, serviceName, (entry) => sameEntry(entry, info)).catch(() => {})));
+      return writes;
+    },
+    stop: async () => {
+      stopped = true;
+      await writes;
+    },
+  };
+}
+
 /** Says what a teardown could not stop, since silence reads as "everything is down". Returns whether
  * it was incomplete, so the caller can exit non-zero as `down` does. */
 export function reportIncompleteTeardown(result: StopResult): boolean {
@@ -174,6 +220,10 @@ export interface StartOptions {
   /** restart: the services its plan covers. If what is not running differs, startPhase throws
    * StartSetChangedError before starting anything. */
   expectStart?: readonly string[];
+  /** restart: the services it stops before this start; a failure before anything starts names them. */
+  stoppedBefore?: readonly string[];
+  /** restart: the builds and setup steps it ran before its stop, skipped here while the ports are the same. */
+  earlySetup?: EarlySetup;
   /** up: the `restart` a refusal over running services suggests; undefined when that restart would not
    * do what was asked. */
   restartHint?: (serviceNames: string[], pidsBefore: PidsFile | null, runningNames: ReadonlySet<string>) => Promise<string | undefined>;
@@ -277,6 +327,8 @@ export interface ForegroundRun {
   reserve: readonly string[];
   /** The entries it recorded, by service. */
   started: ReadonlyMap<string, PidServiceInfo>;
+  /** Whether this process started and watched the entry's group in the startup now rolled back (StopOptions.startedHere). */
+  startedHere?: (name: string, info: PidServiceInfo) => boolean;
   /** The dependencies of another run's entry that recorded none. */
   unrecordedDependencies: (serviceName: string) => Promise<string[]>;
 }
@@ -301,6 +353,7 @@ export async function teardownRun(
   // while this foreground run was waiting. Names alone do not prove ownership.
   const current = await readPids(run.projectDir);
   const stopNames: string[] = [];
+  const own = new Set<string>();
   const replaced = new Set<string>();
   // Every selected service is examined, port or not: a stale portless entry is this run's to prune too.
   // A Docker entry is alive while its labelled container runs, even with the shell's pid gone, since
@@ -320,6 +373,7 @@ export async function teardownRun(
     const started = run.started.get(serviceName);
     if (started && sameEntry(info, started)) {
       stopNames.push(serviceName);
+      own.add(serviceName);
       continue;
     }
     const alive = await livenessOf(serviceName, info);
@@ -358,7 +412,8 @@ export async function teardownRun(
       process.stderr.write(`[portler] leaving service "${serviceName}" alone: a service another run started depends on it.\n`);
     }
   }
-  const result = await stopServices(run.projectDir, toStop);
+  const startedHere = run.startedHere;
+  const result = await stopServices(run.projectDir, toStop, startedHere ? { startedHere: (name, info) => own.has(name) && startedHere(name, info) } : {});
   const incomplete = reportIncompleteTeardown(result);
   // Also release what was stopped or pruned: a restart can give a portless service of this
   // run a port, and a dead replacement's reservation would block it until the next prune.
@@ -389,9 +444,220 @@ export function launchConfig(
 export function checkLaunch(config: PortlerConfig, mode: RunMode, selectedNames: string[]): void {
   if (mode === 'docker') validateDockerMode(config, selectedNames);
   else validateGeneratedBuilds(config, selectedNames);
+  validateImages(config, selectedNames, { fromBlock: mode !== 'local', imageFlag: true });
   validateCommands(config, selectedNames);
   validateServiceDirectories(config, selectedNames);
   validateDockerContainerNames(config);
+}
+
+function usesHostRuntime(service: ServiceConfig, setup: boolean | undefined): boolean {
+  const runsHostSetup = setup !== false && (service.setup?.length ?? 0) > 0 && !service.docker?.fromRuntime;
+  return service.runtime !== undefined && service.runtime.length > 0 && (!service.docker || runsHostSetup);
+}
+
+function runsTopLevelSetup(config: PortlerConfig, setup: boolean | undefined): boolean {
+  return setup !== false && (config.setup?.length ?? 0) > 0;
+}
+
+/** Resolves the `runtime:` entries startPhase uses for `names`, installing what is missing, so `restart` can refuse a
+ * bad or unlocked entry before it stops anything. Throws as startPhase would. `hostEnvs` and `projectEnv` are the envs
+ * startPhase gives the tools (a container service's host view), so a check that reads PATH (Elixir's erl) sees its PATH. */
+export async function prepareRuntimes(
+  config: PortlerConfig,
+  names: readonly string[],
+  setup: boolean | undefined,
+  hostEnvs: ReadonlyMap<string, EnvMap>,
+  projectEnv: EnvMap,
+): Promise<void> {
+  for (const name of names) {
+    const service = config.services[name]!;
+    if (usesHostRuntime(service, setup)) await withOwnerRuntime(hostEnvs.get(name) ?? {}, service.runtime, `service "${name}"`, config);
+  }
+  if (runsTopLevelSetup(config, setup)) await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config);
+  await resolveGeneratedRuntimes(config, names.filter((name) => config.services[name]!.docker?.build?.generated));
+}
+
+/** restart: what it ran before its stop. The start after the stop skips it while ports, setup mode and dependencies
+ * are the ones it saw; else it puts the setup receipts back as they were and runs it all again. */
+export interface EarlySetup {
+  ports: Readonly<Record<string, number>>;
+  setupMode: string;
+  baseEnv: EnvMap;
+  project: boolean;
+  services: ReadonlySet<string>;
+  /** `runtime:` images, built before any setup step. */
+  builds: ReadonlySet<string>;
+  /** Plain `build:` images, built after their service's setup steps: the service shell does not build them again. */
+  plainBuilds: ReadonlySet<string>;
+  /** `.portler/setup.json` before the early steps ran (null: there was none). */
+  receipts: string | null;
+  /** Set once the start found it matches: its receipts then hold. */
+  confirmed?: boolean;
+}
+
+/** Puts the setup receipts back as they were before `early` ran, as its steps may have seen other ports or another
+ * copy of a dependency than the start gets: those steps run again. Says why when `reason` is given. */
+export async function forgetEarlySetup(projectDir: string, early: EarlySetup, reason?: string): Promise<void> {
+  if (early.confirmed) return;
+  const receipts = projectStatePath(projectDir, 'setup.json');
+  await (early.receipts === null ? fs.rm(receipts, { force: true }) : writeFileAtomic(receipts, early.receipts));
+  if (reason !== undefined) process.stdout.write(`[portler] ${reason}: setup steps and image builds run again\n`);
+}
+
+/** Runs, before `restart` stops anything, the image builds and setup steps its start would run, with the ports the
+ * services have now, so a failing one leaves the old copies running. Returns why not when that start could differ: a
+ * port not known for sure, another mode or volume set, a volume still to be made. A service with a dependency that this
+ * restart starts, or that is not running, keeps its setup (and its plain build after it) for after the stop, as before. */
+export async function setupBeforeStop(
+  rawConfig: PortlerConfig,
+  mode: RunMode,
+  names: readonly string[],
+  runningNow: ReadonlySet<string>,
+  /** The running services this restart stops, as pids.json records them. */
+  stopping: ReadonlyMap<string, PidServiceInfo>,
+  /** What runs on after the stop, as startPhase sees it then. */
+  keptEntries: readonly PidServiceInfo[],
+  options: {
+    prod?: boolean;
+    setup?: boolean;
+    images?: Readonly<Record<string, string>>;
+    replayShare?: ShareSettings;
+    signal?: AbortSignal;
+    /** pids.json's services, the last port fallback of a kept service, as startPhase gives allocateAssignments. */
+    recorded?: Readonly<Record<string, PidServiceInfo>>;
+  },
+): Promise<{ done: EarlySetup } | { skipped: string | undefined }> {
+  const { config: launched } = launchConfig(rawConfig, mode, { prod: options.prod, images: options.images });
+  const stepsFor = (service: ServiceConfig): boolean => options.setup !== false && !service.docker?.fromRuntime && (service.setup?.length ?? 0) > 0;
+  const anyWork = runsTopLevelSetup(launched, options.setup) || names.some((name) => launched.services[name]!.docker?.build || stepsFor(launched.services[name]!));
+  if (!anyWork) return { skipped: undefined };
+  const config = applyShare(launched, await chooseShare(keptEntries, undefined, options.replayShare));
+  const stateFile = await readState(config.projectDir);
+  const state = stateFile?.services ?? {};
+  const allocatable = servicesToAllocate(config);
+  const kept = (name: string): boolean => runningNow.has(name) && !names.includes(name);
+  // The ports the start will get, as allocateAssignments picks them once the stopping copies freed theirs.
+  const keptNames = new Set([...runningNow].filter(kept));
+  const reserveNames = servicesWithPorts(config, [...names]);
+  if (config.proxy && !keptNames.has(PROXY_SERVICE_NAME)) reserveNames.push(PROXY_SERVICE_NAME);
+  const held = new Map([...stopping].flatMap(([name, info]) => {
+    const port = state[name]?.port ?? info.port;
+    return port === undefined ? [] : [[name, port] as const];
+  }));
+  const assignments = await predictAssignments(config, stateFile, reserveNames, keptNames, held, {
+    signal: options.signal,
+    ...(options.recorded !== undefined ? { recorded: options.recorded } : {}),
+  });
+  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
+  const generatedEnv = buildGeneratedEnv(assignments, config);
+  const references = (service: ServiceConfig | null): SetupReferences => ({
+    assignments,
+    options: hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
+  });
+  // Every step's references, also of steps that wait for the stop: a typo must not take a service down.
+  if (runsTopLevelSetup(config, options.setup)) setupCommands(config, null, references(null));
+  for (const name of names) if (stepsFor(config.services[name]!)) setupCommands(config, config.services[name]!, references(config.services[name]!));
+
+  const anySteps = runsTopLevelSetup(config, options.setup) || names.some((name) => stepsFor(config.services[name]!));
+  const deferred = anySteps ? 'setup runs after the stop' : 'image builds run after the stop';
+  for (const service of allocatable) {
+    const before = state[service.name]?.port;
+    const port = assignments[service.name]?.port;
+    if (before !== undefined && port !== before) return { skipped: `${deferred}: the port of ${service.name} changes from ${before} to ${port}` };
+  }
+  const localConfig = configForRunMode(rawConfig, 'local');
+  for (const [name, info] of stopping) {
+    // An older Portler did not record the mode: told apart as restart's plan does.
+    const ranIn = recordedRunMode(localConfig, name, info);
+    if (ranIn !== undefined && ranIn !== mode) return { skipped: `${deferred}: ${name} changes to ${mode === 'docker' ? 'Docker' : 'local'} mode` };
+    if ((info.prod === true) !== (options.prod === true)) return { skipped: `${deferred}: ${name} changes ${options.prod ? 'to' : 'from'} --prod` };
+    const mountsSet = info.dockerContainer !== undefined && (config.services[name]?.docker?.volumes ?? []).some((volume) => managedVolumeName(volume) !== undefined);
+    // A missing field: an older Portler started it, and which set it mounts is not known here.
+    if (mountsSet && info.volumeSet === undefined) return { skipped: `${deferred}: the volume set ${name} runs on is not recorded` };
+    if (info.volumeSet !== undefined && (info.volumeSet || undefined) !== (config.volumeSet || undefined)) {
+      return { skipped: `${deferred}: ${name} changes to another volume set` };
+    }
+  }
+  if (((await missingManagedVolumes(config, names)) ?? []).length > 0) return { skipped: `${deferred}: a volume is made first` };
+  options.signal?.throwIfAborted();
+
+  const receiptsPath = projectStatePath(config.projectDir, 'setup.json');
+  const receipts = await fs.readFile(receiptsPath, 'utf8').catch(() => null);
+  // As startPhase: `runtime:` images first, which run their service's setup steps in the build.
+  const generated = names.filter((name) => config.services[name]!.docker?.build?.generated);
+  if (generated.length > 0) {
+    const networks = await writeGeneratedDockerfiles(config, generated, options.signal);
+    await buildServiceImages(config, generated, assignments, options.signal, baseEnv, networks);
+  }
+  const setupMode = setupModeKey(config, mode, options.prod);
+  await pruneSetupReceipts(config, setupMode);
+  let project = false;
+  if (runsTopLevelSetup(config, options.setup)) {
+    const projectEnv = await withOwnerRuntime(buildProjectEnv(config, baseEnv, assignments, generatedEnv), config.runtime, 'top-level setup', config, options.signal);
+    await runSetupStep(config, null, projectEnv, setupMode, options.setup, options.signal, references(null));
+    project = true;
+  }
+  const services = new Set<string>();
+  const plainBuilds = new Set<string>();
+  // Services whose setup waits for the stop: a build that may use what it writes waits too.
+  const deferredSetup = new Set<string>();
+  // An image tag that more than one service builds: each build replaces the one before, and the start builds each
+  // right before its service runs. Built early, every service would run the last one, so those builds wait.
+  const builders = new Map<string, number>();
+  for (const other of Object.values(config.services)) {
+    if (other.docker?.build) builders.set(other.docker.image, (builders.get(other.docker.image) ?? 0) + 1);
+  }
+  for (const name of names) {
+    const service = config.services[name]!;
+    const dependencies = expandAndOrderServices(config, [name]).filter((other) => other !== name);
+    // Its setup may need them (a migration needs its database): it waits for the start, as before, and so does a build
+    // that may use what that setup writes. A build alone needs no running dependency, only their setup's output.
+    const waits = dependencies.some((other) => !kept(other));
+    if (waits && stepsFor(service)) {
+      deferredSetup.add(name);
+      continue;
+    }
+    if (dependencies.some((other) => deferredSetup.has(other))) continue;
+    if (stepsFor(service)) {
+      const hostEnv = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env;
+      const env = usesHostRuntime(service, options.setup)
+        ? await withOwnerRuntime(hostEnv, service.runtime, `service "${name}"`, config, options.signal) : hostEnv;
+      await runSetupStep(config, service, env, setupMode, options.setup, options.signal, references(service));
+      services.add(name);
+    }
+    // After its setup steps, as the service shell builds it.
+    if (service.docker?.build && !service.docker.build.generated && builders.get(service.docker.image) === 1) {
+      // With the environment the service shell would have built it with: DOCKER_CONFIG or a proxy from a use_env file.
+      const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
+      const hostEnv = dockerHostEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
+      await buildServiceImages(config, [name], assignments, options.signal, baseEnv, undefined, new Map([[name, hostEnv]]));
+      plainBuilds.add(name);
+    }
+  }
+  const ports = Object.fromEntries(Object.entries(assignments).map(([name, assignment]) => [name, assignment.port]));
+  return { done: { ports, setupMode, baseEnv, project, services, builds: new Set(generated), plainBuilds, receipts } };
+}
+
+/** `early` while the start matches what it saw; else undefined, with its setup receipts put back and the reason said. */
+async function earlySetupFor(
+  early: EarlySetup | undefined,
+  config: PortlerConfig,
+  assignments: Assignments,
+  setupMode: string,
+  newVolumes: readonly string[] | undefined,
+): Promise<EarlySetup | undefined> {
+  if (early === undefined) return undefined;
+  const moved = Object.keys({ ...early.ports, ...assignments }).find((name) => early.ports[name] !== assignments[name]?.port);
+  const reason = moved !== undefined
+    ? `the port of ${moved} is ${assignments[moved]?.port ?? 'gone'}, not ${early.ports[moved] ?? 'none'} as before the stop`
+    : newVolumes?.length ? `volume ${newVolumes.join(', ')} is new` : early.setupMode !== setupMode ? 'the setup mode changed' : undefined;
+  if (reason === undefined) {
+    early.confirmed = true;
+    return early;
+  }
+  // Receipts the early steps wrote held for the other ports: those steps run again too.
+  await forgetEarlySetup(config.projectDir, early, reason);
+  return undefined;
 }
 
 /** Behind `up` and `restart`: allocates ports and spawns in dependency order. The caller holds the
@@ -408,6 +674,9 @@ export async function startPhase(
   const orderedNames = expandAndOrderServices(raw, requestedRootNames);
   const images = options.images ?? {};
   const pidsBefore = await readPids(rawConfig.projectDir);
+  // Before the checks below, which read a failed inspect as "running" or blame a volume. restart asks before its stop,
+  // for only what it starts: a container it leaves running may be one Docker cannot be asked about.
+  if (!options.skipRunning && orderedNames.some((serviceName) => launched.services[serviceName]?.docker)) await assertEngineReachable(options.signal);
   // Running as `ps` reports it: starting a Docker service whose container outlived its `docker run`
   // shell would remove that container. One that cannot be inspected counts as running too.
   const runningNames = new Set(
@@ -452,6 +721,7 @@ export async function startPhase(
   checkLaunch(config, mode, selectedNames);
   // Before ports and setup: a worktree's setup must not run while another checkout's database holds the shared volume.
   await assertVolumesFree(config, selectedNames);
+  await assertVolumesOwned(config, selectedNames);
 
   // A proxy that is already running keeps its port, and takes its targets' new ports from state.json;
   // only start (and later stop) it when it is not up yet.
@@ -464,7 +734,8 @@ export async function startPhase(
   options.watcher?.plan(selectedNames, reserveNames);
   const readinessNames = servicesNeedingReadiness(config, selectedNames, requestedRootNames);
   // Before any port is reserved: a missing use_env file must not leave one behind.
-  const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
+  // restart's early setup read it: one snapshot, so a setup step that edits a use_env file changes neither half alone.
+  const baseEnv = options.earlySetup?.baseEnv ?? await loadBaseEnv(config, { allowMissing: options.prod });
   // Ctrl-C may end the wait for another project's hold on the port registry: nothing
   // is reserved or started yet. Later waits are not cancellable on purpose: the pid
   // entry written after each spawn is how the rollback finds what to stop.
@@ -472,12 +743,15 @@ export async function startPhase(
     signal: options.signal,
     recorded: pidsBefore?.services,
   });
-  const generatedEnv = buildGeneratedEnv(assignments);
+  const generatedEnv = buildGeneratedEnv(assignments, config);
 
   let newVolumes: Awaited<ReturnType<typeof missingManagedVolumes>>;
   try {
     await writeState(config.projectDir, assignments);
     await writeRuntimeEnv(config.projectDir, generatedEnv);
+    // Once its ports and state are written: a project whose start failed before that (a folder Portler cannot
+    // write, a path too long) is not listed by ps --all.
+    await recordKnownProject(config.projectDir, config.filePath);
 
     printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
@@ -498,18 +772,42 @@ export async function startPhase(
   }
 
   const startedEntries = new Map<string, PidServiceInfo>();
+  const ready = readyMarks(config.projectDir);
   const children = new Map<string, ReturnType<typeof spawnService>>();
+  // A leader that exits leaves its group id reserved only while members remain. So until startup ends, the group of a
+  // service whose leader exited is watched: never seen empty since, it is still this run's to stop in a rollback.
+  const groups = new Map<string, { pid: number; lost: boolean; timer?: NodeJS.Timeout }>();
+  const followGroup = (group: { pid: number; lost: boolean; timer?: NodeJS.Timeout }): void => {
+    const check = (): void => {
+      if (group.lost || processGroupAlive(group.pid)) return;
+      group.lost = true;
+      clearInterval(group.timer);
+    };
+    check();
+    if (!group.lost) group.timer = setInterval(check, 50).unref();
+  };
+  const stopFollowingGroups = (): void => {
+    for (const group of groups.values()) {
+      clearInterval(group.timer);
+      group.lost = true;
+    }
+  };
   // The live services of other runs the last teardown pass found, as their
   // entries read then: what it kept, it kept for them.
   let foreignRoots: ForeignRoot[] = [];
   // An incomplete teardown is an error, as in `down`: a foreground `up` exiting 0 while its service
   // still holds a port misleads scripts. Safe reservations are still released first.
-  const teardown = async ({ keepAdopted = true }: ForegroundTeardownOptions = {}): Promise<string[]> => {
+  const teardown = async ({ keepAdopted = true, startedHere = false }: ForegroundTeardownOptions = {}): Promise<string[]> => {
     const run: ForegroundRun = {
       projectDir: config.projectDir,
       selected: selectedNames,
       reserve: reserveNames,
       started: startedEntries,
+      ...(startedHere ? { startedHere: (name: string, info: PidServiceInfo) => {
+        const group = groups.get(name);
+        const started = startedEntries.get(name);
+        return group !== undefined && !group.lost && group.pid === info.pid && started !== undefined && sameEntry(info, started);
+      } } : {}),
       // Read again on each pass, as portler.yml may have changed in between.
       unrecordedDependencies: configDependencies(config),
     };
@@ -582,19 +880,19 @@ export async function startPhase(
     const setupEnvs = new Map<string, EnvMap>();
     for (const serviceName of selectedNames) {
       const service = config.services[serviceName]!;
-      const runsHostSetup = options.setup !== false && (service.setup?.length ?? 0) > 0 && !service.docker?.fromRuntime;
-      if (!service.runtime || (service.docker && !runsHostSetup)) continue;
+      if (!usesHostRuntime(service, options.setup)) continue;
       const withTools = await withOwnerRuntime(hostEnvs.get(serviceName)!, service.runtime, `service "${serviceName}"`, config, options.signal);
       setupEnvs.set(serviceName, withTools);
       if (service.docker) continue;
       hostEnvs.set(serviceName, withTools);
       serviceEnvs.set(serviceName, { ...serviceEnvs.get(serviceName)!, env: withTools });
     }
-    const projectSetupEnv = options.setup !== false && config.setup?.length
+    const projectSetupEnv = runsTopLevelSetup(config, options.setup)
       ? await withOwnerRuntime(projectEnv, config.runtime, 'top-level setup', config, options.signal) : projectEnv;
 
+    const early = await earlySetupFor(options.earlySetup, config, assignments, setupModeKey(config, mode, options.prod), newVolumes);
     // Before setup and before anything starts: a failed build then leaves nothing behind.
-    const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated);
+    const generatedBuilds = selectedNames.filter((name) => config.services[name]!.docker?.build?.generated && !early?.builds.has(name));
     if (generatedBuilds.length > 0) {
       const networks = await writeGeneratedDockerfiles(config, generatedBuilds, options.signal);
       await buildServiceImages(config, generatedBuilds, assignments, options.signal, baseEnv, networks);
@@ -613,7 +911,7 @@ export async function startPhase(
         process.stdout.write(`[portler] new volume ${newVolumes.join(', ')}: setup steps run again\n`);
       }
     }
-    if (options.setup !== false) {
+    if (options.setup !== false && !early?.project) {
       await runSetupStep(config, null, projectSetupEnv, setupMode, options.setup, options.signal, setupReferences(null));
     }
 
@@ -659,16 +957,21 @@ export async function startPhase(
       const died = [...spawnedDied, ...retainedDied];
       if (died.length === 0) return;
       // A retained service's log file is the best pointer, whether or not its run was detached.
-      const hints = died.map((name) =>
-        logLocationHint(name, options.detach || retainedDied.includes(name) ? serviceLogPath(config.projectDir, name) : undefined),
-      );
+      const logOf = (name: string): string | undefined =>
+        options.detach || retainedDied.includes(name) ? serviceLogPath(config.projectDir, name) : undefined;
+      const status = (name: string): string => {
+        const child = spawnedDied.includes(name) ? children.get(name) : undefined;
+        const text = child ? exitStatus(child) : undefined;
+        return text ? ` (${text})` : '';
+      };
+      if (died.length === 1) throw serviceExitedError(died[0]!, `exited${status(died[0]!)} while the stack was still starting`, logOf(died[0]!));
       throw new Error(
-        `service${died.length > 1 ? 's' : ''} ${died.join(', ')} exited while the stack was still starting. ` +
-          `${hints.length === 1 ? hints[0] : hints.join('; ')}, then run the same command again.`,
+        `services ${died.map((name) => `${name}${status(name)}`).join(', ')} exited while the stack was still starting. ` +
+          `${died.map((name) => logLocationHint(name, logOf(name))).join('; ')}, then run the same command again.`,
       );
     };
     for (const level of dependencyLevels(config, selectedNames)) {
-      const readinessWaits: Array<() => Promise<void>> = [];
+      const readinessWaits: Array<Promise<void>> = [];
 
       for (const serviceName of level) {
         options.signal?.throwIfAborted();
@@ -676,58 +979,128 @@ export async function startPhase(
         const { env: serviceEnv, explicitKeys } = serviceEnvs.get(serviceName)!;
         const hostEnv = hostEnvs.get(serviceName)!;
         // An image built from `runtime` runs the service's setup steps in its build.
-        if (options.setup !== false && !service.docker?.fromRuntime) {
+        const ranEarly = (done: ReadonlySet<string> | undefined): boolean => done?.has(serviceName) === true;
+        if (options.setup !== false && !service.docker?.fromRuntime && !ranEarly(early?.services)) {
           await runSetupStep(config, service, setupEnvs.get(serviceName) ?? hostEnv, setupMode, options.setup, options.signal, setupReferences(service));
         }
         options.signal?.throwIfAborted();
         let childExited = false;
         const logFilePath = options.detach ? serviceLogPath(config.projectDir, serviceName) : undefined;
+        let containerRunning: Promise<boolean> | undefined;
+        let staleId: string | undefined;
+        // The healthcheck timeout counts from here: the spawn, or once its container runs, so a pull does not use it up.
+        let readyFrom = Date.now();
+        const needsReady = readinessNames.has(serviceName);
         await startWithVolumesLocked(config, serviceName, async () => {
-          const child = spawnService(config, service, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
+          // A container of an earlier run can still run under the name until the `docker run` script removes it.
+          const stale = service.docker
+            ? await ownedContainerLiveness(service.docker.containerName, config.projectDir, serviceName).catch(() => undefined)
+            : undefined;
+          staleId = stale?.status === 'running' ? stale.id : undefined;
+          readyFrom = Date.now();
+          const spawned = ranEarly(early?.plainBuilds) ? { ...service, docker: { ...service.docker!, build: { ...service.docker!.build!, prebuilt: true as const } } } : service;
+          const child = spawnService(config, spawned, serviceEnv, explicitKeys, assignments[serviceName], assignments, !options.detach, logFilePath, baseEnv);
+          const group = child.pid === undefined ? undefined : { pid: child.pid, lost: false };
+          if (group) groups.set(serviceName, group);
           child.once('exit', () => {
+            childExited = true;
+            if (group) followGroup(group);
+          });
+          // A spawn that fails emits only 'error', never 'exit'.
+          child.once('error', () => {
             childExited = true;
           });
           children.set(serviceName, child);
           if (options.detach) child.unref();
+          if (service.docker) {
+            // No deadline: an image pull takes as long as it takes, and the volume lock stays held until the
+            // container runs or the `docker run` script has ended. Ctrl-C ends both.
+            containerRunning = waitForContainerRunning(
+              service.docker.containerName,
+              config.projectDir,
+              serviceName,
+              () => childExited || options.signal?.aborted === true,
+              staleId,
+            );
+            // A throw below leaves it unawaited; its own awaiters still see the rejection.
+            containerRunning.catch(() => {});
+          }
 
           const info = await pidInfoFor(config, service, child, assignments[serviceName], {
             runMode: mode,
             ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
             ...(options.setup === false ? { setup: false } : {}),
           });
+          if (needsReady || service.docker) info.startingBy = process.pid;
           startedEntries.set(serviceName, info);
           // Before the entry: the watcher acts only on entries pids.json still holds.
           await options.watcher?.record(serviceName, info);
           await recordPidEntry(config, serviceName, info);
-        }, () => childExited, options.signal);
-        if (readinessNames.has(serviceName)) {
-          readinessWaits.push(() =>
-            waitForServiceReady(
-              config,
-              service,
-              hostEnv,
-              assignments,
-              assignments[serviceName],
-              () => childExited,
-              service.docker ? DOCKER_TCP_HOLD_MS : 0,
-              logFilePath,
-              options.signal,
-              hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
-            ).then(async () => {
+        }, () => containerRunning ?? Promise.resolve(), options.signal);
+        // A Docker service has started once its container runs: the `docker run` script can refuse a volume or the
+        // container can exit at once, and a readiness check such as `true` must not pass before that.
+        const untilContainerRuns = async (): Promise<void> => {
+          if (containerRunning === undefined) return;
+          const build = service.docker!.build;
+          // A generated image is built before this; only a pull or a `build:` runs in the `docker run` script.
+          const slowStep = build?.generated || ranEarly(early?.plainBuilds) ? undefined : `${build ? 'an image build' : 'an image pull'} can take a while`;
+          const notice = setTimeout(() => {
+            const why = [slowStep, options.signal ? 'Ctrl-C stops and rolls back' : undefined].filter(Boolean).join('; ');
+            process.stdout.write(`[portler] ${serviceName}: waiting for its container to run${why ? ` (${why})` : ''}\n`);
+          }, CONTAINER_WAIT_NOTICE_MS);
+          let running: boolean;
+          try {
+            running = await containerRunning;
+          } finally {
+            clearTimeout(notice);
+            // The `docker run` script writes to the log with -d; a change of owners in the user's volume belongs on the terminal.
+            const notices = logFilePath ? volumeOwnerNotices(config, service.docker!) : [];
+            if (notices.length > 0) {
+              const printed = new Set((await readLogStart(logFilePath!)).split('\n'));
+              for (const notice of notices) if (printed.has(notice)) process.stdout.write(`${notice}\n`);
+            }
+          }
+          options.signal?.throwIfAborted();
+          if (!running || childExited) {
+            const status = exitStatus(children.get(serviceName)!);
+            throw serviceExitedError(serviceName, `exited during startup${status ? ` (${status})` : ''}`, logFilePath);
+          }
+          readyFrom = Date.now();
+          if (assignments[serviceName] === undefined) process.stdout.write(`[portler] ${serviceName}: started (container ${service.docker!.containerName})\n`);
+        };
+        // Started at once, so a later sibling's setup does not count against this service's timeout.
+        const wait = needsReady
+          ? (async () => {
+              await untilContainerRuns();
+              await waitForServiceReady(
+                config,
+                service,
+                hostEnv,
+                assignments,
+                assignments[serviceName],
+                () => childExited,
+                service.docker ? DOCKER_TCP_HOLD_MS : 0,
+                logFilePath,
+                options.signal,
+                hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
+                readyFrom,
+              );
               const assignment = assignments[serviceName];
               if (config.share && assignment && shareForwardSpec(config, service, assignment) && readinessProvesListening(service, assignment)) {
                 await waitForSharedPort(config.share, assignment, () => childExited, options.signal);
               }
-            }),
-          );
+            })()
+          : service.docker ? untilContainerRuns() : undefined;
+        if (wait) {
+          const marked = wait.then(() => ready.record(serviceName, startedEntries.get(serviceName)!));
+          // A later sibling's setup can fail first: this failure must not be an unhandled rejection.
+          marked.catch(() => {});
+          readinessWaits.push(marked);
         }
       }
 
-      const waits = readinessWaits.map((wait) => wait());
-      // Siblings failing after the first must not be unhandled rejections; Promise.all still
-      // fails on the first without waiting for slower siblings.
-      for (const wait of waits) wait.catch(() => {});
-      await Promise.all(waits);
+      // Promise.all fails on the first without waiting for slower siblings.
+      await Promise.all(readinessWaits);
       await assertMembersAlive();
       options.signal?.throwIfAborted();
     }
@@ -749,7 +1122,7 @@ export async function startPhase(
       children.set(PROXY_SERVICE_NAME, child);
       if (options.detach) child.unref();
 
-      const info = await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!);
+      const info = { ...(await proxyPidInfoFor(config, child, assignments[PROXY_SERVICE_NAME]!)), startingBy: process.pid };
       startedEntries.set(PROXY_SERVICE_NAME, info);
       await options.watcher?.record(PROXY_SERVICE_NAME, info);
       await recordPidEntry(config, PROXY_SERVICE_NAME, info);
@@ -771,21 +1144,29 @@ export async function startPhase(
         await waitForSharedPort(config.share, assignments[PROXY_SERVICE_NAME]!, () => proxyExited, options.signal);
         if (proxyExited) throw new Error(`the proxy exited while it was opening its shared listeners. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       }
+      await ready.record(PROXY_SERVICE_NAME, info);
+      // The mark can wait a moment for the project lock: the proxy must still run after it.
+      if (proxyExited) throw new Error(`the proxy exited while the stack was still starting. ${logLocationHint(PROXY_SERVICE_NAME, proxyLog)}, then run the same command again.`);
       await assertMembersAlive();
       options.signal?.throwIfAborted();
     }
   } catch (error) {
+    await ready.stop();
     process.stderr.write(
       startedEntries.size > 0 || children.size > 0
         ? '[portler] startup failed — stopping already-started services and releasing allocated ports\n'
-        : '[portler] startup failed before any service started — releasing allocated ports\n',
+        : options.stoppedBefore?.length
+          ? `[portler] startup failed after restart stopped ${options.stoppedBefore.join(', ')} — releasing allocated ports\n`
+          : '[portler] startup failed before any service started — releasing allocated ports\n',
     );
     // The rollback reports its own problems and must not replace the startup error. It keeps nothing
     // for another run: this run's services were not running before, and a kept child is unsupervised.
     try {
-      await teardown({ keepAdopted: false });
+      await teardown({ keepAdopted: false, startedHere: true });
     } catch (teardownError) {
       process.stderr.write(`[portler] warning: rollback was incomplete: ${(teardownError as Error).message}\n`);
+    } finally {
+      stopFollowingGroups();
     }
     throw error;
   }
@@ -794,7 +1175,9 @@ export async function startPhase(
     process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);
   }
 
-  if (options.detach) {
+  stopFollowingGroups();
+  // With a signal, startServices says it once a late signal can no longer roll the start back.
+  if (options.detach && !options.signal) {
     process.stdout.write('[portler] services started in background\n');
   }
 
@@ -803,7 +1186,7 @@ export async function startPhase(
 
 /** Foreground startup cancellation, as `up` and `up k8s` install it. */
 export interface StartupCancellation {
-  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none for detached startup. */
+  /** Aborted (with the signal's name as reason) on the first SIGINT/SIGTERM/SIGHUP; none with `detach`. */
   signal: AbortSignal | undefined;
   /** 130, 143 or 129 once a signal arrived. */
   exitCode: () => number | undefined;
@@ -814,7 +1197,7 @@ export interface StartupCancellation {
   handOff: <T>(supervise: () => Promise<T>) => Promise<T>;
 }
 
-/** Detached startup installs no handlers; foreground ones exist before startup can spawn anything. */
+/** `detach` installs no handlers (`up k8s -d`); otherwise they exist before startup can spawn anything. */
 export function listenForStartupCancellation(detach: boolean): StartupCancellation {
   if (detach) return { signal: undefined, exitCode: () => undefined, unlisten: () => {}, handOff: (supervise) => supervise() };
   const cancellation = new AbortController();
@@ -860,7 +1243,8 @@ export async function startServices(
   requestedRootNames: string[],
   options: StartOptions,
 ): Promise<number> {
-  const cancellation = listenForStartupCancellation(options.detach);
+  // `up -d` too: a Ctrl-C while it waits for a service rolls back what it started, like a foreground start.
+  const cancellation = listenForStartupCancellation(false);
   const { signal } = cancellation;
   // A foreground run's services outlive it in their own sessions: its watcher stops them if this process dies first.
   const watcher = options.detach ? undefined : startWatcher(rawConfig.projectDir);
@@ -874,13 +1258,16 @@ export async function startServices(
       });
       // A signal that arrived after the last startup check still rolls back under this lock.
       if (signal?.aborted) {
-        await stack.teardown({ keepAdopted: false });
+        try {
+          await stack.teardown({ keepAdopted: false });
+        } catch (error) {
+          process.stderr.write(`[portler] warning: rollback was incomplete: ${(error as Error).message}. Run "portler down" to stop what is left.\n`);
+        }
         signal.throwIfAborted();
       }
       return stack;
-    }, { signal });
+    }, { signal, purpose: UP_PURPOSE });
 
-    if (stack.detached) return 0;
     // With `.portler` gone (the folder deleted or moved), the lock would create it again: tear down without it. Nothing is
     // listed then, so the teardown stops the children this process holds directly.
     const foregroundTeardown = async (teardownOptions?: ForegroundTeardownOptions): Promise<string[]> =>
@@ -888,9 +1275,20 @@ export async function startServices(
         ? stack.teardown(teardownOptions)
         : withLifecycleLockForTeardown(rawConfig.projectDir, () => stack.teardown(teardownOptions));
     if (signal?.aborted) {
-      // A signal during the lock's release still belongs to startup; tear down under the lock.
-      await foregroundTeardown({ keepAdopted: false });
+      // A signal during the lock's release still belongs to startup; tear down under the lock. With -d nothing supervises
+      // what it keeps, so it keeps what another run adopted while the lock was free.
+      try {
+        await foregroundTeardown({ keepAdopted: stack.detached });
+      } catch (error) {
+        // The exit code says a signal ended the start; this says what it left.
+        process.stderr.write(`[portler] warning: rollback was incomplete: ${(error as Error).message}. Run "portler down" to stop what is left.\n`);
+      }
       return cancellation.exitCode()!;
+    }
+    if (stack.detached) {
+      cancellation.unlisten();
+      process.stdout.write('[portler] services started in background\n');
+      return 0;
     }
 
     return await cancellation.handOff(() => waitForForegroundServices(stack.children, foregroundTeardown, { dependentsAlive: stack.dependentsAlive }));
@@ -927,7 +1325,7 @@ export async function commandUp(args: ParsedArgs): Promise<number> {
   }
 
   const loadedConfig = await loadConfig(process.cwd(), args.file, { volumeSet: args.volumeSet });
-  await recordKnownProject(loadedConfig.projectDir, loadedConfig.filePath);
+  assertImageTargets(loadedConfig, args.images);
   const rawConfig = productionServices(loadedConfig, args.prod, requested);
   const requestedRootNames = selectServiceNames(rawConfig, requested);
   return startServices(rawConfig, mode, requestedRootNames, {

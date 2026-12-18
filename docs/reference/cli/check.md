@@ -6,9 +6,9 @@ Look up the versions `portler.yml` pins for known problems.
 portler check [--json]
 ```
 
-Two things are checked:
+A `portler.yml` with only a top-level `runtime:` and no services works ([a file without services](/reference/configuration#a-file-without-services)). Two things are checked:
 
-- **`runtime` entries.** Each entry is resolved to the version it runs here (`node@24` → `24.22.3`), as `up` would, without downloading it; with a [`portler.lock`](/reference/cli/lock), that is the locked version. Then Portler asks:
+- **`runtime` entries.** Each entry is resolved to the version it runs here (`node@24` → `24.22.3`), as `up` would, without downloading it; with a [`portler.lock`](/reference/cli/lock), that is the locked version, also when the lock has no download for this machine. Then Portler asks:
   - [OSV.dev](https://osv.dev) for known advisories of that version (Node.js by its GitHub repository, Go as `stdlib` and `toolchain`, Maven and Gradle as the Maven packages `org.apache.maven:maven-core` and `org.gradle:gradle-core`);
   - the tool's release list for a newer release in the same line marked as a security release (Node.js only), since OSV.dev lists most, not all, Node.js advisories;
   - [endoflife.date](https://endoflife.date) for the end of life of its release line.

@@ -8,6 +8,23 @@ import { sleep } from '../util/sleep.ts';
 import type { CommandRunner } from '../util/exec.ts';
 import { containerEngine, containerEngineCommand } from './engine.ts';
 
+// What the docker and Podman CLIs print when they cannot reach the daemon (stopped, another DOCKER_HOST, no access).
+const ENGINE_UNREACHABLE = /cannot connect to the docker daemon|failed to connect to the docker api|permission denied while trying to connect to the docker|error during connect|unable to resolve docker endpoint|dial (tcp|unix) \S+: i\/o timeout|cannot connect to podman|unable to connect to podman/i;
+
+/** Throws a plain "not reachable" error when the engine's CLI cannot reach its daemon. Any other failure (an old
+ * CLI, a missing one) is left to the command that needs the engine. */
+export async function assertEngineReachable(signal?: AbortSignal, run: CommandRunner = runCommand): Promise<void> {
+  const result = await run(containerEngineCommand(), ['version', '--format', '{{.Server.Version}}'], undefined, signal);
+  const reason = result.stderr.split('\n').map((line) => line.trim()).find((line) => ENGINE_UNREACHABLE.test(line));
+  if (result.code === 0 || reason === undefined) return;
+  const podman = containerEngine() === 'podman';
+  const start = podman ? 'Start Podman (on macOS "podman machine start"), or check CONTAINER_HOST and "podman system connection"' : 'Start Docker, or check DOCKER_HOST and "docker context"';
+  const group = /permission denied/i.test(reason) && process.platform === 'linux' && !podman
+    ? '; for access to its socket, add your user to the "docker" group, then log in again'
+    : '';
+  throw new Error(`${podman ? 'Podman' : 'Docker'} is not reachable: ${reason}${/[.?!]$/.test(reason) ? '' : '.'} ${start}${group}.`);
+}
+
 /** Holds the owning project directory; volumes use the same label. */
 export const PROJECT_LABEL = 'portler.project';
 export const SERVICE_LABEL = 'portler.service';

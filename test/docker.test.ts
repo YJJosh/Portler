@@ -404,7 +404,7 @@ describe('dockerShellCommand', () => {
 
   it('runs a custom container command via sh -lc, under Docker\'s init so a stop does not wait its timeout', () => {
     const command = shell(makeService({ docker: dockerConfig({ command: 'npm run start' }) }), {}, new Set(), false);
-    assert.ok(command.endsWith("--init img sh -lc 'npm run start'"), command);
+    assert.ok(command.endsWith("--init img sh -lc 'exec npm run start'"), command);
   });
 
   it('runs every docker command on the engine PORTLER_CONTAINER_ENGINE names, and refuses an unknown one', () => {
@@ -554,7 +554,7 @@ describe('applyImageOverrides', () => {
     assert.ok(built.docker!.build);
     const command = dockerShellCommand(makeConfig({ api: service }), service, {}, new Set(), undefined, {});
     assert.ok(!command.includes('docker build'), command);
-    assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'npm start'"), command);
+    assert.ok(command.endsWith("--init ghcr.io/org/api@sha256:abc sh -lc 'exec npm start'"), command);
 
     const redis = makeService({ name: 'redis', docker: dockerConfig({ image: 'redis:7', containerName: 'r' }) });
     const plain = makeConfig({ redis });

@@ -197,13 +197,16 @@ describe('Kubernetes services already in the cluster', () => {
 });
 
 describe('a foreground up k8s of a service without a port', () => {
+  // A `portler logs` call. The foreground run follows the pod logs too, and starts its `kubectl logs --follow` again
+  // whenever the fake one ends, at any time in between.
+  const ownLogs = (call: string[]): boolean => call[2] === 'logs' && !call.includes('--follow');
   it('stays until Ctrl-C and shows the pod logs, while ps, run and logs see the service in the cluster', async () => {
     const foreground = foregroundUp(['worker']);
     try {
       await foreground.waitFor('press Ctrl+C');
       await foreground.waitFor('[worker] pod says hello');
       assert.equal(foreground.child.exitCode, null, `foreground run exited without Ctrl-C:\n${foreground.output()}`);
-      assert.match(await fs.readFile(path.join(projectDir, '.portler', 'k8s', 'worker.yml'), 'utf8'), /args:\n\s+- sh\n\s+- '-lc'\n\s+- '\.\/work'/);
+      assert.match(await fs.readFile(path.join(projectDir, '.portler', 'k8s', 'worker.yml'), 'utf8'), /args:\n\s+- sh\n\s+- '-lc'\n\s+- 'exec \.\/work'/);
 
       const ps = portler(['ps']);
       assert.equal(ps.status, 0, ps.stderr);
@@ -211,7 +214,7 @@ describe('a foreground up k8s of a service without a port', () => {
       const psJson = portler(['ps', '--json']);
       assert.equal(psJson.status, 0, psJson.stderr);
       assert.deepEqual(JSON.parse(psJson.stdout).services, [{
-        name: 'worker', mode: 'k8s', prod: false, pid: null, status: 'running', via: 'cluster',
+        name: 'worker', mode: 'k8s', prod: false, pid: null, status: 'running', via: 'cluster', starting: false,
         port: null, transport: null, url: null, shared: null, container: null, image: null,
       }]);
       const listCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast((call) => call.includes('deployment'))!;
@@ -227,13 +230,13 @@ describe('a foreground up k8s of a service without a port', () => {
       assert.equal(logs.status, 0, logs.stderr);
       assert.match(logs.stdout, /\[worker\] pod says hello/);
       assert.doesNotMatch(logs.stdout, /stale local line/);
-      const logCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).find((call) => call[2] === 'logs')!;
+      const logCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).find(ownLogs)!;
       assert.deepEqual(logCall.slice(0, 3), ['--context', 'docker-desktop', 'logs']);
       assert.ok(logCall.includes('--tail=-1'), JSON.stringify(logCall));
       assert.match(logCall[logCall.indexOf('--selector') + 1]!, /,app in \(worker\)$/);
       const tailed = portler(['logs', 'worker', '--tail', '5']);
       assert.equal(tailed.status, 0, tailed.stderr);
-      const tailCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast((call) => call[2] === 'logs')!;
+      const tailCall = (await fs.readFile(path.join(tempDir, 'calls.log'), 'utf8')).split('\n').filter(Boolean).map((line) => JSON.parse(line) as string[]).findLast(ownLogs)!;
       // kubectl takes the last --tail it is given.
       assert.equal(tailCall.at(-1), '--tail=5', JSON.stringify(tailCall));
 

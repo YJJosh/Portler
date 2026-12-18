@@ -41,6 +41,11 @@ export interface Release {
   security: boolean;
   /** Whether the index lists a build for `target`. */
   has(target: RuntimeTarget): boolean;
+  /** Why the release has no build for `target`, when its files say more than "none" (a forge release). */
+  missing?(target: RuntimeTarget): string;
+  /** Why Portler does not take the build the index lists for `target` (Erlang's builds without a checksum); undefined
+   * when there is none, or Portler takes it. `portler lock` names such a machine as left out. */
+  unchecked?(target: RuntimeTarget): string | undefined;
   artifacts(target: RuntimeTarget, signal?: AbortSignal): Promise<Artifact[]>;
 }
 
@@ -84,6 +89,9 @@ export interface RuntimeTool {
   bins: readonly string[];
   /** Symlinks the install adds, by path relative to its home, to a target relative to the link: `bunx` → `bun`. */
   links?: Readonly<Record<string, string>>;
+  /** Fixes up an install's home before each use, so installs made before the fix get it too (Rust's libLLVM link on
+   * macOS). Never throws: a failed fix leaves the install as it was. */
+  prepare?(home: string, target: RuntimeTarget): Promise<void>;
   /** The folder inside an install the tool lives in, when it is not the install itself (a macOS JDK's Contents/Home). */
   home?(installDir: string): string;
   /** A command an install runs once in its folder after unpacking, as `[program, ...args]` with the program relative to
@@ -93,13 +101,15 @@ export interface RuntimeTool {
    * artifacts. Runs under the install's lock; the install counts once Portler writes its marker after this. */
   install?(dir: string, version: string, signal?: AbortSignal): Promise<void>;
   /** Why no release has a build for `target`, when the tool can say more than that (Swift's Linux distribution). */
-  noBuild?(target: RuntimeTarget): string | undefined;
+  noBuild?(target: RuntimeTarget, release?: Release): string | undefined;
+  /** Why Portler installs no release of it on `target` at all, and what to do instead (Swift on macOS). */
+  unsupported?(target: RuntimeTarget): string | undefined;
   /** Which of several builds of a version this machine takes (Swift's Linux distribution), kept in a folder of its own. */
   variant?(target: RuntimeTarget): string | undefined;
   /** Its files have no checksum, only a signature checked on this machine (Swift): a lock holds just the version. */
   signedOnly?: boolean;
-  /** Why a generated image cannot install the tool; not set when it can. */
-  imageLimit?: string;
+  /** Why a generated image cannot install the tool at `selector`; not set when it can. */
+  imageLimit?(selector: string): string;
   /** The tool it runs on (Maven's Java). This machine may have it outside Portler; a generated image needs its entry. */
   needs?: string;
   /** Debian packages the tool needs at run time in a generated image, besides curl, git and the CA store. */
@@ -122,6 +132,18 @@ export function toolFolder(name: string): string {
 
 /** A release has no build for a machine, as opposed to a list that could not be read. */
 export class NoDownloadError extends Error {}
+
+/** Portler could not get or check a program of its own that lists and installs the tool (mise), as opposed to a fault
+ * of the tool's own list or download. Its message is complete: callers do not put the tool's list in front of it. */
+export class InstallerError extends Error {}
+
+/** RuntimeTool.unsupported for a tool whose project publishes no build for musl Linux at all, so no version helps. */
+export function noMuslBuilds(tool: string): (target: RuntimeTarget) => string | undefined {
+  return (target) =>
+    target.libc === 'musl'
+      ? `${tool} has no builds for musl Linux (such as Alpine); use a glibc base image such as Debian, or the system's ${tool} without an entry for it`
+      : undefined;
+}
 
 export function fail(tool: string, version: string, target: RuntimeTarget): Error {
   return new NoDownloadError(`${tool} ${version} has no download for ${target.os}-${target.arch}${target.libc === 'musl' ? ' (musl)' : ''}`);

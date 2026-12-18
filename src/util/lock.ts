@@ -10,6 +10,8 @@ import { sleep } from './sleep.ts';
 
 const OWNER_FILE = 'owner';
 const POLL_MS = 100;
+// A short wait (another command's quick state update) says nothing.
+const ANNOUNCE_AFTER_MS = 2_000;
 // Slack past a dead owner's stale time, for the lock's mtime and Date.now()
 // coming from different clocks.
 const DEAD_OWNER_MARGIN_MS = 1_000;
@@ -58,6 +60,8 @@ export interface LockOptions {
   followMaxMs?: number;
   /** Never create the lock's folder: a missing one is an error. */
   existingParent?: boolean;
+  /** Without heartbeatMs: say after a short wait which live process holds the lock (a wait that can be long). */
+  announce?: boolean;
 }
 
 export interface LockDirStat {
@@ -102,7 +106,10 @@ export function parseOwner(text: string): LockOwner | null {
 
 async function readOwner(lockDir: string): Promise<LockOwner | null> {
   try {
-    return parseOwner(await fs.readFile(path.join(lockDir, OWNER_FILE), 'utf8'));
+    // Only a plain file in a real folder: reading a FIFO put there would never return.
+    const ownerPath = path.join(lockDir, OWNER_FILE);
+    if (!(await fs.lstat(lockDir)).isDirectory() || !(await fs.lstat(ownerPath)).isFile()) return null;
+    return parseOwner(await fs.readFile(ownerPath, 'utf8'));
   } catch {
     return null;
   }
@@ -116,6 +123,13 @@ export function isTakeoverAllowed(owner: LockOwner | null, ageMs: number, staleM
   if (owner.host !== thisHost) return false;
 
   return !ownerAlive(owner);
+}
+
+/** The owner of `lockDir` when it is a process on this host proven to be the one that took the lock, else null. */
+export async function liveLockHolder(lockDir: string): Promise<LockOwner | null> {
+  const owner = await readOwner(lockDir);
+  if (owner === null || owner.host !== os.hostname() || owner.started === undefined || !isProcessAlive(owner.pid)) return null;
+  return startIdentitySync(owner.pid) === owner.started ? owner : null;
 }
 
 function ownerProvablyDead(owner: LockOwner | null, thisHost: string): boolean {
@@ -281,6 +295,9 @@ function timeoutError(
       : stillWorking
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still at work. Run the ` +
           'command again once it is done.'
+      : owner.host === thisHost && owner.started !== undefined && isProcessAlive(owner.pid) && startIdentitySync(owner.pid) === owner.started
+        ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}), which is still running. Wait ` +
+          `for it to finish, or stop it (Ctrl-C where it runs, or "kill ${owner.pid}"), then run this command again.`
       : owner.host === thisHost
         ? ` It is held by pid ${owner.pid} on this host (since ${owner.at || 'unknown'}${doing}). If that is not a Portler ` +
           `command (after a restart the pid can belong to another program), remove ${lockDir} by hand.`
@@ -319,6 +336,10 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
 
   for (;;) {
     options.signal?.throwIfAborted();
+    // A folder the caller checked may be swapped for a link while it waits: then nothing in it is a lock of ours.
+    if (options.existingParent && (await fs.lstat(path.dirname(lockDir)).catch(() => null))?.isSymbolicLink()) {
+      throw new Error(`${path.dirname(lockDir)} is a symbolic link, not Portler's; its lock was not taken. Remove the link and run the command again.`);
+    }
     // Only this poll's takeover error: the lock it was about may have changed owner since.
     takeoverError = null;
     try {
@@ -358,6 +379,7 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
         if (isTakeoverAllowed(lastOwner, now - snapshot.mtimeMs, options.staleMs, host)) {
           const failed = await takeOverStaleLock(lockDir, async () => {
             const again = await readLockSnapshot(lockDir, stat).catch(() => 'changed' as const);
+            if (options.existingParent && (await fs.lstat(path.dirname(lockDir)).catch(() => null))?.isSymbolicLink()) return false;
             return (
               again !== 'changed' && again.dev === snapshot.dev && again.ino === snapshot.ino && again.mtimeMs === snapshot.mtimeMs &&
               isTakeoverAllowed(again.owner, Date.now() - again.mtimeMs, options.staleMs, host)
@@ -381,6 +403,18 @@ async function acquire(lockDir: string, options: LockOptions): Promise<{ release
             announced = lastOwner;
             process.stderr.write(`[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`} (Ctrl-C stops waiting)\n`);
           }
+        }
+
+        // Without a heartbeat the wait has a deadline: say soon what it waits for.
+        if (
+          options.announce === true && options.heartbeatMs === undefined && lastOwner !== null && lastOwner.pid !== process.pid && lastOwner.host === host &&
+          now - startedAt >= ANNOUNCE_AFTER_MS && (announced === null || !sameOwner(announced, lastOwner)) && ownerAlive(lastOwner)
+        ) {
+          announced = lastOwner;
+          process.stderr.write(
+            `[portler] waiting for pid ${lastOwner.pid}${lastOwner.purpose ? `, ${lastOwner.purpose}` : ` (${options.description})`}, ` +
+              `for up to ${Math.ceil(options.waitMs / 1000)} s (Ctrl-C stops waiting)\n`,
+          );
         }
 
         // A dead owner's lock becomes takeable once staleMs old, so wait for

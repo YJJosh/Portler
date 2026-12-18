@@ -72,15 +72,15 @@ export async function readValidatedJsonFileOrNull<T>(
 
 /** Atomic, creates parent dirs: a fsynced temp file in the same directory is renamed over the target
  * (rename(2) is atomic within one filesystem), so no reader or crash sees a half-written file. */
-export async function writeJsonFile(filePath: string, value: unknown): Promise<void> {
-  await writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
+export async function writeJsonFile(filePath: string, value: unknown, options: { existingDir?: boolean } = {}): Promise<void> {
+  await writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, 0o666, options);
 }
 
 /** As writeJsonFile. `mode` is the new file's (umask applies); the rename replaces a link at `filePath`, never its target. */
-export async function writeFileAtomic(filePath: string, contents: string, mode = 0o666): Promise<void> {
+export async function writeFileAtomic(filePath: string, contents: string, mode = 0o666, options: { /** Never make the folder. */ existingDir?: boolean } = {}): Promise<void> {
   const directory = path.dirname(filePath);
   // Owner-only when it creates `.portler/` or the global dir; an existing directory keeps its mode.
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  if (!options.existingDir) await fs.mkdir(directory, { recursive: true, mode: 0o700 });
 
   const tempPath = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomSuffix()}.tmp`);
 

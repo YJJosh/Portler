@@ -11,7 +11,7 @@ Every service that declares a `port:` gets a port assigned when the stack starts
 3. **Its previous assignment** from the project's `.portler/state.json`.
 4. **A scan of the port range** (`51000`–`59999` by default). The scan starts at an offset derived from a hash of the project directory and service name, so each service has a stable "home" in the range and different projects spread out instead of contending for the same low ports.
 
-Freeness is verified by temporarily binding the port on each of the service's transports (TCP by default; see [UDP ports](#udp-ports)). A service that binds `127.0.0.1` or `0.0.0.0` but whose URL says `localhost` (the default) also needs the port free on `::1` and the IPv6 wildcard: browsers, curl and Node try `localhost` there first, so a process listening on `[::1]:<port>` or `[::]:<port>` would get the service's requests. On Linux the wildcard check also finds a port taken on any IPv4 address, so such a port is skipped too. Services that are **currently running** keep their port verbatim — their port is busy precisely because they're listening on it.
+Freeness is verified by temporarily binding the port on each of the service's transports (TCP by default; see [UDP ports](#udp-ports)). A service that binds `127.0.0.1` or `0.0.0.0` but whose URL says `localhost` (the default) also needs the port free on `::1` and the IPv6 wildcard: browsers, curl and Node try `localhost` there first, so a process listening on `[::1]:<port>` or `[::]:<port>` would get the service's requests. Each address is checked together with its family's wildcard (`0.0.0.0` or `::`), and a wildcard together with its loopback (`::` also with `0.0.0.0` and `127.0.0.1`, as it usually takes IPv4 too), because macOS lets a program bind `127.0.0.1` while another one holds `0.0.0.0` on the same port: a port another program holds on either counts as taken. On Linux the wildcard check also finds a port taken on any other address of that family, so such a port is skipped too. Services that are **currently running** keep their port verbatim — their port is busy precisely because they're listening on it.
 
 The result: ports are **sticky**. Restarting a stack normally reproduces the same ports, and a stack that's already running is never disturbed.
 
@@ -62,6 +62,8 @@ port_range:
 
 `port_start` / `port_end` at the top level are accepted as a flat alternative. The default range is `51000`–`59999`.
 
+Every port Portler picks comes from this range. After you narrow it, a stopped service moves to a port inside it at the next `up`, and a range with no free port is an error that says why each port could not be used: reserved by Portler, in use by another program, or not allowed for this user (on Linux only root may open a port below 1024). A `host` this machine does not have fails at once, before Portler looks at the range. A declared port with `prefer_declared_port` is your own choice, so it may lie outside the range. A service that is running keeps its port until it stops.
+
 ## The global registry
 
 Assignments are recorded in `~/.portler/ports.json`, shared by all projects on the machine, so two Portler projects never hand out the same port even when started concurrently (a lock file serializes allocation). Entries are pruned automatically when their port is free again, the reservation is more than five minutes old, and the service is not running (a dev server restarting its listener keeps its port).
@@ -71,6 +73,7 @@ Related commands:
 ```bash
 portler ports           # show this project's assigned ports, also while nothing runs
 portler ps -a           # what runs in every project on this machine
+portler down -a --yes   # stop it all, project by project, and release those ports
 portler clean --ports   # release this project's reservations
 portler clean --global  # stop what deleted projects left running, prune stale entries
 ```

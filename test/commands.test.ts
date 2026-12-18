@@ -13,7 +13,7 @@ import { configForRunMode, loadConfig } from '../src/config/index.ts';
 import { commandDown } from '../src/cli/commands/down.ts';
 import { commandUp } from '../src/cli/commands/up.ts';
 import { readRegistry, writeRegistry } from '../src/ports/registry.ts';
-import { pidInfoFor, readPids, writePids } from '../src/process/pids.ts';
+import { pidInfoFor, readPids, runCopyPath, updatePids, writePids } from '../src/process/pids.ts';
 import { pathExists } from '../src/util/fs.ts';
 import { CorruptStateFileError } from '../src/util/json-file.ts';
 import type { PidServiceInfo, ServiceConfig } from '../src/types/index.ts';
@@ -142,7 +142,7 @@ describe('up startup liveness', () => {
     );
     await assert.rejects(
       commandUp(parseArgs(['-d'], 'up')),
-      /service db exited while the stack was still starting\. Check .*db\.log \(or "portler logs db"\) for the cause, then run the same command again/,
+      /service "db" exited \(exit code 1\) while the stack was still starting\. Check .*db\.log \(or "portler logs db"\) for the cause, then run the same command again/,
     );
     const pids = await readPids(projectDir);
     assert.ok(pids === null || !Object.hasOwn(pids.services, 'api'), 'the rollback stopped api');
@@ -175,7 +175,7 @@ describe('up startup liveness', () => {
       );
       await seedPids({ db: { pid: sleeper.pid!, port: 3001 } });
       setTimeout(() => sleeper.kill(), 700);
-      await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service db exited while the stack was still starting/);
+      await assert.rejects(commandRestart(parseArgs(['api'], 'restart')), /service "db" exited while the stack was still starting/);
       const pids = await readPids(projectDir);
       assert.ok(!pids?.services.api, 'the rollback stopped api');
     } finally {
@@ -530,6 +530,62 @@ describe('down port release safety', () => {
 });
 
 describe('a moved or copied project folder', () => {
+  it('drops a copy\'s entries while the original tracks them or none runs, and refuses a moved folder whose old path was made again', async () => {
+    const original = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-original-')));
+    const startedAt = new Date().toISOString();
+    const listing = (pid: number) => ({ version: 1 as const, project: original, startedAt, services: { api: { pid, command: 'x', cwd: original, startedAt } } });
+    try {
+      // The folder was moved while it ran and its old path made again: the run copy in the global folder still
+      // records that run, the old path's pids.json does not.
+      await writePids(original, listing(process.pid));
+      await fs.rm(path.join(original, '.portler', 'pids.json'));
+      await writePids(projectDir, listing(process.pid));
+      await assert.rejects(readPids(projectDir), /written for .*, which no longer records them, so this folder was moved and that path made again: .*api \(pid \d+\)\) may still run, and that folder no longer tracks them\. Check that they still run/);
+      // An up at the old path since keeps that run in an earlier copy, and its new pids.json lists other entries.
+      await updatePids(original, (fresh) => {
+        fresh.services.web = { pid: 424243, command: 'x', cwd: original, startedAt: new Date(Date.now() + 1000).toISOString() };
+      });
+      await assert.rejects(readPids(projectDir), /so this folder was moved and that path made again/);
+      await fs.rm(path.join(original, '.portler', 'pids.json'));
+      // Nothing it lists runs any more.
+      await writePids(projectDir, listing(424242));
+      assert.equal(await readPids(projectDir), null);
+      // The original records its own run: a copy made while it ran.
+      await fs.writeFile(path.join(original, '.portler', 'pids.json'), JSON.stringify(listing(process.pid)));
+      await writePids(projectDir, listing(process.pid));
+      assert.equal(await readPids(projectDir), null);
+      // The original stopped since and nothing of the moved run is kept (down removes the pids.json and run copy): a
+      // container entry is no moved run either.
+      await fs.rm(path.join(original, '.portler', 'pids.json'));
+      const runs = path.dirname(runCopyPath(original));
+      const stem = path.basename(runCopyPath(original), '.json');
+      for (const name of await fs.readdir(runs)) if (name.startsWith(stem)) await fs.rm(path.join(runs, name));
+      await writePids(projectDir, { ...listing(process.pid), services: { api: { ...listing(process.pid).services.api, dockerContainer: 'portler-x-api' } } });
+      assert.equal(await readPids(projectDir), null);
+
+      // The old path made again with its .portler linked to this folder's: that pids.json is this folder's own, not the
+      // original's, so the moved run is still refused.
+      await writePids(original, listing(process.pid));
+      await fs.rm(path.join(original, '.portler'), { recursive: true });
+      await fs.symlink(path.join(projectDir, '.portler'), path.join(original, '.portler'));
+      await writePids(projectDir, listing(process.pid));
+      await assert.rejects(readPids(projectDir), /so this folder was moved and that path made again/);
+      await fs.rm(path.join(original, '.portler'));
+
+      // A link left at the old path leads back to this folder: moved, not copied, even with a pids.json there.
+      const link = `${original}-link`;
+      await fs.symlink(projectDir, link);
+      try {
+        await writePids(projectDir, { ...listing(process.pid), project: link });
+        await assert.rejects(readPids(projectDir), /written for .*-link, which is now a link to this folder, so this folder was moved: .* may still run/);
+      } finally {
+        await fs.rm(link, { force: true });
+      }
+    } finally {
+      await fs.rm(original, { recursive: true, force: true });
+    }
+  });
+
   it('names the folder pids.json was written for and the services it lists, also when clean --force goes ahead', async () => {
     const startedAt = new Date().toISOString();
     await writePids(projectDir, {

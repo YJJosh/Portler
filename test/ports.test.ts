@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { buildProxyServerOptions } from '../src/proxy/spawn.ts';
 import { startProxyServer } from '../src/proxy/server.ts';
 import { allocateAssignments, releasePorts } from '../src/ports/allocate.ts';
+import { hostProblem, isPortFree } from '../src/ports/probe.ts';
 import { globalPortlerDir, registryPath } from '../src/ports/locations.ts';
+import { withRegistryLock } from '../src/ports/lock.ts';
 import { pruneRegistry, readRegistry, reservationOwner, writeRegistry } from '../src/ports/registry.ts';
 import { writePids } from '../src/process/pids.ts';
 import type { PortlerConfig, RegistryFile, ServiceConfig, StateFile } from '../src/types/index.ts';
@@ -147,6 +149,26 @@ describe('allocateAssignments', () => {
     const reservedPort = await findFreePort(statePort);
     const declaredPort = await findFreePort(statePort, reservedPort);
     await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
+    const config = {
+      ...makeConfig('/project-a', [
+        makeService('api'),
+        makeService('web', { port: 3000 }),
+        makeService('db', { port: declaredPort, preferDeclaredPort: true }),
+      ]),
+      portRange: { start: 1024, end: 65_535 },
+    };
+
+    const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
+    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
+    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
+    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
+  });
+
+  it('does not reuse a state port or a reservation outside a narrowed port_range, but keeps a preferred declared port', async () => {
+    const statePort = await findFreePort();
+    const reservedPort = await findFreePort(statePort);
+    const declaredPort = await findFreePort(statePort, reservedPort);
+    await writeRegistry(registryOf(reservation('/project-a', 'web', reservedPort)));
     const config = makeConfig('/project-a', [
       makeService('api'),
       makeService('web', { port: 3000 }),
@@ -154,9 +176,101 @@ describe('allocateAssignments', () => {
     ]);
 
     const assignments = await allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api', 'web', 'db'], NO_RUNNING);
-    assert.equal(assignments.api!.port, statePort, 'api reuses its state port');
-    assert.equal(assignments.web!.port, reservedPort, 'web reclaims its registry reservation');
-    assert.equal(assignments.db!.port, declaredPort, 'db takes its declared port');
+    for (const name of ['api', 'web']) {
+      const port = assignments[name]!.port;
+      assert.ok(port >= 23600 && port <= 24299, `${name} got ${port}, outside 23600-24299`);
+    }
+    assert.equal(assignments.db!.port, declaredPort, 'a declared port is the user\'s own choice');
+  });
+
+  it('says the range is full instead of falling back to an old port outside it', async () => {
+    const { port: busyPort, close } = await occupyPort();
+    try {
+      const statePort = await findFreePort(busyPort);
+      const config = { ...makeConfig('/project-a', [makeService('api')]), portRange: { start: busyPort, end: busyPort } };
+      await assert.rejects(
+        allocateAssignments(config, makeState('/project-a', { api: statePort }), ['api'], NO_RUNNING),
+        new RegExp(`no free ports available in range ${busyPort}-${busyPort} for api: 1 in use by another program on 127\\.0\\.0\\.1 \\(port ${busyPort}\\)\\. Free some, or make port_range ${busyPort}-${busyPort} larger`),
+      );
+    } finally {
+      await close();
+    }
+  });
+
+  it('fails at once for a host this machine does not have, before it takes the registry lock', async () => {
+    // Held here: a check that waited for the lock would time out instead of naming the host.
+    await withRegistryLock(async () => {
+      for (const [host, message] of [
+        // Without an answer from DNS the lookup fails with EAI_AGAIN instead of ENOTFOUND.
+        ['example.invalid', '(host "example\\.invalid" \\(host in portler\\.yml\\) is not an address on this machine: no such address or name|could not look up host "example\\.invalid")'],
+        ['999.1.1.1', '(host "999\\.1\\.1\\.1" \\(host in portler\\.yml\\) is not an address on this machine: no such address or name|could not look up host "999\\.1\\.1\\.1")'],
+        ['192.0.2.1', 'host "192\\.0\\.2\\.1" \\(host in portler\\.yml\\) is not an address on this machine: no network interface of this machine has it\\. Use an address this machine has'],
+        ['', 'host "" \\(host in portler\\.yml\\) is not an address on this machine: it is empty'],
+      ]) {
+        const config = { ...makeConfig('/project-a', [makeService('api', { host }), makeService('web', { host })]), host };
+        const started = Date.now();
+        await assert.rejects(allocateAssignments(config, null, ['api', 'web'], NO_RUNNING), new RegExp(`^Error: ${message}`), host);
+        // No name lookup for a literal address, so no DNS wait either.
+        if (host === '192.0.2.1') assert.ok(Date.now() - started < 2_000, `${host} took ${Date.now() - started} ms`);
+      }
+      const ownHost = makeConfig('/project-a', [makeService('api', { host: '192.0.2.1' })]);
+      await assert.rejects(allocateAssignments(ownHost, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.1" \(services\.api\.host in portler\.yml\)/);
+      const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
+      const shared = { ...makeConfig('/project-a', [makeService('api', { localUrlHost: 'localhost' })]), share };
+      await assert.rejects(allocateAssignments(shared, null, ['api'], NO_RUNNING), /^Error: host "192\.0\.2\.7" \(--share tailscale\) is not an address on this machine/);
+      const both = { ...makeConfig('/project-a', [makeService('api', { host: '192.0.2.7', localUrlHost: 'localhost' })]), share };
+      await assert.rejects(
+        allocateAssignments(both, null, ['api'], NO_RUNNING),
+        /^Error: host "192\.0\.2\.7" \(services\.api\.host in portler\.yml, --share tailscale\) is not an address on this machine: [^.]+\. Use an address/,
+      );
+    });
+    assert.deepEqual((await readRegistry()).ports, {}, 'nothing reserved');
+  });
+
+  it('checks a host as the port probes use it, and skips a running service that keeps a known port', async () => {
+    assert.equal(await hostProblem('localhost'), undefined, 'localhost is probed on 127.0.0.1');
+    assert.equal(await hostProblem('127.0.0.1', 'udp'), undefined);
+    assert.equal(await hostProblem('127.0.0.1', 'tcp+udp'), undefined);
+    assert.match((await hostProblem('fe80::1'))!, /needs a zone/);
+    const bad = makeService('api', { host: '192.0.2.1' });
+    const running = new Set(['api']);
+    const kept = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running, { recorded: { api: { port: 23999 } } });
+    assert.equal(kept.api!.port, 23999, 'a running service with a recorded port keeps it, unchecked');
+    const byState = await allocateAssignments(makeConfig('/project-a', [bad]), makeState('/project-a', { api: 23998 }), [], running);
+    assert.equal(byState.api!.port, 23998, 'or one state.json records');
+    await writeRegistry(registryOf(reservation('/project-a', 'api', 23997)));
+    const byRegistry = await allocateAssignments(makeConfig('/project-a', [bad]), null, [], running);
+    assert.equal(byRegistry.api!.port, 23997, 'or its own registry entry');
+    await writeRegistry({ version: 1, ports: {} });
+    const aborted = new AbortController();
+    aborted.abort(new Error('stopped by Ctrl-C'));
+    await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, ['api'], NO_RUNNING, { signal: aborted.signal }), /stopped by Ctrl-C/);
+    if (process.platform === 'linux' && (await hostProblem('::1')) === undefined) {
+      // Linux binds a multicast address for UDP only.
+      assert.equal(await hostProblem('ff02::1%lo', 'udp'), undefined);
+      assert.ok(await hostProblem('ff02::1%lo', 'tcp'));
+    }
+    await assert.rejects(allocateAssignments(makeConfig('/project-a', [bad]), null, [], running), /^Error: host "192\.0\.2\.1"/, 'without a known port it is probed, so its host is checked');
+    const share = { target: 'tailscale', addresses: ['192.0.2.7'], urlHost: '192.0.2.7', hostNames: ['192.0.2.7'], tailnetOnly: false };
+    await assert.rejects(
+      allocateAssignments({ ...makeConfig('/project-a', [makeService('web', { localUrlHost: 'localhost' })]), share }, null, ['web'], NO_RUNNING),
+      /--share tailscale\) is not an address on this machine: no network interface of this machine has it\. Run "portler down", then start again with --share/,
+    );
+  });
+
+  it('says a port_range is too small for the services, or below 1024 on Linux, instead of "no free ports"', async () => {
+    const { port: freePort, close } = await occupyPort();
+    await close();
+    const tooSmall = { ...makeConfig('/project-a', [makeService('a'), makeService('b')]), portRange: { start: freePort, end: freePort } };
+    await assert.rejects(
+      allocateAssignments(tooSmall, null, ['a', 'b'], NO_RUNNING),
+      new RegExp(`^Error: port_range ${freePort}-${freePort} has 1 port, but 2 services need one \\(a, b\\); make the range larger$`),
+    );
+    const unprivileged = await fs.readFile('/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8').then(Number, () => 0);
+    if (process.platform === 'linux' && process.getuid?.() !== 0 && unprivileged > 81) {
+      const low = { ...makeConfig('/project-a', [makeService('a')]), portRange: { start: 80, end: 81 } };
+      await assert.rejects(allocateAssignments(low, null, ['a'], NO_RUNNING), /port_range 80-81 lies below \d+, where on Linux only root may open a port/);
+    }
   });
 
   it('moves to a new port when the previous state port is occupied', async () => {
@@ -207,6 +321,57 @@ describe('allocateAssignments', () => {
       assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port);
     } finally {
       await new Promise((resolve) => squatter.close(resolve));
+    }
+  });
+
+  // macOS lets a socket bind 127.0.0.1:P while another holds 0.0.0.0:P (and the reverse), so each needs its own probe.
+  it('skips a port another process holds on the IPv4 wildcard or loopback, whichever the service binds', async (t) => {
+    const cases: { holder: string; ipv6Only?: boolean; service: Partial<ServiceConfig>; probeHost: string }[] = [
+      { holder: '0.0.0.0', service: {}, probeHost: '127.0.0.1' },
+      { holder: '0.0.0.0', service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
+      { holder: '0.0.0.0', service: { host: '0.0.0.0', urlHost: '127.0.0.1' }, probeHost: '0.0.0.0' },
+      { holder: '127.0.0.1', service: { host: '0.0.0.0', urlHost: '192.0.2.1' }, probeHost: '0.0.0.0' },
+      { holder: '::', ipv6Only: false, service: { urlHost: '127.0.0.1' }, probeHost: '127.0.0.1' },
+      { holder: '::', ipv6Only: true, service: { host: '::1', urlHost: '::1' }, probeHost: '::1' },
+      { holder: '0.0.0.0', service: { host: '::' }, probeHost: '::' },
+      { holder: '127.0.0.1', service: { host: '::' }, probeHost: '::' },
+    ];
+    for (const { holder, ipv6Only, service, probeHost } of cases) {
+      const label = `held on ${holder}${ipv6Only ? ' (IPv6 only)' : ''}, service ${JSON.stringify(service)}`;
+      const port = await findFreePort();
+      const squatter = net.createServer();
+      const bound = await new Promise<boolean>((resolve) => {
+        squatter.once('error', () => resolve(false));
+        squatter.listen({ port, host: holder, ...(ipv6Only === undefined ? {} : { ipv6Only }) }, () => resolve(true));
+      });
+      if (!bound) {
+        t.diagnostic(`skipped ${label}: cannot bind ${holder} on this machine`);
+        continue;
+      }
+      try {
+        assert.equal(await isPortFree(port, probeHost), false, `isPortFree(${probeHost}): ${label}`);
+        const config = makeConfig('/project-wildcard', [makeService('web', { port, preferDeclaredPort: true, ...service })]);
+        assert.notEqual((await allocateAssignments(config, null, ['web'], NO_RUNNING)).web!.port, port, label);
+      } finally {
+        await new Promise((resolve) => squatter.close(resolve));
+      }
+    }
+  });
+
+  // macOS lets an unprivileged program bind 0.0.0.0:80 but not 127.0.0.1:80 (EACCES): the extra probes must not refuse it.
+  it('calls a privileged port free exactly when the service itself could bind it', async (t) => {
+    const bindCode = (port: number, host: string) => new Promise<string>((resolve) => {
+      const server = net.createServer();
+      server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'error'));
+      server.listen({ port, host, exclusive: true }, () => server.close(() => resolve('ok')));
+    });
+    for (const host of ['0.0.0.0', '::']) {
+      const code = await bindCode(81, host);
+      if (code === 'EADDRINUSE' || code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT') {
+        t.diagnostic(`skipped ${host}: ${code}`);
+        continue;
+      }
+      assert.equal(await isPortFree(81, host), code === 'ok', `${host} binds with ${code}`);
     }
   });
 
@@ -368,7 +533,10 @@ describe('own-port reclaim respects in-flight reservations', () => {
     const port = await findFreePort();
     const projectDir = '/project-reclaim';
     await writeRegistry(registryOf(reservation(projectDir, 'web', port)));
-    const config = makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]);
+    const config = {
+      ...makeConfig(projectDir, [makeService('api', { port: 4000 }), makeService('web', { port: 3000 })]),
+      portRange: { start: 1024, end: 65_535 },
+    };
 
     const assignments = await allocateAssignments(config, makeState(projectDir, { api: port }), ['api', 'web'], NO_RUNNING);
 

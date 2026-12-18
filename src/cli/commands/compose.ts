@@ -38,7 +38,7 @@ export async function commandCompose(args: ParsedArgs): Promise<number> {
   });
 
   const rendered = renderCompose(finalConfig, selectedNames, {
-    ...(input.release ? { releaseName: input.release.name } : {}),
+    ...(input.release ? { release: input.release } : {}),
     embeddedRelease: input.embeddedRelease,
   });
 

@@ -4,14 +4,16 @@ import path from 'node:path';
 import {
   assertReleaseMinVersion,
   loadReleaseManifest,
+  releaseProjectName,
   verifyPortlerConfigSha256,
   type ReleaseManifest,
 } from '../compose/index.ts';
 import { findConfigFile, loadConfig, loadConfigFromText, withReleaseVolumeRoot } from '../config/index.ts';
+import { ConfigNotFoundError } from '../config/loader.ts';
 import { defaultDockerContainer } from '../config/naming.ts';
-import { didYouMean } from '../util/suggest.ts';
+import { ownBuild } from '../config/docker.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
-import { noCommandForImage } from './services.ts';
+import { noCommandForImage, unknownService } from './services.ts';
 import { UsageError } from './args.ts';
 
 export interface LoadedRenderInput {
@@ -36,7 +38,10 @@ async function resolveExternalReleaseConfig(
     const inside = relative !== undefined && relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
     if (inside && (await fs.stat(resolved!)).isFile()) return resolved!;
   }
-  return findConfigFile(cwd);
+  // Run in the folder above, the --release path would name another file: no hint to move there.
+  return findConfigFile(cwd).catch((error: unknown) => {
+    throw error instanceof ConfigNotFoundError ? new Error(error.fact) : error;
+  });
 }
 
 /** Loads either a verified `--release` manifest or a local `portler.yml` without reading `PORTLER_VOLUME_SET`. */
@@ -63,7 +68,7 @@ export async function loadRenderInput(
         volumeSetEnv: false,
         allowFilePresets: false,
       });
-      return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: true, warnings };
+      return { config: { ...withReleaseVolumeRoot(config), releaseScope: config.name ?? releaseProjectName(release.name) }, release, releaseLabel, embeddedRelease: true, warnings };
     }
 
     const filePath = await resolveExternalReleaseConfig(cwd, options.file, release.portler.path);
@@ -87,7 +92,7 @@ export async function loadRenderInput(
       // portler.sha256 covers portler.yml only, not the preset files it points to.
       allowFilePresets: release.portler.sha256 === undefined,
     });
-    return { config: withReleaseVolumeRoot(config), release, releaseLabel, embeddedRelease: false, warnings };
+    return { config: { ...withReleaseVolumeRoot(config), releaseScope: config.name ?? releaseProjectName(release.name) }, release, releaseLabel, embeddedRelease: false, warnings };
   }
 
   const config = await loadConfig(cwd, options.file, {
@@ -112,10 +117,11 @@ export function applyPinnedImages(
     if (!service) continue;
 
     const docker: DockerConfig = service.docker
-      ? { ...service.docker, image, imageExplicit: true }
+      ? { ...service.docker, image, imageExplicit: true, ...(ownBuild(service.docker) ? { pinnedBuild: true as const } : {}) }
       : {
           image,
           imageExplicit: true,
+          pinnedBuild: true,
           containerName: defaultDockerContainer(config.projectDir, name),
           volumes: [],
           env: {},
@@ -135,7 +141,7 @@ export function validateRenderImageFlags(
   const known = Object.keys(config.services);
   for (const name of Object.keys(images)) {
     if (!Object.hasOwn(config.services, name)) {
-      throw new Error(`--image: unknown service "${name}"${didYouMean(name, known)}`);
+      throw new UsageError(`--image: ${unknownService(name, known).message}`);
     }
     if (!selected.has(name)) {
       throw new Error(

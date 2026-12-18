@@ -7,8 +7,9 @@ import { parseDotEnv } from '../parse/dotenv.ts';
 import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
 import { pathExists } from '../util/fs.ts';
+import { CONFIG_FILE_NAMES, findConfigUpward } from './find.ts';
 import { didYouMean } from '../util/suggest.ts';
-import { REFERENCE_PROPERTIES } from '../env/resolve.ts';
+import { PORTLER_REFERENCE, REFERENCE_PROPERTIES } from '../env/resolve.ts';
 import { findDependencyCycle, normalizeDependsOn } from './dependencies.ts';
 import { normalizeEnvSpecs, withGeneratedValues } from './env-spec.ts';
 import { generatedSecret } from '../env/generated-secrets.ts';
@@ -31,7 +32,7 @@ import {
   optionalPort,
   optionalString,
 } from './scalars.ts';
-import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap, WorktreeVolumes } from '../types/index.ts';
+import type { EnvMap, PortlerConfig, PortRange, PortTransport, ServiceConfig, TaskConfig, UnknownMap, UnlinkedWorktree, WorktreeVolumes } from '../types/index.ts';
 
 const PORT_RANGE_KEYS = ['start', 'end'];
 
@@ -85,6 +86,28 @@ function validateServiceName(serviceName: string): void {
   }
 }
 
+/**
+ * Why an http healthcheck url (as written, before references resolve) can never be checked, or null. One that starts
+ * with a reference (`${api.url}/health`) or is exactly one (`self.url`) is checked once it resolves.
+ */
+function httpUrlProblem(url: string, service: ServiceConfig): string | null {
+  if (url.startsWith('${') || /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/.test(url)) return null;
+  const port = service.port === undefined || !usesTcp(service) ? '8080' : '${self.port}';
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1];
+  if (scheme === undefined) {
+    // `localhost:3000/health` or `api.internal/health` names a host already; `healthz` is a path.
+    const host = /^(localhost\b|[^/]*[.:])/.test(url);
+    return `has no http:// or https://, so no check can reach it; give a full URL such as "http://${host ? url : `localhost:${port}/${url}`}"`;
+  }
+  if (!['http', 'https'].includes(scheme.toLowerCase())) return `uses ${scheme}://; an http healthcheck needs http:// or https://`;
+  const rest = url.slice(scheme.length + 3);
+  // References in the host (`http://${self.host}:${self.port}`) are checked once they resolve.
+  if (rest === '' || /^[/?#:]/.test(rest) || (!url.includes('${') && !URL.canParse(url))) {
+    return `has no host; give a full URL such as "${scheme}://localhost:${port}${rest.replace(/^[^/?#]*/, '') || '/'}"`;
+  }
+  return null;
+}
+
 function validateHealthcheckShape(service: ServiceConfig): void {
   const healthcheck = service.healthcheck;
   if (!healthcheck || healthcheck.type === 'none') return;
@@ -94,6 +117,21 @@ function validateHealthcheckShape(service: ServiceConfig): void {
   }
   if (healthcheck.type === 'tcp' && service.port === undefined) {
     throw new Error(`services.${service.name}.healthcheck type "tcp" requires services.${service.name}.port`);
+  }
+  // A URL without a host would never get an answer, and no probe can be rendered from it.
+  if (healthcheck.type === 'http' && healthcheck.url?.startsWith('/')) {
+    throw new Error(
+      `services.${service.name}.healthcheck.url "${healthcheck.url}" is only a path; give a full URL such as ` +
+        (service.port === undefined || !usesTcp(service)
+          ? `"http://localhost:8080${healthcheck.url}"`
+          : `"http://localhost:\${self.port}${healthcheck.url}", or leave out url to check the port`),
+    );
+  }
+  if (healthcheck.type === 'http' && healthcheck.url && !healthcheck.url.startsWith('/')) {
+    const problem = httpUrlProblem(healthcheck.url, service);
+    if (problem) {
+      throw new Error(`services.${service.name}.healthcheck.url "${healthcheck.url}" ${problem}`);
+    }
   }
   if (healthcheck.type === 'http' && !healthcheck.url && service.port === undefined) {
     throw new Error(`services.${service.name}.healthcheck type "http" requires a url or services.${service.name}.port`);
@@ -209,8 +247,13 @@ function warnOnce(message: string): void {
 }
 
 async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolumes = 'fork'): Promise<Pick<PortlerConfig,
-  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource'>> {
-  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, warnOnce), releaseVolumeRoot(projectDir)]);
+  'volumeRoot' | 'releaseVolumeRoot' | 'checkoutSource' | 'secretsRoot' | 'secretsSource' | 'unlinkedWorktree'>> {
+  let unlinked: UnlinkedWorktree | undefined;
+  const untrusted = (message: string, worktree?: UnlinkedWorktree): void => {
+    unlinked = worktree;
+    warnOnce(message);
+  };
+  const [linked, release] = await Promise.all([resolveLinkedCheckout(projectDir, untrusted), releaseVolumeRoot(projectDir)]);
   // A Workler clone never writes to its source, so it cannot share the source's volumes.
   const shares = linked?.kind === 'worktree' && worktreeVolumes === 'share';
   const volumeRoot = shares ? linked.source : projectDir;
@@ -224,10 +267,11 @@ async function checkoutScope(projectDir: string, worktreeVolumes: WorktreeVolume
     // so --prod and renders get the same values; a value only the source has is read, so a copy keeps its password.
     ...(linked && !shares && release !== volumeRoot ? { secretsRoot: release } : {}),
     ...(sourceSecrets !== undefined && release !== sourceSecrets ? { secretsSource: sourceSecrets } : {}),
+    ...(unlinked === undefined ? {} : { unlinkedWorktree: unlinked }),
   };
 }
 
-export const CONFIG_FILE_NAMES = ['portler.yml', 'portler.yaml'] as const;
+export { CONFIG_FILE_NAMES } from './find.ts';
 
 export async function findConfigFile(projectDir: string, explicitFile?: string): Promise<string> {
   if (explicitFile) {
@@ -241,7 +285,26 @@ export async function findConfigFile(projectDir: string, explicitFile?: string):
     if (await pathExists(filePath)) return filePath;
   }
 
-  throw new Error('could not find portler.yml in the current directory');
+  // Other commands than `exec` take the working folder as the project folder, also with --file.
+  const above = (await findConfigUpward(projectDir)).file;
+  throw new ConfigNotFoundError(above === undefined ? undefined : { file: above, dir: path.dirname(above) });
+}
+
+/** No portler.yml in the project folder; `above` is the one in a folder above it, within the git checkout. */
+export class ConfigNotFoundError extends Error {
+  override name = 'ConfigNotFoundError';
+  /** `could not find portler.yml in the current directory`, without the hint about the one above. */
+  readonly fact = 'could not find portler.yml in the current directory';
+  readonly above?: { file: string; dir: string };
+
+  constructor(above?: { file: string; dir: string }) {
+    super(
+      above === undefined
+        ? 'could not find portler.yml in the current directory'
+        : `could not find portler.yml in the current directory; ${above.file} is in a folder above it: run this command in ${above.dir}`,
+    );
+    if (above !== undefined) this.above = above;
+  }
 }
 
 export interface LoadConfigOptions {
@@ -251,10 +314,67 @@ export interface LoadConfigOptions {
   volumeSetEnv?: boolean;
   /** Set false to reject file-path `use:` presets, for self-contained embedded release manifests. */
   allowFilePresets?: boolean;
+  /** Load a portler.yml without services that has other work (servicesOf); by default it fails with NoServicesError. */
+  allowNoServices?: boolean;
+}
+
+/** portler.yml has no services, only tasks, a top-level runtime or setup, and the command needs a service. */
+export class NoServicesError extends Error {
+  override name = 'NoServicesError';
+  /** `<file> has no services`, without what the file has instead. */
+  fact = '';
+  /** `It only has "runtime:"; use portler exec -- <command>`: what the file has instead. */
+  hint = '';
+}
+
+/** Top-level keys that give portler.yml something to do without a service, with the command that does it. */
+const WORK_WITHOUT_SERVICES: ReadonlyArray<[key: string, command: string]> = [
+  ['tasks', 'portler run <task>'],
+  ['runtime', 'portler exec -- <command>'],
+  ['setup', 'portler setup'],
+];
+
+function isEmpty(value: unknown): boolean {
+  return value === undefined || value === null || value === '' || (Array.isArray(value) ? value.length === 0 : isObject(value) && Object.keys(value).length === 0);
+}
+
+/** The `services:` mapping, empty when portler.yml has none but has tasks, a top-level runtime or setup. Throws when
+ * it has neither, or `services:` is not a mapping. */
+export function servicesOf(root: UnknownMap, file: string): UnknownMap {
+  const services = root.services ?? {};
+  if (!isObject(services) || (Object.keys(services).length === 0 && !WORK_WITHOUT_SERVICES.some(([key]) => !isEmpty(root[key])))) {
+    throw new Error(`${file} must contain a top-level "services:" mapping with at least one service, or "tasks:", a top-level "runtime:" or "setup:"`);
+  }
+  return services;
+}
+
+function listOf(items: string[], type: 'conjunction' | 'disjunction'): string {
+  return new Intl.ListFormat('en', { style: 'long', type }).format(items).replace(/, (and|or) /, ' $1 ');
+}
+
+function noServices(root: UnknownMap, file: string): NoServicesError {
+  const work = WORK_WITHOUT_SERVICES.filter(([key]) => !isEmpty(root[key]));
+  const hint = `It only has ${listOf(work.map(([key]) => `"${key}:"`), 'conjunction')}; use ${listOf(work.map(([, command]) => command), 'disjunction')}`;
+  const error = new NoServicesError(`${file} has no services, which this command needs. ${hint}`);
+  error.fact = `${file} has no services`;
+  error.hint = hint;
+  return error;
+}
+
+/**
+ * A URL scheme (RFC 3986): Portler cannot know which ones the app speaks, only that the URL it prints is one. Schemes
+ * are case-insensitive; Portler writes them in lowercase, as URLs usually do.
+ */
+function optionalProtocol(value: unknown, name: string): string | undefined {
+  const protocol = optionalString(value, name);
+  if (protocol === undefined || /^[a-z][a-z0-9+.-]*$/i.test(protocol)) return protocol?.toLowerCase();
+  const scheme = /^([a-z][a-z0-9+.-]*):\/*$/i.exec(protocol)?.[1]?.toLowerCase();
+  throw new Error(`${name} "${protocol}" is not a URL scheme: use letters, digits, "+", "." or "-", starting with a letter${scheme ? ` ("${scheme}", without "://")` : ''}`);
 }
 
 // `name:` goes into Docker object names as-is under --prod. No "--" and no trailing "-",
 // so PROJECT_NAME_BOUNDARY stays unambiguous.
+
 function normalizeProjectName(value: unknown): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string' || !/^[a-z0-9](?:[a-z0-9_.-]{0,38}[a-z0-9])?$/.test(value) || value.includes(VOLUME_SET_SEPARATOR)) {
@@ -285,14 +405,12 @@ export async function loadConfigFromText(
   }
   assertKnownKeys(root, TOP_LEVEL_KEYS, '');
 
-  const servicesRoot = root.services;
-  if (!isObject(servicesRoot)) {
-    throw new Error(`${path.basename(filePath)} must contain a top-level "services:" mapping with at least one service`);
-  }
+  const servicesRoot = servicesOf(root, path.basename(filePath));
+  if (Object.keys(servicesRoot).length === 0 && !options.allowNoServices) throw noServices(root, path.basename(filePath));
 
   const host = optionalString(root.host, 'host') ?? '127.0.0.1';
   const urlHost = optionalString(root.url_host, 'url_host') ?? 'localhost';
-  const protocol = optionalString(root.protocol, 'protocol') ?? 'http';
+  const protocol = optionalProtocol(root.protocol, 'protocol') ?? 'http';
   const preferDeclaredPort = optionalBoolean(root.prefer_declared_port, 'prefer_declared_port', false);
   const name = normalizeProjectName(root.name);
   const dockerNetwork = optionalString(root.docker_network, 'docker_network');
@@ -339,8 +457,10 @@ export async function loadConfigFromText(
 
     if (!isObject(writtenService)) throw new Error(`services.${serviceName} must be an object`);
     assertKnownKeys(writtenService, SERVICE_KEYS, `services.${serviceName}.`);
-    if (serviceName === 'self' || serviceName === 'env') {
-      const meaning = serviceName === 'self' ? '${self.port} names the service itself' : '${env.KEY} reads a service\'s own env in its exports';
+    if (serviceName === 'self' || serviceName === 'env' || serviceName === PORTLER_REFERENCE) {
+      const meaning = serviceName === 'self'
+        ? '${self.port} names the service itself'
+        : serviceName === 'env' ? '${env.KEY} reads a service\'s own env in its exports' : '${portler.checkout_id} names this checkout';
       throw new Error(`service name "${serviceName}" is reserved (${meaning}); rename the service`);
     }
     const rawService = await applyServicePreset(writtenService, serviceName, projectDir, { allowFilePresets: options.allowFilePresets });
@@ -353,7 +473,7 @@ export async function loadConfigFromText(
 
     const serviceHost = optionalString(rawService.host, `services.${serviceName}.host`) ?? host;
     const serviceUrlHost = optionalString(rawService.url_host, `services.${serviceName}.url_host`) ?? urlHost;
-    const serviceProtocol = optionalString(rawService.protocol, `services.${serviceName}.protocol`) ?? protocol;
+    const serviceProtocol = optionalProtocol(rawService.protocol, `services.${serviceName}.protocol`) ?? protocol;
     const port = optionalPort(rawService.port, `services.${serviceName}.port`);
     const transport = normalizeTransport(rawService.transport, serviceName, port);
     const command = optionalString(rawService.command, `services.${serviceName}.command`);
@@ -415,7 +535,7 @@ export async function loadConfigFromText(
       if (!config.services[dependency.service]) {
         throw new Error(
           `service "${service.name}" depends on unknown service "${dependency.service}"` +
-            `${didYouMean(dependency.service, knownServices)}. Available services: ${knownServices.join(', ')}.`,
+            `${didYouMean(dependency.service, knownServices)}. Available services: ${knownServices.join(', ') || '(none)'}.`,
         );
       }
     }
@@ -428,11 +548,9 @@ export async function loadConfigFromText(
     );
   }
 
-  if (knownServices.length === 0) throw new Error(`${path.basename(filePath)} has no services`);
-
   for (const name of config.prod?.services ?? []) {
     if (!config.services[name]) {
-      throw new Error(`prod.services names unknown service "${name}"${didYouMean(name, knownServices)}. Available services: ${knownServices.join(', ')}.`);
+      throw new Error(`prod.services names unknown service "${name}"${didYouMean(name, knownServices)}. Available services: ${knownServices.join(', ') || '(none)'}.`);
     }
   }
 

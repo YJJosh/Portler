@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
-import { parseArgs } from '../src/cli/args.ts';
+import { parseArgs, UsageError } from '../src/cli/args.ts';
 import { buildStartEnv, selectStartService } from '../src/cli/commands/start.ts';
 import { main } from '../src/cli/index.ts';
 import { loadConfig } from '../src/config/loader.ts';
@@ -195,8 +195,9 @@ services:
 
   it('lists candidates and rejects Docker, missing commands and multiple selections', async () => {
     const cfg = await config('services: {api: {command: echo}, web: {command: echo}, db: {image: postgres:16}, empty: {port: 3000}}');
-    assert.throws(() => selectStartService(cfg, []), /Candidates: api, web/);
-    assert.throws(() => selectStartService(cfg, ['missing']), /unknown service "missing".*Candidates: api, web/);
+    const usage = (message: string) => (error: unknown) => error instanceof UsageError && error.message === message;
+    assert.throws(() => selectStartService(cfg, []), usage('start requires a service name. Services it can start: api, web.'));
+    assert.throws(() => selectStartService(cfg, ['missing']), usage('unknown service "missing". Available services: api, web, db, empty.'));
     assert.throws(() => selectStartService(cfg, ['db']), /start is for local processes/);
     assert.throws(() => selectStartService(cfg, ['empty']), /has no command/);
     assert.throws(() => selectStartService(cfg, ['api', 'web']), /exactly one service/);

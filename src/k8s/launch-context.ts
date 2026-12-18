@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,7 +6,7 @@ import { projectStatePath } from '../state/index.ts';
 import { runCommand } from '../util/exec.ts';
 import type { CommandRunner } from '../util/exec.ts';
 import { isObject, isString } from '../util/guards.ts';
-import { readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
+import { CorruptStateFileError, readValidatedJsonFile, writeJsonFile } from '../util/json-file.ts';
 import { clusterForContext, contextExists, detectCluster } from './cluster.ts';
 import type { ClusterInfo } from './cluster.ts';
 import { projectDeploymentNames } from './kubectl.ts';
@@ -45,12 +45,24 @@ function isLaunchContextFile(value: unknown): value is LaunchContextFile {
   );
 }
 
-function readLaunchRecord(projectDir: string): Promise<LaunchContextFile | null> {
-  // A copied checkout may carry the source project's `.portler/`; never act on its cluster.
-  return readValidatedJsonFile(
-    launchContextPath(projectDir),
-    'Portler Kubernetes context file',
-    (value): value is LaunchContextFile => isLaunchContextFile(value) && value.project === projectDir,
+const DESCRIPTION = 'Portler Kubernetes context file';
+
+/** Null when there is none. One written for another folder (a copied or moved checkout) throws, saying which: what it
+ * records may still run in that cluster, so Portler neither acts on it from here nor forgets it. */
+async function readLaunchRecord(projectDir: string): Promise<LaunchContextFile | null> {
+  const file = launchContextPath(projectDir);
+  const record = await readValidatedJsonFile(file, DESCRIPTION, isLaunchContextFile);
+  if (record === null || record.project === projectDir) return record;
+  const where = `kubectl context "${record.context}" (namespace ${record.namespace})`;
+  throw new CorruptStateFileError(
+    file,
+    DESCRIPTION,
+    existsSync(record.project)
+      ? `it was written for ${record.project}, so this folder is a copy: what "portler up k8s" started there runs in ${where} ` +
+          'and belongs to that folder, manage it there. "portler clean --force" here resets only this copy\'s state'
+      : `it was written for ${record.project}, which no longer exists, so this folder was moved: what "portler up k8s" ` +
+          `started there may still run in ${where}. Move the folder back to ${record.project} and run "portler down k8s" there`,
+    '',
   );
 }
 

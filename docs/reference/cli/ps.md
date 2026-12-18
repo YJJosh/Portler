@@ -15,6 +15,8 @@ With service names, filters the rows to those services. When the project has a t
 
 If `portler.yml` cannot be loaded but `.portler/` exists, `ps` warns and lists what `.portler/pids.json` records (without service names).
 
+While `up`, `up k8s` or `restart` has not started any service yet (setup steps, an image build), `ps` says that this command is starting them (`--json` still prints an empty list).
+
 Prints one row per running service with:
 
 - **mode** — `local`, `docker`, or `k8s` for a port-forward started by `up k8s`, with `(prod)` when the service was started with `--prod`
@@ -30,6 +32,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 | Status | Meaning |
 |---|---|
 | `running` | The recorded process is alive and is the one Portler started (its start time matches). |
+| `starting` | Running, but the `up` or `restart` that started it still waits for it to be ready: its image pull, its container start or its healthcheck. Shown only while that same command still runs and holds the project's lifecycle lock; a run that died before the service was ready leaves it as `running`, also while a later command holds the lock. `up k8s` shows its port-forwards and proxy as `starting` the same way. |
 | `running (container)` | A Docker service whose supervising `docker run` process is gone, but whose container runs on, labelled with this project and this service. |
 | `running (group)` | The leader has exited but its group still has live members (or cannot be confirmed gone). Ownership is unverified; `ps` warns, and `up` keeps the entry instead of starting another copy. This is not permission to signal the group. |
 | `dead (stale)` | The process and its group have exited (including zombie-only groups on Linux), or its pid now belongs to an unrelated process, with no live owned container remaining. |
@@ -39,7 +42,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 
 ## JSON
 
-`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table; `cluster` also for an `unknown` row whose cluster could not be asked), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr. When the cluster `up k8s` deployed to could not be asked, `ps` still prints the list and exits 3 (see [exit codes](/reference/cli/#exit-codes)).
+`--json` prints `{"services": [...]}`, one object per row, and `{"services": []}` when nothing runs. Each has `name`, `mode` (`local`, `docker` or `k8s`), `prod` (`true` for `--prod`), `pid` (`null` for a cluster row), `status` (`running`, `dead` or `unknown`; a `starting` service has `status` `running`), `via` (for `running`: `pid`, `group`, `container` or `cluster`, as in the table; `cluster` also for an `unknown` row whose cluster could not be asked), `starting` (`true` while the table shows `starting`), `port`, `transport` (`tcp`, `udp` or `tcp+udp`, from `portler.yml` as it is now; `null` without a port or when `portler.yml` no longer has the service), `url`, `shared` (`yes`, `not reachable`, `unknown`, or `null` when not shared), `container` and `image`. Warnings stay on stderr. When the cluster `up k8s` deployed to could not be asked, `ps` still prints the list and exits 3 (see [exit codes](/reference/cli/#exit-codes)).
 
 ## Example
 
@@ -54,7 +57,7 @@ backend   local (prod)   4322  running  51235  http://localhost:51235  -
 
 `portler ps --all` (or `-a`) lists every project Portler knows on this machine, from any folder, also the home folder. It reads only: it starts, stops, unpauses and deletes nothing. It takes no service names and no `--file`.
 
-A project is known once `up` or `restart` ran in it: Portler keeps a small record of it in `~/.portler/projects/` (its folder and the `portler.yml` it read), which `down` keeps and [`clean --global`](/reference/cli/clean) drops once the folder is gone and nothing of it is recorded as running. Projects that run but have no record yet (started by Portler 0.7 or older) are found by the copy of their `pids.json` in `~/.portler/runs/` and by their ports in `~/.portler/ports.json`.
+A project is known once `up` or `restart` ran in it and wrote its ports and state (one that failed before that, for example on a folder it could not write, is not listed): Portler keeps a small record of it in `~/.portler/projects/` (its folder and the `portler.yml` it read), which `down` keeps and [`clean --global`](/reference/cli/clean) drops once the folder is gone and nothing of it is recorded as running. Projects that run but have no record yet (started by Portler 0.7 or older) are found by the copy of their `pids.json` in `~/.portler/runs/` and by their ports in `~/.portler/ports.json`.
 
 For each project it checks, as `ps` does, whether each recorded service still runs, and loads its `portler.yml` read-only. What it cannot check is a warning on stderr, and the list goes on:
 
@@ -66,7 +69,7 @@ For each project it checks, as `ps` does, whether each recorded service still ru
 
 Ctrl-C stops the lookups it started and exits 130.
 
-Running projects come first, each with its running services, then the stopped ones in one table:
+Running projects come first, each with its running services, then the stopped ones in one table. A project is called by its folder's name, as in [`down --all`](/reference/cli/down#every-project-down-all) and [`volumes --all`](/reference/cli/volumes#volumes-all), so two checkouts of one app in differently named folders have two names (the path after it tells apart two with the same folder name); when the `name:` in its `portler.yml` differs, it follows in parentheses:
 
 ```text
 $ portler ps -a
@@ -76,27 +79,36 @@ shop  running  ~/code/shop  (volume set: demo)
   web      local   running  51764  http://localhost:51764
   db       docker  running  51000  http://localhost:51000
 
+shop-copy (name: shop)  running  ~/code/shop-copy
+  SERVICE  MODE   STATUS   PORT   URL
+  -------  -----  -------  -----  ----------------------
+  web      local  running  51790  http://localhost:51790
+
 STOPPED  LAST UP           FOLDER
 -------  ----------------  ------------------------------------------
 blog     2026-12-17 07:15  ~/code/blog
 broken   2026-12-17 07:15  ~/code/broken (portler.yml cannot be loaded)
 ```
 
+Columns line up by how wide text shows in a terminal, so names in Chinese, Japanese or Korean line up too. A name longer than 40 columns ends in `…`, and a folder longer than 80 has `…` in its middle, so one long one does not widen every row; `--json` has them whole.
+
 `--json` prints `{"projects": [...], "problems": [...]}`. `problems` lists global files that could not be read. Each project has:
 
 | Field | Meaning |
 | --- | --- |
 | `name` | `name:` from `portler.yml`, else the folder's name |
+| `folderName` | The folder's name: what the table, `down --all` and `volumes --all` call the project |
 | `dir` | The project folder (where `up` ran) |
 | `folder` | `present`, `gone` (proven missing) or `unknown` (cannot be checked) |
 | `status` | `running` (a service runs), `unknown` (none runs, but one or the project's state could not be checked) or `stopped` |
 | `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded (`error` is `null` when it loaded) |
 | `projectUrl` | The [proxy](/guide/proxy)'s URL, or `null` |
-| `lastUpAt` | When `up` or `restart` last ran there, or `null` for a project without a record |
+| `lastUpAt` | When `up` or `restart` last ran there, as an ISO time in UTC, or `null` for a project without a record. The table's `LAST UP` shows it in this machine's time zone |
+| `starting` | `true` while an `up`, `up k8s` or `restart` holds the project's lifecycle lock; a project in its setup steps then still has `status` `stopped`, and the table's `FOLDER` says which command starts it (`portler up is starting services, pid 1234`) |
 | `services` | One object per service, below |
 | `problems` | What could not be checked, as in the warnings |
 
-Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
+Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 
 - `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
 - `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;

@@ -55,6 +55,21 @@ When a [proxy block](/guide/proxy) exists, `proxy` can be referenced like a serv
 
 `self` names the service itself, in its own env, setup steps, healthcheck and exports: `${self.port}`, `${self.container}`. A service can also publish named values of its own with [`exports`](#exports).
 
+### One value per checkout
+
+`${portler.checkout_id}` is a short id of this checkout, the same on every run and different in each other checkout, git worktree or clone of the project. Use it to keep what the checkouts share apart, such as database names on one server, a Redis key prefix or a temp folder:
+
+```yaml
+env:
+  DB_NAME: app_${portler.checkout_id}        # app_1wh9lq2 here, app_1u9qesw in a worktree
+tasks:
+  cache-keys: redis-cli --scan --pattern "${portler.checkout_id}:*"
+```
+
+It works wherever references do (env values, setup steps, healthchecks, tasks), and services, setup steps and tasks also get it as `PORTLER_CHECKOUT_ID`, like the other [generated variables](/reference/environment). A service's own `command` resolves no references, so write `$PORTLER_CHECKOUT_ID` there; setup steps that run in the build of an image made from [`runtime:`](/guide/runtimes) are written into it as they are, so they get neither. It holds only lowercase letters and digits, at most 7 of them.
+
+It is the hash Portler already puts into this folder's container and network names (`portler-<folder>-<id>-<service>`), so a container and its database name tell the same checkout. A checkout keeps it while it stays in the same folder; a moved folder gets a new one, as its containers do. Under `--prod` with [`name:`](/guide/setup-and-production), containers take the name instead of the hash, and the id is a hash of the name: every release folder gets the same one, and it differs from the development one. Without `name:` it stays the folder's. `compose render` and `k8s render` resolve it by the same rule, and a render of a `--release` by the name its volumes carry (`name:`, else the release's), so it is the same in any folder. A rendered file carries only `env:` entries, not the generated `PORTLER_*` variables, so for a command that must also work there, give it an env entry such as `DB_SUFFIX: ${portler.checkout_id}` and read `$DB_SUFFIX`. It is not the hash in volume names, which [`worktrees.volumes: share`](/guide/volumes#git-worktrees-and-clones) makes the same for worktrees.
+
 ::: tip Typos don't leak through
 A bare dotted value like `example.com` stays literal, but if either half looks like a reference (`backnd.port`, `backend.prot`), Portler raises an error with a did-you-mean suggestion instead of silently passing the typo to your app.
 :::
@@ -66,13 +81,13 @@ env:
   LOG_PATTERN: "$${spring.application}-%d.log" # the app gets ${spring.application}-%d.log
 ```
 
-Portler takes one `$` away from `$${a.b}` and changes nothing else: any other `$$` stays as written. A `$` directly before a resolved value (`$5432`) cannot be written. In a [preset file](/guide/databases), `${self.name}` is filled in when the file loads, also when a `$` stands before it. A whole value that reads as a bare reference (`api.json` when `api` is a service, or `mail.host`) has no such form: give it through a [`use_env`](/reference/configuration) file or your shell.
+Portler takes one `$` away from `$${a.b}` (in an env value also from `$${}` and an unclosed `$${a.b`, see [service references](/reference/configuration#service-references)) and changes nothing else: any other `$$` stays as written. A `$` directly before a resolved value (`$5432`) cannot be written. In a [preset file](/guide/databases), `${self.name}` is filled in when the file loads, also when a `$` stands before it. A whole value that reads as a bare reference (`api.json` when `api` is a service, or `mail.host`) has no such form: give it through a [`use_env`](/reference/configuration) file or your shell.
 
 References only resolve for services that declare a `port` — a service without one has no assignment to point at. `name` and exports are the exceptions.
 
 ### One address for every mode
 
-`url`, `port` and `host` always describe the service from your machine. That is right for a browser, but a container cannot reach `localhost:51234`: it needs `postgres:5432`. `address` is the address as the **reader** sees it, so one value works everywhere:
+While Portler runs the project (`up`, `up docker`, `up k8s`, `portler env`, and a plain `k8s render`, which renders what `up k8s` applies), `url`, `port` and `host` describe the service from your machine. That is right for a browser, but a container cannot reach `localhost:51234`: it needs `postgres:5432`. `address` is the address as the **reader** sees it, so one value works everywhere:
 
 ```yaml
 env:
@@ -89,7 +104,9 @@ env:
 
 The last row works out of the box on Docker Desktop. On Linux, the local process must listen beyond `127.0.0.1` (`host: 0.0.0.0`) and the container needs a `host.docker.internal` entry. Usually both sides run in containers, or both locally, and neither matters.
 
-So the copies of `DATABASE_URL` that `docker.env` and `k8s.env` used to need are not needed any more. Keep `url` for addresses a browser opens, such as `VITE_API_URL: backend.url`.
+So the copies of `DATABASE_URL` that `docker.env` and `k8s.env` used to need are not needed any more. Keep `url` for addresses a browser opens on your machine, such as `VITE_API_URL: backend.url`.
+
+`compose render` (with or without flags) and `k8s render --prod` or `--release` allocate no host ports, so there is no host-side value to give. There, `url`, `url_host`, `local_url`, `host` and `port` are the in-network ones, like `address`: `${backend.url}` becomes `http://backend:8080` (service name and declared `port`), which a browser cannot open. For a browser-facing value in a deployment, set the public URL in `prod.env` (`VITE_API_URL: https://api.example.com`), or leave it blank there so the deployment supplies it, and render with `--prod`: `--release` alone does not apply `prod.env`.
 
 ### Exports
 
@@ -187,5 +204,5 @@ portler logs backend
 When you select services for `up`, their dependencies are included automatically and started in [dependency order](/guide/dependencies).
 
 ::: warning Reserved names
-`docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self` and `env` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
+`docker` and `k8s` cannot be used as service names — they select run modes on the command line (`portler up docker`). `self`, `env` and `portler` are reserved for references. When a `proxy:` block exists, `proxy` is reserved too.
 :::

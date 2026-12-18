@@ -8,12 +8,14 @@ import { sharesPort } from '../../share/settings.ts';
 import type { PidServiceInfo, PortlerConfig } from '../../types/index.ts';
 import type { ParsedArgs } from '../args.ts';
 import { runCommand, type CommandRunner } from '../../util/exec.ts';
+import { lifecycleLockHolder, STARTING_PURPOSES } from '../../state/lock.ts';
 import { loadConfigOrRecord } from '../recorded-project.ts';
 import { portLabel, printJson, printTable } from '../table.ts';
 import { selectServiceTargets } from '../services.ts';
 
 export async function commandPs(args: ParsedArgs): Promise<number> {
-  const { config, projectDir } = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
+  const loaded = await loadConfigOrRecord(args.file, 'ps', args.positionals.length === 0);
+  const { config, projectDir } = loaded;
   // Only filter when names were requested: pids.json may hold entries for
   // services that were since renamed or removed from portler.yml.
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
@@ -37,6 +39,10 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
     );
   }
   const exitCode = inQuestion ? 3 : 0;
+  // An entry is starting until its run saw it ready, and only while that run still holds the lock.
+  const holder = await lifecycleLockHolder(projectDir).catch(() => null);
+  const startingNow = (info: PidServiceInfo, entryLiveness: ServiceLiveness): boolean =>
+    holder !== null && info.startingBy === holder.pid && entryLiveness.status === 'running';
   // A dead local entry of a service that runs in the cluster shows as its cluster row.
   const kept = recorded.flatMap((entry, index) => (clusterNames.has(entry[0]) ? [] : [{ entry, liveness: recordedLiveness[index]! }]));
   const entries = kept.map(({ entry }) => entry);
@@ -44,7 +50,11 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
 
   if (entries.length === 0 && clusterOnly.length === 0) {
     if (args.json) printJson({ services: [] });
-    else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
+    else if (holder?.purpose !== undefined && STARTING_PURPOSES.includes(holder.purpose)) {
+      process.stdout.write(`[portler] no services are running yet: ${holder.purpose} (pid ${holder.pid}). Run "portler ps" again once it is done.\n`);
+    } else if (!loaded.config && loaded.noServices) {
+      process.stdout.write(`[portler] no services are running: ${loaded.noServices.fact}. ${loaded.noServices.hint}.\n`);
+    } else process.stdout.write('[portler] no services are running. Start some with "portler up -d".\n');
     return exitCode;
   }
 
@@ -61,6 +71,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
           pid: info.pid,
           status: entry.status,
           via: entry.status === 'running' ? entry.via : null,
+          starting: startingNow(info, entry),
           port: info.port ?? null,
           // kubectl port-forward carries TCP only; otherwise the transport comes from portler.yml as it is now.
           transport: info.port === undefined ? null : mode === 'k8s' ? 'tcp' : transportFromConfig(config, serviceName),
@@ -70,7 +81,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
           image: info.image ?? null,
         };
       }), ...clusterOnly.map(({ name, status }) => ({
-        name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster',
+        name, mode: 'k8s', prod: false, pid: null, status, via: 'cluster', starting: false,
         port: null, transport: null, url: null, shared: null, container: null, image: null,
       }))],
     });
@@ -92,7 +103,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
       serviceName,
       mode,
       String(info.pid),
-      statusLabel(liveness[index]!),
+      startingNow(info, liveness[index]!) ? 'starting' : statusLabel(liveness[index]!),
       info.port !== undefined ? portLabel(info.port, transport) : '-',
       info.url ?? '-',
       ...(hasShare ? [shared[index]!] : []),

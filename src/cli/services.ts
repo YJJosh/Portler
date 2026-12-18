@@ -3,6 +3,7 @@ import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { K8S_FORWARD_COMMAND } from '../k8s/index.ts';
 import { containerWorkdir } from '../runtime/dockerfile.ts';
 import { didYouMean } from '../util/suggest.ts';
+import { UsageError } from './args.ts';
 import type { PidServiceInfo, PortlerConfig } from '../types/index.ts';
 
 /** Strips a leading `docker`/`k8s` mode token. The loader rejects services with those names. */
@@ -82,6 +83,24 @@ export function validateGeneratedBuilds(config: PortlerConfig, selectedNames: st
   }
 }
 
+/** Before a launch makes volumes or pulls: a container whose config names no image, no build and no runtime would
+ * run an image name Portler made up. `fromBlock`: the run mode takes the container config from `docker:`;
+ * `imageFlag`: the command takes `--image`. */
+export function validateImages(config: PortlerConfig, selectedNames: readonly string[], options: { fromBlock: boolean; imageFlag: boolean }): void {
+  for (const serviceName of selectedNames) {
+    const service = config.services[serviceName]!;
+    if (!service.docker || service.docker.imageExplicit || service.docker.build) continue;
+    const pin = options.imageFlag ? ` Or pass --image ${serviceName}=<image>.` : '';
+    throw new Error(
+      options.fromBlock && service.dockerModeOverride !== undefined
+        ? `service "${serviceName}": its docker: block names no image. Give it image: or build: (or write "docker: <image>"), ` +
+            `or give services.${serviceName} a runtime: so Portler builds the image.${pin}`
+        : `service "${serviceName}" runs in a container (it has volumes: or type: docker) but names no image. ` +
+            `Add image: or build: to services.${serviceName}, or a runtime: so Portler builds the image.${pin}`,
+    );
+  }
+}
+
 /** Throws if a selected service runs. `alternative` is the command the user most likely
  * wanted (restart for local and Docker stacks), offered before `down`. */
 export function ensureNoOverlap(
@@ -102,6 +121,19 @@ export function ensureNoOverlap(
   }
 }
 
+/** A service name on the command line that portler.yml does not have: a usage error, as an unknown flag. */
+export function unknownService(name: string, known: readonly string[]): UsageError {
+  return new UsageError(`unknown service "${name}"${didYouMean(name, known)}. Available services: ${known.join(', ') || '(none)'}.`);
+}
+
+/** `--image <service>=<ref>` on the command line: an unknown service is a usage error there too. */
+export function assertImageTargets(config: PortlerConfig, images: Readonly<Record<string, string>> | undefined): void {
+  const known = Object.keys(config.services);
+  for (const name of Object.keys(images ?? {})) {
+    if (!Object.hasOwn(config.services, name)) throw new UsageError(`--image: ${unknownService(name, known).message}`);
+  }
+}
+
 /** All services when none are requested; throws on an unknown name. */
 export function selectServiceNames(config: PortlerConfig, requested: string[]): string[] {
   if (requested.length === 0) return Object.keys(config.services);
@@ -110,7 +142,7 @@ export function selectServiceNames(config: PortlerConfig, requested: string[]): 
 
   for (const serviceName of requested) {
     if (!config.services[serviceName]) {
-      throw new Error(`unknown service "${serviceName}"${didYouMean(serviceName, known)}. Available services: ${known.join(', ')}.`);
+      throw unknownService(serviceName, known);
     }
   }
 

@@ -16,7 +16,7 @@ import { lockEntry } from '../src/runtime/lock.ts';
 import { hostTarget, targetName } from '../src/runtime/platform.ts';
 import { installDir, planVersion } from '../src/runtime/store.ts';
 import { findTool } from '../src/runtime/tools.ts';
-import { MISE_VERSION } from '../src/runtime/tools/mise.ts';
+import { MISE_VERSION, proxyFailure } from '../src/runtime/tools/mise.ts';
 import { resetNetworkSettings } from '../src/net/settings.ts';
 import { isPidAlive } from '../src/process/pids.ts';
 import { fnv1aBase36 } from '../src/util/hash.ts';
@@ -25,11 +25,16 @@ import { fnv1aBase36 } from '../src/util/hash.ts';
 // bin-paths elsewhere, FAKE_MISE_FAIL makes install fail. Each call's arguments and environment go to the log.
 const FAKE_MISE = `#!/bin/sh
 log="$(dirname "$0")/../calls.log"
-{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|no_proxy=|NO_PROXY=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
+{ echo "ARGS $*"; env | grep -E '^(MISE_|SSL_CERT_FILE=|https_proxy=|HTTPS_PROXY=|http_proxy=|HTTP_PROXY=|no_proxy=|NO_PROXY=|GITHUB_TOKEN=|GH_TOKEN=)' | sed 's/^/ENV /'; echo "NETRC $(cat "$MISE_NETRC_FILE" | tr '\\n' ';')"; echo "CWD $(pwd)"; } >> "$log"
 case "$1" in
   latest)
     echo "mise WARN  deprecated [setting.python.default_packages_file]: Default python package files are deprecated." >&2
     if [ -n "\${FAKE_MISE_OFFLINE:-}" ]; then echo "mise WARN  Remote versions cannot be fetched for $2" >&2; exit 0; fi
+    if [ -n "\${FAKE_MISE_TUNNEL:-}" ]; then
+      echo "mise WARN  HTTP GET https://api.github.com/repos/koalaman/shellcheck/releases?per_page=100 attempt 2 failed after 189µs (transient): error sending request; retrying in 682ms" >&2
+      echo "mise WARN  Remote versions cannot be fetched for koalaman/shellcheck: failed to read GitHub releases of koalaman/shellcheck from mise-versions.jdx.dev (error sending request: client error (Connect): tunnel error: failed to create underlying connection: tcp connect error: Connection refused (os error 111)), and from api.github.com after it: error sending request: client error (Connect): tunnel error: failed to create underlying connection: tcp connect error: Connection refused (os error 111)" >&2
+      exit 0
+    fi
     case "$2" in
       java@lts) echo '25.0.5.1+2.0.LTS' ;;
       java@kona-17) echo 'kona-17.0.21.1.b1' ;;
@@ -38,7 +43,7 @@ case "$1" in
       *) echo 1.7.1 ;;
     esac ;;
   install)
-    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then echo "mise ERROR no such tool" >&2; exit 1; fi
+    if [ -n "\${FAKE_MISE_FAIL:-}" ]; then printf '%s\\n' "mise ERROR no such tool via https://ci:s3cret@proxy.example:3128 for https://dl.example/file.tar.gz?sig=k3y" "mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information" >&2; exit 1; fi
     if [ "$2" = "slow@1.7.1" ]; then sleep 60 & echo $! > "$(dirname "$0")/../helper.pid"; mkdir -p "$MISE_DATA_DIR/partial"; wait; fi
     tool="\${2%@*}"; version="\${2##*@}"; dir="$MISE_DATA_DIR/installs/$(echo "$tool" | tr ':/' '--')/$version/bin"
     mkdir -p "$dir" && printf '#!/bin/sh\\necho %s\\n' "$version" > "$dir/$(echo "$tool" | tr ':/' '--')-tool" && chmod 755 "$dir"/*
@@ -57,7 +62,8 @@ let server: http.Server;
 const saved: Record<string, string | undefined> = {};
 const VARIABLES = [
   'PORTLER_GLOBAL_DIR', 'PORTLER_URL_REPLACEMENTS', 'PORTLER_NODE_MIRROR', 'PORTLER_GO_MIRROR', 'PORTLER_CONFIG', 'MISE_EXPERIMENTAL', 'GITHUB_TOKEN', 'GH_TOKEN',
-  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+  'FAKE_MISE_BIN_PATH', 'FAKE_MISE_FAIL', 'FAKE_MISE_OFFLINE', 'FAKE_MISE_TUNNEL', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy',
+  'HTTP_PROXY', 'http_proxy', 'NO_PROXY', 'no_proxy', 'PORTLER_POLICY_FILE', 'PORTLER_IMAGE_REPLACEMENTS', 'PORTLER_CA_CERTS',
 ];
 
 function setEnv(name: string, value: string | undefined): void {
@@ -80,7 +86,7 @@ async function calls(): Promise<string> {
 before(async () => {
   for (const name of VARIABLES) saved[name] = process.env[name];
   for (const name of VARIABLES) delete process.env[name];
-  server = http.createServer((_request, response) => response.writeHead(200).end('not the mise archive'));
+  server = http.createServer((request, response) => (request.url!.startsWith('/missing/') ? response.writeHead(404).end() : response.writeHead(200).end('not the mise archive')));
   server.on('clientError', (_error, socket) => socket.destroy());
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   globalDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-mise-')));
@@ -106,8 +112,24 @@ describe('mise: entries', () => {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://(.*)$': `${base}/$1` });
     try {
-      await assert.rejects(resolveRuntime(['mise:checked@1.7'], undefined), /checksum/i);
+      await assert.rejects(resolveRuntime(['mise:checked@1.7'], undefined), new RegExp(`^Error: could not get mise ${MISE_VERSION.replaceAll('.', '\\.')}, the program Portler installs mise:checked with: \\S+ \\(mirror for https://github\\.com/jdx/mise/releases/\\S+\\) does not match its published checksum`));
       await assert.rejects(fs.access(path.join(miseDir, 'bin', 'mise')));
+    } finally {
+      delete process.env.PORTLER_URL_REPLACEMENTS;
+    }
+  });
+
+  it('says that the download of mise itself failed, with the URL and status, not that the tool\'s list could not be read', async () => {
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'regex:^https://(.*)$': `${base}/missing/$1` });
+    try {
+      await assert.rejects(resolveRuntime(['mise:maven@3'], undefined), (error: Error) => {
+        const url = `${base}/missing/github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-`;
+        assert.ok(error.message.startsWith(`could not get mise ${MISE_VERSION}, the program Portler installs mise:maven with: ${url}`), error.message);
+        assert.match(error.message, /\) answered 404 Not Found$/);
+        assert.doesNotMatch(error.message, /release list|No installed version/);
+        return true;
+      });
     } finally {
       delete process.env.PORTLER_URL_REPLACEMENTS;
     }
@@ -188,6 +210,32 @@ describe('mise: entries', () => {
     }
   });
 
+  it('gives mise the proxy and the mirror rules a locked admin policy sets, over the environment and the user config', async () => {
+    await placeFakeMise();
+    const policyDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-mise-policy-')));
+    try {
+      const policyFile = path.join(policyDir, 'policy.yml');
+      await fs.writeFile(policyFile, ['version: 1', 'network:', '  mirrors:', '    urls: { "https://github.com/": "https://policy.example/gh/" }',
+        '  proxy: { https: "http://policy-proxy.example:3128", no_proxy: [corp.example] }', '  locked: [mirrors, proxy]', ''].join('\n'), { mode: 0o644 });
+      process.env.PORTLER_POLICY_FILE = policyFile;
+      await fs.writeFile(path.join(globalDir, 'config.yml'), ['proxy:', '  https: http://user-proxy.example:1', '  http: http://user-proxy.example:1', ''].join('\n'));
+      process.env.HTTPS_PROXY = 'http://env-proxy.example:2';
+      process.env.HTTP_PROXY = 'http://env-proxy.example:2';
+      process.env.NO_PROXY = '*';
+      process.env.PORTLER_URL_REPLACEMENTS = JSON.stringify({ 'https://github.com/': 'https://env.example/gh/' });
+      await resolveRuntime(['mise:policed@1.7'], undefined);
+      const lastRun = (await calls()).split('ARGS ').at(-1)!;
+      assert.match(lastRun, /ENV https_proxy=http:\/\/policy-proxy\.example:3128\n/);
+      assert.match(lastRun, /ENV HTTPS_PROXY=http:\/\/policy-proxy\.example:3128\n/, 'both spellings: mise reads the uppercase one first');
+      assert.doesNotMatch(lastRun, /http_proxy=|HTTP_PROXY=|env-proxy|user-proxy/i, 'no proxy from the environment or the user config');
+      assert.match(lastRun, /ENV NO_PROXY=localhost,127\.0\.0\.1,::1,corp\.example\n/, 'the environment\'s NO_PROXY=* does not get around the policy');
+      const rules = JSON.parse(/ENV MISE_URL_REPLACEMENTS=(.*)/.exec(lastRun)![1]!) as Record<string, string>;
+      assert.equal(rules['https://github.com/'], 'https://policy.example/gh/', 'the locked rule comes first, and mise keeps the first');
+    } finally {
+      await fs.rm(policyDir, { recursive: true, force: true });
+    }
+  });
+
   it('gives mise a mirror on this machine over plain http, and no rule that turns https into plain http', async () => {
     await placeFakeMise();
     process.env.PORTLER_GO_MIRROR = 'http://localhost';
@@ -215,6 +263,55 @@ describe('mise: entries', () => {
     await assert.rejects(planVersion('mise:offline', '2', hostTarget()), (error: Error) => /cannot be fetched/.test(error.message) && !/deprecated/.test(error.message));
   });
 
+  it('says in one line that mise could not connect to the proxy, and where the proxy was set', async () => {
+    await placeFakeMise();
+    process.env.FAKE_MISE_TUNNEL = '1';
+    const short = (where: string) => (error: Error): boolean => {
+      assert.match(error.message, new RegExp(`could not reach https://api\\.github\\.com/repos/koalaman/shellcheck/releases \\(through the proxy http://127\\.0\\.0\\.1:9 from ${where}\\): cannot connect to the proxy: Connection refused \\(os error 111\\)`));
+      assert.doesNotMatch(error.message, /mise WARN|retrying|tunnel error/);
+      return true;
+    };
+    process.env.HTTPS_PROXY = 'http://127.0.0.1:9';
+    await assert.rejects(planVersion('mise:tunnel', '1', hostTarget()), short('HTTPS_PROXY'));
+    delete process.env.HTTPS_PROXY;
+    await fs.writeFile(path.join(globalDir, 'config.yml'), 'proxy:\n  https: http://127.0.0.1:9\n');
+    resetNetworkSettings();
+    await assert.rejects(planVersion('mise:tunnel', '2', hostTarget()), short(`proxy\\.https in ${path.join(globalDir, 'config.yml').replace(/[.]/g, '\\.')}`));
+  });
+
+  it('blames the proxy only when mise ended on it, and says what the proxy answered', () => {
+    const proxy = new URL('http://127.0.0.1:9');
+    const through = () => proxy;
+    assert.equal(proxyFailure(['mise WARN  tunnel error: unsuccessful', 'mise ERROR checksum failed for https://dl.example/x'], through), undefined, 'a retry before is not the cause');
+    assert.equal(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: Connection refused (os error 111)'], () => undefined), undefined, 'not through a proxy');
+    assert.match(proxyFailure(['mise ERROR https://dl.example/x: client error (Connect): tunnel error: proxy authorization required'], through)!, /through the proxy http:\/\/127\.0\.0\.1:9\): the proxy wants a login \(407\)/);
+    assert.match(proxyFailure(['mise ERROR https://dl.example/x: tunnel error: unsuccessful'], through)!, /: the proxy did not open a connection for it$/);
+    assert.match(
+      proxyFailure(['mise WARN  HTTP GET https://mise-versions.jdx.dev/data/x.toml attempt 2 failed: error sending request', 'mise WARN  HTTP GET https://api.github.com/repos/a/b/releases attempt 2 failed', 'mise WARN  Remote versions cannot be fetched for a/b: failed to read from mise-versions.jdx.dev (tunnel error: unsuccessful), and from api.github.com after it: client error (Connect): tunnel error: Connection refused (os error 111)'], through)!,
+      /^could not reach https:\/\/api\.github\.com\/repos\/a\/b\/releases \(/,
+      'the URL of the request that failed last',
+    );
+    assert.equal(proxyFailure(['mise WARN  Remote versions cannot be fetched for a/b: failed to read GitHub releases of a/b from mise-versions.jdx.dev (tunnel error: unsuccessful), and from api.github.com after it: 403 Forbidden'], through), undefined, 'the last source failed otherwise');
+    assert.match(proxyFailure(['mise ERROR error sending request for url (https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64): client error (Connect): tunnel error: unsuccessful'], through)!, /^could not reach https:\/\/github\.com\/jqlang\/jq\/releases\/download\/jq-1\.7\.1\/jq-linux-amd64 \(through/);
+  });
+
+  it('still lets mise try a proxy Portler cannot use itself', async () => {
+    await placeFakeMise();
+    process.env.ALL_PROXY = 'socks5://127.0.0.1:1080';
+    assert.equal((await planVersion('mise:socks', '1.7', hostTarget())).version, '1.7.1');
+  });
+
+  it('shows a mistake in the user config as one, also when mise itself is not there yet', async () => {
+    await fs.rm(miseDir, { recursive: true, force: true });
+    await fs.writeFile(path.join(globalDir, 'config.yml'), 'proxi: {}\n');
+    resetNetworkSettings();
+    const lock = { file: path.join(globalDir, 'portler.lock'), runtimes: new Map([['mise:noconfig@1.7', { version: '1.7.1' }]]) };
+    await assert.rejects(resolveRuntime(['mise:noconfig@1.7'], lock), (error: Error) => {
+      assert.match(error.message, /^the user config .*config\.yml: unknown key "proxi" \(did you mean "proxy"\?\)/);
+      return true;
+    });
+  });
+
   it('never installs into a folder that holds another tool', async () => {
     await placeFakeMise();
     const dir = installDir('mise:taken', '1.7.1', hostTarget());
@@ -228,7 +325,12 @@ describe('mise: entries', () => {
     await placeFakeMise();
     process.env.FAKE_MISE_FAIL = '1';
     try {
-      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), /no such tool/);
+      await assert.rejects(resolveRuntime(['mise:failing@1.7.0'], undefined), (error: Error) => {
+        assert.match(error.message, /no such tool via https:\/\/ci:\*\*\*@proxy\.example:3128 for https:\/\/dl\.example\/file\.tar\.gz\?…$/);
+        assert.doesNotMatch(error.message, /s3cret|k3y/);
+        assert.doesNotMatch(error.message, /verbose/i, 'no hint about a setting this mise does not read');
+        return true;
+      });
     } finally {
       delete process.env.FAKE_MISE_FAIL;
     }

@@ -11,7 +11,10 @@ user documentation lives in [`docs/`](docs/).
 - The source is TypeScript that Node runs directly with type stripping.
   Imports use `.ts` extensions, which `tsc` rewrites on build. Only erasable
   syntax works: no `enum`, `namespace` or constructor parameter properties.
-- Before opening a PR, run what CI runs:
+- Before opening a PR, run what CI runs. `scripts/check-pr.sh` runs all of it
+  in one go, plus the standalone binary for this machine and for Linux (that
+  part needs Docker); `--linux` also runs the tests in a Linux container. Keep
+  it in step with `.github/workflows/ci.yml`.
 
   ```sh
   npm run verify       # typecheck (including tests), tests, build, smoke
@@ -20,8 +23,9 @@ user documentation lives in [`docs/`](docs/).
   ```
 
 - One test file: `node --experimental-strip-types --test test/stop.test.ts`. The
-  tests expect `PORTLER_CONTAINER_ENGINE` and `PORTLER_SELINUX_RELABEL` unset;
-  `npm test` unsets them.
+  tests expect `PORTLER_CONTAINER_ENGINE`, `PORTLER_SELINUX_RELABEL` and
+  `PORTLER_POLICY_FILE` unset (`npm test` unsets them), and no admin policy
+  file on the machine (`portler policy` shows it).
 - The standalone binary (Node 24 single executable, pinned in
   `scripts/binary-node.json`): `npm run build:binary` writes
   `dist-bin/portler-<os>-<cpu>.tar.gz` and its SBOM `.cdx.json` for this
@@ -149,7 +153,12 @@ path in the PR description.
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
-    exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`).
+    exits (`provenOurs` in `signalDecision`, `src/process/stop.ts`). The
+    rollback of a failed startup also counts a group whose leader it spawned
+    and whose group it found alive at every check (each 50 ms) since that leader
+    exited, for the same pid and start identity (`startedHere` in `src/process/stop.ts`, the
+    group watch in `startPhase`, `src/cli/commands/up.ts`). Its limit: a group
+    id emptied and reused within one 50 ms gap would go unseen.
     The same check runs on the copy of a project's `pids.json` in
     `~/.portler/runs/` (`src/process/pids.ts`), a second record of what it
     started: `clean --global` stops a project whose folder is gone by it
@@ -181,15 +190,20 @@ path in the PR description.
   full `down k8s --volumes`, which deletes the whole namespace and everything
   in it (`deleteK8sResources`).
 - `down` never deletes named volumes. Only `portler volumes remove` deletes
-  existing ones, and only those this project owns, and `portler volumes prune
+  existing ones, and only those this project owns, `portler volumes remove-set
+  <set> --yes`, only the volumes of that named set (never the base set) this
+  project owns, none while any of them is in use, each re-checked right before
+  under the set's volume lock (`removeVolumeSet` in `src/volumes/sets.ts`),
+  and `portler volumes prune
   --yes`, only volumes labelled as made for a linked checkout of this one whose
   folder is gone, named for that checkout, unused, re-checked right before
   (`pruneCheckoutVolumes` in `src/volumes/checkouts.ts`). The one other
   deletion is a copy (`volumes fork`, or a linked checkout's first `up`)
   rolling back the target it just created when the copy fails, again only
   while it is still ours (`copyIntoNewVolume` in `src/volumes/manager.ts`),
-  or a failed batch of a linked checkout's copies removing the targets it
-  finished (proven by their attempt labels), or removing on a later `up` a
+  or a failed batch of a linked checkout's copies or of `volumes fork-set`
+  removing the targets it finished (proven by their attempt labels;
+  `forkVolumeSet` in `src/volumes/sets.ts`), or removing on a later `up` a
   target an interrupted copy left, proven by the attempt id recorded in
   `~/.portler/copies/` (`src/volumes/seed.ts`).
 - A folder counts as a linked checkout of another one (its data copied, its

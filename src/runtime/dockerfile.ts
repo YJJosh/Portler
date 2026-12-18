@@ -20,6 +20,7 @@ import { IMAGE_UID } from '../constants.ts';
 import { projectStatePath } from '../state/index.ts';
 import type { PortlerConfig, ServiceConfig, SetupStep } from '../types/index.ts';
 import { mirroredImage } from '../net/images.ts';
+import { assertElixirFits } from './elixir-fit.ts';
 
 // Fully named, as Podman does not read a bare name as Docker Hub without a terminal.
 const BASE_IMAGE = 'docker.io/library/debian:13-slim';
@@ -188,11 +189,14 @@ function volumeMountPaths(service: ServiceConfig): string[] {
   return [...new Set(paths)];
 }
 
-// After the runtime installs, so a changed volume does not download them again. mkdir and chown, not install -d,
-// which would also reset the mode of a folder the base image has (/tmp is 1777).
+// After the runtime installs, so a changed volume does not download them again. mkdir and chown, not install -d (which
+// resets the mode of /tmp); the folders mkdir makes above a mount point go to the user too (~/.cache for ~/.cache/x).
 function volumeFolders(service: ServiceConfig): string[] {
-  const paths = volumeMountPaths(service).map(quote).join(' ');
-  return paths ? [`RUN mkdir -p ${paths} && chown ${IMAGE_UID}:${IMAGE_UID} ${paths}`] : [];
+  // Normalized, so `/opt/x/../../data` walks up from `/data`, never to `/opt` or `/`.
+  const paths = [...new Set(volumeMountPaths(service).map((target) => path.posix.normalize(target).replace(/(.)\/+$/, '$1')))].filter((target) => target !== '/');
+  if (paths.length === 0) return [];
+  const own = `own() { dir=$1; set --; up=$(dirname "$dir"); while [ ! -e "$up" ]; do set -- "$up" "$@"; up=$(dirname "$up"); done; mkdir -p "$dir" && chown ${IMAGE_UID}:${IMAGE_UID} "$dir" "$@"; }`;
+  return [run(`${own}; ${paths.map((target) => `own ${quote(target)}`).join(' && ')}`)];
 }
 
 // Exec form with JSON: the script reaches the shell as written, whatever quotes or line breaks it has.
@@ -207,6 +211,14 @@ function runStep(step: SetupStep): string {
 export function imageRuntimeDir(tool: string, version: string): string {
   return `${RUNTIMES_DIR}/${toolFolder(tool)}/${version}`;
 }
+
+/** What the install step prints, then the tool, the version and the URL without its query, when a download fails. */
+export const DOWNLOAD_FAILED = 'portler: could not download';
+
+/** The first and last line of an install script: Portler prints the script, which Docker repeats in a failed step,
+ * as one short note (installScriptNote). */
+export const INSTALL_START = '# portler:install';
+export const INSTALL_END = '# portler:end';
 
 /** Downloads the files for the image's architecture, checks each against the checksum this machine read, unpacks them.
  * A login comes in as a curl config from a BuildKit secret, so it never ends up in a layer; curl sends its
@@ -233,12 +245,14 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
   const cases = Object.entries(runtime.downloads).map(([arch, list]) => `  ${arch}) ${list.map(get).join('; ')} ;;`);
   const secrets = [...new Set(artifacts.map((artifact) => secretOf(artifact.url)).filter((secret) => secret !== undefined))];
   const script = [
+    `${INSTALL_START} ${runtime.tool} ${runtime.version}`,
     'set -eu',
     `dir=${quote(dir)}`,
     // url, checksum algorithm, checksum, format, folder in the archive, curl config with the login, files to leave out
     'get() {',
     // A stalled mirror fails the build instead of hanging it: no connection in 30 s, or under 1 byte/s for 60 s.
-    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download`,
+    // The line Portler looks for when the build fails, to say what could not be downloaded.
+    `  curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 --proto '=https' --proto-redir '=https' \${6:+-K "$6"} "$1" -o /tmp/runtime.download || { echo ${quote(`${DOWNLOAD_FAILED} ${runtime.tool} ${runtime.version} from `)}"\${1%%[?#]*}" >&2; exit 1; }`,
     '  echo "$3  /tmp/runtime.download" | "$2sum" -c -',
     // A bare program, named as the folder argument says.
     '  if [ "$4" = file ]; then mkdir -p "$dir" && mv /tmp/runtime.download "$dir/$5" && chmod 755 "$dir/$5"; return; fi',
@@ -270,6 +284,7 @@ function installStep(runtime: ImageRuntime, network: ImageNetwork): string {
     ...runtime.bins.map((bin) => `test -x "$dir"/${quote(bin)} || { echo "portler: ${runtime.tool} ${runtime.version} has no ${bin}" >&2; exit 1; }`),
     // Owned by the image user, so a setup step such as `npm install -g pnpm` can write into it, as it can on the host.
     `chown -R ${IMAGE_USER} "$dir"`,
+    INSTALL_END,
   ];
   const mounts = secrets.map((secret) => `--mount=type=secret,id=${secret},required=true `).join('');
   return run(script.join('\n')).replace(/^RUN /, `RUN ${mounts}`);
@@ -357,6 +372,8 @@ export function renderDockerfile(
     activateStep(switchTools ? rootTools : tools),
     ...volumeFolders(service),
     `ENV HOME=${HOME_DIR}`,
+    // Debian has this locale built in; without it, tools read file names and text as ASCII or Latin-1.
+    'ENV LANG=C.UTF-8',
     `WORKDIR ${APP_DIR}`,
     `COPY --chown=${IMAGE_USER} . .`,
     `USER ${IMAGE_USER}`,
@@ -373,12 +390,8 @@ export function renderDockerfile(
  * its Linux downloads. */
 export async function resolveImageRuntimes(entries: readonly string[], lock: RuntimeLock | undefined, signal?: AbortSignal): Promise<Map<string, ImageRuntime>> {
   const resolved = new Map<string, ImageRuntime>();
+  assertImageInstalls(entries);
   for (const entry of new Set(entries)) {
-    const limit = runtimeTool(splitEntry(entry)[0]).imageLimit;
-    if (limit) throw new Error(`${entry}: ${limit}`);
-    if (runtimeTool(splitEntry(entry)[0]).install) {
-      throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
-    }
     const plan = lock ? { tool: runtimeTool(splitEntry(entry)[0]), version: lockedVersion(lock, entry) } : await hostPlan(entry, signal);
     const { tool, version } = plan;
     const downloads: ImageRuntime['downloads'] = {};
@@ -454,6 +467,18 @@ export function renderDockerignore(config: PortlerConfig, service: ServiceConfig
   return `${lines.join('\n')}\n`;
 }
 
+/** Throws for an entry a generated image cannot install (RuntimeTool.imageLimit, mise: entries). */
+function assertImageInstalls(entries: readonly string[]): void {
+  for (const entry of entries) {
+    const [name, selector] = splitEntry(entry);
+    const limit = runtimeTool(name).imageLimit?.(selector);
+    if (limit) throw new Error(`${entry}: ${limit}`);
+    if (runtimeTool(name).install) {
+      throw new Error(`${entry}: a generated image cannot install mise: entries yet; give the service its own image, or run it without Docker or Kubernetes mode`);
+    }
+  }
+}
+
 /** Throws when an entry runs on a tool (RuntimeTool.needs) the list lacks: the image has nothing else, unlike this machine. */
 export function assertNeedsListed(entries: readonly string[], owner: string): void {
   const listed = new Set(entries.map((entry) => splitEntry(entry)[0]));
@@ -465,18 +490,44 @@ export function assertNeedsListed(entries: readonly string[], owner: string): vo
   }
 }
 
+/** The `runtime:` entries the named services' generated builds install. Throws, without reading any release list,
+ * when one cannot go into an image, so a render that builds nothing still refuses an image that cannot be built. */
+export function generatedEntries(config: PortlerConfig, serviceNames: readonly string[]) {
+  const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
+  // The top-level entries are only used by top-level setup steps, which the image runs too.
+  const rootTools = generated.length > 0 && config.setup?.length ? (config.runtime ?? []) : [];
+  assertNeedsListed(rootTools, 'the top-level runtime');
+  for (const service of generated) assertNeedsListed(service.runtime ?? [], `service "${service.name}"`);
+  const entries = [...rootTools, ...generated.flatMap((service) => service.runtime ?? [])];
+  assertImageInstalls(entries);
+  return { generated, rootTools, entries };
+}
+
+/** Resolves the `runtime:` entries of the named services' generated builds, as writeGeneratedDockerfiles does, without
+ * writing anything. Throws when an entry cannot go into an image. */
+export async function resolveGeneratedRuntimes(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal) {
+  const { generated, rootTools, entries } = generatedEntries(config, serviceNames);
+  if (generated.length === 0) return { generated, rootTools: [], runtimes: new Map<string, ImageRuntime>() };
+  const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
+  // Each list on its own, as each runs in its own image (or step).
+  for (const [owner, list] of [['the top-level runtime', rootTools], ...generated.map((service) => [`service "${service.name}"`, service.runtime ?? []] as const)] as const) {
+    const versions = new Map(list.map((entry) => [runtimes.get(entry)!.tool, runtimes.get(entry)!.version]));
+    try {
+      await assertElixirFits(list, versions, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      throw new Error(`${owner}: ${(error as Error).message}`);
+    }
+  }
+  return { generated, rootTools, runtimes };
+}
+
 /** Writes the Dockerfile and its ignore file for every named service with a generated build, and returns what each
  * build needs from this machine's network setup. Caller holds the lifecycle lock. */
 export async function writeGeneratedDockerfiles(config: PortlerConfig, serviceNames: readonly string[], signal?: AbortSignal): Promise<Map<string, ImageNetwork>> {
   const networks = new Map<string, ImageNetwork>();
-  const generated = serviceNames.map((name) => config.services[name]!).filter((service) => service.docker?.build?.generated);
+  const { generated, rootTools, runtimes } = await resolveGeneratedRuntimes(config, serviceNames, signal);
   if (generated.length === 0) return networks;
-  // The top-level entries are only used by top-level setup steps, which the image runs too.
-  const rootTools = config.setup?.length ? (config.runtime ?? []) : [];
-  assertNeedsListed(rootTools, 'the top-level runtime');
-  for (const service of generated) assertNeedsListed(service.runtime ?? [], `service "${service.name}"`);
-  const entries = [...rootTools, ...generated.flatMap((service) => service.runtime ?? [])];
-  const runtimes = await resolveImageRuntimes(entries, entries.length > 0 ? await projectLock(config) : undefined, signal);
   // The ignore file written next to the Dockerfile replaces the project's own, which for Podman is .containerignore
   // when there is one.
   let existing: string | undefined;

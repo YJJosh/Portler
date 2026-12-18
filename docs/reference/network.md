@@ -6,7 +6,7 @@ Every host Portler itself contacts, which command contacts it, and how to point 
 
 ## Hosts Portler contacts
 
-All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, for a local mirror; `install.sh` and image builds take HTTPS only. Portler's own requests do not use `HTTPS_PROXY`: behind a proxy that requires it, point the variables below at a mirror.
+All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, for a local mirror; `install.sh` and image builds take HTTPS only. Portler's own requests go through the [proxy](/guide/mirrors#proxy) in `HTTPS_PROXY`, the user config or the [admin policy](/guide/admin-policy), and every URL through the [mirror rules](/guide/mirrors#mirrors).
 
 | Host | When | What is sent | Change or turn off |
 | --- | --- | --- | --- |
@@ -16,8 +16,8 @@ All of these use HTTPS. Portler itself also accepts plain HTTP to `localhost`, f
 | `services.gradle.org` (zips redirect to `github.com` and its asset host, signatures to `downloads.gradle.org`) | The same, for `runtime: gradle@…` | Nothing beyond the request for the release list, which holds the checksums, the zip's `.asc` and the zip | A mirror rule for `https://services.gradle.org/` |
 | `api.osv.dev` | [`portler check`](/reference/cli/check) only | The tool name and version of each runtime | `PORTLER_OSV_API`; don't run `check` |
 | `endoflife.date` | `portler check` only | The product and release line (`nodejs` and `24`, `go` and `1.27`) | `PORTLER_ENDOFLIFE_API`; don't run `check` |
-| `github.com` (downloads redirect to GitHub's asset host, `release-assets.githubusercontent.com`) | The standalone binary: [`portler update`](/reference/cli/update), and the [new release notice](/reference/cli/update#new-release-notice) at most once a day; `install.sh` | Nothing beyond the request for the latest release and its files | `PORTLER_RELEASES_URL`; `PORTLER_NO_UPDATE_CHECK=1` turns the notice off |
-| `registry.npmjs.org` | The npm package: `portler update` and the new release notice, at most once a day | Nothing beyond the request for the latest version of `portler` | `PORTLER_NPM_REGISTRY`; `PORTLER_NO_UPDATE_CHECK=1` turns the notice off |
+| `github.com` (downloads redirect to GitHub's asset host, `release-assets.githubusercontent.com`) | The standalone binary: [`portler update`](/reference/cli/update), and the [new release notice](/reference/cli/update#new-release-notice) at most once a day; `install.sh` | Nothing beyond the request for the latest release and its files | `PORTLER_RELEASES_URL`; `PORTLER_NO_UPDATE_CHECK=1` or the [admin policy](/guide/admin-policy) turns the notice off |
+| `registry.npmjs.org` | The npm package: `portler update` and the new release notice, at most once a day | Nothing beyond the request for the latest version of `portler` | `PORTLER_NPM_REGISTRY`; `PORTLER_NO_UPDATE_CHECK=1` or the [admin policy](/guide/admin-policy) turns the notice off |
 
 The new release notice never runs in CI (`CI` is set), without a terminal, under `sudo`, or from a source checkout.
 

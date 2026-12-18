@@ -3,7 +3,7 @@
  * repository's ref list) name the builds: `4.0.10`, rebuilt as `4.0.10-2`; Portler takes the newest build. Each build's
  * `.intoto.jsonl` provenance names every file with its SHA-256.
  */
-import { fail, keptUsable, type Release, type RuntimeTool } from '../tool.ts';
+import { fail, keptUsable, noMuslBuilds, type Release, type RuntimeTool } from '../tool.ts';
 import type { RuntimeTarget } from '../platform.ts';
 import { isObject } from '../../util/guards.ts';
 
@@ -39,6 +39,9 @@ export function provenanceDigests(text: string): Map<string, string> {
 
 export const ruby: RuntimeTool = {
   name: 'ruby',
+  unsupported: (target) =>
+    noMuslBuilds('ruby')(target) ??
+    (target.os === 'darwin' && target.arch === 'x64' ? "ruby has no builds for Intel Macs, only for Apple silicon; use the system's ruby without an entry for it" : undefined),
   source: () => REPO,
   indexUrl() {
     return `${this.source()}.git/info/refs?service=git-upload-pack`;
@@ -75,6 +78,9 @@ export const ruby: RuntimeTool = {
   marksSecurityReleases: false,
   bins: ['bin/ruby'],
   env: (dir) => ({ paths: [`${dir}/bin`], env: {}, defaults: {} }),
-  osv: (version) => [{ ecosystem: 'GIT', name: 'https://github.com/ruby/ruby', version, tag: `v${version.replace(/[.-]/g, '_')}` }],
+  // Ruby's tags are v3_4_9 up to 3.x and v4.0.10 from 4.0.
+  osv: (version) => [
+    { ecosystem: 'GIT', name: 'https://github.com/ruby/ruby', version, tag: `v${Number.parseInt(version, 10) >= 4 ? version : version.replace(/[.-]/g, '_')}` },
+  ],
   endOfLife: (version) => ({ product: 'ruby', cycle: version.split('.').slice(0, 2).join('.') }),
 };

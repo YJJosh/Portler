@@ -32,7 +32,7 @@ A *linked checkout* is a checkout made from another one:
 
 Portler trusts such a link only when the other side confirms this checkout, as git and Workler do:
 
-- a git worktree: the main repository's entry for it (`.git/worktrees/<name>/gitdir`) points back to this folder. After moving a worktree, `git worktree repair` fixes it.
+- a git worktree: the main repository's entry for it (`.git/worktrees/<name>/gitdir`) points back to this folder. After moving a worktree, `git worktree repair` fixes it. Until then, `up`, `restart` and `volumes fork`/`fork-set` refuse to make the moved worktree's `@` volumes (also under `--prod`): they would not count as the worktree's, so the main checkout would never list or prune them. A worktree whose `.git` file names an entry that is not there (one made with `--relative-paths` and moved to another depth, or one whose main checkout moved) only gets a warning, since a copy on a machine without the main checkout looks the same: run `git worktree repair <worktree>` in the main checkout before its first `up`. Its data from before the move stays in the volumes made for the old folder (with `worktrees.volumes: share`, in the main checkout's); after the repair the main checkout lists the old folder as *gone*, and `volumes prune` offers those volumes. Volumes that an older Portler made in a moved worktree carry no link to the main checkout: `portler volumes --all` lists them.
 - a Workler clone: it sits in the source's `.workspaces/<name>` (`.worktrees/<name>` up to Workler 0.4), or, made with `--target` (Workler 0.5+), the source's `.git/config` lists it as `workler-workspace.<name>.path`, or it is a project group's member at `<group>/.workspaces/<workspace>/<project>`, with the source really at `<group>/<project>` and listed by a `project` line in the group's `.workler`. Every Workler version writes one of these, so existing workspaces keep their link; a clone moved by hand loses it, as it does for Workler itself.
 
 A folder with a `.git` file or `workler.root` that the other side does not confirm, such as a downloaded project or a plain copy (`cp -r`) of a worktree folder, is a project of its own: its own volumes, starting empty, and its own generated secrets. Portler prints one warning line naming the folder, why it is not trusted, and the command that fixes it when it really is a worktree or workspace. So a folder cannot claim another project's data or secrets by naming it. For `--prod` and renders, a worktree folder copied to a machine where its main checkout's path is missing or empty (a server) keeps the main checkout's volume names, as before.
@@ -92,7 +92,7 @@ The copy runs `cp -a` inside a throwaway `alpine:3` container (through your [reg
 portler up --volume-set <name>
 ```
 
-Runs the stack against the `--<name>` variants of **all** `@` volumes. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
+Runs the stack against the `--<name>` variants of **all** `@` volumes. Without `--volume-set` it runs on the **base set**, the volumes without a `--<name>` part (`-` in the SET column of `portler volumes`). `base` is not a way to name it: `--volume-set base` is a set of its own, and `up` says so when it would create it next to the base set. `PORTLER_VOLUME_SET=<name>` works as an environment fallback, which is handy as a per-worktree default (e.g. via direnv). Volume set names may contain `a-z0-9_.-` but not `--`, and are up to 40 characters long.
 
 `portler restart` comes back on the set a service was started with (it records it), unless you give it another one with `--volume-set`.
 
@@ -105,10 +105,15 @@ Starting with a set that was never forked creates a fresh **empty** variant. Whe
 Volume sets give one checkout several datasets, for example to try a destructive migration and keep the original:
 
 ```bash
-portler down postgres
-portler volumes fork postgres-data migration
-portler up --volume-set migration
+portler down
+portler volumes fork-set migration        # every volume of the base set, at one point in time
+portler up -d --volume-set migration
+# … try the migration; to throw it away:
+portler down
+portler volumes remove-set migration --yes
 ```
+
+[`fork-set`](/reference/cli/volumes#volumes-fork-set-new-set) copies every volume of the active set (all or none); [`fork`](#forking-a-volume) copies one. [`remove-set`](/reference/cli/volumes#volumes-remove-set-set-yes) deletes a whole set again, never the base set.
 
 A linked checkout does not need this: it gets its own copy anyway (see [Git worktrees and clones](#git-worktrees-and-clones)).
 
@@ -119,6 +124,8 @@ portler volumes remove <volume> [--force]
 ```
 
 Removes a project volume. Portler requires its project ownership label and refuses while a running container mounts it. `--force` bypasses only the in-use check—it never authorizes deletion of an unlabelled or foreign volume. In a linked git worktree with `worktrees.volumes: share` it refuses, because the volumes are the main checkout's; run it there.
+
+`portler volumes remove-set <set> --yes` removes every volume of one set this way, refusing the whole set while a container uses any of them.
 
 ## Pruning volumes of removed checkouts
 
