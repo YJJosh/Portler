@@ -34,7 +34,7 @@ services:
 
 When you run `portler up`, Portler:
 
-1. **Assigns a free port** to every service (from a configurable range, `51000`–`59999` by default). The declared `port` is treated as a preference, not a requirement.
+1. **Assigns a free port** to every service (from a configurable range, `51000`–`59999` by default). The declared `port` marks the service as needing one (and sets the container port in Docker and Kubernetes); Portler only tries it first when [`prefer_declared_port: true`](/guide/ports#preferring-the-declared-port) is set.
 2. **Resolves references** — `backend.url` becomes `http://localhost:51235`, `${postgres.port}` becomes the assigned Postgres port.
 3. **Injects environment variables** — each service receives its own port via `port_env` (e.g. `PORT=51236`) plus generated `PORTLER_*` variables describing every service in the stack.
 4. **Starts services in dependency order**, waiting for each dependency to become ready (TCP, HTTP, or command healthchecks) before starting its dependents.
