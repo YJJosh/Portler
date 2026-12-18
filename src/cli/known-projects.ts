@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isCheckoutLink, readCheckoutLink, type CheckoutLink } from '../config/checkouts.ts';
 import { readProjectName } from '../config/loader.ts';
+import { assertUsablePortlerDir } from '../state/index.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { readRegistry } from '../ports/registry.ts';
 import { isPidsFile, runCopyKind } from '../process/pids.ts';
@@ -69,12 +70,17 @@ export function checkoutReader(): (dir: string, folder: FolderState, source?: st
     if (isCheckoutLink(recorded)) return recorded;
     if (!source || source === dir) return null;
     const from = await linkOf(source, await folderState(source));
-    return { kind: null, name: projectLabel(dir), main: from?.main ?? source, source, sourceName: from?.name ?? null, target: false };
+    return { kind: null, dir, name: projectLabel(dir), main: from?.main ?? source, source, sourceName: from?.name ?? null, target: false };
   };
   return async (dir, folder, source) => {
     const link = await linkOf(dir, folder, source);
     if (!link) return null;
-    const project = await once(names, link.main, async () => (await readProjectName(link.main, (await readProjectRecord(link.main))?.file)) ?? projectLabel(link.main));
+    const project = await once(names, link.main, async () => {
+      // As for every read of another project: never through a link in its `.portler/`, where `--file` may point.
+      const safe = await assertUsablePortlerDir(link.main, { stopOnly: true }).then(() => true, () => false);
+      const name = safe ? await readProjectName(link.main, (await readProjectRecord(link.main))?.file) : undefined;
+      return name ?? projectLabel(link.main);
+    });
     return { ...link, project };
   };
 }

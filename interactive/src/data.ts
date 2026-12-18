@@ -23,6 +23,8 @@ export interface Service {
 /** Which project a checkout belongs to: the same `main` is the same project. */
 export interface Checkout {
   kind: 'main' | 'worktree' | 'workspace' | null;
+  /** This checkout's real folder: the same for a project reached through a symbolic link. */
+  dir: string;
   name: string | null;
   project: string;
   main: string;
@@ -81,8 +83,22 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-// Every string in Portler's JSON reaches the screen. A folder name with a control character then names no folder,
-// so a command there fails instead of running elsewhere.
+/**
+ * The list without entries whose folder has a control character in its name: shown as "?", it could be the name of
+ * another folder. `left` says so for each.
+ */
+function withoutOddFolders(raw: unknown, list: string, field: string): { known: unknown; left: string[] } {
+  if (!isObject(raw) || !Array.isArray(raw[list])) return { known: raw, left: [] };
+  const odd = (value: unknown): value is string => typeof value === 'string' && printable(value) !== value;
+  const entries = raw[list] as unknown[];
+  const left = new Set(entries.flatMap((entry) => (isObject(entry) && odd(entry[field]) ? [entry[field]] : [])));
+  const kept = entries
+    .filter((entry) => !isObject(entry) || !odd(entry[field]))
+    .map((entry) => (isObject(entry) && isObject(entry.checkout) && [entry.checkout.main, entry.checkout.source, entry.checkout.dir].some(odd) ? { ...entry, checkout: null } : entry));
+  return { known: { ...raw, [list]: kept }, left: [...left].map((dir) => `${printable(dir)} has a control character in its name and is not listed; use portler itself there`) };
+}
+
+// Every string in Portler's JSON reaches the screen.
 function printableDeep(value: unknown): unknown {
   if (typeof value === 'string') return printable(value);
   if (Array.isArray(value)) return value.map(printableDeep);
@@ -92,19 +108,21 @@ function printableDeep(value: unknown): unknown {
 
 /** Throws when the value is not what `ps --all --json` prints, for example from a Portler without `--all`. */
 export function parsePsAll(raw: unknown): PsAll {
-  const value = printableDeep(raw);
+  const { known, left } = withoutOddFolders(raw, 'projects', 'dir');
+  const value = printableDeep(known);
   if (!isObject(value) || !Array.isArray(value.projects)) throw new Error('"portler ps --all --json" printed something this app does not know');
   for (const project of value.projects) {
     if (!isObject(project) || typeof project.name !== 'string' || typeof project.dir !== 'string' || !Array.isArray(project.services)) {
       throw new Error('"portler ps --all --json" printed a project this app does not know');
     }
   }
-  return { projects: value.projects as Project[], problems: Array.isArray(value.problems) ? (value.problems as string[]) : [] };
+  return { projects: value.projects as Project[], problems: [...left, ...(Array.isArray(value.problems) ? (value.problems as string[]) : [])] };
 }
 
 /** Throws when the value is not what `volumes --all --json` prints. */
 export function parseVolumesAll(raw: unknown): VolumesAll {
-  const value = printableDeep(raw);
+  const { known, left } = withoutOddFolders(raw, 'volumes', 'owner');
+  const value = printableDeep(known);
   if (!isObject(value) || !Array.isArray(value.volumes) || !isObject(value.engine)) {
     throw new Error('"portler volumes --all --json" printed something this app does not know');
   }
@@ -113,7 +131,7 @@ export function parseVolumesAll(raw: unknown): VolumesAll {
       throw new Error('"portler volumes --all --json" printed a volume this app does not know');
     }
   }
-  return value as unknown as VolumesAll;
+  return { ...(value as unknown as VolumesAll), problems: [...left, ...(Array.isArray(value.problems) ? (value.problems as string[]) : [])] };
 }
 
 /** Text from Portler's JSON with control characters shown as "?", so a name cannot move the cursor or clear the screen. */

@@ -387,6 +387,8 @@ function normalizeProjectName(value: unknown): string | undefined {
 export async function readProjectName(projectDir: string, explicitFile?: string): Promise<string | undefined> {
   try {
     const filePath = await findConfigFile(projectDir, explicitFile);
+    // A FIFO in its place would block the read.
+    if (!(await fs.stat(filePath)).isFile()) return undefined;
     return normalizeProjectName(parseYaml(await fs.readFile(filePath, 'utf8'), path.basename(filePath)).name);
   } catch {
     return undefined;

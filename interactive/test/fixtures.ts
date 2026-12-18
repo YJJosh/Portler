@@ -6,12 +6,12 @@ export const HOME = '/home/dev';
 
 /** `checkout` of a main checkout, as Portler prints it. */
 export function mainCheckout(dir: string, project = path.basename(dir)): Checkout {
-  return { kind: 'main', name: null, project, main: dir, source: null, sourceName: null, target: false };
+  return { kind: 'main', dir, name: null, project, main: dir, source: null, sourceName: null, target: false };
 }
 
 /** `checkout` of a git worktree or Workler workspace made from `main` (or from the workspace `source` names). */
 export function linked(kind: 'worktree' | 'workspace', name: string, main: string, fields: Partial<Checkout> = {}): Checkout {
-  return { kind, name, project: path.basename(main), main, source: main, sourceName: null, target: false, ...fields };
+  return { kind, dir: `${main}/${name}`, name, project: path.basename(main), main, source: main, sourceName: null, target: false, ...fields };
 }
 
 export function service(name: string, fields: Partial<Service> = {}): Service {
@@ -57,7 +57,7 @@ export function project(name: string, fields: Partial<Project> = {}): Project {
 function volumeCheckout({ owner, ownerKind, ownerFolder, source }: Partial<Volume>): Checkout | null {
   if (ownerKind !== 'folder' || !owner) return null;
   if (ownerFolder !== 'gone') return mainCheckout(owner);
-  return source ? { ...linked('worktree', path.basename(owner), source), kind: null } : null;
+  return source ? { ...linked('worktree', path.basename(owner), source), dir: owner, kind: null } : null;
 }
 
 export function volume(fullName: string, name: string, fields: Partial<Volume> = {}): Volume {
@@ -123,12 +123,12 @@ export const VOLUMES: VolumesAll = {
 export const DEMO = `${HOME}/dev/demo`;
 export const FLOW = `${DEMO}/.workspaces/checkout-flow`;
 const demo = (name: string, dir: string, checkout: Checkout, status: 'running' | 'stopped'): Project =>
-  project(name, { dir, checkout, status, config: { file: `${dir}/portler.yml`, error: null }, services: [status === 'running' ? running('web') : service('web')] });
+  project(name, { dir, checkout: { ...checkout, dir }, status, config: { file: `${dir}/portler.yml`, error: null }, services: [status === 'running' ? running('web') : service('web')] });
 export const DEMO_MAIN = demo('demo', DEMO, mainCheckout(DEMO), 'running');
 export const DEMO_FLOW = demo('demo', FLOW, linked('workspace', 'checkout-flow', DEMO), 'running');
 export const DEMO_NESTED = demo('demo', `${FLOW}/.workspaces/try-2`, linked('workspace', 'try-2', DEMO, { source: FLOW, sourceName: 'checkout-flow' }), 'stopped');
 export const DEMO_SEARCH = demo('demo', `${HOME}/dev/demo-search`, linked('worktree', 'search', DEMO), 'running');
 /** Its main checkout never ran. */
 export const GAME = `${HOME}/projects/game`;
-export const GAME_WS = project('t3-c29f', { dir: `${GAME}/.workspaces/t3-c29f`, checkout: linked('workspace', 't3-c29f', GAME), status: 'running', services: [running('web')] });
+export const GAME_WS = project('t3-c29f', { dir: `${GAME}/.workspaces/t3-c29f`, checkout: linked('workspace', 't3-c29f', GAME, { dir: `${GAME}/.workspaces/t3-c29f` }), status: 'running', services: [running('web')] });
 export const GROUPS: PsAll = { projects: [GONE, DEMO_SEARCH, GAME_WS, DEMO_NESTED, DEMO_FLOW, DEMO_MAIN], problems: [] };

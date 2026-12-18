@@ -38,6 +38,12 @@ interface ConfirmDialog {
   kind: 'confirm';
   question: string;
   detail: string[];
+  /** A yes counts only once the last line of `detail` was shown; arrows scroll them. */
+  readAll: boolean;
+  /** The first line of `detail` shown, and whether there is more below it. */
+  start: number;
+  below: number;
+  read?: boolean;
   onYes: () => void;
 }
 
@@ -163,7 +169,7 @@ export class App {
     const input = this.inputs;
     void this.host.copy(dir).then((copied) => {
       // A clipboard tool can take a moment; its answer does not replace what a later key showed.
-      if (input === this.inputs) this.say(copied ? `copied ${dir}` : `no clipboard here, select the path: ${dir}`);
+      if (input === this.inputs) this.say(copied ? `copied ${dir}` : `no clipboard: ${dir}`);
     });
   }
 
@@ -208,13 +214,13 @@ export class App {
     };
     if (outcome.confirm) {
       const skipped = (outcome.skipped ?? []).map((reason) => `left out: ${reason}`);
-      this.confirm(outcome.confirm, [...outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), ...skipped], run);
+      this.confirm(outcome.confirm, [...outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), ...skipped], run, outcome.skipped !== undefined);
     }
     else run();
   }
 
-  confirm(question: string, detail: string[], onYes: () => void): void {
-    this.dialog = { kind: 'confirm', question, detail, onYes };
+  confirm(question: string, detail: string[], onYes: () => void, readAll = false): void {
+    this.dialog = { kind: 'confirm', question, detail, readAll, start: 0, below: 0, onYes };
     // Until a frame shows the whole question, y does nothing (keys typed together arrive before the frame).
     this.confirmFits = false;
     this.host.requestRender();
@@ -265,6 +271,8 @@ export class App {
         this.dialog = undefined;
         dialog.onYes();
       } else if (key === 'n' || key === 'N' || key === 'enter') this.dialog = undefined;
+      else if (dialog.readAll && (key === 'down' || key === 'j') && dialog.below > 0) dialog.start += 1;
+      else if (dialog.readAll && (key === 'up' || key === 'k')) dialog.start = Math.max(0, dialog.start - 1);
     } else if (dialog.kind === 'picker') {
       if (key === 'up' || key === 'k') dialog.selected = Math.max(0, dialog.selected - 1);
       else if (key === 'down' || key === 'j') dialog.selected = Math.min(dialog.options.length - 1, dialog.selected + 1);
@@ -320,7 +328,7 @@ export class App {
     const maxOptions = Math.max(1, Math.min(Math.max(3, Math.floor(height / 2) - 3), height - 4));
     if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, maxOptions, Math.max(2, height - 2)));
     // Wrapped, not cut: a copied path must show whole.
-    else bottom.push(...(this.message ? wrapTextWithAnsi(theme.yellow(this.message), Math.max(10, width)).slice(0, Math.max(1, Math.floor(height / 2))) : ['']));
+    else bottom.push(...(this.message ? wrapTextWithAnsi(theme.yellow(this.message), Math.max(10, width)).slice(0, Math.max(1, height - 2)) : ['']));
     if (this.dialog) bottom.push(theme.dim(this.dialogKeys(this.dialog)));
     else bottom.push(...keyLines(this.screen.keys(this), width, height >= 12 ? 2 : 1).map((line) => theme.dim(line)));
     const bodyHeight = Math.max(0, height - bottom.length);
@@ -347,6 +355,15 @@ export class App {
       this.confirmFits = question.length === whole.length;
       const room = maxLines - question.length - 1;
       const detail = dialog.detail.flatMap((line) => wrap(theme.dim(line)));
+      if (dialog.readAll) {
+        // Once the end was shown, scrolling back up keeps the yes.
+        const lines = Math.max(0, room);
+        dialog.start = Math.max(0, Math.min(dialog.start, detail.length - lines));
+        dialog.below = lines === 0 ? 0 : detail.length - dialog.start - lines;
+        if (lines > 0 && dialog.below <= 0) dialog.read = true;
+        this.confirmFits &&= dialog.read === true;
+        return [...(room >= 0 ? [rule] : []), ...question, ...detail.slice(dialog.start, dialog.start + lines)];
+      }
       const shown = detail.length > room ? [...detail.slice(0, Math.max(0, room - 1)), theme.dim(`${theme.ellipsis} ${detail.length - Math.max(0, room - 1)} more lines`)].slice(0, Math.max(0, room)) : detail;
       return [...(room >= 0 ? [rule] : []), ...question, ...shown];
     }
@@ -369,7 +386,10 @@ export class App {
   }
 
   private dialogKeys(dialog: Dialog): string {
-    if (dialog.kind === 'confirm') return this.confirmFits ? 'y yes   n no' : 'too small to show the question: make the terminal larger, or n';
+    if (dialog.kind === 'confirm') {
+      if (this.confirmFits) return 'y yes   n no';
+      return dialog.readAll && dialog.below > 0 ? `down shows ${dialog.below} more line${dialog.below === 1 ? '' : 's'}, then y   n no` : 'too small to show the question: make the terminal larger, or n';
+    }
     if (dialog.kind === 'picker') return 'enter pick   esc cancel';
     return 'enter done   esc cancel';
   }

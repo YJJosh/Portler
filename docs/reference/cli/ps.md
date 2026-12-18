@@ -115,6 +115,7 @@ A project can run from several checkouts: its main checkout, [git worktrees and 
 | --- | --- |
 | `kind` | `main`, `worktree` (git), `workspace` (Workler), or `null` for a linked checkout that is gone and whose kind is not known any more |
 | `name` | The Workler workspace's name, or the branch the git worktree has checked out (its folder's name without a branch); `null` for the main checkout |
+| `dir` | This checkout's folder; it differs from the project's `dir` when that goes through a symbolic link |
 | `project` | The project's name: `name:` from the main checkout's `portler.yml`, else that folder's name |
 | `main` | The project folder in the main checkout, also when Portler never ran there |
 | `source` | The project folder in the checkout it was made from: the main checkout, or a Workler workspace for one made inside it. `null` for the main checkout |

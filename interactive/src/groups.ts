@@ -21,7 +21,7 @@ export interface ProjectGroup {
 
 /** Where a project without a known `checkout` goes: a project of its own. */
 function ownCheckout(dir: string, name: string): Checkout {
-  return { kind: null, name: path.basename(dir) || dir, project: name, main: dir, source: null, sourceName: null, target: false };
+  return { kind: null, dir, name: path.basename(dir) || dir, project: name, main: dir, source: null, sourceName: null, target: false };
 }
 
 export function instanceName(checkout: Checkout): string {
@@ -30,19 +30,27 @@ export function instanceName(checkout: Checkout): string {
 
 const STATE_RANK = { running: 0, unknown: 1, stopped: 2, gone: 2 } as const;
 
-/** The main checkout first, then running ones, then by name; a workspace made inside another one follows it. */
+/** The main checkout first, then running ones, then by name; a workspace made inside another one follows it. A checkout
+ * known by two paths (one a symbolic link) shows once: an action on the project runs there once. */
 function ordered(instances: Instance[]): Instance[] {
   const rank = (instance: Instance): number => (instance.checkout.kind === 'main' ? -1 : STATE_RANK[projectState(instance.project)]);
-  const sorted = [...instances].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.project.dir.localeCompare(b.project.dir));
-  const isNested = (instance: Instance): boolean =>
-    instance.checkout.source !== null && instance.checkout.source !== instance.checkout.main && sorted.some((other) => other !== instance && other.project.dir === instance.checkout.source);
+  const sorted = [...instances].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || Number(a.project.dir !== a.checkout.dir) - Number(b.project.dir !== b.checkout.dir) || a.project.dir.localeCompare(b.project.dir));
+  const listed = new Set(sorted.map((instance) => instance.checkout.dir));
+  const inside = new Map<string, Instance[]>();
+  for (const instance of sorted) {
+    const { source, main } = instance.checkout;
+    if (source !== null && source !== main && listed.has(source)) inside.set(source, [...(inside.get(source) ?? []), instance]);
+  }
+  const nested = new Set([...inside.values()].flat());
   const result: Instance[] = [];
+  const done = new Set<string>();
   const add = (instance: Instance, depth: number): void => {
-    if (result.some((done) => done.project.dir === instance.project.dir)) return;
+    if (done.has(instance.checkout.dir)) return;
+    done.add(instance.checkout.dir);
     result.push({ ...instance, depth });
-    for (const child of sorted) if (isNested(child) && child.checkout.source === instance.project.dir) add(child, depth + 1);
+    for (const child of inside.get(instance.checkout.dir) ?? []) add(child, depth + 1);
   };
-  for (const instance of sorted) if (!isNested(instance)) add(instance, 0);
+  for (const instance of sorted) if (!nested.has(instance)) add(instance, 0);
   for (const instance of sorted) add(instance, 0);
   return result;
 }
@@ -50,9 +58,10 @@ function ordered(instances: Instance[]): Instance[] {
 /** Running projects first, then by name. */
 export function groupProjects(projects: readonly Project[], volumes: readonly Volume[] = []): ProjectGroup[] {
   const groups = new Map<string, ProjectGroup>();
+  const ofVolumes = new Map(volumes.flatMap((volume) => (volume.owner && volume.checkout ? [[volume.owner, volume.checkout] as const] : [])));
   for (const project of projects) {
     // A gone folder an older Portler ran in: its volumes may still say where it came from.
-    const checkout = project.checkout ?? volumes.find((volume) => volume.owner === project.dir && volume.checkout)?.checkout ?? ownCheckout(project.dir, project.name);
+    const checkout = project.checkout ?? ofVolumes.get(project.dir) ?? ownCheckout(project.dir, project.name);
     const group = groups.get(checkout.main) ?? { main: checkout.main, name: checkout.project, instances: [] };
     groups.set(checkout.main, group);
     group.instances.push({ project, checkout, name: instanceName(checkout), depth: 0 });
@@ -88,7 +97,7 @@ function nearPath(dir: string, main: string, home: string): string {
 
 /** Where a project row points: the main checkout's folder. */
 export function groupWhere(group: ProjectGroup, home: string): string {
-  const main = group.instances.find((instance) => instance.project.dir === group.main)?.project;
+  const main = group.instances.find((instance) => instance.checkout.dir === group.main)?.project;
   return (main?.folder === 'gone' ? 'folder gone  ' : '') + shortPath(group.main, home);
 }
 

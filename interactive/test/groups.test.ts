@@ -4,6 +4,7 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { planGroup, type Blocked, type Plan } from '../src/commands.ts';
 import { copyText, runTool, type Clipboard } from '../src/clipboard.ts';
 import { filterGroups, groupProjects, groupVolumes, groupWhere, instanceWhere } from '../src/groups.ts';
+import { parsePsAll, parseVolumesAll } from '../src/data.ts';
 import { App, keyLines, type Host, type Screen } from '../src/ui/app.ts';
 import { ProjectListScreen, ProjectScreen, VolumesScreen } from '../src/ui/screens.ts';
 import { makeTheme, PLAIN_THEME } from '../src/ui/theme.ts';
@@ -50,7 +51,7 @@ describe('projects with their checkouts', () => {
   });
 
   it('gives the folder of a worktree and of a --target workspace, not of one in .workspaces', () => {
-    const target = { ...DEMO_FLOW, dir: '/mnt/far', checkout: linked('workspace', 'far', DEMO, { target: true }) };
+    const target = { ...DEMO_FLOW, dir: '/mnt/far', checkout: linked('workspace', 'far', DEMO, { dir: '/mnt/far', target: true }) };
     const group = groupProjects([DEMO_MAIN, DEMO_FLOW, DEMO_NESTED, DEMO_SEARCH, target])[0]!;
     assert.equal(groupWhere(group, HOME), '~/dev/demo');
     const where = Object.fromEntries(group.instances.map((instance) => [instance.name, instanceWhere(instance, HOME)]));
@@ -65,8 +66,8 @@ describe('projects with their checkouts', () => {
 
   it('shows every checkout once when two name each other as source, or the source is not listed', () => {
     const loop = [
-      project('a', { dir: '/x/a', checkout: linked('workspace', 'a', '/x/m', { source: '/x/b', sourceName: 'b' }) }),
-      project('b', { dir: '/x/b', checkout: linked('workspace', 'b', '/x/m', { source: '/x/a', sourceName: 'a' }) }),
+      project('a', { dir: '/x/a', checkout: linked('workspace', 'a', '/x/m', { dir: '/x/a', source: '/x/b', sourceName: 'b' }) }),
+      project('b', { dir: '/x/b', checkout: linked('workspace', 'b', '/x/m', { dir: '/x/b', source: '/x/a', sourceName: 'a' }) }),
     ];
     assert.deepEqual(groupProjects(loop)[0]!.instances.map((instance) => instance.name), ['a', 'b']);
     assert.deepEqual(groupProjects([DEMO_NESTED])[0]!.instances.map((instance) => instance.depth), [0]);
@@ -79,6 +80,32 @@ describe('projects with their checkouts', () => {
     const groups = groupProjects([DEMO_MAIN, gone], [copy]);
     assert.deepEqual(groups.map((group) => group.instances.map((instance) => instance.name)), [['main', 'demo-old']]);
     assert.match(instanceWhere(groups[0]!.instances[1]!, HOME), /^folder gone/);
+  });
+
+  it('shows a checkout known by two paths once, so an action runs there once', () => {
+    const moved = { ...DEMO_MAIN, dir: `${HOME}/old-demo`, checkout: { ...DEMO_MAIN.checkout! } };
+    const group = groupProjects([moved, DEMO_MAIN])[0]!;
+    assert.deepEqual(group.instances.map((instance) => instance.project.dir), [DEMO]);
+    assert.equal((planGroup('stop', group) as Plan).steps.length, 1);
+  });
+
+  it('groups hundreds of nested workspaces without scanning them for each other', () => {
+    const many = Array.from({ length: 2000 }, (_, index) => {
+      const dir = `${FLOW}/.workspaces/n${index}`;
+      return project(`n${index}`, { dir, checkout: linked('workspace', `n${index}`, DEMO, { dir, source: FLOW, sourceName: 'checkout-flow' }) });
+    });
+    const started = Date.now();
+    assert.equal(groupProjects([DEMO_FLOW, ...many])[0]!.instances.length, 2001);
+    assert.ok(Date.now() - started < 2_000);
+  });
+
+  it('lists no folder with a control character in its name, which would read as another one', () => {
+    const odd = `${HOME}/dev/a\tb`;
+    const { projects, problems } = parsePsAll({ projects: [project('odd', { dir: odd }), project('twin', { dir: `${HOME}/dev/a?b` }), project('wt', { checkout: linked('worktree', 'wt', odd) })], problems: [] });
+    assert.deepEqual(projects.map((item) => [item.name, item.checkout === null]), [['twin', false], ['wt', true]]);
+    assert.match(problems[0]!, /a\?b has a control character/);
+    const parsed = parseVolumesAll({ engine: VOLUMES.engine, volumes: [volume('portler-a', 'd', { owner: odd, ownerKind: 'folder' })], problems: [] });
+    assert.deepEqual([parsed.volumes.length, parsed.problems.length], [0, 1]);
   });
 
   it('keeps every project on its own with a Portler that prints no checkout', () => {
@@ -141,6 +168,26 @@ describe('the grouped project list', () => {
     assert.deepEqual(runs[0]!.steps, [{ cwd: DEMO_NESTED.dir, args: ['up', '-d'] }]);
     type('r', 'y');
     assert.deepEqual(runs[1]!.steps.map((step) => [step.cwd, step.args]), [[DEMO, ['restart']], [FLOW, ['restart']], [DEMO_SEARCH.dir, ['restart']]]);
+  });
+
+  it('takes a yes only once every command was shown, scrolling on a short screen', () => {
+    const { app, runs } = start();
+    const press = (key: string, height: number): string => {
+      app.handleInput(key);
+      return app.render(80, height).join('\n');
+    };
+    app.render(80, 5);
+    assert.match(press('d', 5), /down shows 3 more lines/);
+    press('y', 5);
+    assert.equal(runs.length, 0);
+    assert.match(press(DOWN, 5), /down shows 2 more lines/);
+    press(DOWN, 5);
+    assert.match(press(DOWN, 5), /left out: try-2 is not running\ny yes/);
+    press('y', 5);
+    assert.equal(runs.length, 1);
+    assert.match(press('d', 3), /too small/);
+    press('y', 3);
+    assert.equal(runs.length, 1);
   });
 
   it('names the checkouts a filter hides too, as the action covers the whole project', () => {
@@ -250,9 +297,20 @@ describe('c copies the folder', () => {
     const { type, text } = start({ clipboard: false });
     type('c');
     await settle();
-    assert.match(text(), new RegExp(`no clipboard here, select the path: ${DEMO}\n`));
+    assert.match(text(), new RegExp(`no clipboard: ${DEMO}\n`));
     assert.ok(text(30, 24).replaceAll('\n', '').includes('.workspaces') === false);
     assert.ok(text(30, 24).replace(/\s/g, '').includes(DEMO), 'wrapped, not cut');
+  });
+
+  it('shows all of a long path on a small terminal', async () => {
+    const { app, type } = start({ clipboard: false });
+    const dir = `/srv/${'long-folder-name/'.repeat(7)}end`;
+    app.setSnapshot({ ps: { projects: [project('deep', { dir })], problems: [] }, volumes: VOLUMES, warnings: [] });
+    app.render(30, 8);
+    app.handleInput('c');
+    await settle();
+    assert.ok(app.render(30, 8).join('').includes(dir), app.render(30, 8).join('\n'));
+    type('q');
   });
 
   it('drops a late answer after another key', async () => {

@@ -59,7 +59,7 @@ Services are known once a project has run: in a folder that never ran, `portler 
 - `space` folds and unfolds a project. Projects where nothing runs start folded.
 - `/` filters by project and instance name or folder, and keeps the project row of an instance it finds.
 - `enter` (or a click on the selected row) opens an instance; on a project row, its main checkout or its only instance.
-- `u`, `d` and `r` on a project row act on all its instances, after one question that names them and shows each command. Instances the action does not fit (already running, folder gone) are left out, with the reason. If one command fails, the ones after it do not run, and the app prints them.
+- `u`, `d` and `r` on a project row act on all its instances, after one question that names them and shows each command. It takes `y` once you have seen every command (`↓` scrolls on a short screen). Instances the action does not fit (already running, folder gone) are left out, with the reason. If one command fails, the ones after it do not run, and the app prints them.
 
 **A project.** Its services with mode, state, port and URL, then its **volume set** and **share**. `enter` on either opens a picker: the volume sets that exist for this project (from [`volumes --all`](/reference/cli/volumes#volumes-all)) or a new name, and `off`, `tailscale`, `tailscale-dns` or an IP address of this machine. `space` picks services; with none picked, an action applies to all. The line at the bottom shows the command `u` runs.
 

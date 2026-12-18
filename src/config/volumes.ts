@@ -101,8 +101,12 @@ export interface LinkedCheckout {
   kind: 'worktree' | 'clone';
   /** The same project directory in the checkout it was made from (a bare repository's directory for its worktrees). */
   source: string;
-  /** The Workler workspace's name, or the branch a git worktree has checked out (its folder's name without one). */
+  /** The root of that checkout. */
+  root: string;
+  /** The Workler workspace's name, or the folder name of a git worktree. */
   name: string;
+  /** A git worktree's private git dir, which holds its HEAD. */
+  gitDir?: string;
   /** A Workler workspace made with `--target`: its folder can be anywhere, not only in the source's `.workspaces/`. */
   target?: true;
 }
@@ -164,8 +168,7 @@ export async function resolveLinkedCheckout(
     }
     const mainRoot = await mainCheckout(commonDir);
     if (mainRoot === undefined) return undefined;
-    const branch = /^ref: refs\/heads\/(.+?)\s*$/.exec(await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8').catch(() => ''))?.[1];
-    return { kind: 'worktree', source: path.join(mainRoot, path.relative(checkoutRoot, projectDir)), name: branch ?? path.basename(checkoutRoot) };
+    return { kind: 'worktree', root: mainRoot, source: path.join(mainRoot, path.relative(checkoutRoot, projectDir)), name: path.basename(checkoutRoot), gitDir };
   } catch {
     return undefined;
   }
@@ -255,7 +258,7 @@ async function worklerClone(checkoutRoot: string, projectDir: string, onUntruste
     );
     return undefined;
   }
-  return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)), name, ...(listed === 'target' ? { target: true as const } : {}) };
+  return { kind: 'clone', root: path.resolve(root), source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)), name, ...(listed === 'target' ? { target: true as const } : {}) };
 }
 
 /** A group's project path as Workler keeps it: normalized, with no trailing slash. */
