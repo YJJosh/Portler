@@ -17,7 +17,11 @@ which it shows before they run. It needs a terminal; scripts and agents use port
 Docs: https://yjjosh.github.io/Portler/guide/interactive
 `;
 
+// scripts/build-interactive.ts sets it to the Portler version the one-file app belongs to; the npm package has none.
+declare const PORTLER_ADDON_VERSION: string | undefined;
+
 function version(): string {
+  if (typeof PORTLER_ADDON_VERSION !== 'undefined') return PORTLER_ADDON_VERSION;
   const read = (relative: string) => (JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8')) as { version: string }).version;
   try {
     return read('../package.json');

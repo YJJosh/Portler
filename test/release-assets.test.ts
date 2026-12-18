@@ -12,6 +12,7 @@ const script = path.resolve(import.meta.dirname, '..', 'scripts', 'verify-releas
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const files = [
   'install.sh',
+  'portler-interactive.js',
   ...['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'].flatMap((target) => [`portler-${target}.cdx.json`, `portler-${target}.tar.gz`]),
 ];
 

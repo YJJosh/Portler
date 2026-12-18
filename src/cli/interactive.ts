@@ -1,11 +1,14 @@
-// `portler -i` and `portler up -i` hand the terminal to the portler-interactive package, a separate install, so
-// Portler itself keeps no runtime dependencies. The app runs plain `portler` commands; see docs/guide/interactive.md.
+// `portler -i` and `portler up -i` hand the terminal to the interactive app, a separate install, so Portler itself
+// keeps no runtime dependencies: an add-on file the standalone binary runs (src/interactive/addon.ts), or the
+// portler-interactive npm package. The app runs plain `portler` commands; see docs/guide/interactive.md.
 import { spawn } from 'node:child_process';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import { constants } from 'node:os';
 import path from 'node:path';
 import { UsageError } from './args.ts';
-import { selfInvocation } from '../process/self.ts';
+import { readAddon } from '../interactive/addon.ts';
+import { selfCommand, selfInvocation } from '../process/self.ts';
+import { enabled, installKind, type InstallKind } from '../update/index.ts';
 
 export const INTERACTIVE_COMMAND = 'portler-interactive';
 /** The env variable that tells the app how to run this Portler: a JSON array of the file and its first arguments. */
@@ -55,12 +58,48 @@ export function findInteractive(searchPath = process.env.PATH ?? ''): string | u
   return undefined;
 }
 
-/** Runs the app in this terminal and returns its exit code. Refuses without a terminal, so a script or agent never waits for input. */
-export async function runInteractive(appArgs: readonly string[]): Promise<number> {
-  if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new UsageError('-i needs a terminal (stdin and stdout); scripts and agents use the plain commands, e.g. "portler ps --all --json"');
+/** How to start the app, or undefined when it is not installed. The standalone binary prefers its add-on, which always
+ * matches its version; every other install only knows the command on PATH. */
+function findApp(kind: InstallKind): { file: string; args: string[] } | undefined {
+  if (kind === 'binary' && readAddon()) return selfCommand('__interactive', []);
+  const command = findInteractive();
+  return command === undefined ? undefined : { file: command, args: [] };
+}
+
+function isMissing(kind: InstallKind): boolean {
+  try {
+    return findApp(kind) === undefined;
+  } catch {
+    return false;
   }
-  const app = findInteractive();
+}
+
+export interface InteractiveOptions {
+  kind?: InstallKind;
+  /** Offers to install the add-on: undefined once it is there, else the exit code. */
+  offer?: () => Promise<number | undefined>;
+}
+
+async function offerAddon(): Promise<number | undefined> {
+  return (await import('./commands/interactive.ts')).offerInstall();
+}
+
+/** Runs the app in this terminal and returns its exit code. Refuses without a terminal, so a script or agent never waits for input. */
+export async function runInteractive(appArgs: readonly string[], { kind = installKind(), offer = offerAddon }: InteractiveOptions = {}): Promise<number> {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new UsageError(
+      '-i needs a terminal (stdin and stdout); scripts and agents use the plain commands, e.g. "portler ps --all --json"' +
+        (kind === 'binary' && isMissing(kind) ? '. The interactive app is not installed either: run "portler interactive install"' : ''),
+    );
+  }
+  let app = findApp(kind);
+  if (!app && kind === 'binary') {
+    // A CI job can have a terminal, but nobody at it.
+    if (enabled(process.env.CI)) throw new Error('the interactive app is not installed: run "portler interactive install"');
+    const code = await offer();
+    if (code !== undefined) return code;
+    app = findApp(kind);
+  }
   if (!app) {
     throw new Error(`-i needs the ${INTERACTIVE_COMMAND} command, which is not on PATH; how to install it: https://yjjosh.github.io/Portler/guide/interactive`);
   }
@@ -73,7 +112,7 @@ export async function runInteractive(appArgs: readonly string[]): Promise<number
   process.on('SIGINT', ignore);
   process.on('SIGQUIT', ignore);
   try {
-    const child = spawn(app, [...appArgs], { stdio: 'inherit', env });
+    const child = spawn(app.file, [...app.args, ...appArgs], { stdio: 'inherit', env });
     const forward = (signal: NodeJS.Signals) => (): void => {
       child.kill(signal);
     };

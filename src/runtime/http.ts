@@ -197,6 +197,19 @@ export async function redirectTarget(url: string, signal: AbortSignal): Promise<
   return new URL(location, target).href;
 }
 
+/** The length the server gives for `url`, or undefined when it gives none. Reads none of the body. */
+export async function contentLength(url: string, signal: AbortSignal): Promise<number | undefined> {
+  const attempt: Attempt = { label: displayUrl(url) };
+  try {
+    const { response } = await open(url, signal, attempt);
+    response.destroy();
+    const length = Number(response.headers['content-length']);
+    return Number.isSafeInteger(length) && length > 0 ? length : undefined;
+  } catch (error) {
+    throw labelled(error, attempt);
+  }
+}
+
 const BROKEN_CONNECTION = new Set(['ECONNRESET', 'ECONNABORTED', 'EPIPE', 'ETIMEDOUT', 'ERR_STREAM_PREMATURE_CLOSE']);
 
 // A connection that breaks while the body streams, as opposed to a disk error while writing it.

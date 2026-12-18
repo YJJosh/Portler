@@ -18,6 +18,7 @@ portler-darwin-arm64.cdx.json
 portler-darwin-arm64.tar.gz
 portler-darwin-x64.cdx.json
 portler-darwin-x64.tar.gz
+portler-interactive.js
 portler-linux-arm64.cdx.json
 portler-linux-arm64.tar.gz
 portler-linux-x64.cdx.json

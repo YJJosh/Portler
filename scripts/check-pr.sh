@@ -2,7 +2,7 @@
 # Checks a pull request on this machine, without any CI runner: what CI's test, binary and docs jobs run.
 # Usage: scripts/check-pr.sh [--linux]
 #   1. npm run verify (typecheck, tests, build, smoke), npm pack --dry-run, npm run docs:build
-#   2. the standalone binary for this machine, run without Node.js (macOS: with Node off PATH)
+#   2. the interactive app as one file, and the standalone binary for this machine, run without Node.js (macOS: with Node off PATH)
 #   3. with Docker: the Linux binary for Docker's CPU, run in a slim Debian container, as CI does
 #   --linux: also the test suite in a Linux container (Node 22), for the /proc code paths a Mac never runs.
 # Not covered here, only in CI: the second OS on a Linux machine (macOS), Node 22 and 24 both on the host,
@@ -26,6 +26,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 step "npm ci"
 npm ci --no-audit --no-fund
+(cd interactive && npm ci --no-audit --no-fund)
 step "verify on $(uname -s) with Node $(node -v)"
 # Without PORTLER_GLOBAL_DIR, npm test makes a fresh state folder: the tests never see yours.
 env -u PORTLER_GLOBAL_DIR npm run verify
@@ -33,6 +34,10 @@ step "npm pack --dry-run"
 npm pack --dry-run
 step "docs:build"
 npm run docs:build
+
+step "the interactive app as one file"
+npm run build:interactive -- --out dist-bin
+cp dist-bin/portler-interactive.js "$tmp/"
 
 # The archive holds exactly these files, none writable by others (binaries.yml checks the same).
 check_archive() {
@@ -48,7 +53,7 @@ if [ "$(uname -s)" = Darwin ]; then
   step "binary $target, run without Node.js"
   npm run build:binary -- --out dist-bin "$target"
   check_archive "$target"
-  env -i HOME="$HOME" TMPDIR="$tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash scripts/smoke-binary.sh "$tmp/$target/portler" "$version"
+  env -i HOME="$HOME" TMPDIR="$tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash scripts/smoke-binary.sh "$tmp/$target/portler" "$version" "" "$tmp/portler-interactive.js"
 fi
 
 if ! docker info >/dev/null 2>&1; then
@@ -60,8 +65,8 @@ target="linux-$(cpu "$(docker info --format '{{.Architecture}}')")"
 step "binary $target, run in debian:13-slim"
 npm run build:binary -- --out dist-bin "$target"
 check_archive "$target"
-docker run --rm --init -v "$tmp/$target:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
-  bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\""
+docker run --rm --init -v "$tmp/$target:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" -v "$tmp/portler-interactive.js:/app/portler-interactive.js:ro" debian:13-slim \
+  bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\" /app/portler-interactive.js"
 
 if $linux_tests; then
   step "tests on Linux (node:22)"

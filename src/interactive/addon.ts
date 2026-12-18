@@ -1,0 +1,163 @@
+/**
+ * The interactive app as an add-on of the standalone binary: one JavaScript file per Portler version in the global
+ * folder, `interactive/<version>/app.js`, that the binary runs with the Node.js it has inside (`portler __interactive`).
+ * See docs/reference/generated-files.md. scripts/build-interactive.ts builds the file.
+ */
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
+import path from 'node:path';
+import { compileFunction } from 'node:vm';
+import { VERSION } from '../constants.ts';
+import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
+import { contentLength, downloadVerified, fetchText } from '../runtime/http.ts';
+import { checksumFor, isVersion, releaseFiles } from '../update/index.ts';
+import { withStage } from '../update/stage.ts';
+
+/** The app's name among the files of a release. */
+export const ADDON_FILE = 'portler-interactive.js';
+const APP = 'app.js';
+const STAGE_PREFIX = '.install-';
+/** Far larger than the app (under 1 MB). */
+const MAX_ADDON_BYTES = 32 * 1024 ** 2;
+const LOOKUP_TIMEOUT_MS = 15_000;
+
+/** The first line of the app file: which Portler it belongs to. */
+export function addonHeader(version: string): string {
+  return `// portler-interactive for portler ${version}`;
+}
+
+export function addonPath(version: string): string {
+  return globalStatePath('interactive', version, APP);
+}
+
+/** The app file of `version`, or undefined when there is none. Throws on one Portler must not run. */
+export function readAddon(version = VERSION): { file: string; code: string; bytes: number } | undefined {
+  const file = addonPath(version);
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw new Error(`cannot read the interactive app ${file}: ${(error as Error).message}; "portler interactive install" installs it again`);
+  }
+  try {
+    const stat = fstatSync(fd);
+    const uid = process.getuid?.();
+    const problem = !stat.isFile() || stat.size > MAX_ADDON_BYTES
+      ? 'is not the file Portler installed'
+      : uid !== undefined && stat.uid !== uid && stat.uid !== 0
+        ? `belongs to another user (uid ${stat.uid})`
+        : undefined;
+    if (problem) throw new Error(`the interactive app ${file} ${problem}; delete it, then run "portler interactive install"`);
+    const code = readFileSync(fd, 'utf8');
+    checkHeader(code, version, file);
+    return { file, code, bytes: stat.size };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function checkHeader(code: string, version: string, file: string): void {
+  if (code.startsWith(`${addonHeader(version)}\n`)) return;
+  const other = /^\/\/ portler-interactive for portler (\S{1,40})\n/.exec(code)?.[1];
+  const found = other === undefined ? 'is not the interactive app' : `is the interactive app of portler ${JSON.stringify(other)}`;
+  throw new Error(`${file} ${found}, and this is portler ${version}; "portler interactive install" installs the matching one`);
+}
+
+/** The Portler versions whose app file lies in the global folder. */
+export function addonVersions(): string[] {
+  const root = globalStatePath('interactive');
+  try {
+    if (!lstatSync(root).isDirectory()) return [];
+    return readdirSync(root).filter((name) => isVersion(name) && lstatSync(path.join(root, name)).isDirectory() && lstatSync(path.join(root, name, APP), { throwIfNoEntry: false }) !== undefined);
+  } catch {
+    return [];
+  }
+}
+
+/** What a release offers: the app's checksum, and its size when the server says it. */
+export interface AddonRelease {
+  version: string;
+  sha256: string;
+  bytes: number | undefined;
+}
+
+/** Asks the release `version` for its app. Throws when it has none. */
+export async function lookupAddon(version: string): Promise<AddonRelease> {
+  const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
+  const sums = await fetchText(`${releaseFiles(version)}/SHA256SUMS`, signal);
+  if (!sums.split('\n').some((line) => line.trim().endsWith(ADDON_FILE))) {
+    throw new Error(`the release ${version} of portler has no interactive app (no ${ADDON_FILE} in its SHA256SUMS)`);
+  }
+  const sha256 = checksumFor(sums, ADDON_FILE);
+  return { version, sha256, bytes: await contentLength(`${releaseFiles(version)}/${ADDON_FILE}`, signal) };
+}
+
+/** Why root must not write the app into the global folder, or undefined when Portler may. Root would leave files there
+ * that their user cannot replace. */
+export async function rootProblem(): Promise<string | undefined> {
+  if (process.getuid?.() !== 0) return undefined;
+  let dir = globalPortlerDir();
+  for (;;) {
+    const stat = statSync(dir, { throwIfNoEntry: false });
+    if (stat) return stat.uid === 0 ? undefined : `${dir} belongs to another user (uid ${stat.uid}); run "portler interactive install" as that user, not as root`;
+    const parent = path.dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+async function ownFolder(dir: string): Promise<void> {
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (!(await fs.lstat(dir)).isDirectory()) throw new Error(`${dir} is not a folder; delete it and try again`);
+}
+
+/**
+ * Downloads the app of `release` and puts it in place once it matches its checksum and names that version. Renamed into
+ * place, so a failure, an interrupt or a second install at the same time never leaves half a file.
+ */
+export async function installAddon(release: AddonRelease): Promise<string> {
+  const root = globalStatePath('interactive');
+  await ownFolder(root);
+  return withStage(root, STAGE_PREFIX, async (stage) => {
+    const staged = path.join(stage, APP);
+    await downloadVerified(`${releaseFiles(release.version)}/${ADDON_FILE}`, staged, { algorithm: 'sha256', hex: release.sha256 });
+    if ((await fs.stat(staged)).size > MAX_ADDON_BYTES) throw new Error(`${ADDON_FILE} is larger than ${MAX_ADDON_BYTES / 1024 ** 2} MiB; nothing was installed`);
+    checkHeader(await fs.readFile(staged, 'utf8'), release.version, `the downloaded ${ADDON_FILE}`);
+    const file = addonPath(release.version);
+    await ownFolder(path.dirname(file));
+    await fs.rename(staged, file);
+    return file;
+  });
+}
+
+/** Deletes the app file of `version` and its folder once empty; false when there was none. */
+export function removeAddon(version: string): boolean {
+  const file = addonPath(version);
+  const dir = path.dirname(file);
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+  rmSync(file, { force: true });
+  for (const folder of [dir, path.dirname(dir)]) {
+    try {
+      rmdirSync(folder);
+    } catch {
+      break;
+    }
+  }
+  return true;
+}
+
+/** The hidden `__interactive` command: runs the app file of this Portler in this process, with only Node's own modules. */
+export function runAddon(args: readonly string[]): void {
+  const addon = readAddon();
+  if (!addon) throw new Error('the interactive app is not installed; run "portler interactive install"');
+  process.argv = [process.execPath, addon.file, ...args];
+  const builtin = (id: string): unknown => {
+    if (!isBuiltin(id)) throw new Error(`the interactive app asked for ${JSON.stringify(id)}, which is not part of Node.js`);
+    return process.getBuiltinModule(id);
+  };
+  const module = { exports: {} };
+  // The bytes that were just checked, not the file a second time.
+  compileFunction(addon.code, ['require', 'module', 'exports', '__filename', '__dirname'], { filename: addon.file })(builtin, module, module.exports, addon.file, path.dirname(addon.file));
+}

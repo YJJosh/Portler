@@ -2,13 +2,37 @@
 
 `portler -i` opens a terminal app for people: a list of your projects, where you open one, pick its volume set and how it is shared, and start or stop it. It also lists every Portler volume on this machine with what uses it.
 
-The app is a separate package, `portler-interactive`, so Portler itself keeps no dependencies and its commands stay the same for scripts and agents. The app only reads `portler ps --all --json` and `portler volumes --all --json` and runs normal `portler` commands, which it shows before they run. Whatever the app does, the plain CLI does too.
+The app is installed separately, so Portler itself keeps no dependencies and its commands stay the same for scripts and agents. The app only reads `portler ps --all --json` and `portler volumes --all --json` and runs normal `portler` commands, which it shows before they run. Whatever the app does, the plain CLI does too.
 
 ## Install
 
-It needs Node.js 22.19 or newer, Linux or macOS (also WSL), and a Portler with `ps --all`. It has no Portler of its own: it runs the `portler` that started it (`portler -i`), or `portler` on `PATH`.
+It runs on Linux and macOS, also in WSL2. How you get it depends on how you [installed Portler](/guide/install):
 
-The package is not on npm yet. Build it from a Portler checkout and put its command on your `PATH`:
+| Portler | The app |
+| --- | --- |
+| Standalone binary | One small file. `portler -i` offers to install it, or run `portler interactive install` |
+| npm package or source checkout | The `portler-interactive` package, as a command on your `PATH` |
+
+### With the standalone binary
+
+```text
+$ portler -i
+The interactive app is not installed (0.5 MB). Install it now? [Y/n]
+```
+
+Enter or `y` downloads the app that belongs to this Portler version, checks it, and opens it. Anything else installs nothing.
+
+| Command | What it does |
+| --- | --- |
+| `portler interactive` | Says whether the app is installed, and for which version |
+| `portler interactive install` | Installs it without a question, or repairs it |
+| `portler interactive remove` | Deletes it; Portler stays |
+
+`portler update` updates both together. When your company's [admin policy](/guide/admin-policy) turns Portler's updates off, it turns this install off too. Releases made before the app existed have none: Portler then says so and installs nothing. Details: [portler interactive](/reference/cli/interactive).
+
+### With npm or a checkout
+
+The package needs Node.js 22.19 or newer. It is not on npm yet: build it from a Portler checkout and put its command on your `PATH`:
 
 ```bash
 git clone https://github.com/YJJosh/Portler && cd Portler/interactive
@@ -16,14 +40,29 @@ npm ci && npm run build
 ln -s "$PWD/dist/bin/portler-interactive.js" ~/.local/bin/portler-interactive   # a folder on your PATH
 ```
 
+### Which one opens
+
+| `portler` is | `portler -i` opens |
+| --- | --- |
+| The standalone binary | 1. the installed file for its version, 2. `portler-interactive` on `PATH`, 3. else it offers the install |
+| An npm install or a checkout (also `devportler`) | `portler-interactive` on `PATH`; it never uses the file |
+
+The installed file comes first because it always matches the binary. To open a `portler-interactive` you built yourself, start it by its name, or run `portler interactive remove`.
+
+The app has no Portler of its own: it runs the `portler` that started it. Started by its own name, it runs `portler` from `PATH`, or the command in `PORTLER_INTERACTIVE_PORTLER`.
+
 ### A shorter name
 
-The package installs one command, `portler-interactive`. Give it any name you like, for example `port`:
+Give it any name you like, for example `port`, in `~/.zshrc` or `~/.bashrc`:
+
+```bash
+alias port='portler -i'
+```
+
+With the npm package you can also link its command, which takes `up` too (`port up`):
 
 ```bash
 ln -s "$(command -v portler-interactive)" ~/.local/bin/port   # a folder on your PATH
-# or, in ~/.zshrc or ~/.bashrc:
-alias port=portler-interactive
 ```
 
 MacPorts also installs a `port` command; pick another name if you use it.
@@ -37,7 +76,7 @@ MacPorts also installs a `port` command; pick another name if you use it.
 
 Services are known once a project has run: in a folder that never ran, `portler up -i` picks only the volume set and share, and starts every service.
 
-`-i` takes no other arguments (`portler up -i --help` prints the help of `up`). Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input. Without the package, `portler -i` says where to get it and exits 1.
+`-i` takes no other arguments (`portler up -i --help` prints the help of `up`). Without a terminal (a pipe, CI, an agent) it refuses with exit code 2 and never waits for input or asks about an install. In CI (`CI` set) with a terminal it does not ask either. When the app is missing and not installed, it exits 1.
 
 ## Screens
 

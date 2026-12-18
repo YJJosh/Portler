@@ -50,6 +50,14 @@ When the [admin policy](/guide/admin-policy) sets `updates.self_update: false`, 
 
 `update` installs only a newer version (with `--force`, also the same one), never an older one. To install a specific version, use the install script with `PORTLER_VERSION`.
 
+## With the interactive app
+
+When the [interactive app](/guide/interactive) is installed for the version you run, `update` gets the one of the new release too. Both are downloaded and checked before anything is replaced: the new app file goes into a folder of its own, then the binary is renamed into place, then the old app file is deleted. When one part fails, the old binary and the old app stay and keep working. When the new release has no app, `update` stops; `portler interactive remove` first updates Portler alone.
+
+A `sudo portler update` does not write into the global folder of another user: it updates the binary only, and `portler -i` then offers the matching app.
+
+## Exit codes and JSON
+
 `update --check` exits `0` both when Portler is up to date and when a newer release exists, and `1` when it could not find out (`could not look up the latest version: …`). With `--json` it prints `{"current": "0.6.0", "latest": "0.7.0", "updateAvailable": true, "install": "binary"}`; `install` is `binary`, `npm`, `project`, `npx` or `source`.
 
 ## New release notice
