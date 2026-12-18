@@ -57,8 +57,9 @@ async function viaTerminal(text: string, { env, write, run }: Clipboard): Promis
   const term = env.TERM ?? '';
   if (term === '' || term === 'dumb' || term === 'linux') return false;
   // tmux by default ignores OSC 52 from a program; -w passes its buffer on to the terminal around it.
-  if (env.TMUX && (await run('tmux', ['load-buffer', '-w', '-'], text))) return true;
+  const viaTmux = env.TMUX ? await run('tmux', ['load-buffer', '-w', '-'], text) : undefined;
+  if (viaTmux) return true;
   write(`\x1b]52;c;${Buffer.from(text, 'utf8').toString('base64')}\x07`);
-  // Terminal.app, terminals on an older VTE (GNOME Terminal) and GNU screen drop it.
-  return env.TERM_PROGRAM !== 'Apple_Terminal' && !env.VTE_VERSION && !env.STY;
+  // A tmux without -w (before 3.2), Terminal.app, terminals on an older VTE (GNOME Terminal) and GNU screen drop it.
+  return viaTmux === undefined && env.TERM_PROGRAM !== 'Apple_Terminal' && !env.VTE_VERSION && !env.STY;
 }

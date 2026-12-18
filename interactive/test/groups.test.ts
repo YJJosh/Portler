@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { planGroup, type Blocked, type Plan } from '../src/commands.ts';
 import { copyText, runTool, type Clipboard } from '../src/clipboard.ts';
-import { filterGroups, groupProjects, groupVolumes, groupWhere, instanceWhere } from '../src/groups.ts';
+import { filterGroups, groupProjects, groupVolumes, groupWhere, instanceWhere, volumeInstance } from '../src/groups.ts';
 import { parsePsAll, parseVolumesAll } from '../src/data.ts';
 import { App, keyLines, type Host, type Screen } from '../src/ui/app.ts';
 import { ProjectListScreen, ProjectScreen, VolumesScreen } from '../src/ui/screens.ts';
@@ -82,6 +82,16 @@ describe('projects with their checkouts', () => {
     assert.match(instanceWhere(groups[0]!.instances[1]!, HOME), /^folder gone/);
   });
 
+  it('tells a worktree on branch main from the main checkout, in the list, the question and the volumes', () => {
+    const onMain = { ...DEMO_SEARCH, dir: `${HOME}/dev/demo-main`, checkout: linked('worktree', 'main', DEMO, { dir: `${HOME}/dev/demo-main` }) };
+    const group = groupProjects([DEMO_MAIN, onMain])[0]!;
+    assert.deepEqual(group.instances.map((instance) => instance.name), ['main', 'main (demo-main)']);
+    assert.match((planGroup('stop', group) as Plan).confirm!, /: main, main \(demo-main\)\?$/);
+    const of = (name: string, owner: string, checkout = DEMO_MAIN.checkout) => volume(name, 'db', { owner, ownerKind: 'folder', ownerFolder: 'present', checkout });
+    const volumes = groupVolumes([of('portler-a', onMain.dir, onMain.checkout), of('portler-b', DEMO)], HOME)[0]!;
+    assert.deepEqual(volumes.volumes.map((item) => volumeInstance(item, volumes)), ['main', 'main (demo-main)']);
+  });
+
   it('shows a checkout known by two paths once, so an action runs there once', () => {
     const moved = { ...DEMO_MAIN, dir: `${HOME}/old-demo`, checkout: { ...DEMO_MAIN.checkout! } };
     const group = groupProjects([moved, DEMO_MAIN])[0]!;
@@ -148,7 +158,7 @@ describe('the grouped project list', () => {
   it('shows matches in folded projects while a filter is on', () => {
     const { type, text } = start();
     type(' ', '/', ...'search'.split(''), ENTER);
-    assert.match(text(), /▾ demo.*\n {6}search/);
+    assert.match(text(), /▾ demo.*\n> {5}search/);
     assert.doesNotMatch(text(), /checkout-flow/);
     type(' ');
     assert.match(text(), /Clear the filter/);
@@ -191,8 +201,11 @@ describe('the grouped project list', () => {
   });
 
   it('names the checkouts a filter hides too, as the action covers the whole project', () => {
-    const { type, text } = start();
-    type('/', ...'search'.split(''), ENTER, 'd');
+    const { type, text, selected } = start();
+    type('/', ...'search'.split(''), ENTER);
+    assert.match(selected(), /^> {5}search/, 'the match is selected, not its whole project');
+    assert.match(text(), /▾ demo\s+3 of 4 running/, 'the project row counts all of them');
+    type('k', 'd');
     assert.match(text(), /Stop 3 instances of demo: main, checkout-flow, search\?/);
   });
 
@@ -247,6 +260,10 @@ describe('one action on a whole project', () => {
     const outcome = planGroup('restart', { name: 'demo', instances: odd }) as Plan;
     assert.deepEqual(outcome.steps, [{ cwd: DEMO, args: ['restart'] }]);
     assert.equal(outcome.skipped!.length, 3);
+    const dead = { ...DEMO_FLOW, services: [running('api'), service('web2', { status: 'dead', volumeSet: 'x' })] };
+    const onBase = [volume('portler-z', 'd', { owner: FLOW, ownerKind: 'folder', ownerFolder: 'present', users: [{ container: 'c', state: 'running', project: FLOW, service: 'api' }] })];
+    const named = planGroup('start', { name: 'demo', instances: [{ name: 'web', project: dead }, { name: 'try-2', project: DEMO_NESTED }] }, onBase) as Plan;
+    assert.match(named.skipped![0]!, /^web: web2 died/);
     assert.ok(outcome.steps.every((step) => !step.args.includes('--force')));
   });
 });
@@ -346,7 +363,7 @@ describe('the clipboard', () => {
   it('hands the text to tmux, and falls back to the escape when tmux does not take it', async () => {
     const env = { TERM: 'tmux-256color', TMUX: '/tmp/x,1,0', SSH_TTY: '/dev/pts/1' };
     assert.deepEqual(await copy(env, 'linux', ['tmux']), { ok: true, wrote: '', ran: ['tmux load-buffer -w -'] });
-    assert.equal((await copy(env, 'linux')).wrote, `\x1b]52;c;${B64}\x07`);
+    assert.deepEqual(await copy(env, 'linux'), { ok: false, wrote: `\x1b]52;c;${B64}\x07`, ran: ['tmux load-buffer -w -'] });
   });
 
   it('says so when nothing takes it', async () => {

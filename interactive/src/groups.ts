@@ -17,6 +17,8 @@ export interface ProjectGroup {
   main: string;
   name: string;
   instances: Instance[];
+  /** The whole project, when a filter left only some of its instances. */
+  whole?: ProjectGroup;
 }
 
 /** Where a project without a known `checkout` goes: a project of its own. */
@@ -24,8 +26,19 @@ function ownCheckout(dir: string, name: string): Checkout {
   return { kind: null, dir, name: path.basename(dir) || dir, project: name, main: dir, source: null, sourceName: null, target: false };
 }
 
-export function instanceName(checkout: Checkout): string {
-  return checkout.kind === 'main' ? 'main' : checkout.name ?? 'main';
+/**
+ * A name for each checkout of one project, by folder. A worktree on a branch named as another checkout, such as `main`,
+ * gets its folder too.
+ */
+function instanceNames(checkouts: readonly Checkout[]): Map<string, string> {
+  const byDir = new Map(checkouts.map((checkout) => [checkout.dir, checkout]));
+  const plain = (checkout: Checkout): string => (checkout.kind === 'main' ? 'main' : checkout.name ?? path.basename(checkout.dir));
+  const count = new Map<string, number>();
+  for (const checkout of byDir.values()) count.set(plain(checkout), (count.get(plain(checkout)) ?? 0) + 1);
+  return new Map([...byDir].map(([dir, checkout]) => {
+    const name = plain(checkout);
+    return [dir, checkout.kind === 'main' || count.get(name) === 1 ? name : `${name} (${path.basename(dir)})`];
+  }));
 }
 
 const STATE_RANK = { running: 0, unknown: 1, stopped: 2, gone: 2 } as const;
@@ -64,11 +77,14 @@ export function groupProjects(projects: readonly Project[], volumes: readonly Vo
     const checkout = project.checkout ?? ofVolumes.get(project.dir) ?? ownCheckout(project.dir, project.name);
     const group = groups.get(checkout.main) ?? { main: checkout.main, name: checkout.project, instances: [] };
     groups.set(checkout.main, group);
-    group.instances.push({ project, checkout, name: instanceName(checkout), depth: 0 });
+    group.instances.push({ project, checkout, name: '', depth: 0 });
   }
   const rank = (group: ProjectGroup): number => Math.min(...group.instances.map((instance) => STATE_RANK[projectState(instance.project)]));
   return [...groups.values()]
-    .map((group) => ({ ...group, instances: ordered(group.instances) }))
+    .map((group) => {
+      const names = instanceNames(group.instances.map((instance) => instance.checkout));
+      return { ...group, instances: ordered(group.instances.map((instance) => ({ ...instance, name: names.get(instance.checkout.dir)! }))) };
+    })
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.main.localeCompare(b.main));
 }
 
@@ -77,7 +93,7 @@ export function filterGroups(groups: readonly ProjectGroup[], filter: string): P
   return groups.flatMap((group) => {
     if (matchesFilter(filter, group.name, group.main)) return [group];
     const instances = group.instances.filter((instance) => matchesFilter(filter, instance.name, instance.project.dir));
-    return instances.length > 0 ? [{ ...group, instances }] : [];
+    return instances.length > 0 ? [{ ...group, instances, whole: group }] : [];
   });
 }
 
@@ -105,12 +121,13 @@ export function groupWhere(group: ProjectGroup, home: string): string {
 export function instanceWhere(instance: Instance, home: string): string {
   const { checkout, project } = instance;
   const folder = nearPath(project.dir, checkout.main, home);
+  const of = checkout.sourceName ? ` of ${checkout.sourceName}` : '';
   const notes = [
     ...(project.folder === 'gone' ? ['folder gone'] : project.folder === 'unknown' ? ['folder cannot be checked'] : []),
     ...(project.folder === 'present' && project.config.error ? ['portler.yml cannot be loaded'] : []),
     ...(checkout.kind === 'main' ? ['main checkout'] : []),
-    ...(checkout.kind === 'worktree' ? [`Git worktree  ${folder}`] : []),
-    ...(checkout.kind === 'workspace' ? [`Workler workspace${checkout.sourceName ? ` of ${checkout.sourceName}` : ''}${checkout.target ? `  ${folder}` : ''}`] : []),
+    ...(checkout.kind === 'worktree' ? [`Git worktree${of}  ${folder}`] : []),
+    ...(checkout.kind === 'workspace' ? [`Workler workspace${of}${checkout.target ? `  ${folder}` : ''}`] : []),
     ...(checkout.kind === null && project.dir !== checkout.main ? [folder] : []),
   ];
   return notes.join(', ');
@@ -142,19 +159,23 @@ export interface VolumeGroup {
   /** The folder `c` copies; undefined for volumes without one. */
   dir: string | undefined;
   volumes: Volume[];
+  /** Its checkouts' names, by owner folder. */
+  names: Map<string, string>;
+  /** The whole project, when a filter left only some of its volumes. */
+  whole?: VolumeGroup;
 }
 
 /** The checkout a volume belongs to, as the list names it. */
-export function volumeInstance(volume: Volume): string {
+export function volumeInstance(volume: Volume, { names }: Pick<VolumeGroup, 'names'>): string {
   if (volume.ownerKind !== 'folder' || !volume.owner) return '-';
-  const name = instanceName(volume.checkout ?? ownCheckout(volume.owner, ''));
+  const name = names.get(volume.owner)!;
   return name + (volume.ownerFolder === 'gone' ? ' (folder gone)' : volume.ownerFolder === 'unknown' ? ' (cannot check)' : '');
 }
 
 /** Volumes under their project, projects with volumes in use first; in each, the main checkout's volumes first. */
 export function groupVolumes(volumes: readonly Volume[], home: string): VolumeGroup[] {
   const groups = new Map<string, VolumeGroup>();
-  const place = (volume: Volume): Omit<VolumeGroup, 'volumes'> => {
+  const place = (volume: Volume): Omit<VolumeGroup, 'volumes' | 'names'> => {
     if (volume.ownerKind === 'folder' && volume.owner) {
       const checkout = volume.checkout ?? ownCheckout(volume.owner, path.basename(volume.owner) || volume.owner);
       const gone = volume.ownerFolder === 'gone' && checkout.main === volume.owner ? 'folder gone  ' : '';
@@ -168,12 +189,17 @@ export function groupVolumes(volumes: readonly Volume[], home: string): VolumeGr
     const at = place(volume);
     const group = groups.get(at.key);
     if (group) group.volumes.push(volume);
-    else groups.set(at.key, { ...at, volumes: [volume] });
+    else groups.set(at.key, { ...at, volumes: [volume], names: new Map() });
   }
-  const order = (volume: Volume): string => `${volume.owner === volume.checkout?.main ? 0 : 1} ${volumeInstance(volume)} ${volume.owner ?? ''}`;
+  const order = (volume: Volume, group: VolumeGroup): string => `${volume.checkout?.kind === 'main' ? 0 : 1} ${volumeInstance(volume, group)} ${volume.owner ?? ''}`;
   const rank = (group: VolumeGroup): number => (group.volumes.some(inUse) ? 0 : 1);
   return [...groups.values()]
-    .map((group) => ({ ...group, volumes: [...group.volumes].sort((a, b) => order(a).localeCompare(order(b)) || a.fullName.localeCompare(b.fullName)) }))
+    .map((group) => {
+      const owned = group.volumes.flatMap((volume) => (volume.ownerKind === 'folder' && volume.owner ? [[volume.owner, volume.checkout ?? ownCheckout(volume.owner, '')] as const] : []));
+      const byDir = instanceNames(owned.map(([, checkout]) => checkout));
+      const named = { ...group, names: new Map(owned.map(([owner, checkout]) => [owner, byDir.get(checkout.dir)!])) };
+      return { ...named, volumes: [...group.volumes].sort((a, b) => order(a, named).localeCompare(order(b, named)) || a.fullName.localeCompare(b.fullName)) };
+    })
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
 
@@ -184,8 +210,8 @@ function inUse(volume: Volume): boolean {
 export function filterVolumeGroups(groups: readonly VolumeGroup[], filter: string): VolumeGroup[] {
   return groups.flatMap((group) => {
     if (matchesFilter(filter, group.name, group.dir ?? null)) return [group];
-    const volumes = group.volumes.filter((volume) => matchesFilter(filter, volume.fullName, volume.owner, volume.volumeSet, volumeInstance(volume)));
-    return volumes.length > 0 ? [{ ...group, volumes }] : [];
+    const volumes = group.volumes.filter((volume) => matchesFilter(filter, volume.fullName, volume.owner, volume.volumeSet, volumeInstance(volume, group)));
+    return volumes.length > 0 ? [{ ...group, volumes, whole: group }] : [];
   });
 }
 

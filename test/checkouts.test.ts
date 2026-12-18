@@ -137,6 +137,35 @@ describe('checkout in the lists of every project', () => {
     assert.deepEqual([found?.name, found?.main], ['wt', path.join(mono, 'api')]);
   });
 
+  it('names bare repositories, reftable worktrees, and a bare repository inside another checkout', async () => {
+    const bare = async (dir: string): Promise<string> => {
+      for (const name of ['objects', 'refs']) await fs.mkdir(path.join(dir, name), { recursive: true });
+      await write(path.join(dir, 'HEAD'), 'ref: refs/heads/main\n');
+      await write(path.join(dir, 'config'), '[core]\n\tbare = true\n');
+      return dir;
+    };
+    const bareWorktree = async (repository: string, dir: string, head: string): Promise<string> => {
+      const gitDir = path.join(repository, 'worktrees', path.basename(dir));
+      await write(path.join(gitDir, 'commondir'), '../..\n');
+      await write(path.join(gitDir, 'gitdir'), `${path.join(dir, '.git')}\n`);
+      await write(path.join(gitDir, 'HEAD'), `${head}\n`);
+      await write(path.join(dir, '.git'), `gitdir: ${gitDir}\n`);
+      await record(dir);
+      return dir;
+    };
+    const site = await bare(path.join(root, 'site', '.bare'));
+    const siteMain = await bareWorktree(site, path.join(root, 'site', 'main'), 'ref: refs/heads/main');
+    const kit = await bare(path.join(root, 'kit.git'));
+    const kitTable = await bareWorktree(kit, path.join(root, 'kit-table'), 'ref: refs/heads/.invalid');
+    const outer = await worktree(shop, path.join(root, 'shop-outer'), 'ref: refs/heads/outer');
+    const inner = await bare(path.join(outer, 'inner.git'));
+    const innerMain = await bareWorktree(inner, path.join(root, 'inner-main'), 'ref: refs/heads/main');
+    const found = checkoutsByDir();
+    assert.deepEqual([found.get(siteMain)?.project, found.get(siteMain)?.name, found.get(siteMain)?.main], ['site', 'main', site]);
+    assert.deepEqual([found.get(kitTable)?.project, found.get(kitTable)?.name], ['kit', 'kit-table']);
+    assert.deepEqual([found.get(innerMain)?.project, found.get(innerMain)?.main], ['inner', inner]);
+  });
+
   it('gives the real folder of a project reached through a symbolic link', async () => {
     const real = await checkout(path.join(root, 'moved'));
     const link = path.join(root, 'before-move');

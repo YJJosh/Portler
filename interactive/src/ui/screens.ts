@@ -176,7 +176,7 @@ function renderTable(
 }
 
 /** What the two lists share: projects with rows under them, which fold, filter, and follow the selection. */
-abstract class GroupedScreen<Group, Item> implements Screen {
+abstract class GroupedScreen<Group extends { whole?: Group }, Item> implements Screen {
   protected readonly list = new ListState();
   private rowLine = 0;
 
@@ -197,7 +197,7 @@ abstract class GroupedScreen<Group, Item> implements Screen {
 
   /** With a filter, everything it keeps shows, folded or not. */
   protected isOpen(app: App, group: Group): boolean {
-    const initial = this.startsOpen(group);
+    const initial = this.startsOpen(group.whole ?? group);
     return app.isOpen(`${this.noun}:${this.key({ group })}`, initial) || this.list.filter !== '';
   }
 
@@ -222,7 +222,7 @@ abstract class GroupedScreen<Group, Item> implements Screen {
       const [first, ...rest] = this.cells(app, row);
       return [row.item === undefined ? `${this.isOpen(app, row.group) ? theme.unfolded : theme.folded} ${first}` : `    ${first}`, ...rest];
     });
-    const headers = new Map(rows.flatMap((row, index) => (row.item === undefined ? [[index, this.headerText(app, row.group)] as const] : [])));
+    const headers = new Map(rows.flatMap((row, index) => (row.item === undefined ? [[index, this.headerText(app, row.group.whole ?? row.group)] as const] : [])));
     const table = renderTable(
       app, this.list, this.columns, cells, width, height, [...this.top(app), ...warnings(app), ''],
       (index, column, cell) => this.cellStyle(app, rows[index]!.item!, cells[index]!, column)(cell),
@@ -242,7 +242,13 @@ abstract class GroupedScreen<Group, Item> implements Screen {
       app.say(`The selected ${this.noun} left the list; check the selection and press again`);
       return;
     }
-    if (this.list.key(key, rows.length)) return;
+    const { typing } = this.list;
+    if (this.list.key(key, rows.length)) {
+      // Typing a filter selects the first match: an instance, when the project itself does not match.
+      const found = typing ? this.rows(app) : [];
+      if (found.length > 1 && found[0]!.group.whole) this.list.select(1, found.map((candidate) => this.key(candidate)));
+      return;
+    }
     const row = rows[this.list.selected];
     if (key === 'space' && row) {
       if (this.list.filter) app.say('Clear the filter (esc) to fold projects');
@@ -286,12 +292,8 @@ export class ProjectListScreen extends GroupedScreen<ProjectGroup, Instance> {
     return app.snapshot?.volumes?.volumes ?? [];
   }
 
-  private all(app: App): ProjectGroup[] {
-    return groupProjects(app.snapshot?.ps.projects ?? [], this.volumes(app));
-  }
-
   protected groups(app: App): ProjectGroup[] {
-    return filterGroups(this.all(app), this.list.filter);
+    return filterGroups(groupProjects(app.snapshot?.ps.projects ?? [], this.volumes(app)), this.list.filter);
   }
 
   protected items(group: ProjectGroup): readonly Instance[] {
@@ -345,7 +347,7 @@ export class ProjectListScreen extends GroupedScreen<ProjectGroup, Instance> {
       else if (key === 'r') app.act(planRestart(project));
     } else {
       // All of the project's checkouts, also the ones a filter hides: the question names them.
-      const group = this.all(app).find((candidate) => candidate.main === row.group.main)!;
+      const group = row.group.whole ?? row.group;
       const action = GROUP_ACTIONS[key];
       if (action) app.act(planGroup(action, group, this.volumes(app)));
       else if (key === 'enter' || key === 'right') this.open(app, group);
@@ -639,7 +641,7 @@ export class VolumesScreen extends GroupedScreen<VolumeGroup, Volume> {
 
   protected cells(_app: App, { group, item }: Row<VolumeGroup, Volume>): string[] {
     if (!item) return [group.name, '', '', '', group.where];
-    return [item.name ?? item.fullName, item.volumeSet ?? (item.ownerKind === 'folder' ? 'base' : '-'), item.use, item.size ?? '-', volumeInstance(item)];
+    return [item.name ?? item.fullName, item.volumeSet ?? (item.ownerKind === 'folder' ? 'base' : '-'), item.use, item.size ?? '-', volumeInstance(item, group)];
   }
 
   protected cellStyle(app: App, item: Volume, cells: readonly string[], column: number): (text: string) => string {

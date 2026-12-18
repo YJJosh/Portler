@@ -334,7 +334,7 @@ export function planGroup(
         : action === 'stop'
           ? planDown(project, [], env)
           : planRestart(project, [], env);
-    if (isBlocked(outcome)) skipped.push(group.instances.length === 1 || outcome.blocked.startsWith(name) ? outcome.blocked : `${name}: ${outcome.blocked}`);
+    if (isBlocked(outcome)) skipped.push(group.instances.length === 1 || outcome.blocked.startsWith(`${name} `) || outcome.blocked.startsWith(`${name}'`) ? outcome.blocked : `${name}: ${outcome.blocked}`);
     else {
       steps.push(...outcome.steps);
       names.push(name);

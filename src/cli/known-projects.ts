@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isCheckoutLink, readCheckoutLink, type CheckoutLink } from '../config/checkouts.ts';
 import { readProjectName } from '../config/loader.ts';
+import { isBareRepository } from '../config/volumes.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { readRegistry } from '../ports/registry.ts';
@@ -46,6 +47,12 @@ async function readProjectRecord(projectDir: string): Promise<ProjectRecord | un
   return isProjectRecord(value) && value.project === projectDir ? value : undefined;
 }
 
+/** A bare repository's project name: `shop` for `shop.git`, and for `shop/.bare` with its worktrees beside it. */
+function bareLabel(dir: string): string {
+  const label = projectLabel(dir);
+  return label.startsWith('.') ? projectLabel(path.dirname(dir)) : label.replace(/(.)\.git$/, '$1');
+}
+
 /** A checkout's place in its project, with the project's name, as `ps --all` and `volumes --all` print it. */
 export interface Checkout extends CheckoutLink {
   /** The project's name: `name:` from the main checkout's portler.yml, else that folder's name. */
@@ -79,7 +86,7 @@ export function checkoutReader(): (dir: string, folder: FolderState, source?: st
       // As for every read of another project: never through a link in its `.portler/`, where `--file` may point.
       const safe = await assertUsablePortlerDir(link.main, { stopOnly: true }).then(() => true, () => false);
       const name = safe ? await readProjectName(link.main, (await readProjectRecord(link.main))?.file) : undefined;
-      return name ?? projectLabel(link.main);
+      return name ?? (await isBareRepository(link.main).catch(() => false) ? bareLabel(link.main) : projectLabel(link.main));
     });
     return { ...link, project };
   };

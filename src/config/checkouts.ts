@@ -1,7 +1,7 @@
 // Which project a checkout belongs to: the links of resolveLinkedCheckout, followed up to the main checkout.
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { resolveLinkedCheckout, type LinkedCheckout } from './volumes.ts';
+import { isBareRepository, resolveLinkedCheckout, type LinkedCheckout } from './volumes.ts';
 import { isObject, isString } from '../util/guards.ts';
 
 /** A checkout's place in its project. Paths are the same project folder in each checkout, as real paths. */
@@ -32,7 +32,14 @@ async function linkName({ name, gitDir }: LinkedCheckout): Promise<string> {
   const head = path.join(gitDir, 'HEAD');
   // A FIFO in its place would block the read.
   const text = (await fs.stat(head).catch(() => undefined))?.isFile() ? await fs.readFile(head, 'utf8').catch(() => '') : '';
-  return /^ref: refs\/heads\/(.+?)\s*$/.exec(text)?.[1] ?? name;
+  const branch = /^ref: refs\/heads\/(.+?)\s*$/.exec(text)?.[1];
+  // A repository with the reftable format keeps its branches elsewhere and this in every HEAD.
+  return branch === undefined || branch === '.invalid' ? name : branch;
+}
+
+/** The link of a checkout's root. A bare repository is the end, also inside another repository's checkout. */
+async function linkAbove(root: string): Promise<LinkedCheckout | undefined> {
+  return (await isBareRepository(root).catch(() => false)) ? undefined : resolveLinkedCheckout(root);
 }
 
 /** Reads the links of a folder that exists. A folder without a confirmed link is a main checkout. */
@@ -45,10 +52,10 @@ export async function readCheckoutLink(projectDir: string): Promise<CheckoutLink
   // subfolder that is a symbolic link in another checkout leads to some other project.
   const inCheckout = path.relative(linked.root, linked.source);
   const root = await realPath(linked.root);
-  const parent = await resolveLinkedCheckout(root);
+  const parent = await linkAbove(root);
   const seen = new Set([root]);
   let main = root;
-  for (let next = parent; next; next = await resolveLinkedCheckout(main)) {
+  for (let next = parent; next; next = await linkAbove(main)) {
     main = await realPath(next.root);
     // Configs that name each other as source: no checkout is the main one.
     if (seen.has(main)) return own;
