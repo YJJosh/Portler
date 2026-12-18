@@ -40,7 +40,7 @@ The exit code is:
 - `3` when nothing was found but something could not be checked (an entry that does not resolve or has no download for this machine, or a lookup that failed);
 - `0` when every check that covers the entry ran and found nothing.
 
-A source that has nothing for a tool says "not covered" and does not change the exit code: OSV.dev for Java, Rust, .NET, Elixir, Zig, Swift and `mise:` entries; endoflife.date for Zig, Swift, some Java vendors, and `mise:`, `github:`, `gitlab:` and `forgejo:` entries. So `0` for a Zig entry means only that it resolved. The [coverage table](/guide/runtimes#checking-versions) lists each tool.
+A source that has nothing for a tool says "not covered" and does not change the exit code: OSV.dev for Java, Rust, .NET, Elixir, Zig, Swift, `mise:` entries, and `gitlab:` and `forgejo:` entries on a host of your own; endoflife.date for Zig, Swift, some Java vendors, and `mise:`, `github:`, `gitlab:` and `forgejo:` entries. So `0` for a Zig entry means only that it resolved. The [coverage table](/guide/runtimes#checking-versions) lists each tool.
 
 `--json` prints the same as one JSON object: `runtimes` (per entry: `entry`, `version`, `error`, `advisories` with `id`, `severity`, `summary`, `fixed` and `url`, `advisoryError`, `commitError` (the lookup by the release's commit), `securityRelease`, `securityError`, `endOfLife` with `cycle`, `eolFrom`, `ended` and `error`, and `notCovered`, which lists `advisories` or `endOfLife` when a source has nothing for the tool), `services` (`name`, `use`, `endOfLife`, `ended`), and the counts `found` and `unchecked`. A lookup that could not be made has `null` in its field and the reason in the matching `…Error`.
 

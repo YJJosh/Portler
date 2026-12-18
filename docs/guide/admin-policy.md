@@ -56,7 +56,7 @@ So a policy never half applies, and no other user can write one.
 When the only problem is a whole-number `version` newer than this Portler reads, Portler runs in a limited mode (any other problem — owner, mode, symlink, YAML, or a non-whole-number `version` — still stops every command):
 
 - **Commands that still run:** `portler update` (and `update --check`), `down`, `ps`, and `logs` — so the machine can update Portler and stop running services. `portler interactive` and `portler -i` run too. Every other command stops and tells you to update Portler.
-- **Policy network settings do not apply:** unknown keys are skipped, and no mirror rule, CA file, or proxy from the policy applies (locked or not). Running commands print a warning about this.
+- **Policy network settings do not apply:** unknown keys are skipped, and no mirror rule, CA file, or proxy from the policy applies (locked or not). `update`, `down`, `ps` and `logs` print a warning about this.
 - **How `portler update` downloads:** it uses the environment and user config as if there were no policy, and still checks `SHA256SUMS`. If a locked policy proxy was the only way out of the network, the update cannot connect and an admin must install Portler another way.
 - **`updates.self_update` still counts:** Portler reads it as in version 1 so an admin who turned `portler update` off is not surprised. `portler interactive install` follows `false`, and also refuses when `self_update` is `true` or absent (update Portler first).
 

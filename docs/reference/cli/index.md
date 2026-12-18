@@ -78,7 +78,7 @@ Portler options go after the command (`portler ps --file other.yml`; `portler -f
 | `--upgrade` | `lock` | Resolve every entry again, not only new ones |
 | `-f, --follow` | `logs` | Keep streaming new output |
 | `--tail <n>` | `logs` | Start at the last `<n>` lines of each service |
-| `--reveal` | `env` | Print values marked `secret: true` (and, in the production view, secret-looking ones) instead of `***` |
+| `--reveal` | `env` | Print the values `env` masks as `***`: secrets and what reads one ([which values](/reference/cli/env)) |
 | `--drain-ms <ms>` | `start` | After the shell exits, wait up to `<ms>` for the rest of its process group (default 10000) |
 | `--image <service>=<image>` | `up`, `restart`, `compose render`, `k8s render` | Run or render that Docker service from this image instead of building it (repeatable) |
 | `--volumes` | `down k8s` | Also delete stored data: the whole namespace, or with service names the PersistentVolumeClaims of those services |

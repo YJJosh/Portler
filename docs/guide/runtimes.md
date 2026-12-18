@@ -299,7 +299,7 @@ After reclaiming ownership, the container cannot write there again until you re-
 - Newer security releases
 - End-of-life dates (plus the [`end_of_life`](/guide/databases#end-of-life) date of every service that has one, such as the database presets)
 
-For tools whose OSV.dev advisories are filed by git repository (Node.js, Python, Ruby, Erlang, Bun, Deno), `check` queries both by version and by the release tag's commit (fetched from GitHub in one small git request), since some advisories are listed by commit only. If GitHub is unreachable, `check` still reports version-based advisories and notes that commit checks were skipped.
+For tools whose OSV.dev advisories are filed by git repository (Node.js, Python, Ruby, Erlang, Bun, Deno, and `github:`, `gitlab:` and `forgejo:` entries on `github.com`, `gitlab.com` and `codeberg.org`), `check` queries both by version and by the release tag's commit (fetched from that host in one small git request), since some advisories are listed by commit only. If the host is unreachable, `check` still reports version-based advisories and notes that commit checks were skipped.
 
 Where a source does not cover a tool, `check` says "not covered" rather than reporting nothing:
 

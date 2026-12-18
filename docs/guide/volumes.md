@@ -103,7 +103,7 @@ portler volumes remove <volume> [--force]
 Removes a project volume:
 
 - Requires the project ownership label and refuses while a running container mounts the volume.
-- `--force` bypasses only the in-use check — it never authorizes deleting an unlabelled or foreign volume.
+- `--force` skips only Portler's own in-use check — it never authorizes deleting an unlabelled or foreign volume, and Docker itself still refuses to remove a volume that a container mounts.
 - In a linked git worktree with `worktrees.volumes: share`, `remove` refuses (even with `--force`) because the volumes belong to the main checkout, and prints the command to run in the main checkout instead.
 
 To remove every volume in a volume set:

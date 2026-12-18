@@ -199,7 +199,8 @@ portler run api -- pnpm prisma studio   # any command with api's env
 portler down                                 # stop the stack for a clean copy
 portler volumes fork-set experiment          # copy every @ volume in the active set together
 portler up -d --volume-set experiment        # try a destructive migration on the copy
-portler volumes remove-set experiment --yes  # throw the copy away after
+portler down                                 # a set in use cannot be removed
+portler volumes remove-set experiment --yes  # throw the copy away
 ```
 
 To copy just the database's volume instead of the whole set, run `portler volumes fork db-data experiment`.

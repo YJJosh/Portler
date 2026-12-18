@@ -18,7 +18,7 @@ Every host Portler itself contacts, which command contacts it, and how to point 
 | `registry.npmjs.org` | The npm package: `portler update` and the new release notice, at most once a day | Nothing beyond the request for the latest version of `portler` | `PORTLER_NPM_REGISTRY`; `PORTLER_NO_UPDATE_CHECK=1` or the [admin policy](/guide/admin-policy) turns the notice off |
 | `api.osv.dev` | [`portler check`](/reference/cli/check) only | The tool name and version of each runtime | `PORTLER_OSV_API`; don't run `check` |
 | `endoflife.date` | `portler check` only | The product and release line (`nodejs` and `24`, `go` and `1.27`) | `PORTLER_ENDOFLIFE_API`; don't run `check` |
-| `github.com` (git) | `portler check` only, for a tool whose advisories are filed by git repository (Node.js, Python, Ruby, Erlang, Bun, Deno): the commit of the release's tag | One small git request that names the repository and the tag | A [mirror rule](/guide/mirrors#which-downloads-go-through-it); don't run `check` |
+| `github.com`, `gitlab.com`, `codeberg.org` (git) | `portler check` only, for a tool whose advisories are filed by git repository: the commit of the release's tag. On `github.com` for Node.js, Python, Ruby, Erlang, Bun, Deno and `github:` entries; on `gitlab.com` and `codeberg.org` for `gitlab:` and `forgejo:` entries of those hosts | One small git request that names the repository and the tag | A [mirror rule](/guide/mirrors#which-downloads-go-through-it); don't run `check` |
 | The hosts of each `runtime:` tool | See [Runtime downloads](#runtime-downloads) | | |
 
 The new release notice never runs in CI (`CI` is set), without a terminal, as root, with `--json`, after a command that failed, or from a source checkout.

@@ -194,7 +194,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     about: "Prints the environment Portler gives a service. Without a service, it prints the project's PORTLER_* variables and the top-level env. It assigns ports when the project has none yet.",
     flags: [
       ['--prod', 'Show the production view'],
-      ['--reveal', 'Print secret values instead of ***: those marked "secret: true" and, with --prod, those with a secret-looking name'],
+      ['--reveal', 'Print the values that are masked as ***: secrets, and what reads one'],
       ['--json', 'Print one JSON value instead of text'],
     ],
     examples: ['portler env api', 'portler env api --reveal', 'portler env docker api --json'],
