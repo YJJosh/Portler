@@ -47,7 +47,7 @@ export async function withStage<T>(parent: string, prefix: string, work: (stage:
   });
 }
 
-async function removeStaleStages(parent: string, prefix: string): Promise<void> {
+export async function removeStaleStages(parent: string, prefix: string): Promise<void> {
   const names = await fs.readdir(parent).catch(() => []);
   for (const name of names) {
     // What fs.mkdtemp makes of a prefix: six letters or digits after it.

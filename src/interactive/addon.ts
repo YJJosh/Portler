@@ -10,9 +10,9 @@ import path from 'node:path';
 import { compileFunction } from 'node:vm';
 import { VERSION } from '../constants.ts';
 import { globalPortlerDir, globalStatePath } from '../ports/locations.ts';
-import { contentLength, downloadVerified, fetchText } from '../runtime/http.ts';
+import { contentLength, downloadVerified, fetchText, RequestTimeoutError } from '../runtime/http.ts';
 import { checksumFor, isVersion, releaseFiles } from '../update/index.ts';
-import { withStage } from '../update/stage.ts';
+import { removeStaleStages, withStage } from '../update/stage.ts';
 
 /** The app's name among the files of a release. */
 export const ADDON_FILE = 'portler-interactive.js';
@@ -99,12 +99,19 @@ export interface AddonRelease {
 /** Asks the release `version` for its app. Throws when it has none. */
 export async function lookupAddon(version: string): Promise<AddonRelease> {
   const signal = AbortSignal.timeout(LOOKUP_TIMEOUT_MS);
-  const sums = await fetchText(`${releaseFiles(version)}/SHA256SUMS`, signal);
+  const inTime = async <T>(answer: Promise<T>): Promise<T> => {
+    try {
+      return await answer;
+    } catch (error) {
+      throw error instanceof RequestTimeoutError ? new Error(`${error.message} did not answer within ${LOOKUP_TIMEOUT_MS / 1000} s`) : error;
+    }
+  };
+  const sums = await inTime(fetchText(`${releaseFiles(version)}/SHA256SUMS`, signal));
   if (!sums.split('\n').some((line) => line.trim().endsWith(ADDON_FILE))) {
     throw new Error(`the release ${version} of portler has no interactive app (no ${ADDON_FILE} in its SHA256SUMS)`);
   }
   const sha256 = checksumFor(sums, ADDON_FILE);
-  return { version, sha256, bytes: await contentLength(`${releaseFiles(version)}/${ADDON_FILE}`, signal) };
+  return { version, sha256, bytes: await inTime(contentLength(`${releaseFiles(version)}/${ADDON_FILE}`, signal)) };
 }
 
 /** Why root must not write the app into the global folder, or undefined when Portler may. Root would leave files there
@@ -162,6 +169,16 @@ export function removeAddon(version: string): boolean {
     }
   }
   return true;
+}
+
+/** Deletes every app file, and what a killed install left. Returns the Portler versions they were for. */
+export async function removeAddons(): Promise<string[]> {
+  const root = globalStatePath('interactive');
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return [];
+  await removeStaleStages(root, STAGE_PREFIX);
+  const versions = addonVersions();
+  for (const version of versions) removeAddon(version);
+  return versions;
 }
 
 /** The hidden `__interactive` command: runs the app file of this Portler in this process, with only Node's own modules. */

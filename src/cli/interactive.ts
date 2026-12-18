@@ -8,7 +8,7 @@ import path from 'node:path';
 import { UsageError } from './args.ts';
 import { readAddon } from '../interactive/addon.ts';
 import { selfCommand, selfInvocation } from '../process/self.ts';
-import { enabled, installKind, type InstallKind } from '../update/index.ts';
+import { enabled, installKind, selfUpdateRefusal, type InstallKind } from '../update/index.ts';
 
 export const INTERACTIVE_COMMAND = 'portler-interactive';
 /** The env variable that tells the app how to run this Portler: a JSON array of the file and its first arguments. */
@@ -66,9 +66,10 @@ function findApp(kind: InstallKind): { file: string; args: string[] } | undefine
   return command === undefined ? undefined : { file: command, args: [] };
 }
 
-function isMissing(kind: InstallKind): boolean {
+/** Whether `portler interactive install` would help: the app is missing, and the admin policy allows the install. */
+function canInstall(kind: InstallKind): boolean {
   try {
-    return findApp(kind) === undefined;
+    return kind === 'binary' && findApp(kind) === undefined && selfUpdateRefusal() === undefined;
   } catch {
     return false;
   }
@@ -89,7 +90,7 @@ export async function runInteractive(appArgs: readonly string[], { kind = instal
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new UsageError(
       '-i needs a terminal (stdin and stdout); scripts and agents use the plain commands, e.g. "portler ps --all --json"' +
-        (kind === 'binary' && isMissing(kind) ? '. The interactive app is not installed either: run "portler interactive install"' : ''),
+        (canInstall(kind) ? '. The interactive app is not installed either: run "portler interactive install"' : ''),
     );
   }
   let app = findApp(kind);

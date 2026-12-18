@@ -153,6 +153,11 @@ describe('interactive app add-on', () => {
     }
   });
 
+  it('names the request and the time when the release does not answer', async (t) => {
+    t.mock.method(AbortSignal, 'timeout', () => AbortSignal.abort(new DOMException('late', 'TimeoutError')));
+    await assert.rejects(lookupAddon(VERSION), /SHA256SUMS did not answer within 15 s$/);
+  });
+
   it('says when the release has no app, before it asks', async () => {
     publish(VERSION, { 'install.sh': 'x' });
     await assert.rejects(
@@ -219,6 +224,7 @@ describe('interactive app add-on', () => {
     publish(VERSION, { [ADDON_FILE]: app(VERSION) });
     await assert.rejects(offerInstall(() => assert.fail('asked')), /admin policy does not allow it\. Use the company package/);
     await assert.rejects(atTerminal(t, () => commandInteractive(parseArgs(['install'], 'interactive'), 'binary')), /Use the company package/);
+    await assert.rejects(runInteractive([], { kind: 'binary' }), (error: Error) => !error.message.includes('interactive install'));
     assert.deepEqual(requests, []);
   });
 
@@ -333,6 +339,9 @@ describe('interactive app add-on', () => {
     await place('0.0.1');
     const own = path.join(global, 'interactive', 'notes');
     await fs.mkdir(own);
+    const killed = path.join(global, 'interactive', '.install-abc123');
+    await fs.mkdir(killed);
+    await fs.utimes(killed, new Date(0), new Date(0));
     const linked = path.join(dir, 'linked');
     await fs.mkdir(linked, { recursive: true });
     await fs.writeFile(path.join(linked, 'app.js'), 'mine');

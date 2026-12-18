@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
 import { VERSION } from '../../constants.ts';
-import { addonVersions, installAddon, lookupAddon, readAddon, removeAddon, rootProblem, type AddonRelease } from '../../interactive/addon.ts';
+import { addonVersions, installAddon, lookupAddon, readAddon, removeAddons, rootProblem, type AddonRelease } from '../../interactive/addon.ts';
 import { installKind, selfUpdateRefusal, type InstallKind } from '../../update/index.ts';
 import { NewerPolicyError, setNewerPolicyAside } from '../../net/settings.ts';
 import { withInterruptCleanup } from '../../update/stage.ts';
@@ -44,14 +44,42 @@ async function lookup(): Promise<AddonRelease> {
   }
 }
 
+/** lookup(), with a line that shows while the release answers. */
+async function lookupWithNotice(): Promise<AddonRelease> {
+  process.stdout.write('Looking up the interactive app...');
+  try {
+    return await lookup();
+  } finally {
+    process.stdout.write('\r\x1b[K');
+  }
+}
+
 async function download(release: AddonRelease): Promise<void> {
   process.stdout.write(`Downloading the interactive app for portler ${release.version}\n`);
   const file = await installAddon(release);
   process.stdout.write(`Verified sha256 ${release.sha256}\nInstalled ${file}\n`);
 }
 
+/** Drops what was typed before the question showed, so an early Enter never says yes. False when Ctrl-C was in it. */
+async function dropTypedAhead(): Promise<boolean> {
+  const { stdin } = process;
+  let interrupted = false;
+  const drop = (data: Buffer | string): void => void (interrupted ||= data.toString().includes('\x03'));
+  const lineMode = (): void => void stdin.setRawMode(false);
+  return withInterruptCleanup(lineMode, async () => {
+    stdin.setRawMode(true);
+    stdin.on('data', drop);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    stdin.off('data', drop);
+    stdin.pause();
+    lineMode();
+    return !interrupted;
+  });
+}
+
 /** The line typed for `question`, "n" when the input ended, or undefined on Ctrl-C. */
-function askLine(question: string): Promise<string | undefined> {
+async function askLine(question: string): Promise<string | undefined> {
+  if (!(await dropTypedAhead())) return undefined;
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   // Closing it gives the terminal its line mode back.
   return withInterruptCleanup(() => prompt.close(), () => new Promise((resolve) => {
@@ -80,7 +108,7 @@ function askLine(question: string): Promise<string | undefined> {
 export async function offerInstall(ask: (question: string) => Promise<string | undefined> = askLine): Promise<number | undefined> {
   const problem = await installProblem();
   if (problem) throw new Error(`the interactive app is not installed, and cannot be: ${problem}`);
-  const release = await lookup();
+  const release = await lookupWithNotice();
   const size = release.bytes === undefined ? '' : ` (${megabytes(release.bytes)})`;
   const answer = await ask(`The interactive app is not installed${size}. Install it now? [Y/n] `);
   if (answer === undefined) return 130;
@@ -105,9 +133,8 @@ async function install(kind: InstallKind): Promise<number> {
   return 0;
 }
 
-function remove(): number {
-  const versions = addonVersions();
-  for (const version of versions) removeAddon(version);
+async function remove(): Promise<number> {
+  const versions = await removeAddons();
   process.stdout.write(versions.length > 0 ? `Removed the interactive app (for portler ${versions.join(', ')})\n` : 'The interactive app is not installed here; nothing to remove\n');
   return 0;
 }
