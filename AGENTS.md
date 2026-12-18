@@ -46,6 +46,8 @@ user documentation lives in [`docs/`](docs/).
   run verify`, a separate CI job). It is the only place a runtime dependency
   (the `@earendil-works/pi-tui` terminal library) is allowed; Portler never
   imports from it, and neither the npm package nor the binary contains it.
+- The app groups checkouts by `checkout.main` of that JSON (`readCheckoutLink`,
+  `src/config/checkouts.ts`); it never guesses a project from folder names.
 - The app reads `portler ps --all --json` and `portler volumes --all --json` and
   runs plain `portler` commands (`interactive/src/commands.ts`). A new action needs
   a CLI command an agent could run first; the app never passes `--force`.

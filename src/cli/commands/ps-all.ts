@@ -17,7 +17,7 @@ import { runnerWithDeadline } from '../bounded-runner.ts';
 import { printable } from '../../util/terminal.ts';
 import { fitEnd, fitMiddle } from '../../util/text-width.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
-import { folderState, home, knownProjects, projectLabel, type FolderState, type KnownProject } from '../known-projects.ts';
+import { checkoutReader, folderState, home, knownProjects, projectLabel, type FolderState, type KnownProject } from '../known-projects.ts';
 import { printJson, printTable, portLabel } from '../table.ts';
 import { clusterRows, modeOf, sharedLabel, statusLabel, transportFromConfig } from './ps.ts';
 
@@ -417,12 +417,15 @@ export async function commandPsAll(args: ParsedArgs): Promise<number> {
   }
 
   if (args.json) {
+    const checkoutOf = checkoutReader();
+    const checkouts = await Promise.all(projects.map((project) => checkoutOf(project.dir, project.folder)));
     printJson({
-      projects: projects.map((project) => ({
+      projects: projects.map((project, index) => ({
         name: project.name,
         folderName: project.folderName,
         dir: project.dir,
         folder: project.folder,
+        checkout: checkouts[index]!,
         status: project.status,
         config: project.config,
         projectUrl: project.projectUrl,

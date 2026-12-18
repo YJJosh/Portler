@@ -101,6 +101,10 @@ export interface LinkedCheckout {
   kind: 'worktree' | 'clone';
   /** The same project directory in the checkout it was made from (a bare repository's directory for its worktrees). */
   source: string;
+  /** The Workler workspace's name, or the branch a git worktree has checked out (its folder's name without one). */
+  name: string;
+  /** A Workler workspace made with `--target`: its folder can be anywhere, not only in the source's `.workspaces/`. */
+  target?: true;
 }
 
 /** Reads git's files, never runs git. Undefined for a main checkout, outside git, and when the files cannot be read.
@@ -160,7 +164,8 @@ export async function resolveLinkedCheckout(
     }
     const mainRoot = await mainCheckout(commonDir);
     if (mainRoot === undefined) return undefined;
-    return { kind: 'worktree', source: path.join(mainRoot, path.relative(checkoutRoot, projectDir)) };
+    const branch = /^ref: refs\/heads\/(.+?)\s*$/.exec(await fs.readFile(path.join(gitDir, 'HEAD'), 'utf8').catch(() => ''))?.[1];
+    return { kind: 'worktree', source: path.join(mainRoot, path.relative(checkoutRoot, projectDir)), name: branch ?? path.basename(checkoutRoot) };
   } catch {
     return undefined;
   }
@@ -240,8 +245,9 @@ async function worklerClone(checkoutRoot: string, projectDir: string, onUntruste
   const workler = configSection(gitConfig, /^\s*\[workler\]\s*$/i).join('');
   const root = configValue(workler, 'root');
   if (root === undefined || !path.isAbsolute(root) || path.resolve(root) === checkoutRoot) return undefined;
-  if (!(await sourceListsClone(path.resolve(root), checkoutRoot, workler))) {
-    const name = configValue(workler, 'name') ?? path.basename(checkoutRoot);
+  const name = configValue(workler, 'name') ?? path.basename(checkoutRoot);
+  const listed = await sourceListsClone(path.resolve(root), checkoutRoot, workler);
+  if (!listed) {
     onUntrusted?.(
       `${checkoutRoot} names ${root} as its Workler source (workler.root), but ${root} does not list it as a workspace, so it gets ` +
         `its own volumes and secrets. If it is a Workler workspace made with --target, run: ` +
@@ -249,7 +255,7 @@ async function worklerClone(checkoutRoot: string, projectDir: string, onUntruste
     );
     return undefined;
   }
-  return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)) };
+  return { kind: 'clone', source: path.join(path.resolve(root), path.relative(checkoutRoot, projectDir)), name, ...(listed === 'target' ? { target: true as const } : {}) };
 }
 
 /** A group's project path as Workler keeps it: normalized, with no trailing slash. */
@@ -267,9 +273,10 @@ async function groupListsProject(group: string, project: string): Promise<boolea
   });
 }
 
-async function sourceListsClone(root: string, checkoutRoot: string, workler: string): Promise<boolean> {
+/** How the source lists the clone: in a `.workspaces/` folder, or by path (`--target`). */
+async function sourceListsClone(root: string, checkoutRoot: string, workler: string): Promise<'workspaces' | 'target' | undefined> {
   const parent = path.dirname(checkoutRoot);
-  if ((await samePath(parent, path.join(root, '.workspaces'))) || (await samePath(parent, path.join(root, '.worktrees')))) return true;
+  if ((await samePath(parent, path.join(root, '.workspaces'))) || (await samePath(parent, path.join(root, '.worktrees')))) return 'workspaces';
 
   // The group and project come from the clone's own config, so only real folders count: the source must really sit at
   // `<group>/<project>` and the clone at `<group>/.workspaces/<workspace>/<project>`, with no symlink standing in, and
@@ -280,14 +287,14 @@ async function sourceListsClone(root: string, checkoutRoot: string, workler: str
     const [realGroup, realRoot, realCheckout] = await Promise.all([group, root, checkoutRoot].map((dir) => fs.realpath(dir).catch(() => undefined)));
     if (realGroup !== undefined && realRoot !== undefined && realCheckout !== undefined && path.relative(realGroup, realRoot) === projectPath(project)) {
       const inWorkspace = path.relative(realGroup, realCheckout).split(path.sep);
-      if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === projectPath(project)) return true;
+      if (['.workspaces', '.worktrees'].includes(inWorkspace[0]!) && inWorkspace.slice(2).join(path.sep) === projectPath(project)) return 'workspaces';
     }
   }
 
   const repository = await gitRepository(root).catch(() => undefined);
   const sourceConfig = repository ? await fs.readFile(path.join(repository.commonDir, 'config'), 'utf8').catch(() => '') : '';
   const clones = configSection(sourceConfig, /^\s*\[workler-workspace\s+"[^"]*"\]\s*$/i).map((section) => configValue(section, 'path'));
-  return (await Promise.all(clones.map((clone) => clone !== undefined && samePath(clone, checkoutRoot)))).includes(true);
+  return (await Promise.all(clones.map((clone) => clone !== undefined && samePath(clone, checkoutRoot)))).includes(true) ? 'target' : undefined;
 }
 
 /** The git repository holding `dir`: its common dir (`.git`, a linked worktree's shared one, or a bare repository)
