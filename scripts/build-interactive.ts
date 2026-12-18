@@ -30,17 +30,13 @@ if (diskLoads.length > 0) throw new Error(`the app loads code from disk at run t
 
 const MIT = await fs.readFile(path.join(root, 'LICENSE'), 'utf8');
 
-/** A package's licence as it ships it. pi-tui ships none, only `"license": "MIT"` and its author. */
+/** A package's licence: the file it ships, or the upstream one for exactly this version in scripts/licences/ (pi-tui ships none). */
 async function notice(dir: string): Promise<string> {
-  const { name, ...pkg } = await readJson<{ name: string; version: string; license?: string; author?: string | { name: string } }>(path.join(dir, 'package.json'));
-  const file = (await fs.readdir(dir)).find((entry) => /^licen[cs]e/i.test(entry));
-  let text = file === undefined ? undefined : await fs.readFile(path.join(dir, file), 'utf8');
-  if (text === undefined) {
-    const author = typeof pkg.author === 'string' ? pkg.author : pkg.author?.name;
-    if (pkg.license !== 'MIT' || !author) throw new Error(`${name} has no licence file and is not an MIT package with an author; add its notice by hand`);
-    text = MIT.replace(/^Copyright .*$/m, `Copyright (c) ${author}`);
-  }
-  return `${name} ${pkg.version} (${pkg.license})\n\n${text.trim()}\n`;
+  const { name, ...pkg } = await readJson<{ name: string; version: string; license?: string }>(path.join(dir, 'package.json'));
+  const shipped = (await fs.readdir(dir)).find((entry) => /^licen[cs]e/i.test(entry));
+  const file = shipped === undefined ? path.join(import.meta.dirname, 'licences', `${path.basename(name)}-${pkg.version}.txt`) : path.join(dir, shipped);
+  if (!existsSync(file)) throw new Error(`${name} ${pkg.version} ships no licence file: add the one of its repository at that version as ${path.relative(root, file)}`);
+  return `${name} ${pkg.version} (${pkg.license})\n\n${(await fs.readFile(file, 'utf8')).trim()}\n`;
 }
 
 const notices = [`portler-interactive ${version} (MIT)\n\n${MIT.trim()}\n`];

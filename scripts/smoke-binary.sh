@@ -188,9 +188,11 @@ if [ -n "$app" ]; then
     exec 4>"$work/keys"
     for _ in $(seq 120); do
       grep -q 'R reload' "$work/app.log" && break
+      kill -0 "$terminal" 2>/dev/null || break
       sleep 0.5
     done
-    printf q >&4
+    # An app that already ended reads no keys: its exit code and log say why.
+    (trap '' PIPE; printf q >&4) 2>/dev/null || true
     wait "$terminal" || status=$?
     exec 4>&-
   fi

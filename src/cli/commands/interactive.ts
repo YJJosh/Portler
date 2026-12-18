@@ -5,7 +5,7 @@ import { installKind, selfUpdateRefusal, type InstallKind } from '../../update/i
 import { NewerPolicyError, setNewerPolicyAside } from '../../net/settings.ts';
 import { withInterruptCleanup } from '../../update/stage.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
-import { findInteractive } from '../interactive.ts';
+import { canInstall, findInteractive } from '../interactive.ts';
 import { printJson } from '../table.ts';
 
 const USAGE = 'usage: portler interactive [--json] | portler interactive install | portler interactive remove';
@@ -151,7 +151,7 @@ function status(kind: InstallKind, json: boolean): number {
     ? [`The interactive app for portler ${VERSION} is installed (${megabytes(addon.bytes)}): ${addon.file}`, 'Open it with: portler -i']
     : onPath
       ? [`"portler -i" opens the portler-interactive command from PATH: ${onPath}`]
-      : [`The interactive app is not installed. ${kind === 'binary' ? 'Install it with: portler interactive install' : `How to install it: ${GUIDE}`}`];
+      : [`The interactive app is not installed. ${kind !== 'binary' ? `How to install it: ${GUIDE}` : canInstall(kind) ? 'Install it with: portler interactive install' : "This machine's admin policy does not allow the install"}`];
   if (others.length > 0) lines.push(`App files for other Portler versions: ${others.join(', ')} ("portler interactive remove" deletes them all)`);
   process.stdout.write(`${lines.join('\n')}\n`);
   return 0;

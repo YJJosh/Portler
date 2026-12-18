@@ -67,7 +67,7 @@ function findApp(kind: InstallKind): { file: string; args: string[] } | undefine
 }
 
 /** Whether `portler interactive install` would help: the app is missing, and the admin policy allows the install. */
-function canInstall(kind: InstallKind): boolean {
+export function canInstall(kind: InstallKind): boolean {
   try {
     return kind === 'binary' && findApp(kind) === undefined && selfUpdateRefusal() === undefined;
   } catch {

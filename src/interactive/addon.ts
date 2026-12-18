@@ -43,6 +43,11 @@ function distrust(stat: Stats): string | undefined {
   return (stat.mode & 0o022) !== 0 ? 'can be changed by other users' : undefined;
 }
 
+/** What to do about a file or folder readAddon refuses. Root cannot install into another user's folder. */
+function remedy(stat: Stats): string {
+  return process.getuid?.() === 0 && stat.uid !== 0 ? 'run portler as that user, not as root' : 'delete it, then run "portler interactive install"';
+}
+
 /** The app file of `version`, or undefined when there is none. Throws on one Portler must not run. */
 export function readAddon(version = VERSION): { file: string; code: string; bytes: number } | undefined {
   const file = addonPath(version);
@@ -50,7 +55,7 @@ export function readAddon(version = VERSION): { file: string; code: string; byte
     const stat = lstatSync(folder, { throwIfNoEntry: false });
     if (stat === undefined) return undefined;
     const problem = stat.isDirectory() ? distrust(stat) : 'is not a folder';
-    if (problem) throw new Error(`cannot use the interactive app: ${folder} ${problem}; delete it, then run "portler interactive install"`);
+    if (problem) throw new Error(`cannot use the interactive app: ${folder} ${problem}; ${remedy(stat)}`);
   }
   let fd: number;
   try {
@@ -62,20 +67,21 @@ export function readAddon(version = VERSION): { file: string; code: string; byte
   try {
     const stat = fstatSync(fd);
     const problem = !stat.isFile() || stat.size > MAX_ADDON_BYTES ? 'is not the file Portler installed' : distrust(stat);
-    if (problem) throw new Error(`the interactive app ${file} ${problem}; delete it, then run "portler interactive install"`);
+    if (problem) throw new Error(`the interactive app ${file} ${problem}; ${remedy(stat)}`);
     const code = readFileSync(fd, 'utf8');
-    checkHeader(code, version, file);
+    const wrong = headerProblem(code, version);
+    if (wrong) throw new Error(`${file} ${wrong}; "portler interactive install" installs the matching one`);
     return { file, code, bytes: stat.size };
   } finally {
     closeSync(fd);
   }
 }
 
-function checkHeader(code: string, version: string, file: string): void {
-  if (code.startsWith(`${addonHeader(version)}\n`)) return;
+/** What is wrong with the first line of an app file for `version`, or undefined when it is right. */
+function headerProblem(code: string, version: string): string | undefined {
+  if (code.startsWith(`${addonHeader(version)}\n`)) return undefined;
   const other = /^\/\/ portler-interactive for portler (\S{1,40})\n/.exec(code)?.[1];
-  const found = other === undefined ? 'is not the interactive app' : `is the interactive app of portler ${JSON.stringify(other)}`;
-  throw new Error(`${file} ${found}, and this is portler ${version}; "portler interactive install" installs the matching one`);
+  return other === undefined ? 'is not the interactive app' : `is the interactive app of portler ${JSON.stringify(other)}, not of ${version}`;
 }
 
 /** The Portler versions whose app file lies in the global folder. */
@@ -148,7 +154,8 @@ export async function installAddon(release: AddonRelease): Promise<string> {
     const staged = path.join(stage, APP);
     await downloadVerified(`${releaseFiles(release.version)}/${ADDON_FILE}`, staged, { algorithm: 'sha256', hex: release.sha256 });
     if ((await fs.stat(staged)).size > MAX_ADDON_BYTES) throw new Error(`${ADDON_FILE} is larger than ${MAX_ADDON_BYTES / 1024 ** 2} MiB; nothing was installed`);
-    checkHeader(await fs.readFile(staged, 'utf8'), release.version, `the downloaded ${ADDON_FILE}`);
+    const wrong = headerProblem(await fs.readFile(staged, 'utf8'), release.version);
+    if (wrong) throw new Error(`the downloaded ${ADDON_FILE} ${wrong}; nothing was installed`);
     // The umask may let a group write.
     await fs.chmod(staged, 0o600);
     const file = addonPath(release.version);

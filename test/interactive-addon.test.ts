@@ -139,7 +139,7 @@ describe('interactive app add-on', () => {
     const other = app('0.0.1');
     const cases: Array<[() => void, RegExp]> = [
       [() => publish(VERSION, { [ADDON_FILE]: app(VERSION) }, { [ADDON_FILE]: 'something else' }), /does not match its published checksum/],
-      [() => publish(VERSION, { [ADDON_FILE]: other }), /is the interactive app of portler "0\.0\.1", and this is portler/],
+      [() => publish(VERSION, { [ADDON_FILE]: other }), /the downloaded .* is the interactive app of portler "0\.0\.1", not of .*; nothing was installed/],
       [() => publish(VERSION, { [ADDON_FILE]: '<html>login</html>' }), /is not the interactive app/],
     ];
     for (const present of [undefined, app(VERSION, '// the old one')]) {
@@ -225,6 +225,8 @@ describe('interactive app add-on', () => {
     await assert.rejects(offerInstall(() => assert.fail('asked')), /admin policy does not allow it\. Use the company package/);
     await assert.rejects(atTerminal(t, () => commandInteractive(parseArgs(['install'], 'interactive'), 'binary')), /Use the company package/);
     await assert.rejects(runInteractive([], { kind: 'binary' }), (error: Error) => !error.message.includes('interactive install'));
+    const status = await atTerminal(t, () => commandInteractive(parseArgs([], 'interactive'), 'binary'));
+    assert.match(status.stdout, /admin policy does not allow the install/);
     assert.deepEqual(requests, []);
   });
 
@@ -300,6 +302,17 @@ describe('interactive app add-on', () => {
     await assert.rejects(installAddon(release), /is not a folder/);
     assert.equal(removeAddon(VERSION), false);
     assert.equal(await fs.readFile(path.join(elsewhere, VERSION, 'app.js'), 'utf8'), app(VERSION));
+  });
+
+  it('runs no other user\'s file, and tells root to run as that user', async (t) => {
+    const file = await place(VERSION);
+    const { uid } = await fs.stat(file);
+    if (uid === 0) return t.skip('runs as root');
+    let me = uid + 1;
+    t.mock.method(process as { getuid: () => number }, 'getuid', () => me);
+    assert.throws(() => readAddon(), /belongs to another user \(uid \d+\); delete it/);
+    me = 0;
+    assert.throws(() => readAddon(), /belongs to another user \(uid \d+\); run portler as that user, not as root$/);
   });
 
   it('survives several installs at once', async () => {
