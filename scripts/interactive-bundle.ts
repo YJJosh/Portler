@@ -35,9 +35,9 @@ export function interactiveBundleOptions(root: string, nodeMajor: string, versio
   };
 }
 
-/** The npm packages whose code is in the bundle, from esbuild's metafile. */
+/** The folders of the npm packages whose code is in the bundle, from esbuild's metafile: relative to interactive/. */
 export function bundledPackages(outputs: Record<string, { inputs: Record<string, { bytesInOutput: number }> }>): string[] {
   const inputs = Object.values(outputs).flatMap((output) => Object.entries(output.inputs));
-  const names = inputs.flatMap(([file, { bytesInOutput }]) => (bytesInOutput > 0 ? [/.*(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(file)?.[1] ?? ''] : []));
-  return [...new Set(names.filter(Boolean))].sort();
+  const folders = inputs.flatMap(([file, { bytesInOutput }]) => (bytesInOutput > 0 ? [/^(.*(?:^|\/)node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(file)?.[1] ?? ''] : []));
+  return [...new Set(folders.filter(Boolean))].sort();
 }

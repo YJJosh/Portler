@@ -218,6 +218,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   const interactive = interactiveArgs(rawArgs);
   if (interactive) {
     ensureSupportedPlatform();
+    checkPolicy('interactive');
     return runInteractive(interactive);
   }
 
@@ -272,7 +273,7 @@ function checkPolicy(command: string): void {
   try {
     currentPolicy();
   } catch (error) {
-    // Its `install` reads the policy itself, to show what a newer one says; the rest downloads nothing.
+    // Its `install` and the question of `-i` read the policy themselves, to show what a newer one says; the rest downloads nothing.
     if (error instanceof NewerPolicyError && command === 'interactive') return;
     if (!(error instanceof NewerPolicyError) || !NEWER_POLICY_COMMANDS.has(command)) throw error;
     setNewerPolicyAside();

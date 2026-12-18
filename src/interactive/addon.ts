@@ -83,7 +83,9 @@ export function addonVersions(): string[] {
   const root = globalStatePath('interactive');
   try {
     if (!lstatSync(root).isDirectory()) return [];
-    return readdirSync(root).filter((name) => isVersion(name) && lstatSync(path.join(root, name)).isDirectory() && lstatSync(path.join(root, name, APP), { throwIfNoEntry: false }) !== undefined);
+    return readdirSync(root)
+      .filter((name) => isVersion(name) && lstatSync(path.join(root, name)).isDirectory() && lstatSync(path.join(root, name, APP), { throwIfNoEntry: false })?.isDirectory() === false)
+      .sort();
   } catch {
     return [];
   }

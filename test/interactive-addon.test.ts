@@ -244,6 +244,16 @@ describe('interactive app add-on', () => {
     assert.equal(status.code, 0, status.stderr);
   });
 
+  it('-i opens nothing under a broken policy, also when the app is installed', async () => {
+    const policy = path.join(dir, 'broken-policy.yml');
+    await fs.writeFile(policy, 'version: 1\nunknown_key: true\n', { mode: 0o644 });
+    process.env.PORTLER_POLICY_FILE = policy;
+    await place(VERSION);
+    const open = await cli('-i');
+    assert.equal(open.code, 1);
+    assert.match(open.stderr, /unknown_key/);
+  });
+
   it('goes through the mirror rules', async () => {
     publish(VERSION, { [ADDON_FILE]: app(VERSION) });
     const releases = process.env.PORTLER_RELEASES_URL!;
@@ -339,6 +349,7 @@ describe('interactive app add-on', () => {
     await place('0.0.1');
     const own = path.join(global, 'interactive', 'notes');
     await fs.mkdir(own);
+    await fs.mkdir(path.join(global, 'interactive', '0.0.3', 'app.js'), { recursive: true });
     const killed = path.join(global, 'interactive', '.install-abc123');
     await fs.mkdir(killed);
     await fs.utimes(killed, new Date(0), new Date(0));
@@ -348,7 +359,7 @@ describe('interactive app add-on', () => {
     await fs.symlink(linked, path.join(global, 'interactive', '0.0.2'));
     const { stdout } = await atTerminal(t, () => commandInteractive(parseArgs(['remove'], 'interactive'), 'binary'));
     assert.match(stdout, /^Removed the interactive app \(for portler 0\.0\.1, /);
-    assert.deepEqual((await fs.readdir(path.join(global, 'interactive'))).sort(), ['0.0.2', 'notes']);
+    assert.deepEqual((await fs.readdir(path.join(global, 'interactive'))).sort(), ['0.0.2', '0.0.3', 'notes']);
     assert.equal(await fs.readFile(path.join(linked, 'app.js'), 'utf8'), 'mine');
   });
 

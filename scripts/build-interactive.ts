@@ -31,9 +31,8 @@ if (diskLoads.length > 0) throw new Error(`the app loads code from disk at run t
 const MIT = await fs.readFile(path.join(root, 'LICENSE'), 'utf8');
 
 /** A package's licence as it ships it. pi-tui ships none, only `"license": "MIT"` and its author. */
-async function notice(name: string): Promise<string> {
-  const dir = path.join(modules, name);
-  const pkg = await readJson<{ version: string; license?: string; author?: string | { name: string } }>(path.join(dir, 'package.json'));
+async function notice(dir: string): Promise<string> {
+  const { name, ...pkg } = await readJson<{ name: string; version: string; license?: string; author?: string | { name: string } }>(path.join(dir, 'package.json'));
   const file = (await fs.readdir(dir)).find((entry) => /^licen[cs]e/i.test(entry));
   let text = file === undefined ? undefined : await fs.readFile(path.join(dir, file), 'utf8');
   if (text === undefined) {
@@ -45,7 +44,7 @@ async function notice(name: string): Promise<string> {
 }
 
 const notices = [`portler-interactive ${version} (MIT)\n\n${MIT.trim()}\n`];
-for (const name of bundledPackages(result.metafile!.outputs)) notices.push(await notice(name));
+for (const folder of bundledPackages(result.metafile!.outputs)) notices.push(await notice(path.join(root, 'interactive', folder)));
 const footer = `/*\nLicences of the code in this file:\n\n${notices.join('\n----\n\n').replaceAll('*/', '* /')}*/\n`;
 
 const out = path.resolve(root, values.out!);
