@@ -141,7 +141,7 @@ export interface Relaunch {
   services: string[];
   volumeSet: string | null | undefined;
   share: string | null | undefined;
-  /** The `--prod` and `--image` pins of the services it starts, read before the `down`. */
+  /** The `--prod`, `--no-setup` and `--image` pins of the services it starts, read before the `down`. */
   pins: string[];
 }
 
@@ -156,6 +156,18 @@ function prodArgs(project: Project): string[] | undefined {
   const prod = pool.filter((service) => service.prod).length;
   if (prod === 0) return [];
   return prod === pool.length ? ['--prod'] : undefined;
+}
+
+/** `--no-setup` when every running service was started with it; undefined when only some were. */
+function setupArgs(project: Project): string[] | undefined {
+  const running = runningServices(project).filter((service) => !(project.projectUrl !== null && service.name === PROXY));
+  const without = running.filter((service) => service.setup === false).length;
+  if (without === 0) return [];
+  return without === running.length ? ['--no-setup'] : undefined;
+}
+
+function mixedSetup(project: Project): Blocked {
+  return { blocked: `${title(project)} runs some services with --no-setup and some without; use portler itself` };
 }
 
 /** The picked services Portler has no record of: `restart` would start them in local mode on the base set. */
@@ -221,6 +233,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const prod = prodArgs(project);
   if (!prod) return mixedProd(project);
 
+  const setup = setupArgs(project);
+
   const now = currentSettings(project, volumes);
   const target = choice.volumeSet === undefined ? now.volumeSet : choice.volumeSet;
   // `restart` replays a dead service's recorded set, for its dependencies too, and has no flag for the base set: on
@@ -253,6 +267,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     if (now.share === undefined && choice.share === undefined) return { blocked: `${title(project)}'s services run with different shares; pick one first` };
     // Only `up` reads Tailscale's status, after the `down`.
     const tailscaleNote = shareChanged && choice.share?.startsWith('tailscale') ? ' If Portler cannot use Tailscale here, it stays stopped.' : '';
+    // `up` would run the skipped setup steps (migrations, seeds).
+    if (!setup) return mixedSetup(project);
     const what = [setChanged ? `volume set ${target ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
       .filter(Boolean)
       .join(' and ');
@@ -260,7 +276,7 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     const starts = named(project, [...new Set([...running, ...choice.services])]);
     // Only the proxy running: `up` starts the whole stack.
     const services = starts.length === 0 || named(project, all).every((name) => starts.includes(name)) ? [] : starts;
-    const relaunch: Relaunch = { services, volumeSet: target, share: choice.share === undefined ? now.share : choice.share, pins: pinsFor(project, services, prod) };
+    const relaunch: Relaunch = { services, volumeSet: target, share: choice.share === undefined ? now.share : choice.share, pins: pinsFor(project, services, [...prod, ...setup]) };
     return {
       up: true,
       again: relaunch,
@@ -273,12 +289,14 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     const noSet = choice.volumeSet !== undefined && choice.volumeSet !== now.volumeSet ? ` and ${wanted.length === 1 ? 'mounts' : 'mount'} no volume of a set, so the set changes nothing` : '';
     return { blocked: `${wanted.length === 1 ? wanted[0] + ' runs' : 'they run'} already${noSet}; r restarts` };
   }
-  // `restart` replays each service's recorded run mode, set and --prod; one that never ran with them needs them named.
+  // `restart` replays each service's recorded run mode, set, setup choice and --prod; one that never ran with them needs them named.
   const modes = new Set(live.map((service) => service.runMode ?? (service.mode === 'docker' ? 'unknown' : 'local')));
   if (modes.size > 1 || modes.has('unknown')) {
     return { blocked: `Portler cannot tell whether ${title(project)} was started with "portler up docker"; run portler restart [docker] ${toStart.join(' ')} yourself` };
   }
-  return { up: true, steps: [step(project.dir, ['restart', ...(modes.has('docker') ? ['docker'] : []), ...toStart, ...prod, ...settingArgs({ volumeSet: target, share: null }, false), ...fileArgs(project)], env)] };
+  const fresh = stoppedOf(project, toStart).length > 0;
+  if (fresh && !setup) return mixedSetup(project);
+  return { up: true, steps: [step(project.dir, ['restart', ...(modes.has('docker') ? ['docker'] : []), ...toStart, ...prod, ...(fresh ? setup! : []), ...settingArgs({ volumeSet: target, share: null }, false), ...fileArgs(project)], env)] };
 }
 
 /**

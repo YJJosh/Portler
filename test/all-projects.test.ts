@@ -108,7 +108,7 @@ interface ProjectJson {
   folder: string;
   status: string;
   config: { file: string | null; error: string | null };
-  services: Array<{ name: string; status: string; volumeSet: string | null; port: number | null; earlierRun: boolean }>;
+  services: Array<{ name: string; status: string; setup: boolean | null; volumeSet: string | null; port: number | null; earlierRun: boolean }>;
   problems: string[];
 }
 
@@ -153,6 +153,7 @@ describe('ps --all', () => {
     assert.equal(byName.get('gone')!.services[0]!.status, 'running');
 
     assert.deepEqual(byName.get('blog')!.services.map((service) => [service.name, service.status]), [['web', 'stopped']]);
+    assert.deepEqual([running.services[0]!.setup, byName.get('blog')!.services[0]!.setup], [true, null]);
     assert.match(byName.get('broken')!.config.error ?? '', /unterminated/);
     assert.match(byName.get('linked')!.problems.join('\n'), /symbolic link/);
     assert.match(stderr, /linked .*symbolic link/);

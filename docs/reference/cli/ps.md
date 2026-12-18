@@ -127,6 +127,7 @@ Paths in it are real paths (symbolic links resolved, except in the project's sub
 Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 
 - `runMode`: how it was started: `local` (plain `up`, also for a service that runs in a container there), `docker` (`up docker`), `k8s`, or `null` when it does not run or an older Portler started it;
+- `setup`: `false` when it was started with `--no-setup`, `true` otherwise, or `null` when nothing is recorded;
 - `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
 - `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;
 - `startedAt`: when it was started, or `null`;

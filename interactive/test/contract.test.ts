@@ -69,7 +69,7 @@ after(async () => {
 
 describe("this repository's Portler", () => {
   it('prints what the app reads, and the app builds its commands from it', async () => {
-    const up = portler(['up', '-d', 'web']);
+    const up = portler(['up', '-d', 'web', '--no-setup']);
     assert.equal(up.status, 0, up.stderr);
 
     const previous = { PATH: process.env.PATH, PORTLER_GLOBAL_DIR: process.env.PORTLER_GLOBAL_DIR };
@@ -94,7 +94,7 @@ describe("this repository's Portler", () => {
     assert.equal(currentSettings(project, volumes).share, null);
     assert.equal(instanceRow(project, volumes).services, '2/3');
     const steps = (planUp(project, { services: [], volumeSet: undefined, share: undefined }, volumes, {}) as Plan).steps;
-    assert.deepEqual(steps, [{ cwd: projectDir, args: ['restart', 'worker'] }]);
+    assert.deepEqual(steps, [{ cwd: projectDir, args: ['restart', 'worker', '--no-setup'] }]);
     const restart = portler(steps[0]!.args);
     assert.equal(restart.status, 0, restart.stderr);
   });

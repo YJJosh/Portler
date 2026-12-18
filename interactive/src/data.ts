@@ -8,6 +8,8 @@ export interface Service {
   /** `docker` when `up docker` started it; null or absent when not known. */
   runMode?: 'local' | 'docker' | 'k8s' | null;
   prod: boolean;
+  /** `false` when it was started with `--no-setup`. */
+  setup?: boolean | null;
   pid: number | null;
   status: 'running' | 'dead' | 'unknown' | 'stopped';
   via: string | null;

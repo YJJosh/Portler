@@ -32,6 +32,8 @@ interface ServiceView {
   /** How `up` started it: `docker` for `up docker`, where `mode` is also `docker` for a container of a plain `up`. */
   runMode: 'local' | 'docker' | 'k8s' | null;
   prod: boolean;
+  /** `false` when it was started with `--no-setup`. */
+  setup: boolean | null;
   pid: number | null;
   status: 'running' | 'dead' | 'unknown' | 'stopped';
   via: string | null;
@@ -157,6 +159,7 @@ function recordedService(
     mode,
     runMode: info.runMode ?? null,
     prod: info.prod === true,
+    setup: info.setup !== false,
     pid: info.pid,
     status: liveness.status,
     via: liveness.status === 'running' ? liveness.via : null,
@@ -178,7 +181,7 @@ function recordedService(
 
 function clusterService(name: string, status: 'running' | 'unknown'): ServiceView {
   return {
-    name, mode: 'k8s', runMode: 'k8s', prod: false, pid: null, status, via: 'cluster', starting: false, port: null, transport: null, url: null,
+    name, mode: 'k8s', runMode: 'k8s', prod: false, setup: null, pid: null, status, via: 'cluster', starting: false, port: null, transport: null, url: null,
     shared: null, container: null, image: null, volumeSet: null, share: null, startedAt: null, earlierRun: false,
     label: status === 'running' ? 'running (cluster)' : 'unknown (cluster unreachable)',
   };
@@ -187,7 +190,7 @@ function clusterService(name: string, status: 'running' | 'unknown'): ServiceVie
 function stoppedService(config: PortlerConfig, name: string, state: StateFile | null): ServiceView {
   const assignment = state?.services[name];
   return {
-    name, mode: null, runMode: null, prod: false, pid: null, status: 'stopped', via: null, starting: false,
+    name, mode: null, runMode: null, prod: false, setup: null, pid: null, status: 'stopped', via: null, starting: false,
     port: assignment?.port ?? null,
     transport: assignment ? assignment.transport ?? 'tcp' : name === PROXY_SERVICE_NAME ? 'tcp' : transportFromConfig(config, name),
     url: assignment?.url ?? null,

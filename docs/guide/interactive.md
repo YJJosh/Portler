@@ -67,7 +67,7 @@ Services are known once a project has run: in a folder that never ran, `portler 
 
 ## What each key runs
 
-Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key (`q` or Ctrl-C quits). They run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows. A project started with `--file`, `--prod` or `--image` pins keeps them when the app starts it again; for a stack in Kubernetes the app runs `down k8s` and leaves starting it to `portler up k8s`. The app does not stop and start a stack that runs only in containers with a new set or share; run `portler down` and `portler up [docker] -d` yourself.
+Commands run in the project's folder, on the normal screen, as if typed; the app comes back when you press a key (`q` or Ctrl-C quits). They run without `PORTLER_VOLUME_SET` and `PORTLER_SHARE`, even when the shell that opened the app sets them, so the volume set and share are always the ones the app shows. A project started with `--file`, `--prod`, `--no-setup` or `--image` pins keeps them when the app starts it again; for a stack in Kubernetes the app runs `down k8s` and leaves starting it to `portler up k8s`. The app does not stop and start a stack that runs only in containers with a new set or share; run `portler down` and `portler up [docker] -d` yourself.
 
 | Key | Runs | Asks first |
 | --- | --- | --- |

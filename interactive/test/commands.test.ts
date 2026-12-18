@@ -280,6 +280,19 @@ describe('what the project records', () => {
     assert.match((planUp(mixed, keep, [], {}) as { blocked: string }).blocked, /some services with --prod/);
   });
 
+  it('keeps --no-setup when it starts a stack again or adds a service to it', () => {
+    const stack = project('ns', { status: 'running', projectUrl: 'http://localhost:51950', services: [running('web', { setup: false }), running('proxy', { setup: true }), service('worker')] });
+    const again = plan(planUp(stack, { ...keep, share: 'tailscale' }, [], {}));
+    assert.deepEqual(again.steps.map((step) => step.args), [['down'], ['up', '-d', 'web', '--no-setup', '--share', 'tailscale']]);
+    assert.deepEqual(args(planRetry(stack, again.again!, { ...keep, share: null }, {}))[1], ['up', '-d', '--no-setup']);
+    assert.deepEqual(args(planUp(stack, keep, [], {})), [['restart', 'worker', '--no-setup']]);
+    const mixed = (...rest: Project['services']): Project => project('nm', { status: 'running', services: [running('web', { setup: false }), running('api', { setup: true }), ...rest] });
+    for (const outcome of [planUp(mixed(), { ...keep, share: 'tailscale' }, [], {}), planUp(mixed(service('worker')), keep, [], {})]) {
+      assert.match((outcome as { blocked: string }).blocked, /some services with --no-setup/);
+    }
+    assert.deepEqual(args(planUp(mixed(service('db', { status: 'dead', setup: true })), keep, [], {})), [['restart', 'db']], 'Portler replays the record');
+  });
+
   it('leaves a service without a record to u beside running ones, which names the mode, set and --prod', () => {
     const boxed = project('cp', { status: 'running', services: [running('web', { mode: 'docker', runMode: 'docker', container: 'c' }), service('worker')] });
     assert.equal((planRestart(boxed, ['worker'], {}) as { blocked: string }).blocked, 'worker is not running; u starts it');
