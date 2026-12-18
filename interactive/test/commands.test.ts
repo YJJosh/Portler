@@ -403,9 +403,19 @@ describe('names and display', () => {
     assert.equal(setNameProblem('work-123'), undefined);
     assert.equal(setNameProblem('a.b_c'), undefined);
     for (const bad of ['', 'Big', 'a--b', 'a b', 'x'.repeat(41), 'ü', '-test', '...', 'a.']) assert.ok(setNameProblem(bad), bad);
-    assert.equal(shareTargetProblem('192.168.1.20'), undefined);
-    assert.equal(shareTargetProblem('fd7a::1'), undefined);
-    for (const bad of ['--force', '192.168.1.300', 'host.local', '']) assert.ok(shareTargetProblem(bad), bad);
+  });
+
+  it('takes as share address only one of this machine that others can reach, so no down comes before a refusal', () => {
+    const own = ['127.0.0.1', '::1', '192.168.1.20', 'fd7a::1'];
+    for (const good of ['192.168.1.20', 'fd7a::1', 'FD7A:0:0::1', '::ffff:192.168.1.20']) assert.equal(shareTargetProblem(good, own), undefined, good);
+    for (const bad of ['--force', '192.168.1.300', 'host.local', '', 'fd7a::1%en0']) assert.match(shareTargetProblem(bad, own)!, /^one IP address/, bad);
+    for (const bad of ['0.0.0.0', '::']) assert.match(shareTargetProblem(bad, own)!, /every network/, bad);
+    for (const bad of ['127.0.0.1', '127.8.0.1', '::1', '::ffff:127.0.0.1']) assert.match(shareTargetProblem(bad, own)!, /loopback/, bad);
+    for (const bad of ['192.168.1.21', 'fd7a::2']) assert.match(shareTargetProblem(bad, own)!, /no network interface/, bad);
+    assert.match(shareTargetProblem('127.0.0.1')!, /loopback/);
+    const stack = project('s', { status: 'running', services: [running('web')] });
+    assert.match(plan(planUp(stack, { ...keep, share: 'tailscale' }, [], {})).confirm!, /If Portler cannot use Tailscale here, it stays stopped\.$/);
+    assert.doesNotMatch(plan(planUp(stack, { ...keep, share: '10.0.0.5' }, [], {})).confirm!, /Tailscale/);
   });
 
   it('shows the command as typed, with the folder short and quoted', () => {

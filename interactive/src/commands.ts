@@ -1,7 +1,8 @@
 // The `portler` commands each action runs. Every action is a normal command line an agent could type; the app adds
 // nothing to it (never --force), and only decides which command fits and whether to ask first.
 import { existsSync } from 'node:fs';
-import { isIP } from 'node:net';
+import { BlockList, isIP } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { currentSettings, runningServices, shortPath, title, type Project, type Service, type Volume } from './data.ts';
 
@@ -73,9 +74,28 @@ export function setNameProblem(name: string): string | undefined {
   return undefined;
 }
 
-/** Undefined for an IPv4 or IPv6 address; Portler checks that it is one of this machine's. */
-export function shareTargetProblem(target: string): string | undefined {
-  return isIP(target) === 0 ? 'one IP address of this machine, like 192.168.1.20' : undefined;
+function addressList(addresses: readonly string[]): BlockList {
+  const list = new BlockList();
+  for (const address of addresses) list.addAddress(address, isIP(address) === 6 ? 'ipv6' : 'ipv4');
+  return list;
+}
+
+/**
+ * Undefined for an address of this machine that Portler can share on (`resolveShare` in src/share/settings.ts); asked
+ * before a `down`, as `up` would refuse the address only after it.
+ */
+export function shareTargetProblem(
+  target: string,
+  own: readonly string[] = Object.values(os.networkInterfaces()).flatMap((entries) => (entries ?? []).map((entry) => entry.address)),
+): string | undefined {
+  const family = isIP(target);
+  if (family === 0 || target.includes('%')) return 'one IP address of this machine, like 192.168.1.20';
+  const type = family === 6 ? 'ipv6' : 'ipv4';
+  if (addressList(['0.0.0.0', '::']).check(target, type)) return 'one address of this machine, not every network';
+  const loopback = addressList(['::1']);
+  loopback.addSubnet('127.0.0.0', 8);
+  if (loopback.check(target, type)) return 'other machines cannot reach a loopback address';
+  return addressList(own).check(target, type) ? undefined : 'no network interface of this machine has that address';
 }
 
 function blockedByProject(project: Project): Blocked | undefined {
@@ -231,6 +251,8 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${title(project)} runs with --prod, which takes no --share` };
     if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${title(project)}'s services run on different volume sets; pick one first` };
     if (now.share === undefined && choice.share === undefined) return { blocked: `${title(project)}'s services run with different shares; pick one first` };
+    // Only `up` reads Tailscale's status, after the `down`.
+    const tailscaleNote = shareChanged && choice.share?.startsWith('tailscale') ? ' If Portler cannot use Tailscale here, it stays stopped.' : '';
     const what = [setChanged ? `volume set ${target ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
       .filter(Boolean)
       .join(' and ');
@@ -242,7 +264,7 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     return {
       up: true,
       again: relaunch,
-      confirm: `${title(project)} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${title(project)} and start it again with ${what}?`,
+      confirm: `${title(project)} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${title(project)} and start it again with ${what}?${tailscaleNote}`,
       steps: relaunchSteps(project, relaunch, env),
     };
   }

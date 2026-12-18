@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { describe, it } from 'node:test';
+import os from 'node:os';
 import type { Plan } from '../src/commands.ts';
 import { App, type Host, type Screen } from '../src/ui/app.ts';
 import { ProjectListScreen, ProjectScreen, VolumesScreen } from '../src/ui/screens.ts';
@@ -160,7 +161,8 @@ describe('project screen', () => {
     assert.match(text(app), /u runs: portler up -d --volume-set x-1/);
   });
 
-  it('picks a share target or an IP address', () => {
+  it('picks a share target or an IP address', (t) => {
+    t.mock.method(os, 'networkInterfaces', () => ({ en0: [{ address: '192.168.1.20' }] }));
     const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
     type(app, DOWN, DOWN, ENTER);
     assert.match(text(app), /Share with a network on the next up/);
@@ -445,7 +447,8 @@ describe('after review', () => {
     assert.match(lines.join('\n'), /Delete volume/);
   });
 
-  it('takes a pasted name in the input dialog', () => {
+  it('takes a pasted name in the input dialog', (t) => {
+    t.mock.method(os, 'networkInterfaces', () => ({ utun4: [{ address: '100.64.0.7' }] }));
     const { app } = start(new ProjectScreen(`${HOME}/dev/old-app`));
     type(app, DOWN, DOWN, ENTER);
     const ip = app.render(100, 24).findIndex((line) => /an IP address/.test(line));
