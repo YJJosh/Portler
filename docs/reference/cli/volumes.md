@@ -108,5 +108,5 @@ Lists the volumes Portler made for [linked checkouts](/guide/volumes#git-worktre
 - Right before deleting, it checks the labels and that nothing uses the volume again.
 - A folder that is missing while git still lists the worktree does not count; run `git worktree prune` first if the worktree is really gone. Neither does one that may be on a disk that is not mounted: the nearest folder that still exists is empty, or is where a disk would be mounted (`/Volumes`, `/mnt`, `/media/<user>`, `/run/media/<user>`) or above it.
 - `prune --yes` exits 1 when it left a volume alone: one that changed or came into use since it was listed, or one Docker could not remove.
-- Development only; it does not take `--prod` (exit 1).
+- Development only; it does not take `--prod` (exit 2).
 
