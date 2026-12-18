@@ -37,7 +37,7 @@ updates:
 | `network.locked` | `mirrors` and `proxy`: the settings named here come [first](#precedence), before the environment and the user config. A locked proxy is the whole proxy setting |
 | `updates.check` | `false`: no [notice](/reference/cli/update#new-release-notice) of a new release, and no daily lookup for it |
 | `updates.self_update` | `false`: [`portler update`](/reference/cli/update) refuses to replace the binary, and [`portler interactive install`](/reference/cli/interactive) and the question of `portler -i` to download the interactive app. `portler update --check` still works, and an app that is already installed still opens |
-| `updates.message` | What `portler update`, `portler interactive install` and the notice say instead of updating when `self_update` is `false` |
+| `updates.message` | What `portler update`, `portler interactive install`, the notice and the [update hint under an error](/reference/versions#when-a-project-needs-another-portler) say instead of updating when `self_update` is `false` |
 
 A policy holds no logins, as every user can read it. Logins stay in each user's [config](/guide/mirrors#the-user-config) or `~/.netrc`.
 
