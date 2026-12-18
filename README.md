@@ -99,6 +99,7 @@ On `portler up`:
 - **[Database presets](https://yjjosh.github.io/Portler/guide/databases)** — `use: postgres@18`, `mysql@8.4` or `redis@8`, or a preset file of your own for any other database.
 - **[Reverse proxy](https://yjjosh.github.io/Portler/guide/proxy)** — puts the stack behind one URL, so the browser only talks to one origin.
 - **[Runtimes](https://yjjosh.github.io/Portler/guide/runtimes)** — `runtime: node@24` downloads and checks that Node.js (or Go) and runs every command with it; in Docker mode the same line builds the image.
+- **[Interactive mode](https://yjjosh.github.io/Portler/guide/interactive)** — `portler -i` opens a terminal app (a separate install, which the standalone binary offers) to open a project, pick its volume set and share, and see every volume on this machine.
 - **[Setup & production](https://yjjosh.github.io/Portler/guide/setup-and-production)** — install and build steps live next to the services and run once per checkout, while a path is missing, or every time; `portler start` runs one service on a platform without Docker.
 
 Portler verifies resource ownership before stopping processes or removing managed resources.

@@ -23,12 +23,16 @@ const COMMANDS: Record<string, CommandHelp> = {
       'up [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]',
       'up docker [service...] [--detach] [--share <target>] [--volume-set <name>] [--prod] [--setup|--no-setup] [--image <service>=<image>]',
       'up k8s [service...] [--detach] [--share <target>] [--image <service>=<image>]',
+      'up -i',
     ],
     about: `Assigns free ports, runs setup steps and starts the services (and what they depend on).
 "up" runs each service on this machine, or in Docker when it has Docker config; "up docker"
 runs everything in containers; "up k8s" deploys to the current kubectl context.`,
     flags: [
       ['-d, --detach', 'Start in the background; "portler down" stops them'],
+      ['-i, --interactive', `Pick services, volume set and share in a terminal app, then start: "portler up -i",
+with no other arguments (services once the folder has run). Needs a terminal and the app
+("portler interactive"); scripts and agents use the flags below`],
       ['--share <target>', `Also listen on another network, with URLs that work from other machines.
 <target>: tailscale (Tailscale IP), tailscale-dns (MagicDNS name), an IP address
 of this machine, or none (env fallback: PORTLER_SHARE). "restart" and a later
@@ -403,7 +407,8 @@ comes from.`,
     summary: 'Update Portler',
     usage: ['update [--check [--json] | --force]'],
     about: `Replaces the standalone binary with the newest release, checked against the release's
-SHA256SUMS; for npm, npx or a checkout it prints the command to run.`,
+SHA256SUMS, and the interactive app with it when that is installed: both, or on a failure
+neither. For npm, npx or a checkout it prints the command to run.`,
     flags: [
       ['--check', 'Only say whether a newer release exists'],
       ['--json', 'With --check: print one JSON value instead of text'],
@@ -414,6 +419,20 @@ SHA256SUMS; for npm, npx or a checkout it prints the command to run.`,
 and, at most once a day, say on stderr after a command that succeeded when there is one.
 Not in CI, as root, when output is not a terminal, or with PORTLER_NO_UPDATE_CHECK=1 or
 NO_UPDATE_NOTIFIER set. An admin policy can turn both off (see "portler policy").`,
+  },
+  interactive: {
+    group: 'Portler',
+    summary: 'Show, install or remove the interactive app ("portler -i" opens it)',
+    usage: ['interactive [--json]', 'interactive install', 'interactive remove'],
+    about: `Without a word after it, says whether the interactive app is installed and for which version.
+"install" downloads the app of this Portler version (about 0.5 MB) from its release, checked
+against SHA256SUMS, into ~/.portler/interactive/. "remove" deletes it; Portler stays as it is.`,
+    flags: [['--json', 'Print one JSON value instead of text']],
+    examples: ['portler interactive install', 'portler interactive', 'portler interactive remove'],
+    notes: `Only the standalone binary installs the app this way; "portler -i" also offers it when it
+is missing. An npm install uses the portler-interactive package instead. "portler update"
+updates the app with Portler. An admin policy that turns updates off turns the install off
+too. Scripts and agents have no use for it.`,
   },
   policy: {
     group: 'Portler',
@@ -449,7 +468,8 @@ Usage: ${PACKAGE_NAME} <command> [options]
 ${groups.join('\n\n')}
 
 Common options
-  -f, --file <path>  Use another portler.yml (not for "init", "update" and "policy"; in "logs", -f is --follow)
+  -f, --file <path>  Use another portler.yml (not for "init", "update", "policy" and "interactive"; in "logs", -f is --follow)
+  -i, --interactive  "portler -i": a terminal app for your projects and volumes (see "portler interactive")
   -h, --help         Show help
   -v, --version      Print the version
 
@@ -502,7 +522,7 @@ function commandHelp(name: string, help: CommandHelp): string {
     ...(flags.length > 0 ? [`Options:\n${flags.join('\n')}`] : []),
     `Examples:\n${help.examples.map((example) => `  ${example}`).join('\n')}`,
     ...(help.notes ? [`Notes:\n${indent(help.notes, '  ')}`] : []),
-    ...(name === 'init' || name === 'update' || name === 'policy' ? [] : [`Also: ${name === 'logs' ? '--file' : '-f, --file'} <path> uses another portler.yml.`]),
+    ...(name === 'init' || name === 'update' || name === 'policy' || name === 'interactive' ? [] : [`Also: ${name === 'logs' ? '--file' : '-f, --file'} <path> uses another portler.yml.`]),
     `Documentation: ${DOCS}/reference/cli/${name.replace(' ', '-')}`,
   ];
   return `${sections.join('\n\n')}\n`;

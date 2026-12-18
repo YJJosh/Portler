@@ -73,6 +73,10 @@ gh attestation verify portler-linux-x64.tar.gz --repo YJJosh/Portler \
 - **Your services still need their own tools.** The built-in Node.js runs Portler only; it is not on `PATH` for your services. A service that runs `npm run dev` on a machine without Node needs [`runtime: node@24`](/guide/runtimes) in `portler.yml`, which makes Portler install that Node for the project.
 - **`NODE_OPTIONS`** does not change the binary's own Node.js. Your services still get it.
 
+### The interactive app
+
+`portler -i` opens a [terminal app](/guide/interactive) for your projects. The binary does not contain it: the first `portler -i` offers to install it, or run `portler interactive install`. It is one file of about 0.5 MB, `portler-interactive.js` in the release, listed in `SHA256SUMS` and covered by the signed build record. `portler update` updates it with the binary.
+
 ## npm package
 
 ```bash
@@ -84,4 +88,4 @@ Use this when Node.js is already there, or on a system the binary does not cover
 
 ## Uninstall
 
-Delete the binary (`rm ~/.local/bin/portler`) or run `npm uninstall -g portler`. Portler keeps its port registry and generated secrets in `~/.portler`; delete that folder too to remove everything.
+Delete the binary (`rm ~/.local/bin/portler`) or run `npm uninstall -g portler`. Portler keeps its port registry and generated secrets in `~/.portler`; delete that folder too to remove everything, the interactive app included (`portler interactive remove` deletes only that).

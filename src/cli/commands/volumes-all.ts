@@ -9,7 +9,7 @@ import type { CommandResult } from '../../util/exec.ts';
 import { printable } from '../../util/terminal.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { printJson, printTable } from '../table.ts';
-import { folderState, home, projectLabel as folderLabel, type FolderState } from '../known-projects.ts';
+import { checkoutReader, folderState, home, projectLabel as folderLabel, type FolderState } from '../known-projects.ts';
 import { DEADLINE_TEXT, runnerWithDeadline } from '../bounded-runner.ts';
 
 const ENGINE_DEADLINE_MS = 15_000;
@@ -186,7 +186,14 @@ export async function commandVolumesAll(args: ParsedArgs): Promise<number> {
 
   for (const problem of problems) process.stderr.write(`[portler] warning: ${printable(problem)}\n`);
   if (args.json) {
-    printJson({ engine: { name: engineName, reachable: true, error: null }, volumes, problems });
+    const checkoutOf = checkoutReader();
+    const withCheckouts = await Promise.all(
+      volumes.map(async (volume) => ({
+        ...volume,
+        checkout: volume.owner !== null && volume.ownerFolder !== null ? await checkoutOf(volume.owner, volume.ownerFolder, volume.source) : null,
+      })),
+    );
+    printJson({ engine: { name: engineName, reachable: true, error: null }, volumes: withCheckouts, problems });
   } else if (volumes.length === 0) {
     if (listed.code === 0) process.stdout.write('[portler] no Portler volumes on this machine.\n');
   } else {

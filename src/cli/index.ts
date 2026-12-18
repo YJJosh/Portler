@@ -13,6 +13,7 @@ import { commandDownAll } from './commands/down-all.ts';
 import { commandEnv } from './commands/env.ts';
 import { commandExec } from './commands/exec.ts';
 import { commandInit } from './commands/init.ts';
+import { commandInteractive } from './commands/interactive.ts';
 import { commandK8s } from './commands/k8s.ts';
 import { commandLogs } from './commands/logs.ts';
 import { commandPolicy } from './commands/policy.ts';
@@ -32,6 +33,7 @@ import { assertUsablePortlerDir } from '../state/index.ts';
 import { updateNotice } from '../update/index.ts';
 import { currentPolicy, NewerPolicyError, setNewerPolicyAside } from '../net/settings.ts';
 import { printHelp } from './help.ts';
+import { interactiveArgs, runInteractive, withoutInteractiveForHelp } from './interactive.ts';
 import { keepRunningWhenOutputCloses, outputFailed } from './output.ts';
 import { printable } from '../util/terminal.ts';
 import { didYouMean } from '../util/suggest.ts';
@@ -101,6 +103,7 @@ export const COMMAND_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
   init: new Set(),
   update: new Set(['--check', '--force', '--json']),
   policy: new Set(['--json']),
+  interactive: new Set(['--json']),
 };
 
 /** What `portler <word>` takes as a command, also as `portler help <word>`. */
@@ -201,6 +204,7 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     return 0;
   }
 
+  rawArgs = withoutInteractiveForHelp(rawArgs);
   // `x` is short for `exec`, as in mise.
   const command = rawArgs[0] === 'x' ? 'exec' : rawArgs[0]!;
 
@@ -209,6 +213,13 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
     const spec: unknown = JSON.parse(rawArgs[1] ?? 'null');
     if (!isForwardSpec(spec)) throw new Error('__k8s-forward expects a forward spec JSON argument');
     return runForwardSupervisor(spec);
+  }
+
+  const interactive = interactiveArgs(rawArgs);
+  if (interactive) {
+    ensureSupportedPlatform();
+    checkPolicy('interactive');
+    return runInteractive(interactive);
   }
 
   const atStart = ['--help', '-h', '--version', '-v', 'version'].includes(command);
@@ -262,6 +273,8 @@ function checkPolicy(command: string): void {
   try {
     currentPolicy();
   } catch (error) {
+    // Its `install` and the question of `-i` read the policy themselves, to show what a newer one says; the rest downloads nothing.
+    if (error instanceof NewerPolicyError && command === 'interactive') return;
     if (!(error instanceof NewerPolicyError) || !NEWER_POLICY_COMMANDS.has(command)) throw error;
     setNewerPolicyAside();
     process.stderr.write(`[portler] warning: the admin policy ${printable(error.file)} is newer than this Portler reads, so its mirror, CA and proxy settings do not apply to this command; update Portler to a version that reads it, or ask whoever manages this machine\n`);
@@ -272,7 +285,7 @@ function checkPolicy(command: string): void {
 function usesProjectState(command: string, args: ParsedArgs): boolean {
   // Every project's, from any folder (also the home folder, whose `.portler` is the global one).
   if (args.all) return false;
-  if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start', 'exec', 'policy'].includes(command)) return false;
+  if (['init', 'update', 'help', 'check', 'lock', 'compose', 'start', 'exec', 'policy', 'interactive'].includes(command)) return false;
   if (command === 'clean') return !args.global || args.ports;
   if (command === 'k8s') return !args.prod && args.release === undefined;
   return true;
@@ -320,6 +333,8 @@ async function runCommand(command: string, args: ParsedArgs): Promise<number> {
       return commandUpdate(args);
     case 'policy':
       return commandPolicy(args);
+    case 'interactive':
+      return commandInteractive(args);
     default:
       throw unknownCommand([command]);
   }

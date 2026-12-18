@@ -30,13 +30,39 @@ user documentation lives in [`docs/`](docs/).
   `scripts/binary-node.json`): `npm run build:binary` writes
   `dist-bin/portler-<os>-<cpu>.tar.gz` and its SBOM `.cdx.json` for this
   machine (the same commit gives the same bytes), and
-  `scripts/smoke-binary.sh <binary> <version>` runs a lifecycle with it. It
+  `scripts/smoke-binary.sh <binary> <version>` runs a lifecycle with it (and, with
+  `portler-interactive.js` as fourth argument, opens the app). It
   refuses to run where `node` is on `PATH`; on macOS run it under
   `env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin`, for Linux in a
   `debian:13-slim` container. CI does both (`.github/workflows/binaries.yml`).
 - `npm run dev -- <args>` runs the CLI from source (Node 23.6+; on Node 22 use
   `node --experimental-strip-types bin/portler.ts`). `npm run dev:link`
   installs the build as `devportler`, leaving an installed `portler` alone.
+
+## The interactive app (`interactive/`)
+
+- `portler -i` and `portler up -i` (`src/cli/interactive.ts`) start the app: the
+  standalone binary its add-on file, every other install the
+  `portler-interactive` command from `PATH`. The app lives in `interactive/`
+  with its own `package.json`, lock and checks (`cd interactive && npm ci && npm
+  run verify`, a separate CI job). It is the only place a runtime dependency
+  (the `@earendil-works/pi-tui` terminal library) is allowed; Portler never
+  imports from it, and neither the npm package nor the binary contains it.
+- The add-on (`src/interactive/addon.ts`) is `interactive/` bundled into one
+  file, a release asset of its own: `npm run build:interactive` writes
+  `dist-bin/portler-interactive.js` (after `npm ci` here and in `interactive/`).
+  The binary runs it as `portler __interactive`, with a `require` that gives
+  only Node's own modules, so the bundle must load nothing else; the build fails
+  when it does. To try it without a release, copy it to
+  `<PORTLER_GLOBAL_DIR>/interactive/<version>/app.js`, or serve a releases page
+  from localhost with `PORTLER_RELEASES_URL`.
+- The app groups checkouts by `checkout.main` of that JSON (`readCheckoutLink`,
+  `src/config/checkouts.ts`); it never guesses a project from folder names.
+- The app reads `portler ps --all --json` and `portler volumes --all --json` and
+  runs plain `portler` commands (`interactive/src/commands.ts`). A new action needs
+  a CLI command an agent could run first; the app never passes `--force`.
+  `interactive/test/contract.test.ts` runs this checkout's Portler, so a JSON
+  change the app cannot read fails there: change both in the same PR.
 
 ## Tests
 
@@ -81,6 +107,7 @@ user documentation lives in [`docs/`](docs/).
   with `selfCommand` (`src/process/self.ts`), never from `process.argv[1]` or a
   path built from `import.meta.url`. `bin/portler.ts` has no top-level await,
   because the binary bundles it as CommonJS.
+- `interactive/`: the `portler-interactive` package (see above).
 - `src/cli/`: argument parsing (`args.ts`), help text (`help.ts`), the
   `portler init` sample (`sample.ts`) and one file per command in `commands/`.
 - `src/config/`: loading and validating `portler.yml`.
@@ -132,6 +159,9 @@ path in the PR description.
     service children a foreground `up` holds once `pids.json` no longer records
     them (`stopOwnChildren` in `src/process/supervise.ts`; as `provenOurs`, a
     group signalled while its leader was unreaped is followed after it exits).
+    The `portler-interactive` child that `portler -i` holds gets the SIGTERM
+    or SIGHUP Portler receives (`runInteractive` in `src/cli/interactive.ts`);
+    only that child, never its group.
   - For a recorded service, the leader's start token matches now (`maySignal`
     in `src/process/identity.ts`), or matched earlier in the same stop while
     the group stayed alive, so `down` can still stop children after the leader
@@ -257,7 +287,8 @@ out any breaking change in the PR description so it reaches the release notes.
   `main` and drafts the notes, and publishing that draft runs **npm publish**
   and **deploy docs**. **prepare release** builds and smoke-tests the four
   binaries before it tags, and creates the draft with them, their SBOMs,
-  `install.sh` and `SHA256SUMS`; **npm publish** checks those files against their build
+  `portler-interactive.js`, `install.sh` and `SHA256SUMS`; **npm publish**
+  checks those files against their build
   provenance (`scripts/verify-release-assets.sh`) before it publishes.
   Feature PRs don't change the version in `package.json`.
 - `test/workflows.test.ts` holds the rules for these workflows: actions pinned

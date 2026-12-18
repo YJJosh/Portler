@@ -36,8 +36,8 @@ updates:
 | `network.proxy.https`, `.http`, `.no_proxy` | The proxy, as in the user config. Without a login: every user can read the file |
 | `network.locked` | `mirrors` and `proxy`: the settings named here come [first](#precedence), before the environment and the user config. A locked proxy is the whole proxy setting |
 | `updates.check` | `false`: no [notice](/reference/cli/update#new-release-notice) of a new release, and no daily lookup for it |
-| `updates.self_update` | `false`: [`portler update`](/reference/cli/update) refuses to replace the binary. `portler update --check` still works |
-| `updates.message` | What `portler update` and the notice say instead of the update command when `self_update` is `false` |
+| `updates.self_update` | `false`: [`portler update`](/reference/cli/update) refuses to replace the binary, and [`portler interactive install`](/reference/cli/interactive) and the question of `portler -i` to download the interactive app. `portler update --check` still works, and an app that is already installed still opens |
+| `updates.message` | What `portler update`, `portler interactive install` and the notice say instead of updating when `self_update` is `false` |
 
 A policy holds no logins, as every user can read it. Logins stay in each user's [config](/guide/mirrors#the-user-config) or `~/.netrc`.
 
@@ -57,7 +57,7 @@ When the only problem is a `version` newer than this Portler reads, `portler upd
 
 None of the policy applies then: no mirror rule, CA file or proxy of it, locked or not. `portler update` downloads as it would without a policy, through the environment's and the user config's proxy and mirrors, and the release is still checked against its `SHA256SUMS`. A locked proxy that is the only way out of the network then blocks the update, and the admin installs it another way.
 
-One setting still counts: `updates.self_update`, read as version 1 writes it, so an admin who turned `portler update` off is not surprised by it.
+One setting still counts: `updates.self_update`, read as version 1 writes it, so an admin who turned `portler update` off is not surprised by it. `portler interactive install` follows the same setting, but also refuses when it is `true` or not there: update Portler first.
 
 | `updates.self_update` in the newer policy | `portler update` |
 | --- | --- |

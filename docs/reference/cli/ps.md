@@ -100,6 +100,7 @@ Columns line up by how wide text shows in a terminal, so names in Chinese, Japan
 | `folderName` | The folder's name: what the table, `down --all` and `volumes --all` call the project |
 | `dir` | The project folder (where `up` ran) |
 | `folder` | `present`, `gone` (proven missing) or `unknown` (cannot be checked) |
+| `checkout` | Which project this folder is a checkout of, below |
 | `status` | `running` (a service runs), `unknown` (none runs, but one or the project's state could not be checked) or `stopped` |
 | `config` | `{"file", "error"}`: the `portler.yml` it read (the one `up` last read, which `--file` may have named) and why it could not be loaded (`error` is `null` when it loaded) |
 | `projectUrl` | The [proxy](/guide/proxy)'s URL, or `null` |
@@ -108,8 +109,25 @@ Columns line up by how wide text shows in a terminal, so names in Chinese, Japan
 | `services` | One object per service, below |
 | `problems` | What could not be checked, as in the warnings |
 
+A project can run from several checkouts: its main checkout, [git worktrees and Workler workspaces](/guide/volumes#git-worktrees-and-clones). `checkout` groups them. Entries with the same `main` are the same project:
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `main`, `worktree` (git), `workspace` (Workler), or `null` for a linked checkout that is gone and whose kind is not known any more |
+| `name` | The Workler workspace's name, or the branch the git worktree has checked out (its folder's name without a branch, and in a repository with the reftable format); `null` for the main checkout |
+| `dir` | This checkout's folder; it differs from the project's `dir` when that goes through a symbolic link |
+| `project` | The project's name: `name:` from the main checkout's `portler.yml`, else that folder's name (`shop` for a bare repository `shop.git` or `shop/.bare`) |
+| `main` | The project folder in the main checkout, also when Portler never ran there. For worktrees of a bare repository, which has no main checkout, the repository's folder (plus the project's subfolder, if any, which does not exist there) |
+| `source` | The project folder in the checkout it was made from: the main checkout, or a Workler workspace for one made inside it. `null` for the main checkout |
+| `sourceName` | The `name` of that source, or `null` when it is the main checkout |
+| `target` | `true` for a Workler workspace made with `--target`, so in a folder of its own instead of `.workspaces/` |
+
+Paths in it are real paths (symbolic links resolved, except in the project's subfolder of another checkout). A link counts only when the other checkout confirms it, as for [volume copies](/guide/volumes#git-worktrees-and-clones); without one, a folder is the main checkout of its own project. For a folder that is gone or cannot be checked, `checkout` is what `up` or `restart` recorded, or `null` without such a record (an older Portler ran there last).
+
 Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 
+- `runMode`: how it was started: `local` (plain `up`, also for a service that runs in a container there), `docker` (`up docker`), `k8s`, or `null` when it does not run or an older Portler started it;
+- `setup`: `false` when it was started with `--no-setup`, `true` otherwise, or `null` when nothing is recorded;
 - `volumeSet`: the [volume set](/guide/volumes#volume-sets) its container mounts, or `null` (the base set, or no `@` volumes);
 - `share`: the [`--share`](/guide/sharing) target it was started with, or `null`;
 - `startedAt`: when it was started, or `null`;

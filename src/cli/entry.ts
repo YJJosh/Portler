@@ -11,6 +11,16 @@ export async function runPortler(): Promise<void> {
     const { runReaper } = await import('./reap.ts');
     return runReaper(args[0]);
   }
+  if (command === '__interactive') {
+    const { runAddon } = await import('../interactive/addon.ts');
+    try {
+      return runAddon(args);
+    } catch (error) {
+      process.stderr.write(`[portler] error: ${(error as Error).message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   if (command === '__update-check') {
     const update = await import('../update/index.ts');
     // A hard stop: a DNS lookup can hang past the request's timeout.

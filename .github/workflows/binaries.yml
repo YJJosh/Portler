@@ -2,7 +2,8 @@ name: binaries
 
 # Builds the standalone binary for every target (scripts/build-binary.ts) and runs it where Node.js is not
 # installed: in a slim Debian container on Linux, and with Node off PATH on macOS. CI and prepare-release call it;
-# each archive and its SBOM are uploaded as the artifact portler-<target>.
+# each archive and its SBOM are uploaded as the artifact portler-<target>. The interactive app (one file for every
+# target, scripts/build-interactive.ts) is the artifact portler-interactive; each binary opens that very file.
 on:
   workflow_call:
 
@@ -10,7 +11,40 @@ permissions:
   contents: read
 
 jobs:
+  app:
+    name: interactive app
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install the app's dependencies
+        working-directory: interactive
+        run: npm ci --ignore-scripts
+
+      - name: Build the app
+        run: npm run build:interactive -- --out dist-bin
+
+      - name: Upload the app
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portler-interactive
+          path: dist-bin/portler-interactive.js
+          retention-days: 7
+
   build:
+    needs: app
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
 
@@ -42,6 +76,12 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: npm run build:binary -- --out dist-bin "$TARGET"
 
+      - name: Download the app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: portler-interactive
+          path: dist-app
+
       - name: Smoke test without Node.js
         env:
           TARGET: ${{ matrix.target }}
@@ -54,11 +94,11 @@ jobs:
           tar -xpzf "dist-bin/portler-${TARGET}.tar.gz" -C "$RUNNER_TEMP/portler"
           [ "$(cd "$RUNNER_TEMP/portler" && ls -l LICENSE LICENSE.node portler | cut -c1-10 | tr '\n' ' ')" = "-rw-r--r-- -rw-r--r-- -rwxr-xr-x " ]
           if [ "$RUNNER_OS" = Linux ]; then
-            docker run --rm --init -v "$RUNNER_TEMP/portler:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" debian:13-slim \
-              bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\""
+            docker run --rm --init -v "$RUNNER_TEMP/portler:/opt/portler:ro" -v "$PWD/scripts:/scripts:ro" -v "$PWD/dist-app:/app:ro" debian:13-slim \
+              bash -c "/scripts/smoke-binary.sh /opt/portler/portler $version \"\$(hostname -i | cut -d' ' -f1)\" /app/portler-interactive.js"
           else
             env -i HOME="$HOME" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-              bash scripts/smoke-binary.sh "$RUNNER_TEMP/portler/portler" "$version"
+              bash scripts/smoke-binary.sh "$RUNNER_TEMP/portler/portler" "$version" "" dist-app/portler-interactive.js
           fi
 
       - name: Upload the binary

@@ -383,6 +383,18 @@ function normalizeProjectName(value: unknown): string | undefined {
   return value;
 }
 
+/** Only the `name:` of a project's portler.yml: the rest, such as a missing env file, does not matter. Undefined without a valid one. */
+export async function readProjectName(projectDir: string, explicitFile?: string): Promise<string | undefined> {
+  try {
+    const filePath = await findConfigFile(projectDir, explicitFile);
+    // A FIFO in its place would block the read.
+    if (!(await fs.stat(filePath)).isFile()) return undefined;
+    return normalizeProjectName(parseYaml(await fs.readFile(filePath, 'utf8'), path.basename(filePath)).name);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function loadConfig(projectDir: string, explicitFile?: string, options: LoadConfigOptions = {}): Promise<PortlerConfig> {
   const filePath = await findConfigFile(projectDir, explicitFile);
   const rawText = await fs.readFile(filePath, 'utf8');
