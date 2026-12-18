@@ -33,6 +33,10 @@ Only the [standalone binary](/guide/install#standalone-binary). The app is one J
 
 `PORTLER_GLOBAL_DIR` moves the folder. The proxy, company CA, mirror rules and logins apply as for [`portler update`](/guide/mirrors#which-downloads-go-through-it), and so does `PORTLER_RELEASES_URL`.
 
+An own mirror (`PORTLER_RELEASES_URL`) must hold `<url>/download/v<version>/SHA256SUMS` and `portler-interactive.js` next to it. With the app installed, `portler update` stops when the mirror's release has no app.
+
+Without network, `portler interactive install` and the first `portler -i` exit 1 (`the interactive app cannot be installed: could not reach …`) before any question is asked. The lookup times out after 15 seconds.
+
 `install` refuses:
 
 - when the [admin policy](/guide/admin-policy) sets `updates.self_update: false`. It shows the policy's message.
@@ -40,3 +44,16 @@ Only the [standalone binary](/guide/install#standalone-binary). The app is one J
 - as root, when the global folder belongs to another user. Run it as that user, without `sudo`.
 
 `portler update` updates an installed app together with the binary; see [portler update](/reference/cli/update#with-the-interactive-app).
+
+## Exit codes
+
+| Case | Exit code |
+| --- | --- |
+| `portler interactive` (also when the app is not installed) or `portler interactive remove` | `0` |
+| `portler interactive` with a damaged or untrusted app file (error, no status, also with `--json`) | `1` |
+| A failed `portler interactive install` (also without network) | `1` |
+| Answering no to the install question in `portler -i` | `1` |
+| `portler up -i` in a folder without `portler.yml` | `1` |
+| A wrong argument, `portler interactive install --json`, or `portler interactive remove --json` | `2` |
+| `portler -i` without a terminal, with extra arguments, or with `TERM=dumb` | `2` |
+| Ctrl-C at the install question or inside the app | `130` |
