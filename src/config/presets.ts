@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '../parse/yaml.ts';
 import { standalone } from '../standalone.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { isObject } from '../util/guards.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { BUILD_KEYS, DOCKER_KEYS } from './docker.ts';
@@ -87,7 +88,8 @@ function applyPresetVersion(preset: UnknownMap, use: string, version: string | u
     );
   }
   if (!Object.hasOwn(versions, version)) {
-    throw new Error(
+    // A newer Portler may list more versions of its own presets; a file preset is the project's.
+    throw new (isPresetPath(use) ? Error : UnknownConfigError)(
       `${field}: preset "${use}" has no version "${version}". Versions: ${known.join(', ')}. ` +
         'For another version, keep a listed one here and set image: and volumes: on the service yourself.',
     );
@@ -115,9 +117,11 @@ async function readPreset(
   } else {
     const names = builtInPresetNames();
     if (!names.includes(use)) {
-      throw new Error(
-        `${field}: there is no built-in preset "${use}"${didYouMean(use, names)}. Built-in presets: ${names.join(', ') || '(none)'}. ` +
+      const suggestion = didYouMean(use, names);
+      throw new UnknownConfigError(
+        `${field}: there is no built-in preset "${use}"${suggestion}. Built-in presets: ${names.join(', ') || '(none)'}. ` +
           'A path such as ./presets/db.yml uses a file of your own.',
+        { typo: suggestion !== '' },
       );
     }
     embedded = standalone?.presets[use];

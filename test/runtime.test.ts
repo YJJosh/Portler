@@ -1813,7 +1813,7 @@ describe('portler lock', () => {
     await edit((lock) => {
       lock.portlerLock = 2;
     });
-    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock was written by a newer Portler; update Portler\n/);
+    assert.match((await portler(dir, ['run', 't'])).stderr, /portler\.lock was written by a newer Portler\n  This is Portler [^\n]*To update, run: git pull\n/);
     for (const args of [['lock'], ['lock', '--upgrade']]) {
       const broken = await portler(dir, args);
       assert.equal(broken.status, 1, 'a file Portler cannot read as its lock is never overwritten');

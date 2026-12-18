@@ -14,6 +14,7 @@ import { lifecycleLockHolder, STARTING_PURPOSES } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, PortTransport, StateFile } from '../../types/index.ts';
 import type { CommandRunner } from '../../util/exec.ts';
 import { runnerWithDeadline } from '../bounded-runner.ts';
+import { withoutAdvice } from '../../update/hint.ts';
 import { printable } from '../../util/terminal.ts';
 import { fitEnd, fitMiddle } from '../../util/text-width.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
@@ -138,8 +139,9 @@ async function loadProjectConfig(known: KnownProject): Promise<{ config: Portler
     const config = await loadConfig(known.dir, file, { volumeSetEnv: false, allowNoServices: true });
     return { config, file: config.filePath, error: null };
   } catch (error) {
-    // loadConfig speaks of the current directory, which is not this project's.
-    const message = error instanceof ConfigNotFoundError ? error.fact : (error as Error).message;
+    // loadConfig speaks of the current directory, which is not this project's. One line per project: the advice
+    // under an error is for a command run in its folder.
+    const message = error instanceof ConfigNotFoundError ? error.fact : withoutAdvice((error as Error).message);
     return { config: null, file: file ?? null, error: message.replace('in the current directory', `in ${known.dir}`) };
   }
 }

@@ -1,5 +1,6 @@
 import { generatedDockerfilePath } from '../runtime/dockerfile.ts';
 import { findTool, SUPPORTED_TOOLS } from '../runtime/tools.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { defaultDockerContainer, defaultDockerImage } from './naming.ts';
 import type { DockerConfig, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
@@ -39,12 +40,12 @@ export function normalizeRuntime(value: unknown, name: string): string[] | undef
     if (!tool) {
       const guess = entryGuess(entry);
       if (guess !== undefined) throw new Error(`${name}: "${entry}" is not an entry Portler reads; did you mean "${guess}"? An entry is tool@version`);
-      throw new Error(`${name}: Portler cannot install "${toolName}"; it installs ${SUPPORTED_TOOLS}. Install other tools in a setup step.`);
+      throw new UnknownConfigError(`${name}: Portler cannot install "${toolName}"; it installs ${SUPPORTED_TOOLS}. Install other tools in a setup step.`);
     }
     if (at <= 0) throw new Error(`${name}: "${entry}" needs a version: ${tool.selectorHelp}. Portler does not pick one.`);
     const version = entry.slice(at + 1);
     if ((!VERSION.test(version) || version.includes('..')) && !tool.validSelector(version)) {
-      throw new Error(`${name}: "${entry}" has no version Portler understands; ${tool.name} versions are ${tool.selectorHelp}`);
+      throw new UnknownConfigError(`${name}: "${entry}" has no version Portler understands; ${tool.name} versions are ${tool.selectorHelp}`);
     }
     if (seen.has(toolName)) throw new Error(`${name} lists "${toolName}" twice; keep one version`);
     seen.add(toolName);

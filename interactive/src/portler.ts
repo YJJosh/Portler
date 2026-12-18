@@ -58,7 +58,9 @@ export function readJson(runner: Runner, args: readonly string[], cwd: string): 
             // Falls through to the error below.
           }
         }
-        const line = (stderr.trim().split('\n').filter(Boolean).at(-1) ?? (error ? error.message : 'no output')).replace(/^\[portler\] (error: )?/, '');
+        // Portler indents the advice under an error; the error is the last line that starts at the margin.
+        const lines = stderr.trim().split('\n').filter((text) => text !== '' && !/^\s/.test(text));
+        const line = (lines.at(-1) ?? (error ? error.message : 'no output')).replace(/^\[portler\] (error: )?/, '');
         const old = /--all|unknown flag/.test(line) && /does not apply|unknown flag/.test(line);
         reject(new Error(printable(old ? `this Portler has no "${args.slice(0, 2).join(' ')}"; the app needs a newer Portler (${line})` : `portler ${args.join(' ')}: ${line}`)));
       },

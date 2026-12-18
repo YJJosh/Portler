@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { VERSION } from '../constants.ts';
 import { slug } from '../config/naming.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { pathExists } from '../util/fs.ts';
 import { isObject } from '../util/guards.ts';
 
@@ -157,7 +158,8 @@ export function parseReleaseManifest(raw: unknown, label = 'release manifest'): 
   if (!isObject(raw)) throw new Error(`${label} must be a JSON object`);
 
   if (raw.schemaVersion !== 1) {
-    throw new Error(`${label}: unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)} (expected 1)`);
+    const newer = typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1;
+    throw new (newer ? UnknownConfigError : Error)(`${label}: unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)} (expected 1)`);
   }
 
   const name = optionalNonEmptyString(raw.name, `${label}: name`);

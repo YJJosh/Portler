@@ -17,14 +17,14 @@ Portler ships a JSON schema for `portler.yml` (`schema/portler.schema.json` in t
 # yaml-language-server: $schema=https://raw.githubusercontent.com/YJJosh/Portler/main/schema/portler.schema.json
 ```
 
-It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key too, at every level (top level, services, nested blocks such as `healthcheck`, `docker`, `build`, `k8s`, `proxy`, and preset files), and suggests the closest one. A key starting with `x-` is free for your own notes, except inside `prod`, `setup` steps, `tasks` and env entries.
+It completes keys and flags typos such as `healtcheck:` while you type. Portler refuses an unknown key too, at every level (top level, services, nested blocks such as `healthcheck`, `docker`, `build`, `k8s`, `proxy`, and preset files), and suggests the closest one. As a newer Portler may know the key, the error also says how to update; see [When a project needs another Portler](/reference/versions#when-a-project-needs-another-portler). A key starting with `x-` is free for your own notes, except inside `prod`, `setup` steps, `tasks` and env entries.
 :::
 
 ## Top-level options
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
-| `min_portler_version` | string | — | The oldest Portler release the project works with, such as `0.7.0`. An older Portler refuses the project before it reads anything else and says to update, so a team gets one clear error instead of a failure on a key the old version doesn't know. Portler 0.6 doesn't know the key and fails on it as an unknown key; 0.5 and older ignore it, so a team that still has those needs another way to require the version |
+| `version` | string | — | Do not set it unless you need it. The Portler release the file was written for; see [version](#version) |
 | `setup` | string \| list of commands and steps | — | Host shell commands run from the project root; a step object adds `if_missing`, `always` or `watch`. See [Setup and prod](#setup-and-prod) |
 | `runtime` | string \| list | — | Language versions Portler installs and puts first on `PATH`, each as `tool@version` (`node@24`, `[node@lts, go@1.27]`, `java@corretto-21`): node, go, python, java, maven, gradle, rust, ruby, bun, deno, dotnet, zig, erlang, elixir, swift, release files of `github:owner/repo`, `gitlab:group/project` or `forgejo:owner/repo`, and any tool mise installs (`mise:jq@1.7`). Applies to top-level setup steps, tasks without a service, and every service. See [Runtimes](/guide/runtimes) |
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
@@ -83,6 +83,26 @@ A service becomes a **Docker service** (runs in Docker even under plain `portler
 ::: warning Reserved service names
 `docker` and `k8s` are always reserved (they select run modes on the command line). `self`, `env` and `portler` are reserved too (`${self.port}` names the service itself; `${env.KEY}` reads a service's own env in its [exports](#exports); `${portler.checkout_id}` names this checkout). `proxy` is reserved when a `proxy:` block exists.
 :::
+
+## version
+
+**Leave this key out.** Most projects never need it. It is for the rare project that depends on something a later Portler changed or removed.
+
+`version:` names the Portler release the file was written for. It is Portler's version, not your project's.
+
+| The Portler on the machine | What happens |
+| --- | --- |
+| The same release line, not older (`0.8.0` or `0.8.3` for `version: 0.8.0`) | Nothing |
+| Older (`0.8.1` for `version: 0.8.3`) | Portler stops before it reads anything else and says to update |
+| A newer release line (`0.9.2`) | Portler warns on stderr and goes on |
+
+A release line is the minor version before 1.0 (`0.8.x`) and the major version from 1.0 on (`1.x`).
+
+The warning says what to do: set `version:` to the new release if the project works, install the old release if it does not, and open an [issue](https://github.com/YJJosh/Portler/issues) if you think it should work. When the file does not load, there is no warning: the error says the same under it, in place of the advice to update.
+
+The warning is printed once per command and only on stderr, so `--json` output stays one JSON value. `ps --all`, `down --all` and `volumes --all` do not warn about other projects.
+
+Portler 0.7 does not know `version` and fails on it as an unknown key. It knows the key by its old name, `min_portler_version`, which still works. Setting both is an error.
 
 ## Setup and prod
 

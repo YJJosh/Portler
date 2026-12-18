@@ -12,6 +12,7 @@ import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { isObject } from '../util/guards.ts';
+import { reworded, UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
 
 /** A problem in the user's own config file: shown as it is, never as the install error of a project or service. */
@@ -49,7 +50,9 @@ const PROXY_KEYS: Record<string, string> = { https: 'https_proxy', http: 'http_p
 
 function unknownKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {
   for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) throw new Error(`${field}: unknown key "${key}"${didYouMean(key, allowed)}; use ${allowed.map((name) => `"${name}"`).join(', ')}`);
+    if (allowed.includes(key)) continue;
+    const suggestion = didYouMean(key, allowed);
+    throw new UnknownConfigError(`${field}: unknown key "${key}"${suggestion}; use ${allowed.map((name) => `"${name}"`).join(', ')}`, { typo: suggestion !== '' });
   }
 }
 
@@ -432,7 +435,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
         policyCache = { key, policy: undefined, newer };
         throw newer;
       }
-      throw new Error(`${(error as Error).message}; ${POLICY_STOP}`);
+      throw reworded(error, (problem) => `${problem}; ${POLICY_STOP}`);
     }
   }
   policyCache = { key, policy };

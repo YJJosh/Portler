@@ -1,5 +1,6 @@
 // Public library API (dist/src/index.d.ts): load and inspect portler.yml without the CLI.
 export { findConfigFile, loadConfig, loadConfigFromText, NoServicesError, type LoadConfigOptions } from './config/loader.ts';
+export { UnknownConfigError } from './update/hint.ts';
 export { applyDockerMode, applyImageOverrides } from './config/docker.ts';
 export { loadReleaseManifest, parseReleaseManifest, renderCompose, verifyPortlerConfigSha256 } from './compose/index.ts';
 export type { ReleaseImage, ReleaseManifest, ReleasePortlerSection, ReleaseSource, RenderComposeOptions, RenderedCompose } from './compose/index.ts';

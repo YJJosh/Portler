@@ -74,6 +74,11 @@ describe('running portler', () => {
     await assert.rejects(readJson(runner, ['ps', '--all', '--json'], dir), /this Portler has no "ps --all"; the app needs a newer Portler/);
   });
 
+  it('shows the error, not the advice Portler prints under it', async () => {
+    const runner = fake('1:error the user config: unknown key "proxi"\n  If that is not a typo, update.\n  Or open an issue.', '0:{}');
+    await assert.rejects(readJson(runner, ['ps', '--all', '--json'], dir), (error: Error) => error.message === 'portler ps --all --json: the user config: unknown key "proxi"');
+  });
+
   it('works without the volume list, and says why it is missing', async () => {
     const runner = fake('0:{"projects":[],"problems":["ports.json cannot be read"]}', '1:error Docker is not running');
     const snapshot = await readSnapshot(runner, dir);

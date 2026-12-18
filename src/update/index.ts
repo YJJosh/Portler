@@ -70,6 +70,24 @@ export function updateCommandFor(kind: InstallKind): string {
   }
 }
 
+/** The commands that install release `version`, as the user types them: the one that fits `kind`, or both for a
+ * checkout, which does not tell how its users install Portler. */
+export function installCommandsFor(kind: InstallKind, version: string): string[] {
+  const script = `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=${version} sh`;
+  switch (kind) {
+    case 'binary':
+      return [script];
+    case 'npm':
+      return [`npm install -g portler@${version}`];
+    case 'project':
+      return [`npm install portler@${version} in the project that depends on it`];
+    case 'npx':
+      return [`npx portler@${version}`];
+    case 'source':
+      return [script, `npm install -g portler@${version}`];
+  }
+}
+
 // A stable release, as prepare-release.yml allows. Versions end up in URLs, files and the terminal.
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -262,6 +280,16 @@ export async function saveCheck(source: Source, change: Partial<Check>): Promise
     () => true,
     () => false,
   );
+}
+
+/** A release newer than this Portler that the last update check found, read from its cache; it asks no server. */
+export function knownNewerRelease(kind: InstallKind = installKind()): string | undefined {
+  try {
+    const latest = readCheck(readCache(), sourceOf(kind))?.latest;
+    return latest !== undefined && isNewer(latest, VERSION) ? latest : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function available(latest: string, kind: InstallKind): string {

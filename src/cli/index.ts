@@ -30,6 +30,7 @@ import { commandUpdate } from './commands/update.ts';
 import { commandVolumes } from './commands/volumes.ts';
 import { commandVolumesAll } from './commands/volumes-all.ts';
 import { assertUsablePortlerDir } from '../state/index.ts';
+import { warnOfNewerPortler } from '../config/portler-version.ts';
 import { updateNotice } from '../update/index.ts';
 import { currentPolicy, NewerPolicyError, setNewerPolicyAside } from '../net/settings.ts';
 import { printHelp } from './help.ts';
@@ -252,6 +253,8 @@ export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
   if (command !== 'help') checkPolicy(command);
   if (usesProjectState(command, args)) await assertUsablePortlerDir(process.cwd(), { stopOnly: ['down', 'ps', 'logs'].includes(command) });
 
+  // `--all` reads other projects' files: their `version:` warning belongs to a command run in their folder.
+  if (!args.all) warnOfNewerPortler((warning) => process.stderr.write(`[portler] warning: ${printable(warning)}\n`));
   // `--all` works on other projects: it unpauses nothing here (`down --all --yes` does, before it stops anything).
   if (UNPAUSING_COMMANDS.has(command) && !args.all) await unpauseLeftovers();
   const exitCode = await runCommand(command, args);
