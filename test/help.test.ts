@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
-import { helpText, HELP_COMMANDS } from '../src/cli/help.ts';
+import { helpText, HELP_COMMANDS, HELP_WIDTH } from '../src/cli/help.ts';
 import { COMMAND_FLAGS } from '../src/cli/index.ts';
 
 // Flags help names under another spelling.
@@ -13,6 +13,15 @@ describe('help', () => {
     assert.ok(text.split('\n').length <= 45, `main help has ${text.split('\n').length} lines`);
     for (const name of HELP_COMMANDS) assert.match(text, new RegExp(`^  ${name} `, 'm'), name);
     for (const group of ['Run', 'Inspect', 'Data', 'Deploy']) assert.match(text, new RegExp(`^${group}$`, 'm'));
+  });
+
+  it('fits every line of every help in 80 columns', () => {
+    assert.equal(HELP_WIDTH, 80);
+    for (const words of [[], ...HELP_COMMANDS.map((name) => name.split(' '))]) {
+      for (const line of helpText(words).text.split('\n')) {
+        assert.ok(line.length <= HELP_WIDTH, `"portler help ${words.join(' ')}" has a line of ${line.length} characters: ${line}`);
+      }
+    }
   });
 
   it('has a help for every command, which lists each flag the command takes', () => {
