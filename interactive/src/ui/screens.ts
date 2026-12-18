@@ -318,7 +318,7 @@ export class ProjectListScreen extends GroupedScreen<ProjectGroup, Instance> {
   }
 
   protected cells(app: App, { group, item }: Row<ProjectGroup, Instance>): string[] {
-    if (!item) return [group.name, '', '', '', '', groupWhere(group, app.host.home)];
+    if (!item) return [group.name, '', '', '', '', groupWhere(group.whole ?? group, app.host.home)];
     const row = instanceRow(item.project, this.volumes(app));
     return ['  '.repeat(item.depth) + item.name, row.state, row.services, row.volumeSet, row.share, instanceWhere(item, app.host.home)];
   }

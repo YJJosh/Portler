@@ -27,17 +27,17 @@ function ownCheckout(dir: string, name: string): Checkout {
 }
 
 /**
- * A name for each checkout of one project, by folder. A worktree on a branch named as another checkout, such as `main`,
- * gets its folder too.
+ * A name for each checkout of one project, by folder. A repeated one gets its path from the main checkout too, as does
+ * a worktree on branch `main`.
  */
 function instanceNames(checkouts: readonly Checkout[]): Map<string, string> {
   const byDir = new Map(checkouts.map((checkout) => [checkout.dir, checkout]));
   const plain = (checkout: Checkout): string => (checkout.kind === 'main' ? 'main' : checkout.name ?? path.basename(checkout.dir));
-  const count = new Map<string, number>();
+  const count = new Map([['main', 1]]);
   for (const checkout of byDir.values()) count.set(plain(checkout), (count.get(plain(checkout)) ?? 0) + 1);
   return new Map([...byDir].map(([dir, checkout]) => {
     const name = plain(checkout);
-    return [dir, checkout.kind === 'main' || count.get(name) === 1 ? name : `${name} (${path.basename(dir)})`];
+    return [dir, checkout.kind === 'main' || count.get(name) === 1 ? name : `${name} (${path.relative(checkout.main, dir)})`];
   }));
 }
 

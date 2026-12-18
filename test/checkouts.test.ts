@@ -190,6 +190,7 @@ describe('checkout in the lists of every project', () => {
 
     const piped = await checkout(path.join(root, 'piped'), null);
     spawnSync('mkfifo', [path.join(piped, 'portler.yml')]);
+    spawnSync('mkfifo', [path.join(piped, 'config')]);
     const tree = await worktree(piped, path.join(root, 'piped-wt'), 'ref: refs/heads/wt');
     await fs.rm(path.join(piped, '.git', 'worktrees', 'piped-wt', 'HEAD'));
     spawnSync('mkfifo', [path.join(piped, '.git', 'worktrees', 'piped-wt', 'HEAD')]);

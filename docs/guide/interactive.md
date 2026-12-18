@@ -54,7 +54,7 @@ Services are known once a project has run: in a folder that never ran, `portler 
 ```
 
 - A project is the main checkout with every [git worktree and Workler workspace](/guide/volumes#git-worktrees-and-clones) made from it. Its name is `name:` from the main checkout's `portler.yml`, else that folder's name. It shows also when only its workspaces ever ran.
-- An instance is one checkout: `main`, the Workler workspace's name, or the branch the git worktree has checked out. A workspace made inside another one stands indented under it.
+- An instance is one checkout: `main`, the Workler workspace's name, or the branch the git worktree has checked out. A workspace made inside another one stands indented under it. When two would have the same name, such as a worktree on branch `main`, its path comes with it: `main (../shop-main)`.
 - `WHERE` gives the folder of the project, of a git worktree, and of a Workler workspace made with `--target`. Any other workspace sits in `.workspaces/`. `c` copies the full folder of any row.
 - `space` folds and unfolds a project. Projects where nothing runs start folded.
 - `/` filters by project and instance name or folder, and keeps the project row of an instance it finds.

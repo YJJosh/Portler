@@ -329,6 +329,8 @@ function absentOnly(error: NodeJS.ErrnoException): undefined {
 
 // git takes a folder as a repository when it has HEAD, objects/ and refs/; `bare = true` makes it a bare one.
 export async function isBareRepository(dir: string): Promise<boolean> {
+  // A FIFO of that name would block the read.
+  if (!(await fs.stat(path.join(dir, 'config')).catch(absentOnly))?.isFile()) return false;
   const gitConfig = (await fs.readFile(path.join(dir, 'config'), 'utf8').catch(absentOnly)) ?? '';
   if (!/^\s*bare\s*=\s*true\s*$/im.test(gitConfig)) return false;
   const [head, objects, refs] = await Promise.all(['HEAD', 'objects', 'refs'].map((name) => fs.stat(path.join(dir, name)).catch(() => undefined)));

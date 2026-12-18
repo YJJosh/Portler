@@ -85,11 +85,15 @@ describe('projects with their checkouts', () => {
   it('tells a worktree on branch main from the main checkout, in the list, the question and the volumes', () => {
     const onMain = { ...DEMO_SEARCH, dir: `${HOME}/dev/demo-main`, checkout: linked('worktree', 'main', DEMO, { dir: `${HOME}/dev/demo-main` }) };
     const group = groupProjects([DEMO_MAIN, onMain])[0]!;
-    assert.deepEqual(group.instances.map((instance) => instance.name), ['main', 'main (demo-main)']);
-    assert.match((planGroup('stop', group) as Plan).confirm!, /: main, main \(demo-main\)\?$/);
+    assert.deepEqual(group.instances.map((instance) => instance.name), ['main', 'main (../demo-main)']);
+    assert.match((planGroup('stop', group) as Plan).confirm!, /: main, main \(..\/demo-main\)\?$/);
     const of = (name: string, owner: string, checkout = DEMO_MAIN.checkout) => volume(name, 'db', { owner, ownerKind: 'folder', ownerFolder: 'present', checkout });
     const volumes = groupVolumes([of('portler-a', onMain.dir, onMain.checkout), of('portler-b', DEMO)], HOME)[0]!;
-    assert.deepEqual(volumes.volumes.map((item) => volumeInstance(item, volumes)), ['main', 'main (demo-main)']);
+    const alone = groupVolumes([of('portler-a', onMain.dir, onMain.checkout)], HOME)[0]!;
+    assert.equal(volumeInstance(alone.volumes[0]!, alone), 'main (../demo-main)', 'also when the main checkout owns no volume');
+    const sub = ['a', 'b'].map((dir) => project('app', { dir: `/w/${dir}/app`, checkout: linked('worktree', 'same', '/w/m/app', { dir: `/w/${dir}/app` }) }));
+    assert.deepEqual(groupProjects(sub)[0]!.instances.map((instance) => instance.name), ['same (../../a/app)', 'same (../../b/app)']);
+    assert.deepEqual(volumes.volumes.map((item) => volumeInstance(item, volumes)), ['main', 'main (../demo-main)']);
   });
 
   it('shows a checkout known by two paths once, so an action runs there once', () => {
