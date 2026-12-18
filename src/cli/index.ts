@@ -200,6 +200,8 @@ function validateCommandFlags(command: string, args: ParsedArgs): void {
 }
 
 export async function main(rawArgs = process.argv.slice(2)): Promise<number> {
+  // What an earlier call in this process set (tests call main more than once) is not this command's.
+  warnOfNewerPortler(undefined);
   if (rawArgs.length === 0) {
     printHelp();
     return 0;

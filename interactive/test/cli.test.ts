@@ -14,11 +14,14 @@ function app(args: string[], input = ''): ReturnType<typeof spawnSync> {
   return spawnSync(process.execPath, ['--experimental-strip-types', bin, ...args], { encoding: 'utf8', input, timeout: 10_000 });
 }
 
-// A `portler` that answers `ps --all --json` and `volumes --all --json` as FAKE_PS and FAKE_VOLUMES say: "exit:<code>:<stdout>".
+// A `portler` that answers `ps --all --json` and `volumes --all --json` as FAKE_PS and FAKE_VOLUMES say: "<code>:<stdout>",
+// "<code>:error <message>" for an error line, or "<code>:stderr <text>" for stderr as given.
 const FAKE = `#!/usr/bin/env node
 const [code, ...out] = (process.argv[2] === 'ps' ? process.env.FAKE_PS : process.env.FAKE_VOLUMES).split(':');
 const text = out.join(':');
-if (text.startsWith('error ')) console.error('[portler] error: ' + text.slice(6)); else process.stdout.write(text);
+if (text.startsWith('error ')) console.error('[portler] error: ' + text.slice(6));
+else if (text.startsWith('stderr ')) process.stderr.write(text.slice(7));
+else process.stdout.write(text);
 process.exit(Number(code));
 `;
 
@@ -74,9 +77,12 @@ describe('running portler', () => {
     await assert.rejects(readJson(runner, ['ps', '--all', '--json'], dir), /this Portler has no "ps --all"; the app needs a newer Portler/);
   });
 
-  it('shows the error, not the advice Portler prints under it', async () => {
-    const runner = fake('1:error the user config: unknown key "proxi"\n  If that is not a typo, update.\n  Or open an issue.', '0:{}');
-    await assert.rejects(readJson(runner, ['ps', '--all', '--json'], dir), (error: Error) => error.message === 'portler ps --all --json: the user config: unknown key "proxi"');
+  it('shows the error, not the advice Portler prints under it or a line after it', async () => {
+    const shown = (stderr: string) => readJson(fake(`1:stderr ${stderr}`, '0:{}'), ['ps', '--all', '--json'], dir).then(() => assert.fail('read'), (error: Error) => error.message);
+    assert.equal(await shown('[portler] error: unknown key "proxi"\n  If that is not a typo, update.\n  Or open an issue.\n'), 'portler ps --all --json: unknown key "proxi"');
+    assert.equal(await shown('[portler] warning: a\n[portler] error: b\n  advice\n[portler] c\n'), 'portler ps --all --json: b');
+    // Without an error line: the last line at the margin, also when the first line is indented.
+    assert.equal(await shown('  advice of nothing\nnode: bad option\n  more\n'), 'portler ps --all --json: node: bad option');
   });
 
   it('works without the volume list, and says why it is missing', async () => {

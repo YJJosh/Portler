@@ -88,7 +88,7 @@ A service becomes a **Docker service** (runs in Docker even under plain `portler
 
 **Leave this key out.** Most projects never need it. It is for the rare project that depends on something a later Portler changed or removed.
 
-`version:` names the Portler release the file was written for. It is Portler's version, not your project's.
+`version:` names the Portler release the file was written for, `0.8.0` or newer. It is Portler's version, not your project's.
 
 | The Portler on the machine | What happens |
 | --- | --- |
@@ -98,11 +98,11 @@ A service becomes a **Docker service** (runs in Docker even under plain `portler
 
 A release line is the minor version before 1.0 (`0.8.x`) and the major version from 1.0 on (`1.x`).
 
-The warning says what to do: set `version:` to the new release if the project works, install the old release if it does not, and open an [issue](https://github.com/YJJosh/Portler/issues) if you think it should work. When the file does not load, there is no warning: the error says the same under it, in place of the advice to update.
+The warning says what to do: set `version:` to the new release if the project works, install the old release if it does not, and open an [issue](https://github.com/YJJosh/Portler/issues) if you think it should work. When the file does not load, there is no warning: the error says the same under it. From such a file on, no error of that command advises to update.
 
 The warning is printed once per command and only on stderr, so `--json` output stays one JSON value. `ps --all`, `down --all` and `volumes --all` do not warn about other projects.
 
-Portler 0.7 does not know `version` and fails on it as an unknown key. It knows the key by its old name, `min_portler_version`, which still works. Setting both is an error.
+Portler 0.7 does not know `version` and fails on it as an unknown key, so `version:` takes no release older than `0.8.0`. Portler 0.7 knows the key by its old name, `min_portler_version`, which still works and takes older releases. Setting both is an error.
 
 ## Setup and prod
 

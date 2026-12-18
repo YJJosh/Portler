@@ -226,7 +226,7 @@ describe('the user config', () => {
         env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), PORTLER_CONFIG: config, PORTLER_NO_UPDATE_CHECK: '1' },
       });
       assert.equal(run.status, 1, run.stderr);
-      assert.equal(run.stderr, `[portler] error: the user config ${config}: unknown key "proxi" (did you mean "proxy"?); use "mirrors", "logins", "ca_certs", "proxy"\n  If that is not a typo, it may be something from a newer Portler than this ${VERSION}. To update, run: git pull\n`);
+      assert.equal(run.stderr, `[portler] error: the user config ${config}: unknown key "proxi" (did you mean "proxy"?); use "mirrors", "logins", "ca_certs", "proxy"\n  If that is not a typo, a newer Portler may support it (you are on ${VERSION}). To update, run: git pull\n`);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

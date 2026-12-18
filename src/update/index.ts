@@ -70,21 +70,26 @@ export function updateCommandFor(kind: InstallKind): string {
   }
 }
 
+/** The first release with a standalone binary, which is what install.sh installs; older ones are npm packages only. */
+const FIRST_BINARY_RELEASE = '0.6.0';
+
 /** The commands that install release `version`, as the user types them: the one that fits `kind`, or both for a
- * checkout, which does not tell how its users install Portler. */
+ * checkout, which does not tell how its users install Portler. Only npm commands for a release without a binary. */
 export function installCommandsFor(kind: InstallKind, version: string): string[] {
   const script = `curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=${version} sh`;
+  const npm = `npm install -g portler@${version}`;
+  const scripts = isNewer(FIRST_BINARY_RELEASE, version) ? [] : [script];
   switch (kind) {
     case 'binary':
-      return [script];
+      return scripts.length > 0 ? scripts : [npm];
     case 'npm':
-      return [`npm install -g portler@${version}`];
+      return [npm];
     case 'project':
       return [`npm install portler@${version} in the project that depends on it`];
     case 'npx':
       return [`npx portler@${version}`];
     case 'source':
-      return [script, `npm install -g portler@${version}`];
+      return [...scripts, npm];
   }
 }
 

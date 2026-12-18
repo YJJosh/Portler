@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { VERSION } from '../constants.ts';
 import { slug } from '../config/naming.ts';
-import { UnknownConfigError } from '../update/hint.ts';
+import { UnknownConfigError, updateAdvice } from '../update/hint.ts';
 import { pathExists } from '../util/fs.ts';
 import { isObject } from '../util/guards.ts';
 
@@ -235,7 +235,7 @@ export function parseReleaseManifest(raw: unknown, label = 'release manifest'): 
 export function assertReleaseMinVersion(manifest: ReleaseManifest, currentVersion = VERSION): void {
   const minVersion = manifest.portler.minVersion;
   if (minVersion !== undefined && compareSemver(currentVersion, minVersion) < 0) {
-    throw new Error(`release manifest "${manifest.name}" requires Portler >= ${minVersion}, but this is Portler ${currentVersion}`);
+    throw new Error(`release manifest "${manifest.name}" requires Portler >= ${minVersion}, but this is Portler ${currentVersion}. ${updateAdvice()}`);
   }
 }
 

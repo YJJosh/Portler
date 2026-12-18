@@ -2,13 +2,15 @@
  * docs/reference/configuration.md ("version"). */
 import { compareSemver } from '../compose/release.ts';
 import { VERSION } from '../constants.ts';
-import { ISSUES_URL, updateAdvice, withoutAdvice } from '../update/hint.ts';
+import { adviseToUpdate, ISSUES_URL, updateAdvice, withoutAdvice } from '../update/hint.ts';
 import { installCommandsFor, installKind } from '../update/index.ts';
 import type { UnknownMap } from '../types/index.ts';
 
 const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 /** `min_portler_version` is the name Portler 0.7 knows the key by. */
 const VERSION_KEYS = ['version', 'min_portler_version'] as const;
+/** Portler 0.7 and older refuse `version` as an unknown key, so the key cannot send a user to one of them. */
+const FIRST_WITH_VERSION = '0.8.0';
 
 /** A file written for an older release line than this Portler's. */
 export interface VersionNotice {
@@ -25,10 +27,15 @@ function releaseLine(version: string): string {
   return major === '0' ? `0.${minor}` : major!;
 }
 
+// `0.9.0` for the pre-release `0.9.0-rc.1`: the key takes releases only.
+function releaseOf(version: string): string {
+  return version.split(/[-+]/, 1)[0]!;
+}
+
 /**
- * Checks the `version:` of a parsed portler.yml against this Portler. Throws when the value is not an x.y.z release,
- * when the file sets the key under both of its names, or when this Portler is older. Returns a notice when this
- * Portler is of a newer release line, undefined when the key is unset or fits.
+ * Checks the `version:` of a parsed portler.yml against this Portler. Throws when the value is not an x.y.z release
+ * or `version` names one older than 0.8.0, when the file sets the key under both of its names, or when this Portler
+ * is older. Returns a notice when this Portler is of a newer release line, undefined when the key is unset or fits.
  */
 export function checkPortlerVersion(root: UnknownMap, fileName: string, current = VERSION): VersionNotice | undefined {
   const set = VERSION_KEYS.filter((name) => root[name] !== undefined);
@@ -37,10 +44,20 @@ export function checkPortlerVersion(root: UnknownMap, fileName: string, current 
   if (set.length > 1) throw new Error(`${fileName} sets both "version" and "min_portler_version", the old name of the same key; keep "version"`);
   const written = root[key];
   if (typeof written !== 'string' || !RELEASE_VERSION.test(written)) {
-    throw new Error(`${key} must be the Portler release this file was written for, such as ${current}, got ${JSON.stringify(written)}`);
+    // `version: "3"` is what a Docker Compose file starts with.
+    throw new Error(
+      `${key} must be a Portler release such as ${releaseOf(current)}, got ${JSON.stringify(written)}. ` +
+        `It is Portler's version, not the project's; most projects leave "${key}:" out`,
+    );
+  }
+  if (key === 'version' && compareSemver(written, FIRST_WITH_VERSION) < 0) {
+    throw new Error(
+      `version must be ${FIRST_WITH_VERSION} or newer, the first Portler release that knows this key, got ${written}; ` +
+        'older releases know it as "min_portler_version"',
+    );
   }
   if (compareSemver(current, written) < 0) {
-    throw new Error(`${fileName} is written for Portler ${written} ("${key}:"), but this is the older Portler ${current}. ${updateAdvice()}`);
+    throw new Error(`${fileName} is written for Portler ${written} ("${key}:"), but this is Portler ${current}. ${updateAdvice()}`);
   }
   return releaseLine(current) === releaseLine(written) ? undefined : { key, file: fileName, written, current };
 }
@@ -59,27 +76,31 @@ function openIssue({ current }: VersionNotice): string {
 
 /** What to tell the user of a file that loads under a newer release line: the first line and what to do. */
 export function versionWarning(notice: VersionNotice): string {
+  const { key, file, current } = notice;
   return [
     writtenFor(notice),
-    `  If the project works, set "${notice.key}: ${notice.current}" in ${notice.file}.`,
+    `  If the project works, set "version: ${releaseOf(current)}" in ${file}${key === 'version' ? '' : `, in place of "${key}"`}.`,
     `  If it does not, ${installWritten(notice)}`,
     openIssue(notice),
   ].join('\n');
 }
 
 function versionAdvice(notice: VersionNotice): string {
-  return [`  ${writtenFor(notice)}`, `  To go on, ${installWritten(notice)}`, openIssue(notice)].join('\n');
+  return [`  ${writtenFor(notice)}`, `  To run this project as it is, ${installWritten(notice)}`, openIssue(notice)].join('\n');
 }
 
 let warn: ((warning: string) => void) | undefined;
 const warned = new Set<string>();
 
 /**
- * Sends the warning of each file loaded under a newer release line to `to`, once per file. Until it is called
- * nothing is written (a library caller, a hidden process of Portler): PortlerConfig.versionNotice holds the text.
+ * Sends the warning of each file loaded under a newer release line to `to`, once per file; from such a file on, an
+ * unknown key or value no longer advises to update. For a process that runs one command on one project. Undefined
+ * (the default: a library caller, a hidden process, `--all`) writes nothing; PortlerConfig.versionNotice has the text.
  */
-export function warnOfNewerPortler(to: (warning: string) => void): void {
+export function warnOfNewerPortler(to: ((warning: string) => void) | undefined): void {
   warn = to;
+  warned.clear();
+  adviseToUpdate(true);
 }
 
 /**
@@ -94,6 +115,8 @@ export async function loadUnderNotice<T>(
   unrelated: (error: unknown) => boolean = () => false,
 ): Promise<T> {
   if (!notice) return load();
+  // A library caller loads many projects in one process: one file's notice must not change another's errors.
+  if (warn) adviseToUpdate(false);
   let loaded: T;
   try {
     loaded = await load();

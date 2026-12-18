@@ -64,7 +64,9 @@ function parseDownload(value: unknown, where: string): LockedDownload {
   if (!isObject(value)) throw new Error(`${where} must be an object with url, algorithm and checksum`);
   const { url, algorithm, checksum } = value;
   if (typeof url !== 'string' || !/^https?:\/\//.test(url)) throw new Error(`${where}.url must be an http(s) URL`);
-  if (typeof algorithm !== 'string' || !ALGORITHMS.has(algorithm as Checksum['algorithm'])) throw new Error(`${where}.algorithm must be sha256, sha512 or sha1`);
+  if (typeof algorithm !== 'string' || !ALGORITHMS.has(algorithm as Checksum['algorithm'])) {
+    throw new (typeof algorithm === 'string' ? UnknownConfigError : Error)(`${where}.algorithm must be sha256, sha512 or sha1`);
+  }
   if (typeof checksum !== 'string' || !/^[0-9a-f]+$/.test(checksum)) throw new Error(`${where}.checksum must be lowercase hex`);
   return { url, algorithm: algorithm as Checksum['algorithm'], checksum };
 }

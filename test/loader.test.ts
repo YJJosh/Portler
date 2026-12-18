@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { findConfigFile, loadBaseEnv, loadConfig, NoServicesError, resolveServiceCwd } from '../src/config/loader.ts';
-import { checkPortlerVersion } from '../src/config/portler-version.ts';
+import { checkPortlerVersion, versionWarning } from '../src/config/portler-version.ts';
 import { UnknownConfigError } from '../src/update/hint.ts';
 import { normalizeHealthcheck } from '../src/config/healthcheck.ts';
 import { DEFAULT_PORT_RANGE, VERSION } from '../src/constants.ts';
@@ -459,12 +459,12 @@ describe('version', () => {
     const load = async (text: string) => loadConfig(await makeProject({ 'portler.yml': text }));
     await assert.rejects(
       load('version: 999.0.0\nfuture_key: x\nservices:\n  api: {command: x}\n'),
-      (error: Error) => error.message === `portler.yml is written for Portler 999.0.0 ("version:"), but this is the older Portler ${VERSION}. To update, run: git pull`,
+      (error: Error) => error.message === `portler.yml is written for Portler 999.0.0 ("version:"), but this is Portler ${VERSION}. To update, run: git pull`,
     );
-    assert.equal((await load(`version: ${VERSION}\nservices:\n  api: {command: x}\n`)).versionNotice, undefined);
+    assert.equal((await load(`min_portler_version: ${VERSION}\nservices:\n  api: {command: x}\n`)).versionNotice, undefined);
     for (const [written, current] of [['0.8.0', '0.8.0'], ['0.8.0', '0.8.3'], ['1.2.0', '1.9.4']] as const) assert.equal(check(written, current), undefined);
-    assert.throws(() => check('0.8.3', '0.8.1'), /is written for Portler 0\.8\.3 \("version:"\), but this is the older Portler 0\.8\.1/);
-    assert.throws(() => check('0.10.0', '0.9.3'), /but this is the older Portler 0\.9\.3/);
+    assert.throws(() => check('0.8.3', '0.8.1'), /is written for Portler 0\.8\.3 \("version:"\), but this is Portler 0\.8\.1\. /);
+    assert.throws(() => check('0.10.0', '0.9.3'), /but this is Portler 0\.9\.3\. /);
     assert.throws(() => check('1.0.0', '0.9.3', 'min_portler_version'), /\("min_portler_version:"\)/);
   });
 
@@ -475,12 +475,39 @@ describe('version', () => {
     assert.equal(check('0.7.0', '0.8.0', 'min_portler_version')?.key, 'min_portler_version');
   });
 
-  it('wants an x.y.z release, under one of its two names', () => {
-    for (const value of [null, 0.7, '0.7', 'v0.7.0', '>=0.7.0', '0.7.0-rc.1', 3]) {
-      assert.throws(() => check(value, '0.7.0'), (error: Error) => error.message === `version must be the Portler release this file was written for, such as 0.7.0, got ${JSON.stringify(value)}`);
+  it('takes version from 0.8.0 on, the first release that knows the key, and older releases under the old name', () => {
+    for (const written of ['0.7.0', '0.7.9', '0.1.0']) {
+      assert.throws(
+        () => check(written, '0.9.0'),
+        (error: Error) => error.message === `version must be 0.8.0 or newer, the first Portler release that knows this key, got ${written}; older releases know it as "min_portler_version"`,
+      );
+      assert.equal(check(written, '0.9.0', 'min_portler_version')?.written, written);
     }
-    assert.throws(() => check('3', '0.7.0', 'min_portler_version'), /^Error: min_portler_version must be the Portler release/);
-    assert.throws(() => checkPortlerVersion({ version: '0.7.0', min_portler_version: '0.7.0' }, 'portler.yml', '0.7.0'), /sets both "version" and "min_portler_version"/);
+    assert.equal(check('0.8.0', '0.9.0')?.written, '0.8.0');
+  });
+
+  it('reads a pre-release as older than its release, and never names one as a value', () => {
+    assert.throws(() => check('0.8.0', '0.8.0-rc.1'), /is written for Portler 0\.8\.0 \("version:"\), but this is Portler 0\.8\.0-rc\.1\. /);
+    const notice = check('0.7.0', '0.8.0-rc.1', 'min_portler_version')!;
+    assert.deepEqual(notice, { key: 'min_portler_version', file: 'portler.yml', written: '0.7.0', current: '0.8.0-rc.1' });
+    assert.deepEqual(versionWarning(notice).split('\n').filter((line) => !line.includes('install Portler')), [
+      'portler.yml is written for Portler 0.7.0 ("min_portler_version:") and this is Portler 0.8.0-rc.1. Things may have changed or been removed since.',
+      '  If the project works, set "version: 0.8.0" in portler.yml, in place of "min_portler_version".',
+      '  If you think it should work with 0.8.0-rc.1, open an issue at https://github.com/YJJosh/Portler/issues',
+    ]);
+    assert.equal(versionWarning(check('0.8.0', '0.9.2')!).split('\n')[1], '  If the project works, set "version: 0.9.2" in portler.yml.');
+    assert.throws(() => check('3', '0.8.0-rc.1'), /^Error: version must be a Portler release such as 0\.8\.0, got "3"\. /);
+  });
+
+  it('wants an x.y.z release, under one of its two names, and says whose version it is', () => {
+    for (const value of [null, 0.7, '0.7', 'v0.7.0', '>=0.7.0', '0.7.0-rc.1', 3, '3']) {
+      assert.throws(
+        () => check(value, '0.9.0'),
+        (error: Error) => error.message === `version must be a Portler release such as 0.9.0, got ${JSON.stringify(value)}. It is Portler's version, not the project's; most projects leave "version:" out`,
+      );
+    }
+    assert.throws(() => check('3', '0.7.0', 'min_portler_version'), /^Error: min_portler_version must be a Portler release such as 0\.7\.0, got "3"\. .* leave "min_portler_version:" out$/);
+    assert.throws(() => checkPortlerVersion({ version: '0.8.0', min_portler_version: '0.8.0' }, 'portler.yml', '0.8.0'), /sets both "version" and "min_portler_version"/);
   });
 
   it('writes nothing for a library caller: the notice is on the config, and next to the error of a file that fails', async () => {
@@ -489,26 +516,32 @@ describe('version', () => {
     const write = process.stderr.write;
     process.stderr.write = ((chunk: string) => written.push(chunk) > 0) as typeof process.stderr.write;
     try {
-      const notice = (await load('min_portler_version: 0.1.0\nservices:\n  api: {command: x}\n')).versionNotice!;
-      assert.deepEqual(notice.split('\n').map((line) => line.replace(/: curl .*/, ': <command>')), [
+      assert.deepEqual((await load('min_portler_version: 0.1.0\nservices:\n  api: {command: x}\n')).versionNotice!.split('\n'), [
         `portler.yml is written for Portler 0.1.0 ("min_portler_version:") and this is Portler ${VERSION}. Things may have changed or been removed since.`,
-        `  If the project works, set "min_portler_version: ${VERSION}" in portler.yml.`,
-        '  If it does not, install Portler 0.1.0: <command>',
+        `  If the project works, set "version: ${VERSION}" in portler.yml, in place of "min_portler_version".`,
+        '  If it does not, install Portler 0.1.0: npm install -g portler@0.1.0',
         `  If you think it should work with ${VERSION}, open an issue at https://github.com/YJJosh/Portler/issues`,
       ]);
-      assert.match(notice, /curl --proto '=https' --tlsv1\.2 -fsSL https:\/\/github\.com\/YJJosh\/Portler\/releases\/latest\/download\/install\.sh \| PORTLER_VERSION=0\.1\.0 sh, or for the npm package: npm install -g portler@0\.1\.0\n/);
+      assert.match(
+        (await load('min_portler_version: 0.6.0\nservices:\n  api: {command: x}\n')).versionNotice!,
+        /\n {2}If it does not, install Portler 0\.6\.0: curl --proto '=https' --tlsv1\.2 -fsSL https:\/\/github\.com\/YJJosh\/Portler\/releases\/latest\/download\/install\.sh \| PORTLER_VERSION=0\.6\.0 sh, or for the npm package: npm install -g portler@0\.6\.0\n/,
+      );
 
-      const failed = await load('version: 0.1.0\nservices:\n  api: {command: x, comand: y}\n').then(() => assert.fail('loaded'), (error: Error) => error.message.split('\n'));
+      const failed = await load('min_portler_version: 0.1.0\nservices:\n  api: {command: x, comand: y}\n').then(() => assert.fail('loaded'), (error: Error) => error.message.split('\n'));
       assert.match(failed[0]!, /^unknown key "services\.api\.comand" \(did you mean "command"\?\); allowed keys: /);
-      assert.equal(failed[1], `  portler.yml is written for Portler 0.1.0 ("version:") and this is Portler ${VERSION}. Things may have changed or been removed since.`);
-      assert.match(failed[2]!, /^  To go on, install Portler 0\.1\.0: curl /);
-      assert.equal(failed[3], `  If you think it should work with ${VERSION}, open an issue at https://github.com/YJJosh/Portler/issues`);
-      assert.equal(failed.length, 4);
+      assert.deepEqual(failed.slice(1), [
+        `  portler.yml is written for Portler 0.1.0 ("min_portler_version:") and this is Portler ${VERSION}. Things may have changed or been removed since.`,
+        '  To run this project as it is, install Portler 0.1.0: npm install -g portler@0.1.0',
+        `  If you think it should work with ${VERSION}, open an issue at https://github.com/YJJosh/Portler/issues`,
+      ]);
 
       // A file without services is not what fails for a command that needs one.
-      const noServices = await loadConfig(await makeProject({ 'portler.yml': 'version: 0.1.0\ntasks: {a: b}\n' })).catch((error: Error) => error);
+      const noServices = await loadConfig(await makeProject({ 'portler.yml': 'min_portler_version: 0.1.0\ntasks: {a: b}\n' })).catch((error: Error) => error);
       assert.ok(noServices instanceof NoServicesError);
       assert.doesNotMatch(noServices.message, /written for Portler/);
+
+      // One project's notice does not change what the next project's error says.
+      await assert.rejects(load('services:\n  api: {command: x, future_key: y}\n'), /\n {2}You are on Portler [^\n]* To update, run: git pull\n/);
     } finally {
       process.stderr.write = write;
     }
@@ -521,10 +554,10 @@ describe('something Portler does not know', () => {
   const advice = async (text: string, files?: Record<string, string>) =>
     load(text, files).then(() => assert.fail('loaded'), (error: Error) => ({ unknown: error instanceof UnknownConfigError, lines: error.message.split('\n').slice(1) }));
   const update = [
-    `  This is Portler ${VERSION}; this may be something from a newer Portler. To update, run: git pull`,
-    '  If the newest Portler says the same, open an issue at https://github.com/YJJosh/Portler/issues',
+    `  You are on Portler ${VERSION}; a newer release may support this. To update, run: git pull`,
+    '  If it still fails on the newest Portler, open an issue at https://github.com/YJJosh/Portler/issues',
   ];
-  const maybeTypo = [`  If that is not a typo, it may be something from a newer Portler than this ${VERSION}. To update, run: git pull`];
+  const maybeTypo = [`  If that is not a typo, a newer Portler may support it (you are on ${VERSION}). To update, run: git pull`];
 
   it('says after the error that a newer Portler may know it, in the same words everywhere', async () => {
     for (const text of [
@@ -534,7 +567,9 @@ describe('something Portler does not know', () => {
       'services:\n  api: {command: x, healthcheck: grpc}\n',
       'services:\n  api: {command: x, port: 1, transport: sctp}\n',
       'services:\n  api: {command: x}\n  web: {command: x, depends_on: {api: {condition: completed}}}\n',
+      'services:\n  api: {image: x, type: podman}\n',
       'worktrees: {volumes: copy}\nservices:\n  api: {command: x}\n',
+      'proxy: {port: random, routes: {/: api}}\nservices:\n  api: {command: x, port: 1}\n',
       'setup: [{run: x, future_key: 1}]\nservices:\n  api: {command: x}\n',
       'env: {A: {required: staging}}\nservices:\n  api: {command: x}\n',
       'env: {A: {future_key: 1}}\nservices:\n  api: {command: x}\n',
@@ -550,7 +585,7 @@ describe('something Portler does not know', () => {
 
   it('says it in one line after a close match, which is first', async () => {
     const error = await load('services:\n  api: {comand: x}\n').catch((failure: Error) => failure.message);
-    assert.match(error as string, /^unknown key "services\.api\.comand" \(did you mean "command"\?\); allowed keys: [^\n]*\n  If that is not a typo, it may/);
+    assert.match(error as string, /^unknown key "services\.api\.comand" \(did you mean "command"\?\); allowed keys: [^\n]*\n  If that is not a typo, a newer/);
     assert.deepEqual((await advice('services:\n  api: {comand: x}\n')).lines, maybeTypo);
     assert.deepEqual((await advice('services:\n  db: {use: postgress@17}\n')).lines, maybeTypo);
   });
@@ -560,6 +595,7 @@ describe('something Portler does not know', () => {
       'services:\n  api: {command: x, port: 1, transport: 5}\n',
       'services:\n  api: {command: x, port: many}\n',
       'worktrees: {volumes: 3}\nservices:\n  api: {command: x}\n',
+      'proxy: {port: 0, routes: {/: api}}\nservices:\n  api: {command: x, port: 1}\n',
       'env: {A: {required: 3}}\nservices:\n  api: {command: x}\n',
       'runtime: node\nservices:\n  api: {command: x}\n',
       'services:\n  api: {command: x, depends_on: [web]}\n',

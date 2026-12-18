@@ -118,7 +118,7 @@ describe('resolveEnvValue', () => {
       }
       return assert.fail(`${value} resolved`);
     };
-    assert.match(message('x-${spring.profile}-y'), /unknown property "profile".* If you mean the text "\$\{spring\.profile\}" itself, write "\$\$\{spring\.profile\}"\.\n  This is Portler [^\n]*\n  If the newest Portler says the same, open an issue at [^\n]*$/);
+    assert.match(message('x-${spring.profile}-y'), /unknown property "profile".* If you mean the text "\$\{spring\.profile\}" itself, write "\$\$\{spring\.profile\}"\.\n  You are on Portler [^\n]*\n  If it still fails on the newest Portler, open an issue at [^\n]*$/);
     assert.match(message('${missing.port}'), /has no assigned port.* write "\$\$\{missing\.port\}"\.$/);
     assert.match(message('${env.HOME}'), /only works inside a service's exports.* write "\$\$\{env\.HOME\}"\.$/);
     assert.match(message('api.json'), /unknown property "json".* A value that is exactly "api\.json" is read as a reference; portler\.yml cannot hold it as text/);

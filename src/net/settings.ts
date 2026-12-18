@@ -12,7 +12,7 @@ import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { isObject } from '../util/guards.ts';
-import { reworded, UnknownConfigError } from '../update/hint.ts';
+import { beforeAdvice, UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
 
 /** A problem in the user's own config file: shown as it is, never as the install error of a project or service. */
@@ -382,7 +382,8 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
     const lock = root.network.locked;
     if (lock !== undefined && lock !== null) {
       if (!Array.isArray(lock) || !lock.every((item): item is LockableSetting => LOCKABLE.includes(item as LockableSetting))) {
-        throw new Error(`${file}: network.locked must be a list of ${LOCKABLE.map((name) => `"${name}"`).join(', ')}`);
+        const names = Array.isArray(lock) && lock.every((item) => typeof item === 'string');
+        throw new (names ? UnknownConfigError : Error)(`${file}: network.locked must be a list of ${LOCKABLE.map((name) => `"${name}"`).join(', ')}`);
       }
       for (const item of lock) locked.add(item);
     }
@@ -399,6 +400,13 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
     if (message !== undefined) updates.message = message;
   }
   return { file, network, locked, updates };
+}
+
+let readingPolicy = false;
+
+/** True while `currentPolicy` reads the policy file: it has no answer yet, and asking for one would read the file again. */
+export function policyIsBeingRead(): boolean {
+  return readingPolicy;
 }
 
 let policyCache: { key: string; policy: Policy | undefined; newer?: NewerPolicyError; setAside?: boolean } | undefined;
@@ -428,6 +436,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
   if (found) {
     const text = readPolicyText(found.file, found.system);
     try {
+      readingPolicy = true;
       policy = parsePolicy(text, found.file, env);
     } catch (error) {
       if (error instanceof NewerPolicyError) {
@@ -435,7 +444,9 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
         policyCache = { key, policy: undefined, newer };
         throw newer;
       }
-      throw reworded(error, (problem) => `${problem}; ${POLICY_STOP}`);
+      throw new Error(beforeAdvice((error as Error).message, (problem) => `${problem}; ${POLICY_STOP}`));
+    } finally {
+      readingPolicy = false;
     }
   }
   policyCache = { key, policy };

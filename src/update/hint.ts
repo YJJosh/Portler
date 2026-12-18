@@ -4,22 +4,43 @@
  * daily update check's cached answer is used when there is one.
  */
 import { VERSION } from '../constants.ts';
-import { installKind, knownNewerRelease, updateCommandFor } from './index.ts';
+import { policyIsBeingRead } from '../net/settings.ts';
+import { installKind, knownNewerRelease, selfUpdateRefusal, updateCommandFor } from './index.ts';
 
 export const ISSUES_URL = 'https://github.com/YJJosh/Portler/issues';
 
-/** How to update this install, as a sentence. */
+// The policy's answer is not there while its own file is read, and a policy that cannot be read gives none.
+function policyRefusal(): string | undefined {
+  if (policyIsBeingRead()) return undefined;
+  try {
+    return selfUpdateRefusal();
+  } catch {
+    return undefined;
+  }
+}
+
+/** How to update this install, as a sentence; where the admin policy turns `portler update` off, what it says instead. */
 export function updateAdvice(): string {
-  return `To update, run: ${updateCommandFor(installKind())}`;
+  return policyRefusal() ?? `To update, run: ${updateCommandFor(installKind())}`;
+}
+
+let withAdvice = true;
+
+/**
+ * `false` once this run has loaded a file written for an older release line (`version:`): its warning says what to
+ * do, and "update" would say the opposite. An UnknownConfigError built from then on is its fact alone.
+ */
+export function adviseToUpdate(advise: boolean): void {
+  withAdvice = advise;
 }
 
 function newerPortlerAdvice(typo: boolean): string {
   const update = updateAdvice();
-  if (typo) return `  If that is not a typo, it may be something from a newer Portler than this ${VERSION}. ${update}`;
+  if (typo) return `  If that is not a typo, a newer Portler may support it (you are on ${VERSION}). ${update}`;
   const newer = knownNewerRelease();
   return [
-    `  This is Portler ${VERSION}; this may be something from a newer Portler${newer ? ` (${newer} is out)` : ''}. ${update}`,
-    `  If the newest Portler says the same, open an issue at ${ISSUES_URL}`,
+    `  You are on Portler ${VERSION}; a newer release may support this${newer ? ` (${newer} is out)` : ''}. ${update}`,
+    `  If it still fails on the newest Portler, open an issue at ${ISSUES_URL}`,
   ].join('\n');
 }
 
@@ -30,27 +51,27 @@ function newerPortlerAdvice(typo: boolean): string {
 export class UnknownConfigError extends Error {
   override name = 'UnknownConfigError';
   readonly fact: string;
-  readonly typo: boolean;
 
   constructor(fact: string, { typo = false }: { typo?: boolean } = {}) {
-    super(`${fact}\n${newerPortlerAdvice(typo)}`);
+    super(withAdvice ? `${fact}\n${newerPortlerAdvice(typo)}` : fact);
     this.fact = fact;
-    this.typo = typo;
   }
 }
 
-/** A message without the advice on the lines after its first. */
+// Advice is the indented lines a message ends with; a message of several facts has none indented.
+const ADVICE = /(?:\n {2}\S[^\n]*)+$/;
+
+/** A message without the advice lines it ends with. */
 export function withoutAdvice(message: string): string {
-  return message.split('\n', 1)[0]!;
+  return message.replace(ADVICE, '');
 }
 
-/** The lines after a message's first, with their line break; empty when it has one line. */
+/** The advice lines a message ends with, from their line break on; empty when it has none. */
 export function adviceOf(message: string): string {
-  return message.slice(withoutAdvice(message).length);
+  return ADVICE.exec(message)?.[0] ?? '';
 }
 
-/** `error` with `reword` applied to what it says, so text added at its end stays before the advice. */
-export function reworded(error: unknown, reword: (fact: string) => string): Error {
-  if (error instanceof UnknownConfigError) return new UnknownConfigError(reword(error.fact), { typo: error.typo });
-  return new Error(reword((error as Error).message));
+/** `message` with `reword` applied to what it says, so text added at its end stays before the advice. */
+export function beforeAdvice(message: string, reword: (fact: string) => string): string {
+  return `${reword(withoutAdvice(message))}${adviceOf(message)}`;
 }
