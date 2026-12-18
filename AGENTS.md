@@ -141,6 +141,12 @@ network, on any cluster and under Cloudler without being edited.
 - Where Portler can work a value out by itself, prefer that to a setting.
 - `k8s.replicas`, `k8s.volume` and `k8s.env` predate this rule. Do not add
   keys next to them or build on them.
+- Refuse what a newer Portler may know (an unknown key, a value outside a
+  fixed list, an unknown preset or tool) with `UnknownConfigError`
+  (`src/update/hint.ts`): it adds how to update, in the same words everywhere.
+  A plain mistake (a wrong type, a missing value) stays an `Error`.
+- No example or sample sets `version:`. It is only for a project that breaks
+  on a newer Portler; see `docs/reference/configuration.md` ("version").
 
 ## Rules that must hold
 

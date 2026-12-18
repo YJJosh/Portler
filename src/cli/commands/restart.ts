@@ -13,9 +13,20 @@ import { readState } from '../../state/index.ts';
 import { RESTART_PURPOSE, withLifecycleLock } from '../../state/lock.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { sameShare } from '../../share/settings.ts';
+import { beforeAdvice } from '../../update/hint.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { assertImageTargets, expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, validateImageOverrideTargets } from '../services.ts';
 import { checkLaunch, type EarlySetup, forgetEarlySetup, launchConfig, prepareRuntimes, setupBeforeStop, StartSetChangedError, startPhase, validateHealthcheckReferences } from './up.ts';
+
+/** The error of a restart whose new plan is refused after the stop: `reason` whole, then what is stopped (`stopped`: "api is"). */
+export function refusedAfterStop(what: string, reason: string, stopped: string): string {
+  return beforeAdvice(reason, (problem) => `${what}, and starting again is refused: ${problem} Nothing was started, so ${stopped} stopped.`);
+}
+
+/** The error of a start that failed after restart stopped `stoppedText`: the error whole, then what restart did. */
+export function failedAfterStop(message: string, stoppedText: string): string {
+  return beforeAdvice(message, (problem) => `${problem.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`);
+}
 
 export interface RestartLaunch {
   prod: boolean;
@@ -577,7 +588,7 @@ async function setupWhileRunning(
     const hint = besideOldCopy
       ? ` If the step fails only because the old copy still runs (a file in use, ETXTBSY, a database it holds), run "portler down${fileFlag}${names}", then "${up}".`
       : '';
-    throw new Error(`${message.replace(/\.?$/, '.')} Restart stopped nothing.${running}${hint}`);
+    throw new Error(beforeAdvice(message, (problem) => `${problem.replace(/\.?$/, '.')} Restart stopped nothing.${running}${hint}`));
   } finally {
     for (const [signal, handler] of Object.entries(handlers)) process.off(signal, handler);
   }
@@ -684,7 +695,7 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           await preflight(next.launch, next.starting, liveNow);
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
-          throw new Error(`${what}, and starting again is refused: ${reason} Nothing was started, so ${stoppedText} ${stoppedVerb} stopped.`);
+          throw new Error(refusedAfterStop(what, reason, `${stoppedText} ${stoppedVerb}`));
         }
         if (exited.length > 0) process.stdout.write(`[portler] ${what}; starting ${verb(exited, 'it', 'them')} again too\n`);
         const added = next.launch.replayed.filter((item) => !launch.replayed.includes(item));
@@ -714,7 +725,7 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           // The error names what restart stopped; what this start began, the rollback stops.
           // A DOMException (an abort) has a read-only message.
           if (result.stopped.length > 0 && error instanceof Error && !(error instanceof DOMException)) {
-            error.message = `${error.message.replace(/\.?$/, '.')} Restart had stopped ${stoppedText} before this; "portler ps" shows what runs now.`;
+            error.message = failedAfterStop(error.message, stoppedText);
           }
           throw error;
         }

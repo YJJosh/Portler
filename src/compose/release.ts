@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { VERSION } from '../constants.ts';
 import { slug } from '../config/naming.ts';
+import { UnknownConfigError, updateAdvice } from '../update/hint.ts';
 import { pathExists } from '../util/fs.ts';
 import { isObject } from '../util/guards.ts';
 
@@ -157,7 +158,8 @@ export function parseReleaseManifest(raw: unknown, label = 'release manifest'): 
   if (!isObject(raw)) throw new Error(`${label} must be a JSON object`);
 
   if (raw.schemaVersion !== 1) {
-    throw new Error(`${label}: unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)} (expected 1)`);
+    const newer = typeof raw.schemaVersion === 'number' && raw.schemaVersion > 1;
+    throw new (newer ? UnknownConfigError : Error)(`${label}: unsupported schemaVersion ${JSON.stringify(raw.schemaVersion)} (expected 1)`);
   }
 
   const name = optionalNonEmptyString(raw.name, `${label}: name`);
@@ -233,7 +235,7 @@ export function parseReleaseManifest(raw: unknown, label = 'release manifest'): 
 export function assertReleaseMinVersion(manifest: ReleaseManifest, currentVersion = VERSION): void {
   const minVersion = manifest.portler.minVersion;
   if (minVersion !== undefined && compareSemver(currentVersion, minVersion) < 0) {
-    throw new Error(`release manifest "${manifest.name}" requires Portler >= ${minVersion}, but this is Portler ${currentVersion}`);
+    throw new Error(`release manifest "${manifest.name}" requires Portler >= ${minVersion}, but this is Portler ${currentVersion}. ${updateAdvice()}`);
   }
 }
 

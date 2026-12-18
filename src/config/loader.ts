@@ -1,13 +1,13 @@
 import { statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { compareSemver } from '../compose/release.ts';
-import { DEFAULT_PORT_RANGE, VERSION } from '../constants.ts';
+import { DEFAULT_PORT_RANGE } from '../constants.ts';
 import { parseDotEnv } from '../parse/dotenv.ts';
 import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
 import { pathExists } from '../util/fs.ts';
 import { CONFIG_FILE_NAMES, findConfigUpward } from './find.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { PORTLER_REFERENCE, REFERENCE_PROPERTIES } from '../env/resolve.ts';
 import { findDependencyCycle, normalizeDependsOn } from './dependencies.ts';
@@ -17,6 +17,7 @@ import { applyServicePreset } from './presets.ts';
 import { normalizeDockerModeConfig, normalizeTopLevelDockerConfig } from './docker.ts';
 import { normalizeHealthcheck } from './healthcheck.ts';
 import { assertKnownKeys, SERVICE_KEYS, TOP_LEVEL_KEYS } from './keys.ts';
+import { checkPortlerVersion, loadUnderNotice, versionWarning } from './portler-version.ts';
 import { normalizeK8sConfig } from './k8s.ts';
 import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { normalizeProduction, normalizeSetup } from './production.ts';
@@ -148,7 +149,7 @@ function validateHealthcheckShape(service: ServiceConfig): void {
 function normalizeTransport(value: unknown, serviceName: string, port: number | undefined): PortTransport | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isPortTransport(value)) {
-    throw new Error(`services.${serviceName}.transport must be one of: ${PORT_TRANSPORTS.join(', ')}`);
+    throw new (typeof value === 'string' ? UnknownConfigError : Error)(`services.${serviceName}.transport must be one of: ${PORT_TRANSPORTS.join(', ')}`);
   }
   if (port === undefined) throw new Error(`services.${serviceName}.transport requires services.${serviceName}.port`);
   return value;
@@ -185,22 +186,6 @@ function normalizeEndOfLife(value: unknown, serviceName: string): string | undef
 const TASK_NAME = /^[A-Za-z0-9][A-Za-z0-9_:.-]{0,62}$/;
 export const TASK_KEYS = ['run', 'service', 'description'];
 
-const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-
-/** Throws when `min_portler_version` names a later release than this Portler, or is not an x.y.z version. */
-export function assertMinPortlerVersion(value: unknown, fileName: string, current = VERSION): void {
-  if (value === undefined) return;
-  if (typeof value !== 'string' || !RELEASE_VERSION.test(value)) {
-    throw new Error(`min_portler_version must be a release version such as 0.7.0, got ${JSON.stringify(value)}`);
-  }
-  if (compareSemver(current, value) < 0) {
-    throw new Error(
-      `${fileName} needs Portler ${value} or newer (min_portler_version), but this is Portler ${current}. ` +
-        'Update with "portler update", or "npm install -g portler@latest" for the npm package.',
-    );
-  }
-}
-
 function normalizeTasks(value: unknown, services: Record<string, ServiceConfig>): Record<string, TaskConfig> | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isObject(value)) throw new Error('tasks must be a mapping of name: command');
@@ -233,7 +218,7 @@ function normalizeWorktrees(value: unknown): WorktreeVolumes | undefined {
   assertKnownKeys(value, ['volumes'], 'worktrees.');
   if (value.volumes === undefined || value.volumes === null) return undefined;
   if (!WORKTREE_VOLUMES.includes(value.volumes as WorktreeVolumes)) {
-    throw new Error(`worktrees.volumes must be one of ${WORKTREE_VOLUMES.join(', ')}`);
+    throw new (typeof value.volumes === 'string' ? UnknownConfigError : Error)(`worktrees.volumes must be one of ${WORKTREE_VOLUMES.join(', ')}`);
   }
   return value.volumes as WorktreeVolumes;
 }
@@ -410,7 +395,13 @@ export async function loadConfigFromText(
 ): Promise<PortlerConfig> {
   const root = parseYaml(rawText, path.basename(filePath));
   // Before any other check: a project written for a newer Portler should say so, not fail on a key this one lacks.
-  assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
+  const notice = checkPortlerVersion(root, path.basename(filePath));
+  // A file without services is not at fault for a command that needs one.
+  const config = await loadUnderNotice(notice, filePath, () => configOf(root, filePath, projectDir, options), (error) => error instanceof NoServicesError);
+  return notice ? { ...config, versionNotice: versionWarning(notice) } : config;
+}
+
+async function configOf(root: UnknownMap, filePath: string, projectDir: string, options: LoadConfigOptions): Promise<PortlerConfig> {
   // A mirror is a fact about the network a machine is in, not about the app: the same portler.yml works everywhere.
   if (Object.hasOwn(root, 'mirrors')) {
     throw new Error('portler.yml cannot hold "mirrors:": mirror rules belong to the machine, not the project. Put them in ~/.portler/config.yml (mirrors: urls: and mirrors: images:), or in PORTLER_URL_REPLACEMENTS and PORTLER_IMAGE_REPLACEMENTS.');

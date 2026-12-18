@@ -12,6 +12,7 @@ import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
 import { globalStatePath } from '../ports/locations.ts';
 import { isObject } from '../util/guards.ts';
+import { beforeAdvice, UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
 
 /** A problem in the user's own config file: shown as it is, never as the install error of a project or service. */
@@ -49,7 +50,9 @@ const PROXY_KEYS: Record<string, string> = { https: 'https_proxy', http: 'http_p
 
 function unknownKeys(value: Record<string, unknown>, allowed: readonly string[], field: string): void {
   for (const key of Object.keys(value)) {
-    if (!allowed.includes(key)) throw new Error(`${field}: unknown key "${key}"${didYouMean(key, allowed)}; use ${allowed.map((name) => `"${name}"`).join(', ')}`);
+    if (allowed.includes(key)) continue;
+    const suggestion = didYouMean(key, allowed);
+    throw new UnknownConfigError(`${field}: unknown key "${key}"${suggestion}; use ${allowed.map((name) => `"${name}"`).join(', ')}`, { typo: suggestion !== '' });
   }
 }
 
@@ -351,8 +354,25 @@ function newerPolicyUpdates(root: Record<string, unknown>): { selfUpdate: boolea
   return typeof updates.message === 'string' && updates.message.trim() !== '' ? { selfUpdate, message: updates.message } : { selfUpdate };
 }
 
+let readingPolicy = false;
+
+/** True while a policy's text is read: it has no answer yet, and asking `currentPolicy` for one would read the file again. */
+export function policyIsBeingRead(): boolean {
+  return readingPolicy;
+}
+
 /** Reads a policy's text. Throws on anything Portler does not know, so a policy never half applies. */
 export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv = process.env): Policy {
+  const before = readingPolicy;
+  readingPolicy = true;
+  try {
+    return policyOf(text, file, env);
+  } finally {
+    readingPolicy = before;
+  }
+}
+
+function policyOf(text: string, file: string, env: NodeJS.ProcessEnv): Policy {
   const root = parseYaml(text, file);
   const version = root.version;
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) throw new Error(`${file}: needs "version: ${POLICY_VERSION}"`);
@@ -379,7 +399,8 @@ export function parsePolicy(text: string, file: string, env: NodeJS.ProcessEnv =
     const lock = root.network.locked;
     if (lock !== undefined && lock !== null) {
       if (!Array.isArray(lock) || !lock.every((item): item is LockableSetting => LOCKABLE.includes(item as LockableSetting))) {
-        throw new Error(`${file}: network.locked must be a list of ${LOCKABLE.map((name) => `"${name}"`).join(', ')}`);
+        const names = Array.isArray(lock) && lock.every((item) => typeof item === 'string');
+        throw new (names ? UnknownConfigError : Error)(`${file}: network.locked must be a list of ${LOCKABLE.map((name) => `"${name}"`).join(', ')}`);
       }
       for (const item of lock) locked.add(item);
     }
@@ -432,7 +453,7 @@ export function currentPolicy(env: NodeJS.ProcessEnv = process.env): Policy | un
         policyCache = { key, policy: undefined, newer };
         throw newer;
       }
-      throw new Error(`${(error as Error).message}; ${POLICY_STOP}`);
+      throw new Error(beforeAdvice((error as Error).message, (problem) => `${problem}; ${POLICY_STOP}`));
     }
   }
   policyCache = { key, policy };

@@ -1,4 +1,5 @@
 import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS } from '../constants.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { assertKnownKeys } from './keys.ts';
 import { isObject, optionalPositiveDuration, optionalString } from './scalars.ts';
 import type { HealthcheckConfig, HealthcheckType, UnknownMap } from '../types/index.ts';
@@ -13,7 +14,7 @@ function inferHealthcheckType(value: UnknownMap): HealthcheckType {
 
 function normalizeHealthcheckType(value: string, name: string): HealthcheckType {
   if (value === 'none' || value === 'tcp' || value === 'http' || value === 'command') return value;
-  throw new Error(`${name} must be one of: none, tcp, http, command`);
+  throw new UnknownConfigError(`${name} must be one of: none, tcp, http, command`);
 }
 
 function normalizeAcceptStatuses(value: unknown, name: string): number[] | undefined {

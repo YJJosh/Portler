@@ -1,3 +1,4 @@
+import { UnknownConfigError } from '../update/hint.ts';
 import { assertKnownKeys } from './keys.ts';
 import { isObject, optionalString } from './scalars.ts';
 import type { DependencyConfig, DependencyCondition, ServiceConfig } from '../types/index.ts';
@@ -5,7 +6,7 @@ import type { DependencyConfig, DependencyCondition, ServiceConfig } from '../ty
 function normalizeDependencyCondition(value: string, serviceName: string, dependencyName: string): DependencyCondition {
   if (value === 'started') return 'started';
   if (value === 'ready' || value === 'healthy' || value === 'service_healthy') return 'ready';
-  throw new Error(`services.${serviceName}.depends_on.${dependencyName}.condition must be started or ready`);
+  throw new UnknownConfigError(`services.${serviceName}.depends_on.${dependencyName}.condition must be started or ready`);
 }
 
 export function normalizeDependsOn(value: unknown, serviceName: string): DependencyConfig[] {

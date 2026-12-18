@@ -18,6 +18,7 @@ import { printJson } from '../table.ts';
 import { expandAndOrderServices, parseRunMode, recordedRunMode, selectServiceNames, servicesWithPorts, unknownService, validateDockerMode } from '../services.ts';
 import { k8sForwardConfig, validateK8sForwards, validateK8sMode } from './up-k8s.ts';
 import { projectLock, resolveRuntime } from '../../runtime/index.ts';
+import { beforeAdvice } from '../../update/hint.ts';
 import { printable } from '../../util/terminal.ts';
 
 // The port from state.json, container fields from `config`: state.json keeps the last allocating
@@ -248,7 +249,8 @@ async function withRuntimeValues(env: EnvMap, entries: readonly string[] | undef
     runtime = await resolveRuntime(entries, await projectLock(config));
   } catch (error) {
     // The view still helps when the tools cannot be installed (offline, an entry the lock lacks); `run` says so too.
-    process.stderr.write(`[portler] warning: ${printable(`${owner}: ${(error as Error).message}`)}; the variables its runtime sets are not shown\n`);
+    const warning = beforeAdvice(`${owner}: ${(error as Error).message}`, (problem) => `${problem}; the variables its runtime sets are not shown`);
+    process.stderr.write(`[portler] warning: ${printable(warning)}\n`);
     return env;
   }
   const defaults = Object.fromEntries(Object.entries(runtime.defaults ?? {}).filter(([key]) => env[key] === undefined && baseEnv[key] === undefined && process.env[key] === undefined));

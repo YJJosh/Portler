@@ -401,6 +401,23 @@ describe('portler update with the interactive app installed', () => {
     assert.equal(readAddon(NEXT)?.code, app(NEXT));
   });
 
+  it('says that nothing was changed before the advice of an error that has one', async () => {
+    const target = await binary();
+    await place(VERSION);
+    const config = path.join(global, 'config.yml');
+    await fs.writeFile(config, 'future_key: 1\n');
+    resetNetworkSettings();
+    await assert.rejects(updateBinary(target, NEXT, () => undefined), (error: Error) => {
+      const lines = error.message.split('\n');
+      assert.equal(lines.length, 3, error.message);
+      assert.match(lines[0]!, /config\.yml: unknown key "future_key"; use .*; nothing was changed\. To update portler without the interactive app, run "portler interactive remove" first$/);
+      assert.match(lines[1]!, /^ {2}You are on Portler \S+; a newer release may support this\. To update, run: /);
+      assert.match(lines[2]!, /^ {2}If it still fails on the newest Portler, open an issue at /);
+      return true;
+    });
+    assert.equal(printed(target), VERSION);
+  });
+
   it('keeps the old pair when either part fails', async () => {
     const target = await binary();
     await place(VERSION);

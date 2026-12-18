@@ -1,6 +1,7 @@
 import { loadConfig } from '../config/index.ts';
 import { ConfigNotFoundError, NoServicesError } from '../config/loader.ts';
 import { portlerDir } from '../state/index.ts';
+import { adviceOf, withoutAdvice } from '../update/hint.ts';
 import { pathExists } from '../util/fs.ts';
 import type { PortlerConfig } from '../types/index.ts';
 
@@ -26,8 +27,8 @@ export async function loadConfigOrRecord(file: string | undefined, command: stri
     if (!recorded && error instanceof NoServicesError) return { config: null, projectDir, ...noServices };
     if (!recorded) throw error;
     // This folder is a project of its own (its .portler/): the portler.yml above it is another one's.
-    const why = error instanceof NoServicesError || error instanceof ConfigNotFoundError ? error.fact : error.message;
-    process.stderr.write(`[portler] warning: ${why}; "${command}" goes by .portler/ alone\n`);
+    const why = error instanceof NoServicesError || error instanceof ConfigNotFoundError ? error.fact : withoutAdvice(error.message);
+    process.stderr.write(`[portler] warning: ${why}; "${command}" goes by .portler/ alone${adviceOf(error.message)}\n`);
     return { config: null, projectDir, ...noServices };
   }
 }

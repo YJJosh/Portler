@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { VERSION } from '../../constants.ts';
 import { available, installKind, isNewer, latestVersion, replaceBinary, replaceProblem, saveCheck, selfUpdateRefusal, sourceOf, sourceUrl, updateCommandFor } from '../../update/index.ts';
 import type { InstallKind } from '../../update/index.ts';
+import { beforeAdvice } from '../../update/hint.ts';
 import { addonVersions, installAddon, lookupAddon, readAddon, removeAddon, rootProblem, type AddonRelease } from '../../interactive/addon.ts';
 import { withInterruptCleanup } from '../../update/stage.ts';
 import { RequestTimeoutError } from '../../runtime/http.ts';
@@ -35,7 +36,7 @@ async function lookupApp(version: string): Promise<AddonRelease | undefined> {
   try {
     return await lookupAddon(version);
   } catch (error) {
-    throw new Error(`${(error as Error).message}; nothing was changed. To update portler without the interactive app, run "portler interactive remove" first`);
+    throw new Error(beforeAdvice((error as Error).message, (problem) => `${problem}; nothing was changed. To update portler without the interactive app, run "portler interactive remove" first`));
   }
 }
 

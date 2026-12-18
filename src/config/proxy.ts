@@ -1,6 +1,7 @@
 import { DEFAULT_HEALTHCHECK_INTERVAL_MS, DEFAULT_HEALTHCHECK_TIMEOUT_MS, PROXY_SERVICE_NAME } from '../constants.ts';
 import { usesTcp } from '../ports/transport.ts';
 import { isPort } from '../util/guards.ts';
+import { UnknownConfigError } from '../update/hint.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
 import { assertKnownKeys } from './keys.ts';
 import { isObject, normalizeStringArray, optionalString } from './scalars.ts';
@@ -10,7 +11,7 @@ export const PROXY_KEYS = ['allowedHosts', 'allowed_hosts', 'host', 'port', 'rou
 
 function normalizeProxyPort(value: unknown): number | undefined {
   if (value === undefined || value === null || value === 'auto') return undefined;
-  if (!isPort(value)) throw new Error('proxy.port must be "auto" or a port number');
+  if (!isPort(value)) throw new (typeof value === 'string' ? UnknownConfigError : Error)('proxy.port must be "auto" or a port number');
   return value;
 }
 

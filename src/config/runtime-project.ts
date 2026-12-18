@@ -4,10 +4,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseYaml } from '../parse/yaml.ts';
 import { findConfigUpward } from './find.ts';
-import { assertMinPortlerVersion, servicesOf } from './loader.ts';
+import { servicesOf } from './loader.ts';
+import { checkPortlerVersion, loadUnderNotice } from './portler-version.ts';
 import { applyServicePreset } from './presets.ts';
 import { mergeRuntime, normalizeRuntime } from './runtime.ts';
 import { isObject, optionalString } from './scalars.ts';
+import type { UnknownMap } from '../types/index.ts';
 
 export interface RuntimeProject {
   filePath: string;
@@ -37,7 +39,10 @@ function pick(map: Record<string, unknown>, keys: readonly string[]): Record<str
  * `service` must load: another service that fails is left out, as it only feeds hints. */
 export async function loadRuntimeConfig(filePath: string, projectDir: string, service?: string): Promise<RuntimeProject> {
   const root = parseYaml(await fs.readFile(filePath, 'utf8'), path.basename(filePath));
-  assertMinPortlerVersion(root.min_portler_version, path.basename(filePath));
+  return loadUnderNotice(checkPortlerVersion(root, path.basename(filePath)), filePath, () => runtimeOf(root, filePath, projectDir, service));
+}
+
+async function runtimeOf(root: UnknownMap, filePath: string, projectDir: string, service: string | undefined): Promise<RuntimeProject> {
   const runtime = normalizeRuntime(root.runtime, 'runtime');
   const writtenServices = servicesOf(root, path.basename(filePath));
   const services: RuntimeProject['services'] = Object.create(null);

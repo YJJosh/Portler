@@ -13,6 +13,7 @@ import { extraCaFiles } from '../src/net/ca.ts';
 import { authorizationHeader, loginFor, mirrorHosts, mirrorRules, parseNetrc, resetNetrcCache, rewriteUrl } from '../src/net/mirrors.ts';
 import { parseUserNetwork, resetNetworkSettings } from '../src/net/settings.ts';
 import { loadConfig } from '../src/config/index.ts';
+import { VERSION } from '../src/constants.ts';
 import { proxyEnv, proxyFor } from '../src/net/proxy.ts';
 import { downloadVerified, fetchText, RequestTimeoutError } from '../src/runtime/http.ts';
 import { describeNetworkError, request } from '../src/net/request.ts';
@@ -225,7 +226,7 @@ describe('the user config', () => {
         env: { ...process.env, PORTLER_GLOBAL_DIR: path.join(dir, 'global'), PORTLER_CONFIG: config, PORTLER_NO_UPDATE_CHECK: '1' },
       });
       assert.equal(run.status, 1, run.stderr);
-      assert.equal(run.stderr, `[portler] error: the user config ${config}: unknown key "proxi" (did you mean "proxy"?); use "mirrors", "logins", "ca_certs", "proxy"\n`);
+      assert.equal(run.stderr, `[portler] error: the user config ${config}: unknown key "proxi" (did you mean "proxy"?); use "mirrors", "logins", "ca_certs", "proxy"\n  If that is not a typo, a newer Portler may support it (you are on ${VERSION}). To update, run: git pull\n`);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
