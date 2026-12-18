@@ -28,14 +28,14 @@ Settings:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `PORTLER_VERSION` | latest release | Install this version, for example `0.6.0` |
+| `PORTLER_VERSION` | latest release | Install this version, for example `0.8.0` |
 | `PORTLER_RELEASES_URL` | `https://github.com/YJJosh/Portler/releases` | A mirror with the same layout. The script runs what the mirror serves, so use an `https://` mirror you trust (plain `http://` only to `localhost`, never through a proxy, and its redirects only to `https://`). A `file://` folder without `latest/download/` gets its newest `download/v<version>/` |
 | `PORTLER_INSTALL_DIR` | `~/.local/bin` | Folder for the `portler` binary. Use one that only you can write to |
 
 The script downloads with curl, so curl's own `HTTPS_PROXY` and CA store apply. Portler itself reads the same proxy settings; see [Proxies and mirrors](/guide/mirrors).
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.6.0 sh
+curl --proto '=https' --tlsv1.2 -fsSL https://github.com/YJJosh/Portler/releases/latest/download/install.sh | PORTLER_VERSION=0.8.0 sh
 ```
 
 The script needs `curl`, `tar`, and `sha256sum` or `shasum`. To read it before you run it, download it first and open it.

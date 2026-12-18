@@ -5,6 +5,7 @@
 Portler writes runtime files to `.portler/` in the project directory:
 
 ```text
+.portler/.gitignore          keeps git away from the whole folder
 .portler/setup.json          receipts of the plain setup steps that succeeded, per owner and mode
 .portler/state.json          last assignments and run metadata
 .portler/runtime.env         resolved env snapshot
@@ -14,6 +15,8 @@ Portler writes runtime files to `.portler/` in the project directory:
 .portler/k8s/                generated Kubernetes manifests
 .portler/build/              Dockerfiles for images built from "runtime:", their ignore files, which secrets each build gets, and the last build's whole output
 .portler/k8s-context.json    the kubectl context, namespace and services "up k8s" deployed, used by env, ps, logs and "down k8s"
+.portler/project.lock        held while a command changes the files above
+.portler/lifecycle.lock      held while "up", "down" or "restart" runs
 ```
 
 These files must **not** be committed: `runtime.env`, the logs and the manifests can hold secrets. Portler writes `.portler/.gitignore` (`*`) when it creates the folder, so git ignores all of it without a line in your own `.gitignore`. A `.portler/` from Portler 0.6 or older gets the file on the next `up`, `down` or other command that writes state. Portler leaves a `.portler/.gitignore` that already exists as it is, and git keeps tracking files that were committed before: check with `git ls-files .portler`, and remove them from git with `git rm -r --cached .portler`.
@@ -44,7 +47,13 @@ Notes:
 ~/.portler/runtimes/         Language versions installed for "runtime:", and their release lists
 ~/.portler/interactive/      the interactive app of the standalone binary: <version>/app.js, one per Portler version
 ~/.portler/secrets/          values of generate: true env entries and the key of the env checksum (env-checksum.key), one directory per project
+~/.portler/copies/           a record of each volume copy the first "up" of a worktree or clone is making, so a later "up" can remove what an interrupted copy left
+~/.portler/paused/           the containers paused for a volume copy, so a later command can unpause one whose copy died
+~/.portler/volume-locks/     locks that let checkouts sharing volumes start on one volume set one at a time
+~/.portler/update-check.json the newest release the daily lookup found, and when it last looked
 ```
+
+`PORTLER_GLOBAL_DIR` moves this folder.
 
 The registry records which project/service reserved which port and bind host, so concurrent `portler up` runs in different projects never hand out the same port. Stale entries (port free again on the recorded host, reservation more than five minutes old, service not running by its project's `pids.json`) are pruned automatically; `portler clean --global` forces a prune, and `portler clean --ports` releases the current project's reservations. If the registry itself is malformed, ordinary commands fail closed rather than discard unknown reservations; `portler clean --global --force` is the explicit reset path.
 

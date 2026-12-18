@@ -49,7 +49,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     ],
     notes: [
       '"up" does not start a service that still runs. Use "portler restart" for that.',
-      'Ctrl-C while "up" still starts things, also with -d, stops what this run started and frees its ports. What ran before stays.',
+      'Ctrl-C while "up" still starts things, also with -d (not "up k8s -d"), stops what this run started and frees its ports. What ran before stays.',
       'A git worktree or Workler clone gets its own copy of the "@" volumes on its first "up".',
     ],
   },
@@ -61,7 +61,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     flags: [
       ['-a, --all', 'From any folder: list what runs in every project on this machine. Stops nothing without --yes'],
       ['--yes', 'With --all: stop what it lists'],
-      ['--volumes', 'With "down k8s": also delete the PersistentVolumeClaims, and the data in them'],
+      ['--volumes', 'With "down k8s": also delete the stored data. Without service names it deletes the whole namespace, with names their PersistentVolumeClaims'],
       ['--force', 'Dangerous, a last resort: also signal process groups that Portler cannot prove are its own. Never one that provably belongs to someone else'],
     ],
     examples: [
@@ -73,7 +73,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     ],
     notes: [
       '"down" signals a process only when its recorded start still matches, so it never kills another program that got the same pid.',
-      '"down --all" never uses --force and deletes nothing from a cluster. It exits 1 when something it listed still runs.',
+      '"down --all" never uses --force and deletes nothing from a cluster. With --yes it exits 1 when something it listed still runs.',
       'While another "up", "down" or "restart" runs in the project, "down" waits for it, up to 120 s.',
     ],
   },
@@ -81,9 +81,9 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Run',
     summary: 'Restart services the way they were started',
     usage: ['restart [docker] [service...] [options]'],
-    about: 'Stops and starts services in the background. They keep their ports and what they were started with (the mode, --prod, --image, --volume-set, --share), unless you give new flags.',
+    about: 'Stops the services you name and starts them again in the background. Without names it restarts every service in portler.yml, and starts those that did not run. Services keep their ports and what they were started with (the mode, --prod, --no-setup, --image, --volume-set, --share), unless you give new flags.',
     flags: [
-      ['--prod', 'Use the "prod:" overrides. Refused for a service that runs without them'],
+      ['--prod', 'Use the "prod:" overrides'],
       ['--setup', 'Run the setup steps again, also those that already ran'],
       ['--no-setup', 'Run no setup step on this machine'],
       ['--image <service>=<image>', 'Run that Docker service from this image (repeatable)'],
@@ -183,7 +183,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Inspect',
     summary: "This project's assigned ports, also while nothing runs",
     usage: ['ports [--json]'],
-    about: 'Prints the port and URL each service of this project gets, whether it runs or not. Use it to know a port before "up", or in scripts. "ps" shows what runs.',
+    about: 'Prints the port and URL each service of this project has, whether it runs or not. A new project has none until the first "up" or "env". "ps" shows what runs.',
     flags: [['--json', 'Print one JSON value instead of the table']],
     examples: ['portler ports', "portler ports --json | jq -r '.services[] | select(.name==\"api\") | .url'"],
   },
@@ -207,7 +207,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     about: 'Looks up the "runtime:" entries on OSV.dev and endoflife.date, and reports known vulnerabilities and "end_of_life" dates.',
     flags: [['--json', 'Print one JSON value instead of text']],
     examples: ['portler check', 'portler check --json'],
-    notes: ['Exits 1 when it finds something, and 3 when only a lookup failed.'],
+    notes: ['Exits 1 when it finds something, and 3 when it found nothing but could not look everything up.'],
   },
   volumes: {
     group: 'Data',
@@ -235,7 +235,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['--volume-set <name>', 'The active volume set. A short <volume> name then means its variant, and "fork-set" copies that set'],
       ['--prod', 'Work on the production volumes of a project that sets "name:"'],
       ['--yes', 'With "prune" and "remove-set": delete what it lists. Without it, "prune" only lists and "remove-set" exits 1'],
-      ['--force', 'With "remove": delete a volume that is in use. With "fork": copy a volume a running container uses; the copy may be inconsistent'],
+      ['--force', 'With "remove": skip Portler\'s check that no running container uses the volume. Docker itself still refuses a volume a container mounts. With "fork": copy a volume a running container uses; the copy may be inconsistent'],
     ],
     examples: [
       'portler volumes',
@@ -247,7 +247,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       'portler volumes remove postgres-data--experiment',
     ],
     notes: [
-      'Portler only deletes volumes this project owns. --force never changes that.',
+      '"remove" and "remove-set" only delete volumes this project owns, also with --force. "prune --yes" deletes the unused volumes of checkouts of this project that are gone.',
       '"fork-set" refuses while a running container uses a volume of the set, and "remove-set" while any container does. Run "portler down" first.',
       '"volumes --all" exits 3 when Docker does not answer.',
     ],
@@ -281,13 +281,13 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Deploy',
     summary: 'Write Kubernetes manifests',
     usage: ['k8s render [service...] [options]'],
-    about: 'Prints Kubernetes manifests for the project on stdout.',
+    about: 'Prints Kubernetes manifests for the project on stdout. Without --prod or --release they are the manifests "up k8s" applies: it then assigns ports and also writes the manifests to .portler/k8s/.',
     flags: [
       ['--prod', 'Use the "prod:" overrides'],
       ['--release <path>', 'Render from a deploy.json release manifest: checks the sha256 of the portler.yml in it and pins its image digests'],
+      ['', 'Only with --prod or --release:'],
       ['--image <service>=<image>', 'Render that Docker service from this image (repeatable)'],
       ['--volume-set <name>', 'Use the <volume>--<name> variant of each managed "@" volume'],
-      ['', 'Only with --prod or --release:'],
       ['--namespace <name>', 'Set metadata.namespace on every manifest. Without it, kubectl or kustomize chooses'],
       ['--secret <name>', 'The existing Secret that secret env values come from. Required when a service has secrets'],
       ['--pvc-size <vol>=<size>', 'Storage size of an "@" volume, such as website=1Gi (repeatable)'],
@@ -357,7 +357,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     flags: [['--json', 'Print one JSON value instead of text']],
     examples: ['portler interactive install', 'portler -i'],
     notes: [
-      'Only the standalone binary installs the app this way. An npm install uses the portler-interactive package.',
+      'Only the standalone binary installs the app this way. With an npm install or a checkout, the app is the portler-interactive command on your PATH.',
       '"portler update" updates the app with Portler. An admin policy that turns updates off turns this install off too.',
       'The app is for people at a terminal. Scripts and agents use the normal commands.',
     ],
@@ -370,7 +370,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     flags: [['--json', 'Print one JSON value instead of text']],
     examples: ['portler policy', 'portler policy --json'],
     notes: [
-      'A policy Portler cannot trust or read (not owned by root, writable by others, a symlink, an unknown key) stops every command but help.',
+      'A policy Portler cannot trust or read (not owned by root, writable by others, a symlink, an unknown key) stops every command except help and version.',
       'A proxy login shows as ***.',
     ],
   },

@@ -66,10 +66,11 @@ portler up
 Portler assigns a free port to every service, prints a table, and starts everything in dependency order:
 
 ```text
-SERVICE    PORT    URL
-postgres   51234   http://localhost:51234
-backend    51235   http://localhost:51235
-frontend   51236   http://localhost:51236
+SERVICE   PORT   URL
+--------  -----  ----------------------
+postgres  51234  http://localhost:51234
+backend   51235  http://localhost:51235
+frontend  51236  http://localhost:51236
 ```
 
 What happened here:
