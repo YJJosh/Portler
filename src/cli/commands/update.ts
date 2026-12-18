@@ -44,14 +44,19 @@ export async function updateBinary(target: string, version: string, say: (line: 
   const app = await lookupApp(version);
   if (!app) return replaceBinary(target, version, say);
   // The app file of this version stays until the new binary is in place; the new one lies in a folder of its own.
-  const isNew = !addonVersions().includes(version);
-  const undo = (): void => void (isNew && removeAddon(version));
+  let placed = false;
+  const undo = (): void => void (placed && removeAddon(version));
   await withInterruptCleanup(undo, async () => {
     try {
-      await replaceBinary(target, version, say, async () => {
-        say(`Downloading the interactive app for portler ${version}`);
-        await installAddon(app);
-        say(`Verified sha256 ${app.sha256}`);
+      await replaceBinary(target, version, say, {
+        before: async () => {
+          say(`Downloading the interactive app for portler ${version}`);
+          const isNew = !addonVersions().includes(version);
+          await installAddon(app);
+          placed = isNew;
+          say(`Verified sha256 ${app.sha256}`);
+        },
+        after: () => (placed = false),
       });
     } catch (error) {
       undo();

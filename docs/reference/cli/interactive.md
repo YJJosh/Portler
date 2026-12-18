@@ -36,6 +36,7 @@ Only the [standalone binary](/guide/install#standalone-binary). The app is one J
 `install` refuses:
 
 - when the [admin policy](/guide/admin-policy) sets `updates.self_update: false`. It shows the policy's message.
+- when `~/.portler/interactive/` is a link, belongs to another user, or others can write to it. `portler -i` does not open an app file there either. Delete the folder and install again.
 - as root, when the global folder belongs to another user. Run it as that user, without `sudo`.
 
 `portler update` updates an installed app together with the binary; see [portler update](/reference/cli/update#with-the-interactive-app).

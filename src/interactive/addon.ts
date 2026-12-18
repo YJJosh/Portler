@@ -3,7 +3,7 @@
  * folder, `interactive/<version>/app.js`, that the binary runs with the Node.js it has inside (`portler __interactive`).
  * See docs/reference/generated-files.md. scripts/build-interactive.ts builds the file.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import path from 'node:path';
@@ -31,24 +31,37 @@ export function addonPath(version: string): string {
   return globalStatePath('interactive', version, APP);
 }
 
+/** The folders the app file of `version` lies in, the outer one first. */
+function addonFolders(version: string): string[] {
+  return [globalStatePath('interactive'), path.dirname(addonPath(version))];
+}
+
+/** Why `stat` must not be trusted with code Portler runs, or undefined when it may. */
+function distrust(stat: Stats): string | undefined {
+  const uid = process.getuid?.();
+  if (uid !== undefined && stat.uid !== uid && stat.uid !== 0) return `belongs to another user (uid ${stat.uid})`;
+  return (stat.mode & 0o022) !== 0 ? 'can be changed by other users' : undefined;
+}
+
 /** The app file of `version`, or undefined when there is none. Throws on one Portler must not run. */
 export function readAddon(version = VERSION): { file: string; code: string; bytes: number } | undefined {
   const file = addonPath(version);
+  for (const folder of addonFolders(version)) {
+    const stat = lstatSync(folder, { throwIfNoEntry: false });
+    if (stat === undefined) return undefined;
+    const problem = stat.isDirectory() ? distrust(stat) : 'is not a folder';
+    if (problem) throw new Error(`cannot use the interactive app: ${folder} ${problem}; delete it, then run "portler interactive install"`);
+  }
   let fd: number;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new Error(`cannot read the interactive app ${file}: ${(error as Error).message}; "portler interactive install" installs it again`);
   }
   try {
     const stat = fstatSync(fd);
-    const uid = process.getuid?.();
-    const problem = !stat.isFile() || stat.size > MAX_ADDON_BYTES
-      ? 'is not the file Portler installed'
-      : uid !== undefined && stat.uid !== uid && stat.uid !== 0
-        ? `belongs to another user (uid ${stat.uid})`
-        : undefined;
+    const problem = !stat.isFile() || stat.size > MAX_ADDON_BYTES ? 'is not the file Portler installed' : distrust(stat);
     if (problem) throw new Error(`the interactive app ${file} ${problem}; delete it, then run "portler interactive install"`);
     const code = readFileSync(fd, 'utf8');
     checkHeader(code, version, file);
@@ -110,7 +123,9 @@ export async function rootProblem(): Promise<string | undefined> {
 
 async function ownFolder(dir: string): Promise<void> {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  if (!(await fs.lstat(dir)).isDirectory()) throw new Error(`${dir} is not a folder; delete it and try again`);
+  const stat = await fs.lstat(dir);
+  const problem = stat.isDirectory() ? distrust(stat) : 'is not a folder';
+  if (problem) throw new Error(`${dir} ${problem}; delete it and try again`);
 }
 
 /**
@@ -125,6 +140,8 @@ export async function installAddon(release: AddonRelease): Promise<string> {
     await downloadVerified(`${releaseFiles(release.version)}/${ADDON_FILE}`, staged, { algorithm: 'sha256', hex: release.sha256 });
     if ((await fs.stat(staged)).size > MAX_ADDON_BYTES) throw new Error(`${ADDON_FILE} is larger than ${MAX_ADDON_BYTES / 1024 ** 2} MiB; nothing was installed`);
     checkHeader(await fs.readFile(staged, 'utf8'), release.version, `the downloaded ${ADDON_FILE}`);
+    // The umask may let a group write.
+    await fs.chmod(staged, 0o600);
     const file = addonPath(release.version);
     await ownFolder(path.dirname(file));
     await fs.rename(staged, file);
@@ -132,13 +149,12 @@ export async function installAddon(release: AddonRelease): Promise<string> {
   });
 }
 
-/** Deletes the app file of `version` and its folder once empty; false when there was none. */
+/** Deletes the app file of `version` and its folders once empty; false when there was none. Never follows a link. */
 export function removeAddon(version: string): boolean {
-  const file = addonPath(version);
-  const dir = path.dirname(file);
-  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
-  rmSync(file, { force: true });
-  for (const folder of [dir, path.dirname(dir)]) {
+  const folders = addonFolders(version);
+  if (folders.some((folder) => !lstatSync(folder, { throwIfNoEntry: false })?.isDirectory())) return false;
+  rmSync(addonPath(version), { force: true });
+  for (const folder of folders.reverse()) {
     try {
       rmdirSync(folder);
     } catch {

@@ -2,6 +2,8 @@ import { createInterface } from 'node:readline';
 import { VERSION } from '../../constants.ts';
 import { addonVersions, installAddon, lookupAddon, readAddon, removeAddon, rootProblem, type AddonRelease } from '../../interactive/addon.ts';
 import { installKind, selfUpdateRefusal, type InstallKind } from '../../update/index.ts';
+import { NewerPolicyError, setNewerPolicyAside } from '../../net/settings.ts';
+import { withInterruptCleanup } from '../../update/stage.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { findInteractive } from '../interactive.ts';
 import { printJson } from '../table.ts';
@@ -14,9 +16,23 @@ function megabytes(bytes: number): string {
   return `${Math.max(bytes / 1e6, 0.1).toFixed(1)} MB`;
 }
 
+/** The policy's refusal of downloads of Portler itself. A policy too new to read refuses in any case: with its message
+ * when it turns updates off, else by its error. */
+function policyRefusal(): string | undefined {
+  try {
+    return selfUpdateRefusal();
+  } catch (error) {
+    if (!(error instanceof NewerPolicyError)) throw error;
+    setNewerPolicyAside();
+    const refusal = selfUpdateRefusal();
+    if (refusal === undefined) throw error;
+    return refusal;
+  }
+}
+
 /** Why the app must not be downloaded on this machine, or undefined when it may. */
 async function installProblem(): Promise<string | undefined> {
-  const refusal = selfUpdateRefusal();
+  const refusal = policyRefusal();
   return refusal === undefined ? rootProblem() : `this machine's admin policy does not allow it. ${refusal}`;
 }
 
@@ -36,8 +52,9 @@ async function download(release: AddonRelease): Promise<void> {
 
 /** The line typed for `question`, "n" when the input ended, or undefined on Ctrl-C. */
 function askLine(question: string): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  const prompt = createInterface({ input: process.stdin, output: process.stdout });
+  // Closing it gives the terminal its line mode back.
+  return withInterruptCleanup(() => prompt.close(), () => new Promise((resolve) => {
     let answer: string | undefined;
     let ended = true;
     prompt.once('close', () => {
@@ -53,7 +70,7 @@ function askLine(question: string): Promise<string | undefined> {
       answer = line;
       prompt.close();
     });
-  });
+  }));
 }
 
 /**

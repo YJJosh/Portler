@@ -222,6 +222,22 @@ describe('interactive app add-on', () => {
     assert.deepEqual(requests, []);
   });
 
+  it('downloads nothing under a policy too new to read, with its message when that turns updates off', async (t) => {
+    const policy = path.join(dir, 'newer-policy.yml');
+    process.env.PORTLER_POLICY_FILE = policy;
+    publish(VERSION, { [ADDON_FILE]: app(VERSION) });
+    for (const [updates, error] of [['updates: { self_update: false, message: Use the package }', /Use the package/], ['updates: { self_update: true }', /update Portler to a version that reads it/]] as const) {
+      await fs.writeFile(policy, `version: 99\n${updates}\n`, { mode: 0o644 });
+      for (const work of [() => offerInstall(() => assert.fail('asked')), () => commandInteractive(parseArgs(['install'], 'interactive'), 'binary')]) {
+        resetNetworkSettings();
+        await assert.rejects(atTerminal(t, work), error);
+      }
+    }
+    assert.deepEqual(requests, []);
+    const status = await cli('interactive');
+    assert.equal(status.code, 0, status.stderr);
+  });
+
   it('goes through the mirror rules', async () => {
     publish(VERSION, { [ADDON_FILE]: app(VERSION) });
     const releases = process.env.PORTLER_RELEASES_URL!;
@@ -246,6 +262,28 @@ describe('interactive app add-on', () => {
     await fs.rm(file);
     execFileSync('mkfifo', [file]);
     assert.throws(() => readAddon(), /is not the file Portler installed/);
+  });
+
+  it('runs and installs nothing where others can write, or behind a linked folder', async () => {
+    publish(VERSION, { [ADDON_FILE]: app(VERSION) });
+    const release = await lookupAddon(VERSION);
+    const file = await installAddon(release);
+    const [folder, root] = [path.dirname(file), path.join(global, 'interactive')];
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+    for (const target of [file, folder, root]) {
+      const { mode } = await fs.stat(target);
+      await fs.chmod(target, mode | 0o020);
+      assert.throws(() => readAddon(), /can be changed by other users/, target);
+      if (target !== file) await assert.rejects(installAddon(release), /can be changed by other users/, target);
+      await fs.chmod(target, mode);
+    }
+    const elsewhere = path.join(dir, 'linked-root');
+    await fs.rename(root, elsewhere);
+    await fs.symlink(elsewhere, root);
+    assert.throws(() => readAddon(), /is not a folder/);
+    await assert.rejects(installAddon(release), /is not a folder/);
+    assert.equal(removeAddon(VERSION), false);
+    assert.equal(await fs.readFile(path.join(elsewhere, VERSION, 'app.js'), 'utf8'), app(VERSION));
   });
 
   it('survives several installs at once', async () => {
@@ -352,6 +390,27 @@ describe('portler update with the interactive app installed', () => {
     await fs.mkdir(path.join(target, 'full'), { recursive: true });
     await assert.rejects(updateBinary(target, NEXT, () => undefined));
     assert.deepEqual(addonVersions(), [VERSION]);
+  });
+
+  it('leaves the app another update installed, and its own once the binary is replaced', async (t) => {
+    const target = await binary();
+    await place(VERSION);
+    const good = await archive(NEXT);
+    publish(NEXT, { [ARCHIVE]: good, [ADDON_FILE]: app(NEXT) }, { [ARCHIVE]: 'other', [ADDON_FILE]: app(NEXT) });
+    await place(NEXT);
+    await assert.rejects(updateBinary(target, NEXT, () => undefined), /does not match/);
+    assert.ok(addonVersions().includes(NEXT));
+    removeAddon(NEXT);
+
+    publish(NEXT, { [ARCHIVE]: good, [ADDON_FILE]: app(NEXT) });
+    const rm = fs.rm;
+    t.mock.method(fs, 'rm', async (file: string, options: object) => {
+      if (file.includes('.portler-update-')) throw new Error('cleanup failed');
+      return rm(file, options);
+    });
+    await assert.rejects(updateBinary(target, NEXT, () => undefined), /cleanup failed/);
+    assert.equal(printed(target), NEXT);
+    assert.ok(addonVersions().includes(NEXT));
   });
 
   it('asks for no app when none is installed', async () => {

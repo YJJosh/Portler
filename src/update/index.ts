@@ -5,7 +5,7 @@
  * ever waits on the network for it.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, renameSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -175,13 +175,13 @@ export async function replaceProblem(target: string): Promise<string | undefined
  * Replaces the binary at `target` with release `version`, as install.sh installs it: the archive must match its
  * SHA256SUMS entry and the binary in it must run and report `version`. It is staged in a private folder next to
  * `target` and renamed over it, so a failure leaves the old binary, and processes still running it keep it.
- * `beforeSwap` runs right before that rename; when it throws, the old binary stays.
+ * `swap.before` runs right before that rename, and when it throws, the old binary stays; `swap.after` right after it.
  */
 export async function replaceBinary(
   target: string,
   version: string,
   say: (line: string) => void = () => undefined,
-  beforeSwap: () => Promise<void> = async () => undefined,
+  swap: { before?: () => Promise<void>; after?: () => void } = {},
 ): Promise<void> {
   const archive = `portler-${process.platform}-${process.arch}.tar.gz`;
   const base = releaseFiles(version);
@@ -200,9 +200,11 @@ export async function replaceBinary(
       await fs.chmod(staged, 0o755);
       const reported = await runVersion(staged, (child) => (versionRun = child));
       if (reported !== version) throw new Error(`the v${version} download contains portler ${JSON.stringify(reported)}; nothing was installed`);
-      await beforeSwap();
-      // Renamed, never written in place: macOS kills a signed binary whose file changed under it.
-      await fs.rename(staged, target);
+      await swap.before?.();
+      // Renamed, never written in place: macOS kills a signed binary whose file changed under it. Synchronous, so no
+      // interrupt comes between the rename and `swap.after`.
+      renameSync(staged, target);
+      swap.after?.();
     }),
   );
 }

@@ -170,11 +170,20 @@ if [ -n "$app" ]; then
   if [ "$(uname -s)" = Darwin ]; then
     # macOS `script` needs a terminal of its own; macOS has `expect`.
     PORTLER_BIN="$portler" expect -c 'set timeout 60; spawn -noecho $env(PORTLER_BIN) -i
-      expect { "R reload" {} timeout { exit 98 } eof { exit 99 } }
-      send q; expect { eof {} timeout { exit 97 } }; exit [lindex [wait] 3]' >"$work/app.log" 2>&1 || status=$?
+      expect {
+        "R reload" {}
+        timeout { exit 98 }
+        eof { exit 99 }
+      }
+      send q
+      expect {
+        timeout { exit 97 }
+        eof {}
+      }
+      exit [lindex [wait] 3]' >"$work/app.log" 2>&1 || status=$?
   else
     mkfifo "$work/keys"
-    script -qec "'$portler' -i" /dev/null <"$work/keys" >"$work/app.log" 2>&1 &
+    timeout 90 script -qec "'$portler' -i" /dev/null <"$work/keys" >"$work/app.log" 2>&1 &
     terminal=$!
     exec 4>"$work/keys"
     for _ in $(seq 120); do

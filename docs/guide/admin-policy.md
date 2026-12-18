@@ -57,7 +57,7 @@ When the only problem is a `version` newer than this Portler reads, `portler upd
 
 None of the policy applies then: no mirror rule, CA file or proxy of it, locked or not. `portler update` downloads as it would without a policy, through the environment's and the user config's proxy and mirrors, and the release is still checked against its `SHA256SUMS`. A locked proxy that is the only way out of the network then blocks the update, and the admin installs it another way.
 
-One setting still counts: `updates.self_update`, read as version 1 writes it, so an admin who turned `portler update` off is not surprised by it.
+One setting still counts: `updates.self_update`, read as version 1 writes it, so an admin who turned `portler update` off is not surprised by it. `portler interactive install` follows the same setting, but also refuses when it is `true` or not there: update Portler first.
 
 | `updates.self_update` in the newer policy | `portler update` |
 | --- | --- |
