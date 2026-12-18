@@ -75,11 +75,11 @@ Commands run in the project's folder, on the normal screen, as if typed; the app
 | `u` on a running project, same settings | `portler restart [docker] <service...>` for the picked services that do not run (`up` refuses running ones), with `docker` in a stack started by `up docker` | no |
 | `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings | yes |
 | `u` after that failed | the same `down` and `up` again (the stack may be half down) | yes |
-| `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set) | no |
+| `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set); pick a service that did not run only after that | no |
 | `u` with a new set or share while a service is dead | nothing: start it first (`backspace` clears the picks, then `u`) or run `portler down`, as `down` forgets how it ran | - |
 | `u`, `d`, `r` on a project row | the same command in each of its instances | yes |
 | `d` | `portler down [service...]` | yes |
-| `r` | `portler restart [service...]` | no |
+| `r` | `portler restart [service...]` for services that ran; `u` starts the others | no |
 | `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |
 | `x` on a volume | `portler volumes remove <volume>` in its owner folder | yes |
 | `x` on a volume of a gone linked checkout | `portler volumes prune` in the checkout it came from, then `--yes` | yes, after the list |

@@ -138,6 +138,11 @@ function prodArgs(project: Project): string[] | undefined {
   return prod === pool.length ? ['--prod'] : undefined;
 }
 
+/** The picked services Portler has no record of: `restart` would start them in local mode on the base set. */
+function stoppedOf(project: Project, services: readonly string[]): string[] {
+  return named(project, services).filter((name) => project.services.some((service) => service.name === name && service.status === 'stopped'));
+}
+
 function mixedProd(project: Project): Blocked {
   return { blocked: `${title(project)} runs some services with --prod and some without; use portler itself` };
 }
@@ -181,7 +186,11 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     if (choice.volumeSet !== undefined || choice.share !== undefined) {
       return { blocked: `${title(project)}'s services died; backspace clears the picks so u starts them again as they ran, or run portler down first` };
     }
-    // A picked service that never ran gets --prod named, as beside running ones.
+    const fresh = stoppedOf(project, choice.services);
+    if (fresh.length > 0) {
+      const names = dead.map((service) => service.name).join(', ');
+      return { blocked: `${names} died; backspace clears the picks so u starts ${dead.length === 1 ? 'it' : 'them'} again first, then pick ${fresh.join(', ')}` };
+    }
     const prod = prodArgs(project);
     if (!prod) return mixedProd(project);
     return { up: true, steps: [step(project.dir, ['restart', ...named(project, choice.services), ...prod, ...fileArgs(project)], env)] };
@@ -307,7 +316,8 @@ export function planRestart(project: Project, services: readonly string[] = [], 
   if (isK8s(project)) return { blocked: `${title(project)} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const proxyOnly = onlyProxy(project, services);
   if (proxyOnly) return proxyOnly;
-  // As for `u`: a picked service that never ran beside the --prod ones would start without it.
+  const fresh = stoppedOf(project, services);
+  if (fresh.length > 0) return { blocked: `${fresh.join(', ')} ${fresh.length === 1 ? 'is' : 'are'} not running; u starts ${fresh.length === 1 ? 'it' : 'them'}` };
   const prod = prodArgs(project);
   if (!prod) return mixedProd(project);
   return { steps: [step(project.dir, ['restart', ...named(project, services), ...prod, ...fileArgs(project)], env)] };

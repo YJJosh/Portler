@@ -233,7 +233,7 @@ describe('what the project records', () => {
 
   it('names --prod for r too, and refuses a stack that runs only partly with --prod', () => {
     const stack = project('pr2', { status: 'running', services: [running('web', { prod: true }), service('worker')] });
-    assert.deepEqual(args(planRestart(stack, ['worker'], {})), [['restart', 'worker', '--prod']]);
+    assert.deepEqual(args(planRestart(stack, ['web'], {})), [['restart', 'web', '--prod']]);
     const mixed = project('pr3', { status: 'running', services: [running('web', { prod: true }), running('api'), service('worker')] });
     assert.match((planRestart(mixed, [], {}) as { blocked: string }).blocked, /some services with --prod/);
     assert.ok(isBlocked(planUp(mixed, keep, [], {})));
@@ -280,9 +280,15 @@ describe('what the project records', () => {
     assert.match((planUp(mixed, keep, [], {}) as { blocked: string }).blocked, /some services with --prod/);
   });
 
-  it('names --prod for r on a crashed production stack, for a service that never ran', () => {
-    const crashed = project('cp', { services: [service('app', { status: 'dead', prod: true }), service('worker')] });
-    assert.deepEqual(args(planRestart(crashed, ['worker'], {})), [['restart', 'worker', '--prod']]);
+  it('leaves a service without a record to u beside running ones, which names the mode, set and --prod', () => {
+    const boxed = project('cp', { status: 'running', services: [running('web', { mode: 'docker', runMode: 'docker', container: 'c' }), service('worker')] });
+    assert.equal((planRestart(boxed, ['worker'], {}) as { blocked: string }).blocked, 'worker is not running; u starts it');
+    assert.ok(isBlocked(planRestart(boxed, ['web', 'worker'], {})));
+    assert.deepEqual(args(planUp(boxed, { ...keep, services: ['worker'] }, [], {})), [['restart', 'docker', 'worker']]);
+    const crashed = project('cq', { services: [service('app', { status: 'dead', prod: true }), service('worker')] });
+    assert.ok(isBlocked(planRestart(crashed, ['worker'], {})));
+    assert.match((planUp(crashed, { ...keep, services: ['worker'] }, [], {}) as { blocked: string }).blocked, /^app died; backspace clears the picks .* then pick worker$/);
+    assert.deepEqual(args(planUp(crashed, { ...keep, services: ['app'] }, [], {})), [['restart', 'app', '--prod']]);
   });
 
   it('names --prod when it starts a stopped service beside production ones', () => {
