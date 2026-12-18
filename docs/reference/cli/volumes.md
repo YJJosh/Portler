@@ -83,7 +83,7 @@ Removes a project volume. This destroys its data for good, so Portler refuses wh
 - the volume is not labelled `portler.project=<project>`, meaning Portler cannot confirm it created it, or
 - this is a linked git worktree with `worktrees.volumes: share` (in development): its volumes are the main checkout's, which it shares with every other worktree. The error prints the command to run in the main checkout (or, when there is no `portler.yml` there, how to check and delete it with `docker`).
 
-`--force` overrides **only** the in-use protection; ownership and the worktree check are never bypassed. An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.
+`--force` skips **only** Portler's own in-use check; ownership and the worktree check are never bypassed. Docker itself still refuses to delete a volume that a container mounts, so stop and remove that container first (`portler down`). An older Portler may have let `docker run -v` create a legitimately expected but unlabelled volume. Portler will not delete that legacy volume: inspect it explicitly with `docker volume inspect <name>`, confirm its data is disposable, then remove it manually with `docker volume rm <name>`.
 
 ## `volumes remove-set <set> [--yes]`
 
@@ -107,5 +107,6 @@ Lists the volumes Portler made for [linked checkouts](/guide/volumes#git-worktre
 - A volume a running container uses is skipped; the output gives the `docker stop` command for that container.
 - Right before deleting, it checks the labels and that nothing uses the volume again.
 - A folder that is missing while git still lists the worktree does not count; run `git worktree prune` first if the worktree is really gone. Neither does one that may be on a disk that is not mounted: the nearest folder that still exists is empty, or is where a disk would be mounted (`/Volumes`, `/mnt`, `/media/<user>`, `/run/media/<user>`) or above it.
-- Development only; it does not take `--prod`.
+- `prune --yes` exits 1 when it left a volume alone: one that changed or came into use since it was listed, or one Docker could not remove.
+- Development only; it does not take `--prod` (exit 1).
 

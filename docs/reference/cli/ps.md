@@ -49,6 +49,7 @@ The status comes from the recorded process, its surviving process group, and, fo
 ```bash
 $ portler ps
 SERVICE   MODE           PID   STATUS   PORT   URL                     CONTAINER
+--------  -------------  ----  -------  -----  ----------------------  -----------------------------
 postgres  docker (prod)  4321  running  51234  http://localhost:51234  portler-myapp-ab12cd-postgres
 backend   local (prod)   4322  running  51235  http://localhost:51235  -
 ```

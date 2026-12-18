@@ -7,6 +7,27 @@ portler down [docker|k8s] [service...] [--volumes] [--force]
 portler down --all [--yes]
 ```
 
+## Options
+
+| Flag | Description |
+| ---- | ----------- |
+| `--volumes` | **`down k8s` only.** Also delete stored data. Without service names it deletes the whole namespace with its PersistentVolumeClaims; with service names, the PersistentVolumeClaims of those services. |
+| `-a, --all` | Every project on this machine, from any folder: list what runs; with `--yes`, stop it ([below](#every-project-down-all)). |
+| `--yes` | With `--all`: stop what it lists. |
+| `--force` | **Dangerous last resort.** Signal the process group of a pid whose identity Portler cannot verify (see [PID safety](#pid-safety)). If the OS recycled that pid, this kills an unrelated process tree. Never signals a pid proven to belong to another process. |
+
+## Examples
+
+```bash
+portler down                 # stop everything (including the proxy)
+portler down backend         # stop one service
+portler down proxy           # stop only the reverse proxy
+portler down k8s             # remove workloads + port-forwards, keep volumes
+portler down k8s --volumes   # also delete the namespace and its PVCs
+portler down --all           # list what runs in every project
+portler down --all --yes     # and stop it
+```
+
 ## Behavior
 
 - Stops the selected services (all by default): local processes are signalled, Docker containers stopped and removed.
@@ -55,15 +76,6 @@ Stopping 3 projects:
 - **Exit code.** Without `--yes`: 0. With `--yes`: 0 when everything listed was stopped, 1 when anything was left running, could not be stopped or was not checked.
 - Takes no service names, no `docker`/`k8s`, and no `--file`, `--force`, `--volumes` or `--json` (exit 2). `portler ps --all --json` lists what runs, for a script.
 
-## Options
-
-| Flag | Description |
-| ---- | ----------- |
-| `--volumes` | **`down k8s` only.** Also delete the namespace and its PersistentVolumeClaims — this destroys stored data. |
-| `-a, --all` | Every project on this machine, from any folder: list what runs; with `--yes`, stop it ([above](#every-project-down-all)). |
-| `--yes` | With `--all`: stop what it lists. |
-| `--force` | **Dangerous last resort.** Signal the process group of a pid whose identity Portler cannot verify (see [PID safety](#pid-safety)). If the OS recycled that pid, this kills an unrelated process tree. Never signals a pid proven to belong to another process. |
-
 ## Safety
 
 Portler only stops and deletes what it created.
@@ -108,8 +120,11 @@ kill -TERM -<pid>                        # signal its process group, once you ar
 
 Only reach for `portler down --force` when you have inspected the pid, are confident it is yours, and accept that Portler cannot verify it.
 
-### Upgrading from Portler 0.1.x
+### How Portler tells a process apart {#start-token}
 
+On **Linux** the token is the process start time in clock ticks from `/proc/<pid>/stat` — distinct for any process that started at a different tick. On **macOS** there is no `/proc`, so it comes from `ps -o lstart=,pgid=`: the start time only to the **second**, plus the process-group id. That is weaker: a process that took the recycled pid within the same second *and* leads its own process group would still pass. Pid reuse requires the pid counter to wrap first, so the residual risk is small — but it is not zero, and Portler does not claim otherwise.
+
+::: details Upgrading from Portler 0.1.x
 PID entries written by Portler 0.1.x have no start token, so Portler 0.2.0 cannot prove they are still its processes and will **not** signal them.
 
 **The clean path — do this before you upgrade:**
@@ -127,8 +142,7 @@ Then upgrade. Every service started by 0.2.0 records a start token, so this neve
 2. Check each pid: `ps -o pid,ppid,lstart,command -p <pid>`. If it is not your service (the command is something else entirely), the pid was recycled — do **not** signal it.
 3. Stop the ones that are yours: `kill -TERM -<pid>` (the leading `-` signals the process group, which is what Portler would have done).
 4. Re-run `portler down` to clean up the ports and the remaining bookkeeping; `portler clean --force` clears a `.portler/` directory whose entries are all dealt with.
-
-On **Linux** the token is the process start time in clock ticks from `/proc/<pid>/stat` — distinct for any process that started at a different tick. On **macOS** there is no `/proc`, so it comes from `ps -o lstart=,pgid=`: the start time only to the **second**, plus the process-group id. That is weaker: a process that took the recycled pid within the same second *and* leads its own process group would still pass. Pid reuse requires the pid counter to wrap first, so the residual risk is small — but it is not zero, and Portler does not claim otherwise.
+:::
 
 ### Docker and Kubernetes
 
@@ -147,15 +161,3 @@ portler down k8s --volumes    # destroys stored data
 
 With `--volumes`, Portler waits (up to 60s) for the namespace to finish terminating.
 :::
-
-## Examples
-
-```bash
-portler down                 # stop everything (including the proxy)
-portler down backend         # stop one service
-portler down proxy           # stop only the reverse proxy
-portler down k8s             # remove workloads + port-forwards, keep volumes
-portler down k8s --volumes   # also delete the namespace and its PVCs
-portler down --all           # list what runs in every project
-portler down --all --yes     # and stop it
-```

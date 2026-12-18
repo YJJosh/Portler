@@ -9,6 +9,7 @@ portler update [--check [--json] | --force]
 | Flag | Meaning |
 | --- | --- |
 | `--check` | Only say whether a newer release exists |
+| `--json` | With `--check`: print the answer as JSON |
 | `--force` | Reinstall when this version is the latest, for example to repair a damaged binary. It never installs an older version |
 
 `--check` and `--force` do not go together.
@@ -74,7 +75,8 @@ There is no notice, and no lookup:
 
 - after a command that failed;
 - when stdout or stderr is not a terminal, so scripts and piped output never see it;
-- in commands whose output scripts read: `env`, `ports`, `run`, `start`, `compose render`, `k8s render` and `volumes --json`;
+- in commands whose output scripts read or that run something else: `env`, `ports`, `run`, `exec`, `start`, `lock`, `policy`, `update`, `interactive`, `compose render` and `k8s render`;
+- with `--json`, and with `--all`;
 - in CI (the `CI` variable is set), with `PORTLER_NO_UPDATE_CHECK=1`, or when `NO_UPDATE_NOTIFIER` is set to any value;
 - as root, with or without `sudo`;
 - when the [admin policy](/guide/admin-policy) sets `updates.check: false`;

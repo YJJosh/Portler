@@ -54,4 +54,4 @@ Without `portler.lock`, nothing changes: each entry runs the newest matching rel
 }
 ```
 
-A machine is missing from `downloads` when the release has no build for it, or one Portler cannot take: two files fit it equally well, or a file has no checksum. For those, `lock` prints `left out <machine>: <reason>` under the entry. When the machine `lock` runs on is one of them, it also warns that the entry cannot run here with this lock (an old Erlang release on Linux, say), and `lock --check` fails there.
+A machine is missing from `downloads` when the release has no build for it, or one Portler cannot take: two files fit it equally well, or a file has no checksum. For a build it cannot take, `lock` prints `left out <machine>: <reason>` under the entry; a machine the release has no build for is left out without a line. When the machine `lock` runs on is one of them, it also warns that the entry cannot run here with this lock (an old Erlang release on Linux, say), and `lock --check` fails there.
