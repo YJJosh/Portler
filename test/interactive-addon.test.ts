@@ -55,8 +55,8 @@ const printed = (target: string): string => execFileSync(target, { encoding: 'ut
 
 async function place(version: string, content = app(version)): Promise<string> {
   const file = path.join(global, 'interactive', version, 'app.js');
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, content);
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await fs.writeFile(file, content, { mode: 0o600 });
   return file;
 }
 
@@ -384,7 +384,9 @@ describe('interactive app add-on', () => {
     assert.deepEqual(JSON.parse(await show(['--json'], 'binary')), { portler: VERSION, app: 'addon', file, addonVersions: [VERSION] });
     assert.equal(JSON.parse(await show(['--json'], 'npm')).app, null);
     for (const words of [['nope'], ['install', 'x'], ['install', '--json']]) await assert.rejects(commandInteractive(parseArgs(words, 'interactive'), 'binary'), UsageError);
-    assert.equal(await atTerminal(t, () => commandInteractive(parseArgs(['install'], 'interactive'), 'npm')).then((done) => done.result), 1);
+    const npm = await atTerminal(t, () => commandInteractive(parseArgs(['install'], 'interactive'), 'npm'));
+    assert.equal(npm.result, 1);
+    assert.match(npm.stderr, /with this copy of Portler, build it from a Portler checkout and put portler-interactive on your PATH: https:\S+\/guide\/interactive\n$/);
   });
 });
 
@@ -444,6 +446,25 @@ describe('portler update with the interactive app installed', () => {
     await assert.rejects(updateBinary(target, NEXT, () => undefined), /cleanup failed/);
     assert.equal(printed(target), NEXT);
     assert.ok(addonVersions().includes(NEXT));
+  });
+
+  it('installs and updates with modes only the user can write, whatever the umask', async () => {
+    const target = await binary();
+    publish(VERSION, { [ADDON_FILE]: app(VERSION) });
+    publish(NEXT, { [ARCHIVE]: await archive(NEXT), [ADDON_FILE]: app(NEXT) });
+    const modes = (version: string) =>
+      Promise.all([path.join(global, 'interactive'), path.dirname(addonPath(version)), addonPath(version)].map(async (file) => (await fs.stat(file)).mode & 0o777));
+    const umask = process.umask(0);
+    try {
+      await installAddon(await lookupAddon(VERSION));
+      assert.deepEqual(await modes(VERSION), [0o700, 0o700, 0o600]);
+      assert.equal(readAddon()?.code, app(VERSION));
+      await updateBinary(target, NEXT, () => undefined);
+      assert.deepEqual(await modes(NEXT), [0o700, 0o700, 0o600]);
+      assert.equal(readAddon(NEXT)?.code, app(NEXT));
+    } finally {
+      process.umask(umask);
+    }
   });
 
   it('asks for no app when none is installed', async () => {

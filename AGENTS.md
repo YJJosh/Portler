@@ -55,7 +55,9 @@ user documentation lives in [`docs/`](docs/).
   only Node's own modules, so the bundle must load nothing else; the build fails
   when it does. To try it without a release, copy it to
   `<PORTLER_GLOBAL_DIR>/interactive/<version>/app.js`, or serve a releases page
-  from localhost with `PORTLER_RELEASES_URL`.
+  from localhost with `PORTLER_RELEASES_URL`. Portler refuses a copy that the
+  group or others can write: give `interactive/` and `<version>/` mode 700 and
+  `app.js` mode 600 (`chmod`), as the install does.
 - The app groups checkouts by `checkout.main` of that JSON (`readCheckoutLink`,
   `src/config/checkouts.ts`); it never guesses a project from folder names.
 - The app reads `portler ps --all --json` and `portler volumes --all --json` and

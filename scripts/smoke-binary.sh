@@ -162,8 +162,8 @@ if [ -n "$app" ]; then
   step "the interactive app"
   if "$portler" -i </dev/null >/dev/null 2>"$work/app.log"; then fail "-i ran without a terminal"; fi
   grep -q 'run "portler interactive install"' "$work/app.log" || { cat "$work/app.log"; fail "-i does not say how to install the app"; }
-  mkdir -p "$PORTLER_GLOBAL_DIR/interactive/$expected_version"
-  cp "$app" "$PORTLER_GLOBAL_DIR/interactive/$expected_version/app.js"
+  # Portler refuses an app file or folder the group or others can write.
+  (umask 077 && mkdir -p "$PORTLER_GLOBAL_DIR/interactive/$expected_version" && cp "$app" "$PORTLER_GLOBAL_DIR/interactive/$expected_version/app.js")
   [ "$("$portler" __interactive --version)" = "$expected_version" ] || fail "the app does not name version $expected_version"
   export TERM=xterm-256color
   status=0
