@@ -122,7 +122,7 @@ export async function offerInstall(ask: (question: string) => Promise<string | u
 
 async function install(kind: InstallKind): Promise<number> {
   if (kind !== 'binary') {
-    const how = kind === 'source' ? 'build it in interactive/ (see its README.md)' : 'install the portler-interactive npm package';
+    const how = kind === 'source' ? 'build it in interactive/ (see its README.md)' : 'build it from a Portler checkout and put portler-interactive on your PATH';
     process.stderr.write(`[portler] only the standalone binary installs the interactive app this way; with this copy of Portler, ${how}: ${GUIDE}\n`);
     return 1;
   }
