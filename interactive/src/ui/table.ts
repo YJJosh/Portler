@@ -5,6 +5,8 @@ export interface Column {
   /** Shrinks first when the terminal is narrow, down to `min`. */
   flexible?: boolean;
   min?: number;
+  /** Wider cells are cut to this, unless the terminal has room to spare. */
+  max?: number;
   /** Dropped, from the right, when the table still does not fit. */
   optional?: boolean;
 }
@@ -18,6 +20,7 @@ export function fitColumns(columns: readonly Column[], rows: readonly string[][]
   const middle = widths.slice(1, -1);
   if (middle.length > 0) widths[1] = widths[1]! + Math.max(0, between - middle.reduce((sum, w) => sum + w, COLUMN_GAP * (middle.length - 1)));
   const natural = [...widths];
+  columns.forEach((column, index) => (widths[index] = Math.min(widths[index]!, column.max ?? Infinity)));
   const total = (): number => prefix + widths.reduce((sum, w) => sum + (w > 0 ? w + COLUMN_GAP : 0), 0) - COLUMN_GAP;
   for (let index = columns.length - 1; index >= 0 && total() > width; index -= 1) {
     const min = columns[index]!.min ?? 8;
@@ -27,7 +30,7 @@ export function fitColumns(columns: readonly Column[], rows: readonly string[][]
   for (let index = columns.length - 1; index >= 0 && total() > width; index -= 1) {
     if (columns[index]!.optional) widths[index] = 0;
   }
-  // What a dropped column leaves goes back to the cut ones, first to last.
+  // Room to spare, also from a dropped column, goes back to the cut ones, first to last.
   widths.forEach((current, index) => {
     const spare = width - total();
     if (current > 0 && spare > 0) widths[index] = Math.min(natural[index]!, current + spare);

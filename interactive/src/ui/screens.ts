@@ -280,7 +280,7 @@ const GROUP_ACTIONS: Record<string, GroupAction> = { u: 'start', d: 'stop', r: '
 export class ProjectListScreen extends GroupedScreen<ProjectGroup, Instance> {
   protected noun = 'project';
   protected columns: Column[] = [
-    { header: 'INSTANCE', flexible: true, min: 14 },
+    { header: 'INSTANCE', flexible: true, min: 14, max: 32 },
     { header: 'STATUS' },
     { header: 'SERVICES' },
     { header: 'SET', flexible: true, min: 6 },

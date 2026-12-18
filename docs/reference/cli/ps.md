@@ -117,12 +117,12 @@ A project can run from several checkouts: its main checkout, [git worktrees and 
 | `name` | The Workler workspace's name, or the branch the git worktree has checked out (its folder's name without a branch, and in a repository with the reftable format); `null` for the main checkout |
 | `dir` | This checkout's folder; it differs from the project's `dir` when that goes through a symbolic link |
 | `project` | The project's name: `name:` from the main checkout's `portler.yml`, else that folder's name (`shop` for a bare repository `shop.git` or `shop/.bare`) |
-| `main` | The project folder in the main checkout, also when Portler never ran there |
+| `main` | The project folder in the main checkout, also when Portler never ran there. For worktrees of a bare repository, which has no main checkout, the repository's folder |
 | `source` | The project folder in the checkout it was made from: the main checkout, or a Workler workspace for one made inside it. `null` for the main checkout |
 | `sourceName` | The `name` of that source, or `null` when it is the main checkout |
 | `target` | `true` for a Workler workspace made with `--target`, so in a folder of its own instead of `.workspaces/` |
 
-Paths in it are real paths (symbolic links resolved). A link counts only when the other checkout confirms it, as for [volume copies](/guide/volumes#git-worktrees-and-clones); without one, a folder is the main checkout of its own project. For a folder that is gone, `checkout` is what `up` or `restart` recorded, or `null` when an older Portler ran there last.
+Paths in it are real paths (symbolic links resolved). A link counts only when the other checkout confirms it, as for [volume copies](/guide/volumes#git-worktrees-and-clones); without one, a folder is the main checkout of its own project. For a folder that is gone or cannot be checked, `checkout` is what `up` or `restart` recorded, or `null` without such a record (an older Portler ran there last).
 
 Each service has the fields of `ps --json` (`name`, `mode`, `prod`, `pid`, `status`, `via`, `starting`, `port`, `transport`, `url`, `shared`, `container`, `image`) and:
 

@@ -236,6 +236,15 @@ describe('the grouped project list', () => {
     assert.match(text(60), / checkout-flow /);
   });
 
+  it('cuts a long name before the folders beside it', () => {
+    const { app } = start();
+    const name = `feature/${'very-long-branch-name-'.repeat(3)}`;
+    const long = { ...DEMO_SEARCH, checkout: { ...DEMO_SEARCH.checkout!, name } };
+    app.setSnapshot({ ps: { projects: [DEMO_MAIN, long], problems: [] }, volumes: VOLUMES, warnings: [] });
+    assert.match(app.render(100, 24).join('\n'), /Git worktree {2}\.\.\/demo-search/);
+    assert.ok(app.render(160, 24).join('\n').includes(name), 'whole where there is room');
+  });
+
   it('marks folds in ASCII without a UTF-8 locale', () => {
     assert.deepEqual([makeTheme({}).folded, makeTheme({}).unfolded], ['+', '-']);
   });
