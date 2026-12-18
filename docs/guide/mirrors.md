@@ -73,13 +73,18 @@ Without an [admin policy](/guide/admin-policy), the environment wins per protoco
 
 `ALL_PROXY` names a proxy for both protocols, so with it set the config's `https` and `http` count for neither. The config's `no_proxy` counts when the environment sets no `NO_PROXY`. To skip the config's proxy in one shell, set `NO_PROXY='*'`. The same values go to mise and to the builds of [generated images](#in-docker-and-kubernetes-mode).
 
-An [admin policy](/guide/admin-policy#precedence) can set a proxy too. When it locks the proxy, its `https`, `http` and `no_proxy` are the whole proxy setting: the environment's variables and the user config count for nothing, also for mise and image builds. When it does not lock it, it fills in, the same way, what the environment and the user config leave out. Errors and `portler policy` say where the proxy was set: a variable, a key in the user config, or a key in the policy file.
+An [admin policy](/guide/admin-policy#precedence) can set a proxy too:
+
+- **Locked proxy:** its `https`, `http`, and `no_proxy` replace all proxy settings from the environment and user config — including for mise and image builds.
+- **Unlocked proxy:** it fills in whatever the environment and user config leave out, in the same per-protocol way.
+
+Errors and `portler policy` always say where the active proxy was set (an environment variable, a key in the user config, or a key in the policy file).
 
 `localhost` and `127.x.x.x` are always reached directly. SOCKS proxies are not supported. The proxy's login never shows in Portler's messages.
 
 ### When a download fails
 
-The message names the URL Portler really asked, after the mirror rules, the upstream URL a rule replaced, and the proxy with where it was set (the variable, such as `HTTPS_PROXY`, `proxy.https` in the user config file, or `network.proxy.https` in the admin policy file), or that there was none. An error about the proxy itself (not a URL, a `socks5://` one) names where it was set the same way:
+A failed download reports the actual URL Portler requested (after mirror rules), the upstream URL a rule replaced, and either the proxy with where it was set (`HTTPS_PROXY`, `proxy.https` in the user config, or `network.proxy.https` in the admin policy) or that no proxy was used. An error about the proxy itself (such as a non-URL or a `socks5://` URL) names its source the same way:
 
 ```text
 https://mirror.corp.example/node/v24.2.0/node-v24.2.0-linux-x64.tar.xz (mirror for https://nodejs.org/dist/v24.2.0/node-v24.2.0-linux-x64.tar.xz, through the proxy http://proxy.corp.example:3128 from HTTPS_PROXY) answered 404 Not Found
@@ -88,9 +93,9 @@ https://nodejs.org/dist/index.json (without a proxy): no data for 30 s
 
 After a redirect, the message names the URL that failed and the request that redirected to it (`redirected from …`). A URL in a message never carries a login or a query.
 
-When mise cannot get through the proxy for a [`mise:` entry](/guide/runtimes#any-tool-mise-installs), Portler gives the same short line instead of mise's retry messages (`could not reach https://api.github.com/… (through the proxy http://127.0.0.1:3128 from HTTPS_PROXY): cannot connect to the proxy: Connection refused (os error 111)`). When the build of a [generated image](#in-docker-and-kubernetes-mode) fails on a download, the last line names the service, the tool and curl's error (`the image build for app could not download github:jqlang/jq 1.7.1: curl: (7) Failed to connect to …`), and repeats the warning about a proxy on this machine when there is one.
-
-A mistake in the user config file (an unknown key, a value of the wrong type) is shown as one, with the file and a suggestion for a misspelled key (`the user config ~/.portler/config.yml: unknown key "proxi" (did you mean "proxy"?)`), not as the install error of a project.
+- **`mise:` downloads:** when mise cannot reach the proxy for a [`mise:` entry](/guide/runtimes#any-tool-mise-installs), Portler shows the same short line instead of mise's retry messages (`could not reach https://api.github.com/… (through the proxy http://127.0.0.1:3128 from HTTPS_PROXY): cannot connect to the proxy: Connection refused (os error 111)`).
+- **Generated image builds:** when a download fails inside a [generated image](#in-docker-and-kubernetes-mode) build, the last line names the service, the tool, and curl's error (`the image build for app could not download github:jqlang/jq 1.7.1: curl: (7) Failed to connect to …`), and repeats the warning about a proxy on this machine when there is one.
+- **User config mistakes:** an unknown key or wrong value type in the user config is shown as a config error with the file path and a suggestion for a misspelled key (`the user config ~/.portler/config.yml: unknown key "proxi" (did you mean "proxy"?)`), not as a project install error.
 
 ## Company CA
 
@@ -146,12 +151,14 @@ For each upstream site, create a **generic remote repository** whose URL is that
 
 [Runtimes](/guide/runtimes#downloads-and-the-cache) lists where each tool's list and checksums come from. A Java JDK comes from its vendor's own site (`corretto.aws`, `cdn.azul.com`, …): give each vendor you use a remote repository and a rule.
 
-- Go's release list, `https://go.dev/dl/?mode=json&include=all`, cannot come from a generic remote repository: Artifactory answers a URL that ends in `/` with its own folder listing, and the list stays on go.dev. Let Portler reach go.dev through the proxy for it. The downloads themselves come from Artifactory.
-- The Ruby list, and on macOS the Erlang one, are git tag lists (`https://github.com/jdx/ruby.git/info/refs`), which Artifactory refuses to serve from a generic remote repository. That is why the GitHub rule above only takes release files: the lists stay on github.com, through the proxy.
-- go.dev's redirect to dl.google.com is not followed by a generic remote repository, which is why Go's downloads get a remote of their own. GitHub's redirect of release files to `release-assets.githubusercontent.com` is followed.
-- A release list changes over time: give the remote repository a short metadata cache period, or it serves an old list.
-- Maven comes from Maven Central, so the Maven rule can point at the proxy of Maven Central your builds use already, in Artifactory or Nexus (`https://nexus.corp.example/repository/maven-central/`). Portler reads `maven-metadata.xml`, the archive, its `.sha512` and its `.asc` from it, so the proxy has to serve those as Maven Central does.
-- Gradle's zips redirect from services.gradle.org to `https://github.com/gradle/gradle-distributions/releases/download/`, and its `.asc` files to `https://downloads.gradle.org/`. A remote repository that follows redirects needs nothing more. One that passes them back works on this machine, since Portler applies the rules to every hop (the GitHub rule above, and one for `https://downloads.gradle.org/`), but not in an [image build](#in-docker-and-kubernetes-mode), whose curl follows redirects without the rules.
+- **Go release list:** `https://go.dev/dl/?mode=json&include=all` cannot come from a generic remote repository, because Artifactory answers a URL ending in `/` with its own folder listing. Let Portler reach `go.dev` through the proxy for the list; the downloads themselves still come from Artifactory.
+- **Ruby and macOS Erlang lists:** both are git tag lists (`https://github.com/jdx/ruby.git/info/refs`), which Artifactory refuses to serve from a generic remote repository. That is why the GitHub rule above matches only release files: the lists stay on `github.com` through the proxy.
+- **Redirects (Go vs GitHub):** a generic remote repository does not follow `go.dev`'s redirect to `dl.google.com`, which is why Go downloads need their own remote. GitHub's redirect of release files to `release-assets.githubusercontent.com` is followed.
+- **Metadata cache:** release lists change over time. Give each remote repository a short metadata cache period so it does not serve an old list.
+- **Maven:** the Maven rule can point at the Maven Central proxy your builds already use, in Artifactory or Nexus (such as `https://nexus.corp.example/repository/maven-central/`). Portler reads `maven-metadata.xml`, the archive, its `.sha512`, and its `.asc`, so the proxy must serve all four as Maven Central does.
+- **Gradle:** zips redirect from `services.gradle.org` to `https://github.com/gradle/gradle-distributions/releases/download/`, and `.asc` files redirect to `https://downloads.gradle.org/`.
+  - A remote repository that follows redirects needs nothing more.
+  - One that passes redirects back works on this machine — Portler applies rules to every hop (the GitHub rule above, plus one for `https://downloads.gradle.org/`) — but not in an [image build](#in-docker-and-kubernetes-mode), where `curl` follows redirects without applying mirror rules.
 
 ## Docker images
 
@@ -196,9 +203,19 @@ machine artifactory.corp.example login ci-user password <token or password>
 
 The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) service downloads its tools inside Docker, so the build gets the same setup:
 
-- **Mirrors:** the Dockerfile downloads from the URLs the rules give, and gives up on a mirror that does not connect within 30 seconds or sends nothing for 60. A mirror on `localhost` cannot be reached from inside a build: Portler warns. curl follows a redirect without the rules, so a rule for a host a download only reaches by redirect works on this machine but not in the image. Write rules for the URLs Portler names: a GitHub release file redirects to `release-assets.githubusercontent.com`, but with a rule for `github.com` the mirror fetches it, and the build never sees that redirect.
-- **Proxy:** `docker build` gets `--build-arg HTTPS_PROXY` (and the others that are set, in both upper and lower case, as apt reads only `http_proxy`) by name, so the value comes from your environment or user config and never shows in a process list; Docker keeps these out of the image's history. A proxy on `localhost` cannot be reached from inside a build: Portler warns, and you need an address the build container can reach. With Docker Desktop (macOS, Windows) that is `host.docker.internal` with the proxy's port, and the warning names it. Docker Engine on Linux has no such name in a build: let the proxy listen on an address of this machine's network and use that one. Proxies in Docker's own `~/.docker/config.json` apply as well.
-- **Company CA:** the CA files from `PORTLER_CA_CERTS`, `NODE_EXTRA_CA_CERTS` and `ca_certs` go into the image's CA store (a CA only in this machine's system store does not: name its file), and the image sets `NODE_EXTRA_CA_CERTS` to that store, so the downloads, the setup steps and the app all trust it. Java is the exception: a JDK trusts only its own `cacerts` file, so `mvn`, `gradle` and a Java app in the image do not trust the CA. Give such a service its own Dockerfile that imports the CA with `keytool`.
+- **Mirrors:**
+  - The Dockerfile downloads from the mirror URLs, giving up if a mirror does not connect within 30 seconds or sends nothing for 60 seconds.
+  - A mirror on `localhost` cannot be reached from inside a build; Portler warns.
+  - `curl` follows redirects without applying mirror rules, so a rule for a redirect-only host works on this machine but not in the image. Write rules for the URLs Portler names directly: with a rule for `github.com`, the mirror fetches the `release-assets.githubusercontent.com` redirect itself and the build never sees it.
+- **Proxy:**
+  - `docker build` gets `--build-arg HTTPS_PROXY` (and the other set proxy variables, in both upper and lower case, because `apt` reads only `http_proxy`) by name. Values come from your environment or user config, never show in a process list, and stay out of image history.
+  - A proxy on `localhost` cannot be reached from inside a build; Portler warns, and you need an address the build container can reach.
+  - On Docker Desktop (macOS, Windows), use `host.docker.internal` with the proxy's port (named in the warning). On Linux Docker Engine, there is no such name in a build: let the proxy listen on an address of this machine's network and use that one.
+  - Proxies in Docker's own `~/.docker/config.json` apply as well.
+- **Company CA:**
+  - CA files from `PORTLER_CA_CERTS`, `NODE_EXTRA_CA_CERTS`, and `ca_certs` go into the image's CA store. A CA only in this machine's system store does not: name its file explicitly.
+  - The image sets `NODE_EXTRA_CA_CERTS` to that store so downloads, setup steps, and the app all trust it.
+  - **Java exception:** a JDK trusts only its own `cacerts` file, so `mvn`, `gradle`, and a Java app in the image do not trust the CA. Give such a service its own Dockerfile that imports the CA with `keytool`.
 - **Logins:** each download step gets the login of its own host as a BuildKit secret, which Docker reads from a variable Portler sets for `docker build` only. It is never in the Dockerfile, in a layer, in a file, or in a process list.
 
 - **Base image:** Docker pulls `debian:13-slim` itself, with its own proxy and CA settings. An [image rule](#docker-images) for `docker.io/` changes its name, so it comes from your registry mirror.
@@ -212,7 +229,10 @@ The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-d
       "http://deb.debian.org/debian-security/": "https://artifactory.corp.example/artifactory/debian-security-remote/"
   ```
 
-  apt checks Debian's signatures itself, so a mirror may use plain `http`. One with a login must use `https`: the login (`username` and `password` in `logins:`, or netrc; not a token) reaches apt as a BuildKit secret in its `auth.conf.d`, never in a layer. An `https` mirror is checked against the CA files above. The rules only change where this step downloads: the image keeps Debian's own sources, so a setup step that runs apt itself goes to `deb.debian.org`.
+  - `apt` checks Debian's signatures itself, so a mirror without a login may use plain `http`.
+  - A mirror with a login must use `https`. The login (`username` and `password` in `logins:`, or netrc; not a token) reaches `apt` as a BuildKit secret in its `auth.conf.d`, never in a layer.
+  - An `https` mirror is checked against the CA files above.
+  - These rules only change where Portler's own step downloads: the image keeps Debian's own sources, so a setup step that runs `apt` itself still goes to `deb.debian.org`.
 
 ## Which downloads go through it
 
