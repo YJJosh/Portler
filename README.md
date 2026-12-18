@@ -88,6 +88,10 @@ portler ps                          # show running services
 portler logs backend --follow       # stream logs
 portler run migrate                 # run a task with backend's env
 portler down                        # stop services and release ports
+
+portler up docker -d                # the same stack, every service in a container
+portler up k8s -d                   # the same stack in a local Kubernetes cluster
+portler up --prod -d                # with the prod: overrides
 ```
 
 `portler up` prints the assigned ports and project URL:
@@ -159,7 +163,7 @@ mirrors:
 ca_certs: [~/certs/company-root.pem]
 proxy:
   https: http://proxy.example:3128
-  no_proxy: [example, 10.0.0.0/8]
+  no_proxy: [internal.example, 10.0.0.0/8]
 ```
 
 Machine admins can set defaults or lock `mirrors` and `proxy` (and disable self-updates) in `/etc/portler/policy.yml` (on macOS `/Library/Application Support/Portler/policy.yml`); run [`portler policy`](https://yjjosh.github.io/Portler/reference/cli/policy) to inspect what applies ([Admin policy](https://yjjosh.github.io/Portler/guide/admin-policy)).

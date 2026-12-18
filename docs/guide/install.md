@@ -23,8 +23,8 @@ It refuses:
 
 - to run as root under `sudo` or `doas` when your home folder belongs to another user and no `PORTLER_INSTALL_DIR` is set, which would leave root-owned files in your home. Run it without `sudo`, or set `PORTLER_INSTALL_DIR` to a folder such as `/usr/local/bin`.
 - to replace a `portler` that is a symlink (an npm install?) or a folder. Remove it, or pick another folder with `PORTLER_INSTALL_DIR`.
-- Linux systems using musl (such as Alpine) and other operating systems or CPUs (binaries exist only for Linux and macOS on x64 and arm64).
-- a `PORTLER_VERSION` that is not a plain `x.y.z` version (a leading `v`, such as `v0.6.0`, is accepted), or a `PORTLER_RELEASES_URL` that does not start with `https://`, `file://`, or `http://` to `localhost`.
+- to install on Linux with musl (such as Alpine), or on another system or CPU (binaries exist only for Linux and macOS on x64 and arm64).
+- a `PORTLER_VERSION` that is not a plain `x.y.z` version (a leading `v`, such as `v0.8.0`, is accepted), or a `PORTLER_RELEASES_URL` that does not start with `https://`, `file://`, or `http://` to `localhost`.
 - a download whose checksum does not match `SHA256SUMS` (or a binary that does not run or prints a different version).
 
 Settings:
