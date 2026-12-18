@@ -248,7 +248,7 @@ async function worklerClone(checkoutRoot: string, projectDir: string, onUntruste
   const workler = configSection(gitConfig, /^\s*\[workler\]\s*$/i).join('');
   const root = configValue(workler, 'root');
   if (root === undefined || !path.isAbsolute(root) || path.resolve(root) === checkoutRoot) return undefined;
-  const name = configValue(workler, 'name') ?? path.basename(checkoutRoot);
+  const name = configValue(workler, 'name') || path.basename(checkoutRoot);
   const listed = await sourceListsClone(path.resolve(root), checkoutRoot, workler);
   if (!listed) {
     onUntrusted?.(

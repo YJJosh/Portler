@@ -329,7 +329,8 @@ export class ProjectListScreen extends GroupedScreen<ProjectGroup, Instance> {
 
   keys(app: App): string {
     if (this.list.typing) return 'type to filter   enter done   esc done';
-    const all = this.selectedRow(app)?.item ? '' : ' all';
+    const row = this.selectedRow(app);
+    const all = row && !row.item ? ' all' : '';
     return `enter open  space fold/unfold  u up${all}  d down${all}  r restart${all}  v volumes  / filter  c copy path  q quit  R reload`;
   }
 

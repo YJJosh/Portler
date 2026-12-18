@@ -122,8 +122,14 @@ describe('checkout in the lists of every project', () => {
     await fs.appendFile(path.join(two, '.git', 'config'), `[workler-workspace "one"]\n\tpath = ${one}\n`);
     await record(one);
     await record(two);
+    const self = path.join(root, 'self');
+    await fs.symlink(self, path.join(root, 'self-link'));
+    await workspace(path.join(root, 'self-link'), self, '');
+    await fs.appendFile(path.join(self, '.git', 'config'), `[workler-workspace "self"]\n\tpath = ${self}\n`);
+    await record(self);
     const found = checkoutsByDir();
     assert.deepEqual([found.get(one)?.main, found.get(two)?.main], [one, two]);
+    assert.equal(found.get(self)?.kind, 'main');
   });
 
   it('does not follow a subfolder that is a symbolic link in the main checkout to another project', async () => {
@@ -212,10 +218,14 @@ describe('checkout in the lists of every project', () => {
     assert.equal(found.get(older), null);
 
     const flow = path.join(shop, '.workspaces', 'flow');
+    const shopLink = path.join(root, 'shop-link');
+    await fs.symlink(shop, shopLink);
     const labels = {
       'portler-a': { 'portler.project': shop, 'portler.volume': 'db' },
       'portler-b': { 'portler.project': older, 'portler.volume': 'db', 'portler.source': shop },
       'portler-c': { 'portler.project': path.join(root, 'nowhere'), 'portler.volume': 'db' },
+      'portler-f': { 'portler.project': path.join(root, 'gone-f'), 'portler.volume': 'db', 'portler.source': 'shop-folder' },
+      'portler-g': { 'portler.project': path.join(root, 'gone-g'), 'portler.volume': 'db', 'portler.source': shopLink },
       'portler-d': { 'portler.project': 'shop', 'portler.volume': 'db' },
       'portler-e': { 'portler.project': path.join(flow, 'gone'), 'portler.volume': 'db', 'portler.source': flow },
     };
@@ -224,6 +234,8 @@ describe('checkout in the lists of every project', () => {
     assert.deepEqual([of.get('portler-a')?.kind, of.get('portler-a')?.project], ['main', 'shop']);
     assert.deepEqual(of.get('portler-b'), { kind: null, dir: older, name: 'older', main: shop, project: 'shop', source: shop, sourceName: null, target: false });
     assert.equal(of.get('portler-c'), null);
+    assert.equal(of.get('portler-f'), null, 'a relative source names no folder');
+    assert.deepEqual([of.get('portler-g')?.main, of.get('portler-g')?.source], [shop, shop]);
     assert.equal(of.get('portler-d'), null, 'a production name is no checkout');
     assert.deepEqual([of.get('portler-e')?.main, of.get('portler-e')?.sourceName], [shop, 'flow']);
   });

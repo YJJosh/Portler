@@ -22,7 +22,7 @@ export interface CheckoutLink {
   target: boolean;
 }
 
-async function realPath(dir: string): Promise<string> {
+export async function realPath(dir: string): Promise<string> {
   return fs.realpath(dir).catch(() => dir);
 }
 
@@ -52,6 +52,8 @@ export async function readCheckoutLink(projectDir: string): Promise<CheckoutLink
   // subfolder that is a symbolic link in another checkout leads to some other project.
   const inCheckout = path.relative(linked.root, linked.source);
   const root = await realPath(linked.root);
+  // A config that names its own checkout as source, through a symbolic link.
+  if (path.join(root, inCheckout) === dir) return own;
   const parent = await linkAbove(root);
   const seen = new Set([root]);
   let main = root;

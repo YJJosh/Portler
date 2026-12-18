@@ -178,8 +178,7 @@ export function groupVolumes(volumes: readonly Volume[], home: string): VolumeGr
   const place = (volume: Volume): Omit<VolumeGroup, 'volumes' | 'names'> => {
     if (volume.ownerKind === 'folder' && volume.owner) {
       const checkout = volume.checkout ?? ownCheckout(volume.owner, path.basename(volume.owner) || volume.owner);
-      const gone = volume.ownerFolder === 'gone' && checkout.main === volume.owner ? 'folder gone  ' : '';
-      return { key: checkout.main, name: checkout.project, where: gone + shortPath(checkout.main, home), dir: checkout.main };
+      return { key: checkout.main, name: checkout.project, where: shortPath(checkout.main, home), dir: checkout.main };
     }
     if (volume.ownerKind === 'name' && volume.owner) return { key: `name:${volume.owner}`, name: volume.owner, where: 'production name', dir: undefined };
     const unread = volume.ownerKind === 'unknown';
@@ -197,7 +196,8 @@ export function groupVolumes(volumes: readonly Volume[], home: string): VolumeGr
     .map((group) => {
       const owned = group.volumes.flatMap((volume) => (volume.ownerKind === 'folder' && volume.owner ? [[volume.owner, volume.checkout ?? ownCheckout(volume.owner, '')] as const] : []));
       const byDir = instanceNames(owned.map(([, checkout]) => checkout));
-      const named = { ...group, names: new Map(owned.map(([owner, checkout]) => [owner, byDir.get(checkout.dir)!])) };
+      const gone = group.volumes.some((volume) => volume.ownerFolder === 'gone' && volume.owner === group.dir) ? 'folder gone  ' : '';
+      const named = { ...group, where: gone + group.where, names: new Map(owned.map(([owner, checkout]) => [owner, byDir.get(checkout.dir)!])) };
       return { ...named, volumes: [...group.volumes].sort((a, b) => order(a, named).localeCompare(order(b, named)) || a.fullName.localeCompare(b.fullName)) };
     })
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));

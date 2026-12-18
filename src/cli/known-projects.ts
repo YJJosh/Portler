@@ -75,9 +75,9 @@ export function checkoutReader(): (dir: string, folder: FolderState, source?: st
     if (folder === 'present') return once(links, dir, () => readCheckoutLink(dir));
     const recorded = (await readProjectRecord(dir))?.checkout;
     if (isCheckoutLink(recorded)) return recorded;
-    if (!source || source === dir) return null;
+    if (!source || !path.isAbsolute(source) || source === dir) return null;
     const from = await linkOf(source, await folderState(source));
-    return { kind: null, dir, name: projectLabel(dir), main: from?.main ?? source, source, sourceName: from?.name ?? null, target: false };
+    return { kind: null, dir, name: projectLabel(dir), main: from?.main ?? source, source: from?.dir ?? source, sourceName: from?.name ?? null, target: false };
   };
   return async (dir, folder, source) => {
     const link = await linkOf(dir, folder, source);

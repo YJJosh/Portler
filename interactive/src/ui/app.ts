@@ -352,7 +352,8 @@ export class App {
       // On a short screen the question stays and the command lines are cut, never the other way round.
       const whole = wrap(theme.bold(dialog.question));
       const question = whole.slice(0, maxLines);
-      this.confirmFits = question.length === whole.length;
+      // Narrower than wrapped text can get, the frame cuts it.
+      this.confirmFits = question.length === whole.length && width >= 10;
       const room = maxLines - question.length - 1;
       const detail = dialog.detail.flatMap((line) => wrap(theme.dim(line)));
       if (dialog.readAll) {

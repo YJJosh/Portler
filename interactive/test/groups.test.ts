@@ -283,6 +283,9 @@ describe('volumes under their project', () => {
     );
     const demo = groups.find((group) => group.name === 'demo')!;
     assert.deepEqual(demo.volumes.map((item) => item.fullName), ['portler-a', 'portler-b', 'portler-c']);
+    const goneMain = { ownerFolder: 'gone' as const };
+    const gone = groupVolumes([of('portler-1', `${HOME}/a-wt`, linked('worktree', 'wt', DEMO, { dir: `${HOME}/a-wt` })), of('portler-2', DEMO, DEMO_MAIN.checkout, goneMain)], HOME);
+    assert.equal(gone[0]!.where, 'folder gone  ~/dev/demo', 'whichever volume comes first');
     assert.deepEqual(groups.map((group) => group.name).sort(), ['(labels unread)', 'demo', 'site']);
   });
 });
