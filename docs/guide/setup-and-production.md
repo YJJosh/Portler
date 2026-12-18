@@ -109,8 +109,8 @@ Under `--prod` — and always in `portler start` — the deployment's own values
 1. Generated `PORTLER_*` values and `port_env` keys (always Portler's own; in `start`, the platform's `PORT` picks the port and these values derive from it).
 2. Process environment.
 3. `use_env` file.
-4. Service `env` (and `prod.env`) from `portler.yml`.
-5. Root `env` from `portler.yml`.
+4. Service `env` (and the service's `prod.env`) from `portler.yml`.
+5. Root `env` (and the root `prod.env`) from `portler.yml`.
 
 How this works in practice:
 

@@ -42,7 +42,7 @@ tasks:
 Each one keeps its data in a [managed volume](/guide/volumes) named `@<service>-data` and waits for the server to accept connections before dependents start.
 
 - **Passwords are development defaults only.** Presets mark them `generate: true`, so under `--prod` and in `portler start` the deployment must supply them. If a password is missing, `up --prod` stops and names the key instead of starting a database with a known password.
-- **Overrides:** a value set in the service's `env` (or `prod.env` under `--prod`) replaces the default; a `default:` entry you add stays a development default.
+- **Overrides:** a value set in the service's `env` (or `prod.env` under `--prod`) is used instead, and under `--prod` it counts as supplied; a `default:` entry you add stays a development default.
 - **Existing volumes:** a database stores its password when its volume is first created, so a production volume created with the development password keeps it. For a volume that already has data, supply the password it was created with (`postgres`, or for MySQL `app` and `mysql`), or change it in the database first.
 - **Sharing:** [`up --share`](/guide/sharing#what-is-shared) leaves a preset database on this machine unless the service sets `share: true`.
 
@@ -196,9 +196,9 @@ portler run api -- pnpm prisma studio   # any command with api's env
 ## Copying a database
 
 ```bash
-portler down db                              # stop the database for a clean copy
+portler down                                 # stop the stack for a clean copy
 portler volumes fork-set experiment          # copy every @ volume in the active set together
-portler up --volume-set experiment           # try a destructive migration on the copy
+portler up -d --volume-set experiment        # try a destructive migration on the copy
 portler volumes remove-set experiment --yes  # throw the copy away after
 ```
 

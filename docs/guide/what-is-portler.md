@@ -69,7 +69,7 @@ See [Setup & production](/guide/setup-and-production) and [Docker](/guide/docker
 
 ## Requirements
 
-- Linux or macOS. The [standalone binary](/guide/install) needs nothing else; the npm package needs Node.js `>= 22.6`
+- Linux or macOS. The [standalone binary](/guide/install) brings its own Node.js (on Linux it needs glibc 2.28+ and libstdc++); the npm package needs Node.js `>= 22.6`
 - Docker — only if you use Docker services
 - `kubectl` and a local cluster (kind, minikube, or Docker Desktop Kubernetes) — only if you use Kubernetes mode
 

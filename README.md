@@ -108,7 +108,7 @@ On `portler up`:
 - Every service gets a free host port passed via `port_env`, so multiple projects and checkouts run side by side.
 - Postgres runs in Docker with the managed `@postgres-data` volume. `${postgres.database_url}` resolves to its assigned port locally, or `postgres:5432` inside containers under `portler up docker`.
 - `npm install` runs while `node_modules` is absent; `npm run codegen` runs again when `api.yaml` changes.
-- `backend` starts after Postgres passes its healthcheck, and `frontend` after `backend`'s HTTP check answers.
+- `backend` starts after Postgres passes its healthcheck, and `frontend` after `backend`'s HTTP check passes.
 - The proxy serves the stack on one `project url`, forwarding `/api` to `backend` (path unchanged) and `/` to `frontend`, including WebSockets.
 
 ## What else it does

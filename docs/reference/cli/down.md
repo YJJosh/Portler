@@ -90,7 +90,7 @@ So Portler records a **start token** — the kernel's own start time for that pi
 | --------- | ---------------- |
 | The token still matches | Signals the process group. |
 | The token differs (the pid was recycled) | **Never** signals it, with or without `--force`. Warns and clears the stale entry. |
-| No token recorded — a PID file written before Portler 0.2.0, or a token that could not be captured at spawn | **Not signalled.** Portler warns, keeps the entry so the service stays visible, and exits non-zero. Stop it yourself (see [Upgrading](#upgrading-from-portler-0-1-x)). |
+| No token recorded — a PID file written before Portler 0.2.0, or a token that could not be captured at spawn | **Not signalled.** Portler warns, keeps the entry so the service stays visible, and exits non-zero. Stop it yourself (see "Upgrading from Portler 0.1.x" below). |
 | The pid is gone but its process group still has members | Signals the group — but only when Portler proved that pid was its own earlier in the same `down`. The kernel keeps a pgid reserved while the group has members, so that number cannot have been recycled underneath us. |
 
 The identity check runs **twice**: immediately before `SIGTERM`, and again before `SIGKILL`. The pid can be released and recycled inside the grace window between them — precisely when Portler is about to signal it — so a service that matched at `SIGTERM` but is no longer provably ours at `SIGKILL` is left alone, is **not** reported as stopped, and keeps its PID entry.

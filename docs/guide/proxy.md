@@ -13,6 +13,7 @@ proxy:
 ```text
 $ portler up
 SERVICE   PORT   URL
+--------  -----  ----------------------
 ...
 [portler] project url: http://localhost:52000
 ```

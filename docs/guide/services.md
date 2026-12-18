@@ -243,7 +243,7 @@ portler run api -- pnpm prisma studio   # any command with api's env
 
 - A task can be a plain shell command string or a mapping with `run`, optional `service`, and optional `description`. Without `service`, it runs in the project root with the project's env, top-level `runtime`, and generated `PORTLER_*` variables.
 - [References](#service-references) in `run` (such as `${db.container}` or `${db.address}`) resolve as seen from this machine, even when the service runs in Docker or Kubernetes.
-- `portler run` uses the run mode the service was last started in (or an explicit `docker`, `k8s`, or `--prod`).
+- A task with `service:` uses the run mode that service was last started in (or an explicit `docker`, `k8s`, or `--prod`). A task without `service:` gets the development env unless you pass `--prod`, so run `portler run psql --prod` against a stack started with `--prod`.
 - Task names cannot match a service name, `docker`, or `k8s`. A `portler.yml` can also define `tasks:` without any `services:`.
 
 See [`tasks`](/reference/configuration#tasks) and [`portler run`](/reference/cli/run) for the full details (and [Databases & presets](/guide/databases#tasks) for database examples).

@@ -143,7 +143,7 @@ With `fork`, many worktrees can run at once on separate copies, and a branch mig
 **Exceptions:**
 
 - Worktrees of a main checkout created with `git init --separate-git-dir` count as separate checkouts, because git's files do not record where that checkout lives.
-- Under `--prod`, `compose render`, and `k8s render`, `worktrees.volumes` does not apply: a worktree with `portler.yml` at its root uses the main checkout's volume names, and any other checkout uses its own, as before.
+- Under `--prod`, `compose render`, and `k8s render`, nothing of this applies: a worktree with `portler.yml` at its root uses the main checkout's volume names, and any other checkout uses its own, as before.
 
 ### Copying from a running database (`fork`)
 
@@ -206,7 +206,7 @@ Lists volumes Portler created for linked checkouts of this repository whose fold
 - **Reminder during `up`:** Once three or more removed checkouts still have volumes, an `up` that copies volumes for a new checkout tells you so.
 - **Safety checks:** `prune` only touches a volume labelled as made for that checkout from this one, named for it, and unused. It re-checks the labels right before deleting.
 - **In-use volumes:** Any volume still used by a container is skipped, with the `docker stop` command for that container.
-- **Missing vs gone:** A folder that is only missing does not count as gone — for instance, if git still lists the worktree, or if it may live on an unmounted disk (the nearest existing parent folder is empty, or is a mount point such as `/Volumes`, `/mnt`, or `/media/<user>`).
+- **Missing vs gone:** A folder that is only missing does not count as gone — for instance, if git still lists the worktree, or if it may live on an unmounted disk (the nearest existing parent folder is empty, or is where disks are mounted, such as `/Volumes`, `/mnt`, or `/media/<user>`).
 
 ## Requirements
 

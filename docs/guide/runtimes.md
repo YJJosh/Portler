@@ -126,7 +126,7 @@ On musl Linux (Alpine), an entry for a tool with no musl build (`musl: No` in th
   - Ubuntu, Debian, Fedora, and Amazon Linux by their version.
   - CentOS 7 and 8 by their own builds.
   - Other Red Hat-like systems (RHEL, Rocky, Alma, CentOS, Oracle Linux) as UBI.
-  - Ubuntu-based distributions (such as Linux Mint) as their Ubuntu release.
+  - Ubuntu-based distributions (such as Linux Mint) as their Ubuntu release, and Debian-based ones (such as Raspbian) as their Debian release.
 - On another distribution, or to pick a different build, set [`PORTLER_SWIFT_PLATFORM`](/reference/environment#variables-portler-reads) to a build swift.org lists (such as `ubuntu24.04`). If a release has no build for this distribution, the error lists the builds it has.
 - A build for another distribution can need different library versions: for example, on Ubuntu 26.04, the `ubuntu24.04` build runs `swift --version`, but `swift build` fails without `libxml2.so.2`.
 - `swift@6` picks the newest 6 release that has a build for this distribution, and each build gets its own install folder.
@@ -221,7 +221,7 @@ How the generated image is built and run:
 
 ### What is left out of the image
 
-The project's `.dockerignore` applies (with Podman, `.containerignore` when present). Portler always appends these exclusions so host builds and secret env files stay out of the image:
+The project's `.dockerignore` applies (with Podman, `.containerignore` when present). Portler adds these exclusions so host builds and secret env files stay out of the image:
 
 - `.git` and `.portler`
 - Every `node_modules` folder
@@ -278,7 +278,7 @@ After reclaiming ownership, the container cannot write there again until you re-
 ### Limits {#limits}
 
 - **BuildKit required with Docker:** Only BuildKit reads the ignore file Portler writes next to the Dockerfile. Portler sets `DOCKER_BUILDKIT=1`, so Docker without BuildKit fails the build instead of leaking env files into the image. Podman reads the ignore file itself.
-- **Minimal base image:** Built on `docker.io/library/debian:13-slim` with `git`, `curl`, CA certificates, `unzip` or `xz-utils` for unpacking, and only the runtime libraries specific tools require: `gcc` and `libc6-dev` for Rust (for linking), `libicu76` for .NET, and `libatomic1` for Node.js.
+- **Minimal base image:** Built on `docker.io/library/debian:13-slim` with `git`, `curl`, CA certificates, and only what a tool needs: `unzip` or `xz-utils` when its download is a `.zip` or `.tar.xz`, `gcc` and `libc6-dev` for Rust (for linking), `libicu76` for .NET, and `libatomic1` for Node.js.
   - Other tools have no C compiler or `make`. If a step needs compilers or system libraries — for example, Ruby native gems like Puma's `nio4r` (which fails with `The compiler failed to generate an executable file` and needs `gcc libc6-dev make`, though `pg` 1.6+ ships prebuilt), Erlang/Elixir NIFs, or Python packages without wheels — use your own `dockerfile` (a `docker:` block with `build:`).
   - The base image and apt packages can come from your mirrors; see [Proxies and mirrors](/guide/mirrors#in-docker-and-kubernetes-mode).
 - **Layer caching:** Any change to the project re-runs setup steps on the next build. A hand-written Dockerfile can cache dependency installs separately.
@@ -288,7 +288,7 @@ After reclaiming ownership, the container cannot write there again until you re-
 - **`PATH` in containers:** Tools are on `PATH` in a login shell, which Portler uses for the container command and for `command` healthchecks in `compose render` and `k8s render --prod`. With `docker exec`, run `docker exec <container> sh -lc '<command>'`.
 - **Generated Dockerfile and build logs:**
   - Portler rewrites `.portler/build/<service>.Dockerfile` on every build — read it there, do not edit it.
-  - When a build step fails, Docker repeats its command several times; Portler replaces each install script in its summary with `[install script for <tool> <version>, see .portler/build/<service>.Dockerfile]`, and a failed download ends with the tool, its version, and the URL (without its query string) that `curl` could not fetch.
+  - When a build step fails, Docker repeats its command several times; Portler prints each install script in that output as `[install script for <tool> <version>, see .portler/build/<service>.Dockerfile]`, and a failed download ends with the tool, its version, and the URL (without its query string) that `curl` could not fetch.
   - Full raw build output is saved to `.portler/build/<service>.build.log`, and the error message names that file. The log is readable only by you because it is kept unchanged and can contain credentials such as a proxy login.
 
 ## Checking versions {#checking-versions}
@@ -297,7 +297,7 @@ After reclaiming ownership, the container cannot write there again until you re-
 
 - Known security advisories on OSV.dev
 - Newer security releases
-- End-of-life dates (plus the [`end_of_life`](/guide/databases#end-of-life) dates of your database presets)
+- End-of-life dates (plus the [`end_of_life`](/guide/databases#end-of-life) date of every service that has one, such as the database presets)
 
 For tools whose OSV.dev advisories are filed by git repository (Node.js, Python, Ruby, Erlang, Bun, Deno), `check` queries both by version and by the release tag's commit (fetched from GitHub in one small git request), since some advisories are listed by commit only. If GitHub is unreachable, `check` still reports version-based advisories and notes that commit checks were skipped.
 
@@ -330,7 +330,7 @@ A [`mise:` entry](#any-tool-mise-installs) is the exception: `mise` reads the li
 ### Cache location and shared installs
 
 - **Location:** `~/.portler/runtimes/<tool>/<version>-<os>-<arch>/`, shared across every project on this machine ([`PORTLER_GLOBAL_DIR`](/reference/environment#variables-portler-reads) moves it).
-- **Concurrency and cleanup:** Two commands needing the same version download it once. Delete a version's folder while nothing uses it to free disk space. An interrupted install leaves a lock that the next run takes over after 15 seconds, and a `.staging/` folder that is removed after a day.
+- **Concurrency and cleanup:** Two commands needing the same version download it once. Delete a version's folder while nothing uses it to free disk space. An interrupted install leaves a lock that the next run takes over after 15 seconds, and a download folder in `.staging/` that is removed after a day.
 - **Global installs:** `npm install -g` writes into the shared Node.js folder, affecting every project on that version. Prefer project dependencies and `npx`.
 - **Self-updaters:** Running a tool's own updater (`bun upgrade`, `deno upgrade`) replaces the shared install for every project using that version, even with a [lock](#locking-versions). Change `runtime:` instead. If a tool's main binary (such as `bun` or `bin/node`) differs in size from what Portler installed, commands using it print a warning; delete that version's folder to restore the release. Installs made by an older Portler, forge releases, and `mise:` tools are not size-checked.
 
@@ -447,8 +447,8 @@ Key things to know:
 
 **Mirrors, proxies, and logins**
 
-- mise receives your [mirror rules](/guide/mirrors) (same format as mise's `url_replacements`), proxy, and CA settings. As with Portler's own downloads, `localhost` never goes through the proxy.
-- Rules pointing to plain `http` mirrors other than `localhost` are omitted, since Portler never downloads over plain `http` from remote hosts. A rule containing a lookahead or lookbehind (`(?=`, `(?<!`) stops the install because mise cannot parse it.
+- mise receives your [mirror rules](/guide/mirrors) (same format as mise's `url_replacements`), proxy, and CA settings. As with Portler's own downloads, this machine (`localhost`, `127.0.0.1`, `::1`) is never reached through the proxy.
+- Rules pointing to plain `http` mirrors other than this machine are omitted, since Portler never downloads over plain `http` from remote hosts. A rule containing a lookahead or lookbehind (`(?=`, `(?<!`) stops the install because mise cannot parse it.
 - mise also contacts `mise-versions.jdx.dev` for versions and `api.github.com` for release files, so mirror setups need rules for those too.
 - Username/password [logins](/guide/mirrors#logins) for hosts Portler allows are passed in a user-readable-only netrc file that is deleted when mise exits (if Portler is killed mid-install, the next `mise:` install removes it). Scripts mise executes while installing (such as an npm `postinstall` or cargo `build.rs`) can also read that netrc file and the GitHub token above.
 - Hosts reached over plain `http` receive no login. Logins containing a space or quote cannot go in netrc: Portler warns and runs mise without them. Bearer `token` logins reach mise only as the GitHub token described above.
