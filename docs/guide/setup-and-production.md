@@ -1,6 +1,6 @@
 # Setup & production
 
-Keep installation, generation, development and production commands together:
+Keep installation, code generation, development, and production commands together in `portler.yml`:
 
 ```yaml
 setup:
@@ -28,11 +28,24 @@ services:
         LOG_LEVEL: info
 ```
 
-Each `setup` entry is a shell command, or a step object with `run` plus one modifier. A plain command runs once per checkout and keeps a receipt; `if_missing: <path>` runs only while nothing exists at that path; `always: true` runs every time; `watch: [paths]` makes a plain step run again when one of the listed files changes, a lockfile for an install, or a file in a listed folder, a migrations folder for a migrate step (see [Migrations](/guide/databases#migrations)). See [the configuration reference](/reference/configuration#setup-and-prod).
+## Setup steps
 
-A command can use [service references](/reference/configuration#service-references) such as `${db.address}` or, in a service's own setup, `${self.port}`; they resolve as seen from this machine.
+Each `setup` entry is either a shell command or a step object with `run` plus one modifier. See [the configuration reference](/reference/configuration#setup-and-prod) for the full syntax.
 
-## Fresh checkouts and workspaces
+| Step kind | Example | When it runs |
+| --- | --- | --- |
+| Plain command | `- pnpm install` | Once per checkout, mode, and volume set; keeps a receipt on success |
+| `if_missing: <path>` | `if_missing: node_modules` | Only while nothing exists at that path |
+| `always: true` | `always: true` | Every time setup runs |
+| `watch: [paths]` | `watch: [pnpm-lock.yaml]` | Like a plain step, and again whenever a listed file or a file in a listed folder changes |
+
+Use `watch:` for steps that track files, such as a lockfile for an install or a migrations folder for a migrate step (see [Migrations](/guide/databases#migrations)).
+
+A setup command can use [service references](/reference/configuration#service-references) such as `${db.address}` or, in a service's own setup, `${self.port}`. They resolve as seen from this machine.
+
+### When setup runs and receipts
+
+On a fresh checkout, a single `portler up` runs setup and starts the stack:
 
 ```bash
 git clone <repository>
@@ -40,32 +53,121 @@ cd <repository>
 portler up
 ```
 
-On a fresh checkout, `up` runs top-level setup before starting anything. Each service's setup runs just before that service starts, after its dependencies reach their configured readiness condition. Every plain step that succeeds is remembered per checkout, mode and [volume set](/guide/volumes#volume-sets), so later down/up cycles skip it (when `up` has to create a managed volume, that set's steps run again, since the volume is empty); changing a step's command or cwd runs that step again. `--setup` forces every plain step; `--no-setup` runs no setup command but still reconciles receipts, so a step removed during such a run does not keep a stale one. A service whose image Portler builds from `runtime:` is the exception to both: its steps run in the image build, before anything starts and with `--no-setup` too ([Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build)). The first failure stops the run, and the steps before it keep their receipts, so fixing the cause and running `up` again continues from the failed step.
+`portler up` runs setup in two places:
 
-Only definitions are fingerprinted, **not** lockfiles, source files, environment values or ports, unless a step names files in `watch:`. A step that must follow those inputs is better expressed with a modifier: `watch: [pnpm-lock.yaml]` makes an install run again when the lockfile changes, `if_missing: node_modules` makes it run exactly when the folder is gone, and `always: true` makes a build or code generator run on every `up`. For the rest, run `portler setup` or `portler up --setup` after changing such inputs. Use idempotent setup commands.
+1. **Top-level `setup`** runs first, before any service starts.
+2. **Each service's `setup`** runs right before that service starts, after its dependencies reach their configured readiness condition.
 
-Workler can create a workspace and hand off to `portler setup`. This performs setup only, in dependency order, without starting any service. A later `portler up` reuses the success receipts. A Workler workspace whose `link node_modules` rule found something to link to already has its dependencies: an install step guarded with `if_missing: node_modules` is skipped there and runs only in a workspace (or checkout) that has none. Setup requiring a live database must have an external database available, or be deferred to `up`'s dependency-aware startup.
+Every plain step that succeeds gets a receipt, stored per checkout, mode, and [volume set](/guide/volumes#volume-sets). Later `down`/`up` cycles skip steps that already have a matching receipt.
 
-`portler setup` skips a missing `use_env` file with a notice, in development too: on a fresh checkout the file is usually what setup, or the tool that ran it, creates. Its values are read before the steps run, so a file a step writes counts from the next command on. `up` in development still requires the file.
+A plain step runs again when:
 
-## Build and start on platforms
+- Its command or `cwd` changes.
+- `up` has to create a managed volume for the active volume set (because the volume starts empty, that set's steps run again).
+- A file or folder listed in its `watch:` changes.
 
-For Cloudler or a platform that supports a build command and a long-running start command (such as Azure Web Apps):
+Only the step's definition is fingerprinted — **not** lockfiles, source files, environment values, or ports — unless the step lists them in `watch:`. For steps that depend on changing inputs, pick a modifier:
+
+- `watch: [pnpm-lock.yaml]` re-runs an install when the lockfile changes.
+- `if_missing: node_modules` runs only when the folder is gone.
+- `always: true` runs a build or code generator on every `up`.
+
+For other input changes, run `portler setup` or `portler up --setup`. Keep setup commands idempotent.
+
+The first failing step stops the run. Steps that already succeeded keep their receipts, so fixing the cause and running `up` again continues from the failed step.
+
+**Exception for `runtime:` images:** A service whose image Portler builds from `runtime:` runs its setup steps during the image build instead of on this machine. They run before anything starts, even when `--no-setup` is passed. See [Setup steps run in the build](/guide/runtimes#setup-steps-run-in-the-build).
+
+### `portler setup`, `--setup`, and `--no-setup`
+
+| Command or flag | Behavior |
+| --- | --- |
+| `portler setup` | Runs setup only, in dependency order, without starting any service. Ignores receipts, so every plain step runs every time. A later `portler up` reuses the receipts it writes. |
+| `portler up --setup` | Forces every plain step to run before starting services. |
+| `portler up --no-setup` | Runs no setup command on this machine, but still reconciles receipts so a removed step does not keep a stale receipt. Steps built into a `runtime:` image still run in that build. |
+
+A few details when running `portler setup` directly:
+
+- **Missing `use_env` files:** `portler setup` skips a missing `use_env` file with a notice, even in development, because on a fresh checkout setup (or the tool that called it) often creates that file. Its values are read before steps run, so a file written by a step takes effect from the next command on. `portler up` in development still requires the file.
+- **Workler workspaces:** Workler can create a workspace and hand off to `portler setup`. If Workler's `link node_modules` rule linked dependencies into the workspace, an install step guarded with `if_missing: node_modules` is skipped there and runs only in a workspace or checkout that has none.
+- **Live databases:** Setup that needs a running database requires an external database when run via `portler setup`, or should be left to `portler up`'s dependency-aware startup.
+
+## Production mode (`prod:` and `--prod`)
+
+Add a `prod:` block at the top level or on individual services, then run commands with `--prod`.
+
+- `prod.setup` and `prod.command` replace the development `setup` and `command`.
+- `prod.env` merges into the development `env`.
+- Missing overrides fall back to the development definitions.
+- `setup: []` disables inherited setup.
+- `prod` is an ordinary service name, not a positional mode token; always pass the `--prod` flag.
+
+### Environment precedence under `--prod`
+
+Under `--prod` — and always in `portler start` — the deployment's own values win over `portler.yml`. From highest precedence to lowest:
+
+1. Generated `PORTLER_*` values and `port_env` keys (always Portler's own; in `start`, the platform's `PORT` picks the port and these values derive from it).
+2. Process environment.
+3. `use_env` file.
+4. Service `env` (and `prod.env`) from `portler.yml`.
+5. Root `env` from `portler.yml`.
+
+How this works in practice:
+
+- A development value in `portler.yml` (such as a `localhost` URL) acts only as a fallback.
+- A blank entry in `prod.env` means the value must come from the deployment.
+- A config value that the deployment overrides is not resolved at all, so a dev-only reference (such as `${db.url}` for a service with no assignment in production) cannot block the deployment's value.
+- The same applies when a service's own `env` replaces a root `env` value: the root value is not resolved for that service.
+- Deploys usually start from a fresh checkout without gitignored env files, so `--prod` and `portler start` skip a missing `use_env` file with a notice and rely on the platform environment. Development `up` runs still fail if the file is missing.
+
+**Docker containers under `up docker --prod`:**
+
+Containers receive only the variables `portler.yml` names for them:
+
+- Root `env`
+- The service's `env` and `prod.env`
+- `prod.require`
+- Generated `PORTLER_*` values and `port_env`
+
+A value that exists only in the `use_env` file or the shell is **not** forwarded to containers. One env file on the server can hold every secret of the deployment without exposing all of them to every container. List the keys a service needs in its `prod.env` (a blank entry is enough) or in `prod.require`.
+
+Keep production values in the server's `use_env` file: a development `.env` with `localhost` addresses would override Docker-mode addresses there.
+
+To inspect what `up --prod` passes to a service, run:
+
+```bash
+portler env api --prod
+```
+
+It prints only the keys the service receives, resolved with production precedence. Secret-looking values are masked unless you pass `--reveal`, and missing required keys are noted on stderr.
+
+### Build and start on platforms
+
+For Cloudler or a platform that runs a build command and a long-running start command (such as Azure Web Apps):
 
 | Platform phase | Command |
 | --- | --- |
 | Build / workspace preparation | `portler setup --prod` |
 | Start | `portler start api --prod` |
 
-A platform that runs `portler setup --prod` as its build step gets every plain step every time, since explicit `setup` ignores receipts. A platform that runs `portler up --prod` instead (a host without Docker images that just needs a long-running process) only gets plain steps once per checkout: mark the install and build steps `always: true` there, or the second deploy onto the same checkout skips them. `up --prod` also allocates its own ports and ignores the platform's `PORT`, so on a host that routes traffic to the `PORT` it assigns, use `portler start`. `start` returns only when the whole process group has exited: after the shell it launched exits, it waits up to ten seconds (`--drain-ms`) for the rest, so a server that handles SIGTERM by draining connections is not cut off the moment the shell dies; what is still there at the deadline is killed.
+Choose the right command for your host:
 
-Ensure Portler and your package manager are installed in both build and runtime environments. Bind the application to the platform's required interface (usually `0.0.0.0`), and use `port_env: PORT`. Platform `PORT` and secrets override the file during `start`. Set production database URLs and public build-time URLs through appropriate config/env settings; `setup` uses development-style assigned ports, whereas `start` resolves declared endpoints unless platform values replace them.
+- **`portler setup --prod`** runs every plain step every time, because explicit `setup` ignores receipts.
+- **`portler up --prod`** (for a host without Docker images that needs a long-running process) runs plain steps only once per checkout. Mark install and build steps `always: true` there, or the second deploy into the same checkout skips them.
+- **`portler start`** uses the platform's `PORT`. `portler up --prod` allocates its own ports and ignores the platform's `PORT`, so use `portler start` on any host that routes traffic to an assigned `PORT`.
 
-Vercel can use `portler setup --prod` as its **Build Command**. Vercel's usual framework/serverless deployments do not run an arbitrary persistent start command: use its framework adapter/output settings rather than `portler start`. Only map `portler start api --prod` on hosting products that actually support a long-running process.
+`portler start` returns only after the whole process group exits. Once the shell it launched exits, it waits up to 10 seconds (`--drain-ms`) for the remaining processes, so a server handling `SIGTERM` by draining connections is not cut off right away. Anything still running at the deadline is killed.
 
-Under `--prod` (and always in `portler start`) the deployment's own values win over `portler.yml`: the process environment first, then the `use_env` file, then root and service env from the config. A development value in config, such as a localhost URL, is only a fallback, and a blank entry in `prod.env` means the value must come from the deployment. A config value the deployment overrides is not resolved at all, so a reference that only works in development, such as `db.url` for a service with no assignment there, cannot block the deployment's value. The same holds for a root value that a service's own env replaces: it is not resolved for that service. Generated `PORTLER_*` values and `port_env` keys stay Portler's own everywhere; in `start` the platform's `PORT` selects the port and those values are derived from it. Deploys usually start from a fresh checkout without the gitignored env files, so `--prod` and `portler start` skip a missing `use_env` file (with a notice) and rely on the platform env; dev runs still fail on a missing file. Containers in `up docker --prod` receive only the variables `portler.yml` names for them: root `env`, the service's `env` and `prod.env`, `prod.require`, generated values and `port_env`. A value that is only in the `use_env` file or the shell is not forwarded, so one env file on the server can hold every secret of the deployment without each container seeing all of them; name the keys a service needs in its `prod.env` (a blank entry is enough) or in `prod.require`. The file holds production values: a development `.env` with localhost addresses would win over the Docker-mode addresses there.
+Platform setup checklist:
 
-## Required values and external services
+- Install Portler and your package manager in both build and runtime environments.
+- Bind the app to the platform's required interface (usually `0.0.0.0`) and set `port_env: PORT`.
+- Platform `PORT` and secrets override `portler.yml` during `start`.
+- Configure production database URLs and public build-time URLs through your config/env settings. `setup` uses development-style assigned ports, while `start` resolves declared endpoints unless platform values replace them.
+
+**Vercel:** Use `portler setup --prod` as the **Build Command**. Standard Vercel framework and serverless deployments do not run a persistent start command, so use Vercel's framework adapter and output settings rather than `portler start`. Only use `portler start api --prod` on hosting products that support a long-running process.
+
+### Required values and external services {#required-values-and-external-services}
 
 ```yaml
 prod:
@@ -84,9 +186,15 @@ services:
     use: postgres@18
 ```
 
-`prod.require` names what the deployment has to supply. With `--prod`, `up`, `setup`, `start` and `restart` check those keys before running or stopping anything and fail naming the missing ones, so a forgotten platform variable fails the deploy instead of starting the app against a development default. A required key is the deployment's to supply: neither its config value nor a value Portler generates (`PORTLER_*`, a `port_env` name such as `PORT`) counts, and it is forwarded to containers whether or not an `env:` names it. Top-level `require` applies to every service and to top-level setup; a service's `require` to that service only.
+#### `prod.require`
 
-The same can be said where the key is defined, with an [env entry](/reference/configuration#env-entries):
+`prod.require` lists keys the deployment must supply. With `--prod`, `up`, `setup`, `start`, and `restart` check these keys before running or stopping anything. If any are missing, the command fails and names them instead of starting against a development default.
+
+- Neither a config value nor a Portler-generated value (`PORTLER_*`, or a `port_env` name such as `PORT`) counts as supplied.
+- Required keys are forwarded to containers whether or not an `env:` entry names them.
+- Top-level `require` applies to every service and to top-level setup; a service's `require` applies to that service only.
+
+You can also declare requirements right where the key is defined using an [env entry](/reference/configuration#env-entries):
 
 ```yaml
 env:
@@ -99,33 +207,64 @@ env:
     description: Test key from the Stripe dashboard
 ```
 
-For a secret the app only needs to be random, `generate: true` replaces the development default: Portler generates a value once on your machine and reuses it, and under `--prod` the key is required as with `required: prod`:
+- `required: prod` works like `prod.require` at the level where the entry is defined.
+- `required: true` requires a non-empty value in every mode. On a fresh checkout missing those keys in the shell or `.env`, `portler up` stops with every missing key and its description in one message instead of letting the app fail later.
+
+For a secret that only needs to be random, use `generate: true` instead of a development default:
 
 ```yaml
 env:
   BETTER_AUTH_SECRET: { generate: true, description: Signs Better Auth sessions }
 ```
 
-`required: prod` means what a `prod.require` entry means, at the level where the entry is. `required: true` asks for a non-empty value in every mode: a fresh checkout without the key in its shell or `.env` stops at `up` with every missing key and its description in one message, instead of the app failing later.
+Portler generates a value once on your machine and reuses it. Under `--prod`, the key is required just like `required: prod`.
 
-`prod.services` names the services that run under `--prod`. The rest are external, a managed database or a hosted queue reached through values the deployment supplies: they are not started, dependencies on them are dropped, a route in `proxy` to one is an error, and naming one on the command line is an error. A reference to a left-out service, such as `${postgres.port}`, must then be replaced by a deployment value, which `require` makes explicit.
+#### `prod.services` (external services)
 
-`portler env api --prod` prints what `up --prod` hands the service: the deployment's values with that precedence and only the keys the service receives, secret-looking values masked unless `--reveal` is given, and a note on stderr for missing required keys.
+`prod.services` lists the services that run under `--prod`. Any other service is treated as external, such as a managed database or hosted queue reached through deployment env values:
 
-## Stable identity on a server
+- It is not started.
+- Dependencies on it are dropped.
+- A route to it in `proxy` is an error.
+- Naming it on the command line is an error.
+- Any reference to it (such as `${postgres.port}`) must be replaced by a deployment value, which `require` makes explicit.
 
-Docker objects are named after the project directory and a hash of its path, so two checkouts of one project never collide. On a server that works against you: a release that unpacks into a new folder gets a new hash, so `up --prod` creates a fresh network, fresh containers and, worse, fresh empty volumes while the previous release's data sits under the old names. Give the project a name:
+### Stable identity on a server {#stable-identity-on-a-server}
+
+Normally, Portler names Docker objects after the project directory and a hash of its path so two checkouts never collide. On a server, that breaks when a new release unpacks into a new folder: the new hash produces a fresh network, fresh containers, and fresh empty volumes while the previous release's data stays under the old names.
+
+Give the project a top-level `name:` to keep names stable across release folders:
 
 ```yaml
 name: todo
 ```
 
-Under `--prod` the containers are then `portler-todo--<service>`, the network `portler-todo`, and `@` volumes `portler-todo--<volume>`, whichever folder the release lives in; development runs are unchanged. The collision this creates is the point: if the previous release is still up when the new one starts, Docker refuses the container name, so stop the previous release first (`portler down` in its folder) or deploy into the same folder. `portler volumes --prod` lists, forks and removes the production volumes and leaves the development ones alone. Two stacks of one project on a host, say staging and production, need two names, so keep them in two config files (`--file portler.staging.yml`). An explicit `container_name:` or `docker_network:` is kept as written, and built images keep their hashed default name.
+Under `--prod`, `name:` sets the Docker names regardless of the folder (development runs stay unchanged):
 
-## Production overrides and run modes
+| Resource | Name under `--prod` with `name: todo` |
+| --- | --- |
+| Container | `portler-todo--<service>` |
+| Network | `portler-todo` |
+| Managed `@` volume | `portler-todo--<volume>` |
 
-`--prod` replaces setup/command definitions and merges env; missing overrides fall back to dev definitions. An empty setup list disables inherited setup. `prod` is an ordinary service name, not a positional mode token.
+- **Intentional collision:** If the previous release is still up when the new one starts, Docker refuses the duplicate container name. Stop the previous release first (`portler down` in its folder) or deploy into the same folder.
+- **Production volumes:** `portler volumes --prod` lists, forks, and removes the production volumes while leaving development volumes alone.
+- **Multiple stacks on one host:** Two stacks of the same project (such as staging and production) need two names. Keep them in two config files and select with `--file portler.staging.yml`.
+- **Overrides and images:** An explicit `container_name:` or `docker_network:` is kept as written. Built images keep their hashed default name.
 
-`prod.env` also applies to Docker containers. `prod.command` replaces `command`, so it only changes a container that runs `command` (a service with a top-level `image`/`build`); a `docker:` block keeps its own `docker.command` or the image's `CMD` (except in an image Portler builds from `runtime:`, which runs `command` or `prod.command` when the block has none), since the local `prod.command` usually assumes the host checkout and `cwd`. `portler setup docker --prod` runs host setup with Docker-mode env; it does not execute setup inside images. The exception is a service whose image Portler builds from its [`runtime`](/guide/runtimes#setup-steps-run-in-the-build): its setup steps run in that build, on `up docker`, and `setup docker` leaves them out. Kubernetes keeps its existing image-build/manifests flow, ignores setup definitions (except in an image built from `runtime`), and rejects `up k8s --prod`, `--setup` and `--no-setup` rather than silently applying partial overrides.
+### Run modes, Docker, Kubernetes, and `restart`
 
-Like existing `up`, an invocation overlapping running services fails with an explicit `down` instruction. Stop services before switching dev/prod or forcing setup; Portler never silently keeps dev processes running under a production invocation. `restart` replays how a service was started unless given a flag: a plain `restart` of a service started with `--prod` keeps it in production, in the run mode, with the `--image` pin and the `--no-setup` it was started with (`pids.json` records all four). `--prod`, `docker`, `--image` and `--setup`/`--no-setup` override that for the services the restart starts again, and what the restart leaves running has to agree: a dependency left in the other mode or run mode is refused before anything is stopped, and so are recorded services that disagree on `--no-setup`, since setup is one choice for the whole restart. Switching a whole stack is `portler restart --prod` with no names, or `down` and then `up --prod`.
+- **Docker mode (`up docker --prod`):**
+  - `prod.env` applies to Docker containers.
+  - `prod.command` replaces `command`, so it changes a container that runs `command` (a service with top-level `image` or `build`). A `docker:` block keeps its own `docker.command` or the image's `CMD` — because a local `prod.command` usually assumes the host checkout and `cwd` — except in an image Portler builds from `runtime:`, which runs `command` or `prod.command` when the `docker:` block sets no command.
+  - `portler setup docker --prod` runs host setup with Docker-mode env; it does not run setup inside images. A service whose image Portler builds from its [`runtime`](/guide/runtimes#setup-steps-run-in-the-build) is the exception: its setup steps run during the image build on `up docker`, and `setup docker` leaves them out.
+- **Kubernetes mode (`up k8s`):**
+  - Keeps its existing image-build and manifests flow.
+  - Ignores setup definitions (except in an image built from `runtime`).
+  - Rejects `up k8s --prod`, `--setup`, and `--no-setup` rather than silently applying partial overrides.
+- **Switching modes and `restart`:**
+  - Starting services that overlap already-running services fails with an explicit `down` instruction. Stop services before switching between dev and prod or forcing setup; Portler never silently keeps dev processes running under a production invocation.
+  - `portler restart` replays how a service was started — `--prod`, run mode, `--image` pin, and `--no-setup` (all four are recorded in `pids.json`) — unless you pass a flag to override it.
+  - Flags (`--prod`, `docker`, `--image`, `--setup`/`--no-setup`) override the recorded settings for the services `restart` starts again.
+  - Everything left running after a `restart` must agree: if a dependency would remain in the other mode or run mode, `restart` refuses before stopping anything. It also refuses if recorded services disagree on `--no-setup`, because setup is one choice for the whole restart.
+  - To switch a whole stack to production, run `portler restart --prod` with no service names, or run `portler down` followed by `portler up --prod`.
