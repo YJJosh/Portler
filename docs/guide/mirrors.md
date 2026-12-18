@@ -247,3 +247,5 @@ The image `up docker` and `up k8s` build for a [`runtime:`](/guide/runtimes#in-d
 | Readiness checks (`ready: http://…`) | No: they ask your own services directly | No |
 | Images (`image:`, presets, a generated image's base) | Docker's own settings | `mirrors: images:` or `PORTLER_IMAGE_REPLACEMENTS`; the login is Docker's own (`docker login`) |
 | apt in a generated image | The image build's proxy and CA | Mirror rules for `http://deb.debian.org/…`, with logins |
+
+An own releases mirror (`PORTLER_RELEASES_URL`) must also hold `<url>/download/v<version>/SHA256SUMS` and `portler-interactive.js` next to it when people use the interactive app. With the app installed, `portler update` stops when the mirror's release has no app.
