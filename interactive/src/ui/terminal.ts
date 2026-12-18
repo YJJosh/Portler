@@ -1,5 +1,6 @@
 // The real terminal: pi-tui's alternate screen draws the app; a command runs on the normal screen, as if typed.
 import { ProcessTerminal, TuiAltScreen, type Component, type TuiMouseEvent, type TuiMouseEventResult } from '@earendil-works/pi-tui';
+import { copyText, runTool } from '../clipboard.ts';
 import { describeStep, type Plan } from '../commands.ts';
 import { readSnapshot, runInTerminal, runningChild, type Runner } from '../portler.ts';
 import { App, type Host, type Screen } from './app.ts';
@@ -101,6 +102,7 @@ export function startApp(options: StartOptions): Promise<number> {
   const host: Host = {
     home: options.home,
     requestRender: () => tui.requestRender(),
+    copy: (text) => copyText(text, { env: process.env, platform: process.platform, write: (data) => terminal.write(data), run: runTool }),
     quit: (code) => {
       hide();
       finish(code);
@@ -125,7 +127,11 @@ export function startApp(options: StartOptions): Promise<number> {
       for (const [index, step] of plan.steps.entries()) {
         process.stdout.write(`\n${bold('$ ' + describeStep(step, options.home))}\n`);
         code = await runInTerminal(options.runner, step);
-        if (code !== 0) break;
+        if (code !== 0) {
+          const left = plan.steps.slice(index + 1);
+          if (left.length > 0) process.stdout.write(`\n${dim(['Not run:', ...left.map((next) => '$ ' + describeStep(next, options.home))].join('\n'))}\n`);
+          break;
+        }
         if (index === 0 && plan.confirmAfterFirst && plan.steps.length > 1) {
           process.stdout.write(`\n${bold(plan.confirmAfterFirst)} [y/N] `);
           const answer = await waitForKey();

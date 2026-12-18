@@ -1,6 +1,8 @@
 import path from 'node:path';
+import { visibleWidth } from '@earendil-works/pi-tui';
 import {
   planDown,
+  planGroup,
   planLogs,
   planRemoveVolume,
   planRestart,
@@ -9,28 +11,30 @@ import {
   shareTargetProblem,
   shellQuote,
   planRetry,
+  type GroupAction,
   type Outcome,
   type Plan,
   type Relaunch,
   type UpChoice,
 } from '../commands.ts';
+import { currentSettings, runningServices, setLabel, shortPath, title, volumeSetsFor, type Project, type Volume } from '../data.ts';
 import {
-  currentSettings,
-  matchesFilter,
-  projectRow,
-  runningServices,
-  setLabel,
-  shortPath,
-  sortProjects,
-  sortVolumes,
-  volumeProject,
-  volumeRow,
-  volumeSetsFor,
-  type Project,
-  type Volume,
-} from '../data.ts';
+  filterGroups,
+  filterVolumeGroups,
+  groupProjects,
+  groupState,
+  groupVolumes,
+  groupWhere,
+  instanceRow,
+  instanceWhere,
+  volumeGroupState,
+  volumeInstance,
+  type Instance,
+  type ProjectGroup,
+  type VolumeGroup,
+} from '../groups.ts';
 import type { App, PickerOption, Screen } from './app.ts';
-import { fitColumns, tableLine, windowStart, type Column } from './table.ts';
+import { COLUMN_GAP, fitColumns, tableLine, windowStart, type Column } from './table.ts';
 import { stateColor } from './theme.ts';
 
 /** Every service the failed relaunch would start runs again. */
@@ -40,7 +44,7 @@ function retryDone(project: Project, relaunch: Relaunch): boolean {
 }
 
 /** Keys that act on the selected row. */
-const ACTION_KEYS = ['enter', 'right', 'u', 'd', 'r', 'x', 'delete'];
+const ACTION_KEYS = ['enter', 'right', 'space', 'c', 'u', 'd', 'r', 'x', 'delete'];
 
 /** Selection, filter and scrolling shared by the two lists. */
 class ListState {
@@ -113,6 +117,12 @@ class ListState {
   }
 }
 
+/** The widths of a header row: the columns between the first and the last as one. */
+function headerWidths(widths: readonly number[]): [number, number, number] {
+  const between = widths.slice(1, -1).filter((width) => width > 0);
+  return [widths[0]!, between.reduce((sum, width) => sum + width, 0) + COLUMN_GAP * Math.max(0, between.length - 1), widths.at(-1)!];
+}
+
 function header(app: App, title: string, detail: string): string[] {
   const { theme } = app;
   const status = app.loading ? theme.dim('  loading' + (theme.ellipsis === '…' ? '…' : '...')) : '';
@@ -137,9 +147,11 @@ function renderTable(
   top: string[],
   style: (row: number, column: number, text: string) => string,
   keys: readonly string[],
+  /** Rows that are a project's header: their first and last cells stay in their columns, and `text` takes the ones between. */
+  headers: ReadonlyMap<number, { text: string; style: (text: string) => string }>,
 ): { lines: string[]; rowLine: number } {
   const { theme } = app;
-  const widths = fitColumns(columns, rows, width);
+  const widths = fitColumns(columns, rows, width, 2, Math.max(0, ...[...headers.values()].map((head) => visibleWidth(head.text))));
   const lines = [...top, '  ' + theme.bold(tableLine(columns.map((column) => column.header), widths, undefined, theme.ellipsis))];
   const rowLine = lines.length;
   const filterLine = list.filterLine(app);
@@ -149,7 +161,13 @@ function renderTable(
   rows.slice(list.start, list.start + room).forEach((row, offset) => {
     const index = list.start + offset;
     const selected = index === list.selected;
-    const text = tableLine(row, widths, (column, cell) => (selected && column === 0 ? theme.inverse(cell) : style(index, column, cell)), theme.ellipsis);
+    const head = headers.get(index);
+    const text = head
+      ? tableLine([row[0]!, head.text, row.at(-1)!], headerWidths(widths), (column, cell) =>
+          column === 0 ? (selected ? theme.inverse(cell) : theme.bold(cell)) : column === 1 ? head.style(cell) : theme.dim(cell),
+          theme.ellipsis,
+        )
+      : tableLine(row, widths, (column, cell) => (selected && column === 0 ? theme.inverse(cell) : style(index, column, cell)), theme.ellipsis);
     lines.push((selected ? theme.cyan('> ') : '  ') + text);
   });
   if (rows.length === 0) lines.push(theme.dim(list.filter ? '  nothing matches the filter' : app.loading ? '' : '  nothing here yet'));
@@ -157,86 +175,189 @@ function renderTable(
   return { lines, rowLine };
 }
 
-const PROJECT_COLUMNS: Column[] = [
-  { header: 'PROJECT', flexible: true, min: 10 },
-  { header: 'STATE' },
-  { header: 'SERVICES' },
-  { header: 'VOLUME SET', flexible: true, min: 8 },
-  { header: 'SHARED', optional: true },
-  { header: 'FOLDER', flexible: true, min: 12, optional: true },
-];
-
-export class ProjectListScreen implements Screen {
-  private readonly list = new ListState();
+/** What the two lists share: projects with rows under them, which fold, filter, and follow the selection. */
+abstract class GroupedScreen<Group, Item> implements Screen {
+  protected readonly list = new ListState();
   private rowLine = 0;
 
-  private projects(app: App): Project[] {
-    const all = sortProjects(app.snapshot?.ps.projects ?? []);
-    return all.filter((project) => matchesFilter(this.list.filter, project.name, project.dir));
+  protected abstract groups(app: App): Group[];
+  protected abstract items(group: Group): readonly Item[];
+  /** Identifies a row across reloads. */
+  protected abstract key(row: Row<Group, Item>): string;
+  protected abstract startsOpen(group: Group): boolean;
+  protected abstract columns: readonly Column[];
+  protected abstract cells(app: App, row: Row<Group, Item>): string[];
+  protected abstract headerText(app: App, group: Group): { text: string; style: (text: string) => string };
+  protected abstract cellStyle(app: App, item: Item, cells: readonly string[], column: number): (text: string) => string;
+  protected abstract top(app: App): string[];
+  /** What left the list, for the message. */
+  protected abstract noun: string;
+  protected abstract act(app: App, key: string, row: Row<Group, Item> | undefined): void;
+  abstract keys(app: App): string;
+
+  /** With a filter, everything it keeps shows, folded or not. */
+  protected isOpen(app: App, group: Group): boolean {
+    const initial = this.startsOpen(group);
+    return app.isOpen(`${this.noun}:${this.key({ group })}`, initial) || this.list.filter !== '';
   }
 
-  private selectedProject(app: App): Project | undefined {
-    return this.projects(app)[this.list.selected];
+  protected rows(app: App): Array<Row<Group, Item>> {
+    return this.groups(app).flatMap((group) => [{ group }, ...(this.isOpen(app, group) ? this.items(group).map((item) => ({ group, item })) : [])]);
+  }
+
+  protected selectedRow(app: App): Row<Group, Item> | undefined {
+    return this.rows(app)[this.list.selected];
+  }
+
+  protected setOpen(app: App, group: Group, open: boolean, select: Row<Group, Item> = { group }): void {
+    app.setOpen(`${this.noun}:${this.key({ group })}`, open);
+    const keys = this.rows(app).map((row) => this.key(row));
+    this.list.select(Math.max(0, keys.indexOf(this.key(select))), keys);
   }
 
   render(app: App, width: number, height: number): string[] {
-    const volumes = app.snapshot?.volumes?.volumes ?? [];
-    const projects = this.projects(app);
-    const rows = projects.map((project) => {
-      const row = projectRow(project, volumes, app.host.home);
-      return [row.name, row.state, row.services, row.volumeSet, row.shared, row.folder];
+    const { theme } = app;
+    const rows = this.rows(app);
+    const cells = rows.map((row) => {
+      const [first, ...rest] = this.cells(app, row);
+      return [row.item === undefined ? `${this.isOpen(app, row.group) ? theme.unfolded : theme.folded} ${first}` : `    ${first}`, ...rest];
     });
-    const top = [...header(app, 'Portler', 'projects on this machine'), ...warnings(app), ''];
+    const headers = new Map(rows.flatMap((row, index) => (row.item === undefined ? [[index, this.headerText(app, row.group)] as const] : [])));
     const table = renderTable(
-      app,
-      this.list,
-      PROJECT_COLUMNS,
-      rows,
-      width,
-      height,
-      top,
-      (index, column, cell) => (column === 1 ? stateColor(app.theme, rows[index]![1]!)(cell) : cell),
-      projects.map((project) => project.dir),
+      app, this.list, this.columns, cells, width, height, [...this.top(app), ...warnings(app), ''],
+      (index, column, cell) => this.cellStyle(app, rows[index]!.item!, cells[index]!, column)(cell),
+      rows.map((row) => this.key(row)),
+      headers,
     );
     this.rowLine = table.rowLine;
     return table.lines;
   }
 
-  keys(): string {
-    if (this.list.typing) return 'type to filter   enter done   esc done';
-    return 'enter open  u up  d down  r restart  v volumes  / filter  R reload  q quit';
-  }
-
   handleKey(app: App, key: string): void {
     // A reload may have sorted the list since the last frame: act on the row that is selected, not on its old place.
-    const kept = this.list.follow(this.projects(app).map((project) => project.dir));
+    const rows = this.rows(app);
+    const kept = this.list.follow(rows.map((row) => this.key(row)));
     if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
       this.list.lost = false;
-      app.say('The selected project left the list; check the selection and press again');
+      app.say(`The selected ${this.noun} left the list; check the selection and press again`);
       return;
     }
-    if (this.list.key(key, this.projects(app).length)) return;
-    const project = this.selectedProject(app);
-    if (key === 'q' || key === 'escape') app.host.quit(0);
-    else if (key === 'v') app.push(new VolumesScreen());
-    else if (key === 'R') void app.host.reload();
-    else if (!project) return;
-    else if (key === 'enter' || key === 'right') app.push(new ProjectScreen(project.dir));
-    else if (key === 'u') app.act(planUp(project, { services: [], volumeSet: undefined, share: undefined }, app.snapshot?.volumes?.volumes));
-    else if (key === 'd') app.act(planDown(project));
-    else if (key === 'r') app.act(planRestart(project));
+    if (this.list.key(key, rows.length)) return;
+    const row = rows[this.list.selected];
+    if (key === 'space' && row) {
+      if (this.list.filter) app.say('Clear the filter (esc) to fold projects');
+      else this.setOpen(app, row.group, !this.isOpen(app, row.group));
+    } else this.act(app, key, row);
   }
 
   click(app: App, line: number): void {
     const index = this.list.start + line - this.rowLine;
-    if (line < this.rowLine || index >= this.projects(app).length) return;
-    const projects = this.projects(app);
-    if (index === this.list.selected) app.push(new ProjectScreen(projects[index]!.dir));
-    else this.list.select(index, projects.map((project) => project.dir));
+    const rows = this.rows(app);
+    if (line < this.rowLine || index >= rows.length) return;
+    if (index === this.list.selected) this.act(app, 'enter', rows[index]);
+    else this.list.select(index, rows.map((row) => this.key(row)));
   }
 
   wheel(app: App, delta: number): void {
-    this.list.key(delta > 0 ? 'down' : 'up', this.projects(app).length);
+    this.list.key(delta > 0 ? 'down' : 'up', this.rows(app).length);
+  }
+}
+
+/** A project's header row, or one of the rows under it. */
+interface Row<Group, Item> {
+  group: Group;
+  item?: Item;
+}
+
+const GROUP_ACTIONS: Record<string, GroupAction> = { u: 'start', d: 'stop', r: 'restart' };
+
+export class ProjectListScreen extends GroupedScreen<ProjectGroup, Instance> {
+  protected noun = 'project';
+  protected columns: Column[] = [
+    { header: 'INSTANCE', flexible: true, min: 14 },
+    { header: 'STATUS' },
+    { header: 'SERVICES' },
+    { header: 'SET', flexible: true, min: 6 },
+    { header: 'SHARE', optional: true },
+    { header: 'WHERE', flexible: true, min: 14, optional: true },
+  ];
+
+  private volumes(app: App): Volume[] {
+    return app.snapshot?.volumes?.volumes ?? [];
+  }
+
+  private all(app: App): ProjectGroup[] {
+    return groupProjects(app.snapshot?.ps.projects ?? [], this.volumes(app));
+  }
+
+  protected groups(app: App): ProjectGroup[] {
+    return filterGroups(this.all(app), this.list.filter);
+  }
+
+  protected items(group: ProjectGroup): readonly Instance[] {
+    return group.instances;
+  }
+
+  protected key(row: Row<ProjectGroup, Instance>): string {
+    return row.item ? row.item.project.dir : `project:${row.group.main}`;
+  }
+
+  protected startsOpen(group: ProjectGroup): boolean {
+    return groupState(group).state !== 'stopped';
+  }
+
+  protected top(app: App): string[] {
+    return header(app, 'Portler', 'projects on this machine');
+  }
+
+  protected headerText(app: App, group: ProjectGroup): { text: string; style: (text: string) => string } {
+    const { state, text } = groupState(group);
+    return { text, style: stateColor(app.theme, state) };
+  }
+
+  protected cells(app: App, { group, item }: Row<ProjectGroup, Instance>): string[] {
+    if (!item) return [group.name, '', '', '', '', groupWhere(group, app.host.home)];
+    const row = instanceRow(item.project, this.volumes(app));
+    return ['  '.repeat(item.depth) + item.name, row.state, row.services, row.volumeSet, row.share, instanceWhere(item, app.host.home)];
+  }
+
+  protected cellStyle(app: App, _item: Instance, cells: readonly string[], column: number): (text: string) => string {
+    return column === 1 ? stateColor(app.theme, cells[1]!) : column === 5 ? app.theme.dim : (text) => text;
+  }
+
+  keys(app: App): string {
+    if (this.list.typing) return 'type to filter   enter done   esc done';
+    const all = this.selectedRow(app)?.item ? '' : ' all';
+    return `enter open  space fold/unfold  u up${all}  d down${all}  r restart${all}  v volumes  / filter  c copy path  q quit  R reload`;
+  }
+
+  protected act(app: App, key: string, row: Row<ProjectGroup, Instance> | undefined): void {
+    if (key === 'q' || key === 'escape') app.host.quit(0);
+    else if (key === 'v') app.push(new VolumesScreen());
+    else if (key === 'R') void app.host.reload();
+    else if (!row) return;
+    else if (key === 'c') app.copy(row.item ? row.item.project.dir : row.group.main);
+    else if (row.item) {
+      const { project } = row.item;
+      if (key === 'enter' || key === 'right') app.push(new ProjectScreen(project.dir));
+      else if (key === 'u') app.act(planUp(project, { services: [], volumeSet: undefined, share: undefined }, this.volumes(app)));
+      else if (key === 'd') app.act(planDown(project));
+      else if (key === 'r') app.act(planRestart(project));
+    } else {
+      // All of the project's checkouts, also the ones a filter hides: the question names them.
+      const group = this.all(app).find((candidate) => candidate.main === row.group.main)!;
+      const action = GROUP_ACTIONS[key];
+      if (action) app.act(planGroup(action, group, this.volumes(app)));
+      else if (key === 'enter' || key === 'right') this.open(app, group);
+    }
+  }
+
+  /** The main checkout, or a project's only instance. One whose main checkout never ran shows its instances instead. */
+  private open(app: App, group: ProjectGroup): void {
+    const main = group.instances.find((instance) => instance.checkout.kind === 'main') ?? (group.instances.length === 1 ? group.instances[0] : undefined);
+    if (main) app.push(new ProjectScreen(main.project.dir));
+    else if (this.list.filter) app.say(`Portler never ran in ${group.name}'s main checkout; open one of its instances`);
+    else this.setOpen(app, group, true, { group, item: group.instances[0]! });
   }
 }
 
@@ -323,7 +444,7 @@ export class ProjectScreen implements Screen {
     const state = !app.snapshot ? '' : project.folder === 'gone' ? 'folder gone' : project.status;
     const loading = app.loading ? theme.dim('  loading' + (theme.ellipsis === '…' ? '…' : '...')) : '';
     const lines = [
-      `${theme.bold(project.name)}  ${stateColor(theme, project.folder === 'gone' ? 'gone' : project.status)(state)}  ${theme.dim(shortPath(project.dir, app.host.home))}${loading}`,
+      `${theme.bold(title(project))}  ${stateColor(theme, project.folder === 'gone' ? 'gone' : project.status)(state)}  ${theme.dim(shortPath(project.dir, app.host.home))}${loading}`,
       ...warnings(app),
       ...(project.config.error ? [theme.red('portler.yml: ' + project.config.error)] : []),
       ...(project.projectUrl ? [theme.dim('proxy ') + project.projectUrl] : []),
@@ -385,7 +506,7 @@ export class ProjectScreen implements Screen {
     const project = this.project(app);
     const dead = project.services.some((service) => service.status === 'dead');
     const run = runningServices(project).length > 0 ? '  d down  r restart  l logs' : dead ? '  r restart  l logs' : '  l logs';
-    return `space pick  enter change  u up${run}  v volumes  ${back}`;
+    return `space pick  enter change  u up${run}  v volumes  c copy path  ${back}`;
   }
 
   private cursorService(app: App): string | undefined {
@@ -414,7 +535,8 @@ export class ProjectScreen implements Screen {
     else if (key === 'l') app.act(planLogs(project, this.cursorService(app)));
     else if (key === 'v') app.push(new VolumesScreen());
     else if (key === 'R') void app.host.reload();
-    else if (key === 'c') {
+    else if (key === 'c') app.copy(this.dir);
+    else if (key === 'backspace') {
       // Back to what runs: no picked services, volume set or share.
       this.picked.clear();
       this.volumeSet = undefined;
@@ -478,85 +600,82 @@ export class ProjectScreen implements Screen {
   }
 }
 
-const VOLUME_COLUMNS: Column[] = [
-  { header: 'VOLUME', flexible: true, min: 10 },
-  { header: 'SET', flexible: true, min: 6 },
-  { header: 'PROJECT', flexible: true, min: 8 },
-  { header: 'USE' },
-  { header: 'SIZE', optional: true },
-  { header: 'OWNER', flexible: true, min: 12, optional: true },
-];
+export class VolumesScreen extends GroupedScreen<VolumeGroup, Volume> {
+  protected noun = 'volume';
+  protected columns: Column[] = [
+    { header: 'VOLUME', flexible: true, min: 14 },
+    { header: 'SET', flexible: true, min: 6 },
+    { header: 'USE' },
+    { header: 'SIZE', optional: true },
+    { header: 'INSTANCE', flexible: true, min: 12 },
+  ];
 
-export class VolumesScreen implements Screen {
-  private readonly list = new ListState();
-  private rowLine = 0;
-
-  private volumes(app: App): Volume[] {
-    const projects = app.snapshot?.ps.projects ?? [];
-    return sortVolumes(app.snapshot?.volumes?.volumes ?? []).filter((volume) =>
-      matchesFilter(this.list.filter, volume.fullName, volume.owner, volume.volumeSet, volumeProject(volume, projects)),
-    );
+  protected groups(app: App): VolumeGroup[] {
+    return filterVolumeGroups(groupVolumes(app.snapshot?.volumes?.volumes ?? [], app.host.home), this.list.filter);
   }
 
-  render(app: App, width: number, height: number): string[] {
-    const { theme } = app;
-    const projects = app.snapshot?.ps.projects ?? [];
-    const volumes = this.volumes(app);
-    const rows = volumes.map((volume) => {
-      const row = volumeRow(volume, projects, app.host.home);
-      return [row.volume, row.set, row.project, row.use, row.size, row.owner];
-    });
+  protected items(group: VolumeGroup): readonly Volume[] {
+    return group.volumes;
+  }
+
+  protected key(row: Row<VolumeGroup, Volume>): string {
+    return row.item ? row.item.fullName : `project:${row.group.key}`;
+  }
+
+  protected startsOpen(group: VolumeGroup): boolean {
+    return volumeGroupState(group).used;
+  }
+
+  protected top(app: App): string[] {
     const all = app.snapshot?.volumes?.volumes ?? [];
     const unused = all.filter((volume) => volume.use === 'none').length;
-    const summary = app.snapshot?.volumes ? `${all.length} Portler volumes, ${unused} unused` : app.loading ? '' : 'volumes cannot be listed';
-    const top = [...header(app, 'All volumes', summary), ...warnings(app), ''];
-    const detailLines = 2;
-    const table = renderTable(app, this.list, VOLUME_COLUMNS, rows, width, height - detailLines, top, (index, column, cell) => {
-      if (column === 3) return stateColor(theme, rows[index]![3] === 'none' ? 'stopped' : rows[index]![3]!)(cell);
-      if (column === 5 && volumes[index]!.ownerFolder === 'gone') return theme.red(cell);
-      return cell;
-    }, volumes.map((volume) => volume.fullName));
-    this.rowLine = table.rowLine;
-    const selected = volumes[this.list.selected];
-    const detail = selected ? this.detail(app, selected) : [];
-    return [...table.lines, '', ...detail];
+    return header(app, 'All volumes', app.snapshot?.volumes ? `${all.length} Portler volumes, ${unused} unused` : app.loading ? '' : 'volumes cannot be listed');
   }
 
-  private detail(app: App, volume: Volume): string[] {
+  protected headerText(app: App, group: VolumeGroup): { text: string; style: (text: string) => string } {
+    const { used, text } = volumeGroupState(group);
+    return { text, style: used ? app.theme.green : app.theme.dim };
+  }
+
+  protected cells(_app: App, { group, item }: Row<VolumeGroup, Volume>): string[] {
+    if (!item) return [group.name, '', '', '', group.where];
+    return [item.name ?? item.fullName, item.volumeSet ?? (item.ownerKind === 'folder' ? 'base' : '-'), item.use, item.size ?? '-', volumeInstance(item)];
+  }
+
+  protected cellStyle(app: App, item: Volume, cells: readonly string[], column: number): (text: string) => string {
+    if (column === 2) return stateColor(app.theme, cells[2] === 'none' ? 'stopped' : cells[2]!);
+    return column === 4 && item.ownerFolder === 'gone' ? app.theme.red : (text) => text;
+  }
+
+  override render(app: App, width: number, height: number): string[] {
+    const lines = super.render(app, width, height - 2);
+    const volume = this.selectedRow(app)?.item;
+    return volume ? [...lines, '', this.detail(app, volume)] : lines;
+  }
+
+  private detail(app: App, volume: Volume): string {
     const { theme } = app;
     const users = volume.users.map((user) => `${user.container} (${user.state}${user.service ? ', ' + user.service : ''})`);
-    return [theme.dim(volume.fullName) + (users.length > 0 ? theme.dim('  used by ') + users.join(', ') : '')];
+    const owner = volume.ownerKind === 'folder' && volume.owner ? theme.dim('  of ') + shortPath(volume.owner, app.host.home) : '';
+    return theme.dim(volume.fullName) + owner + (users.length > 0 ? theme.dim('  used by ') + users.join(', ') : '');
   }
 
-  keys(): string {
+  keys(app: App): string {
     if (this.list.typing) return 'type to filter   enter done   esc done';
-    return 'x remove   / filter   R reload   esc back';
+    return `${this.selectedRow(app)?.item ? 'x remove  ' : ''}space fold/unfold  / filter  c copy path  R reload  esc back`;
   }
 
-  handleKey(app: App, key: string): void {
-    const volumes = this.volumes(app);
-    const kept = this.list.follow(volumes.map((volume) => volume.fullName));
-    if (!kept && !this.list.typing && ACTION_KEYS.includes(key)) {
-      this.list.lost = false;
-      app.say('The selected volume left the list; check the selection and press again');
-      return;
-    }
-    if (this.list.key(key, volumes.length)) return;
+  protected act(app: App, key: string, row: Row<VolumeGroup, Volume> | undefined): void {
     if (key === 'escape' || key === 'q' || key === 'left') app.back();
     else if (key === 'R') void app.host.reload();
-    else if (key === 'x' || key === 'delete') {
-      const volume = volumes[this.list.selected];
-      if (volume) app.act(planRemoveVolume(volume, app.host.home));
-    }
-  }
-
-  click(app: App, line: number): void {
-    const index = this.list.start + line - this.rowLine;
-    const volumes = this.volumes(app);
-    if (line >= this.rowLine && index < volumes.length) this.list.select(index, volumes.map((volume) => volume.fullName));
-  }
-
-  wheel(app: App, delta: number): void {
-    this.list.key(delta > 0 ? 'down' : 'up', this.volumes(app).length);
+    else if (!row) return;
+    else if (key === 'c') {
+      const dir = row.item ? (row.item.ownerKind === 'folder' ? row.item.owner : null) : row.group.dir;
+      if (dir) app.copy(dir);
+      else app.say('Portler knows no folder for it');
+    } else if (key === 'x' || key === 'delete') {
+      if (row.item) app.act(planRemoveVolume(row.item, app.host.home));
+      else app.say('Pick one volume to remove');
+    } else if (key === 'enter' && !row.item && !this.list.filter) this.setOpen(app, row.group, !this.isOpen(app, row.group));
   }
 }

@@ -353,6 +353,7 @@ describe('volumes --all', () => {
     assert.deepEqual(byName.get('portler-shop-abc-db'), {
       fullName: 'portler-shop-abc-db', name: 'db', volumeSet: null, owner: '/nowhere/shop', ownerKind: 'folder', ownerFolder: 'gone',
       source: null, size: '12MB', use: 'running', users: [{ container: 'shop-db', state: 'running', project: '/nowhere/shop', service: 'db' }],
+      checkout: null,
     });
     assert.equal(byName.get('portler-shop-abc-db--demo')!.use, 'stopped');
     assert.equal(byName.get('portler-shop-abc-db--demo')!.volumeSet, 'demo');

@@ -20,10 +20,23 @@ export interface Service {
   startedAt: string | null;
 }
 
+/** Which project a checkout belongs to: the same `main` is the same project. */
+export interface Checkout {
+  kind: 'main' | 'worktree' | 'workspace' | null;
+  name: string | null;
+  project: string;
+  main: string;
+  source: string | null;
+  sourceName: string | null;
+  target: boolean;
+}
+
 export interface Project {
   name: string;
   dir: string;
   folder: 'present' | 'gone' | 'unknown';
+  /** `null` when not known; absent from an older Portler. */
+  checkout?: Checkout | null;
   status: 'running' | 'stopped' | 'unknown';
   config: { file: string | null; error: string | null };
   projectUrl: string | null;
@@ -52,6 +65,7 @@ export interface Volume {
   ownerKind: 'folder' | 'name' | 'unknown' | null;
   ownerFolder: 'present' | 'gone' | 'unknown' | null;
   source: string | null;
+  checkout?: Checkout | null;
   size: string | null;
   use: 'running' | 'stopped' | 'none' | 'unknown';
   users: VolumeUser[];
@@ -113,6 +127,13 @@ export function shortPath(dir: string, home: string): string {
   return dir;
 }
 
+/** What messages call a project: `shop`, or `shop / checkout-flow` for a worktree or workspace of it. */
+export function title(project: Project): string {
+  const { checkout } = project;
+  if (!checkout) return project.name;
+  return checkout.kind === 'main' || !checkout.name ? checkout.project : `${checkout.project} / ${checkout.name}`;
+}
+
 export function runningServices(project: Project): Service[] {
   return project.services.filter((service) => service.status === 'running');
 }
@@ -164,35 +185,6 @@ export function projectState(project: Project): ProjectState {
   return project.status;
 }
 
-export interface ProjectRow {
-  name: string;
-  state: ProjectState;
-  services: string;
-  volumeSet: string;
-  shared: string;
-  folder: string;
-}
-
-export function projectRow(project: Project, volumes: readonly Volume[], home: string): ProjectRow {
-  const running = runningServices(project);
-  const settings = currentSettings(project, volumes);
-  const folderNote = project.folder === 'gone' ? ' (gone)' : project.config.error ? ' (portler.yml cannot be loaded)' : '';
-  return {
-    name: project.name,
-    state: projectState(project),
-    services: running.length > 0 ? `${running.length}/${project.services.length}` : '-',
-    volumeSet: setLabel(settings.volumeSet),
-    shared: settings.share ?? '-',
-    folder: shortPath(project.dir, home) + folderNote,
-  };
-}
-
-/** Running projects first, then by name. */
-export function sortProjects(projects: readonly Project[]): Project[] {
-  const rank = (project: Project): number => (project.status === 'running' ? 0 : project.status === 'unknown' ? 1 : 2);
-  return [...projects].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name) || a.dir.localeCompare(b.dir));
-}
-
 /** Case-insensitive match on the project's name or folder. */
 export function matchesFilter(filter: string, ...fields: Array<string | null>): boolean {
   const needle = filter.trim().toLowerCase();
@@ -205,47 +197,4 @@ export function volumeSetsFor(dir: string, volumes: readonly Volume[]): Array<st
   const owned = volumes.filter((volume) => volume.ownerKind === 'folder' && volume.owner === dir);
   const sets = new Set(owned.map((volume) => volume.volumeSet));
   return [...sets].sort((a, b) => (a === null ? -1 : b === null ? 1 : a.localeCompare(b)));
-}
-
-/** The project a volume belongs to, as the list shows it. */
-export function volumeProject(volume: Volume, projects: readonly Project[]): string {
-  if (volume.ownerKind === 'folder' && volume.owner) {
-    return projects.find((project) => project.dir === volume.owner)?.name ?? path.basename(volume.owner);
-  }
-  if (volume.ownerKind === 'name' && volume.owner) return volume.owner;
-  return '-';
-}
-
-export interface VolumeRow {
-  volume: string;
-  set: string;
-  project: string;
-  use: string;
-  size: string;
-  owner: string;
-}
-
-export function volumeRow(volume: Volume, projects: readonly Project[], home: string): VolumeRow {
-  let owner = '-';
-  if (volume.ownerKind === 'folder' && volume.owner) {
-    owner = shortPath(volume.owner, home) + (volume.ownerFolder === 'gone' ? ' (gone)' : volume.ownerFolder === 'unknown' ? ' (cannot check)' : '');
-  } else if (volume.ownerKind === 'name') {
-    owner = 'production name';
-  } else if (volume.ownerKind === 'unknown') {
-    owner = 'labels unread';
-  }
-  return {
-    volume: volume.name ?? volume.fullName,
-    set: volume.volumeSet ?? '-',
-    project: volumeProject(volume, projects),
-    use: volume.use,
-    size: volume.size ?? '-',
-    owner,
-  };
-}
-
-/** Volumes in use first, then by project and name. */
-export function sortVolumes(volumes: readonly Volume[]): Volume[] {
-  const rank = (volume: Volume): number => ({ running: 0, stopped: 1, unknown: 2, none: 3 })[volume.use] ?? 4;
-  return [...volumes].sort((a, b) => rank(a) - rank(b) || (a.owner ?? '').localeCompare(b.owner ?? '') || a.fullName.localeCompare(b.fullName));
 }

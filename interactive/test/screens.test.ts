@@ -28,6 +28,12 @@ class FakeHost implements Host {
     this.quitWith = code;
   }
   requestRender(): void {}
+  copied: string[] = [];
+  clipboard = true;
+  async copy(text: string): Promise<boolean> {
+    this.copied.push(text);
+    return this.clipboard;
+  }
 }
 
 function start(first: Screen = new ProjectListScreen()): { app: App; host: FakeHost } {
@@ -50,14 +56,15 @@ function type(app: App, ...keys: string[]): void {
 }
 
 describe('project list', () => {
-  it('lists running projects first, with services, volume set, share and folder', () => {
+  it('lists running projects first, each with its checkouts, services, volume set and share', () => {
     const { app } = start();
     const lines = app.render(100, 24);
-    assert.match(lines[2]!, /PROJECT\s+STATE\s+SERVICES\s+VOLUME SET\s+SHARED\s+FOLDER/);
-    assert.match(lines[3]!, /^> shop\s+running\s+1\/2\s+-\s+-\s+~\/dev\/shop/);
-    assert.match(lines[4]!, /^  todo\s+running\s+2\/2\s+work-123\s+tailscale\s+~\/dev\/todo/);
-    assert.match(text(app), /blog\s+gone.*~\/dev\/blog \(gone\)/);
-    assert.match(lines.at(-1)!, /enter open\s+u up\s+d down/);
+    assert.match(lines[2]!, /INSTANCE\s+STATUS\s+SERVICES\s+SET\s+SHARE\s+WHERE/);
+    assert.match(lines[3]!, /^> ▾ shop\s+1 of 1 running\s+~\/dev\/shop/);
+    assert.match(lines[4]!, /^ {6}main\s+running\s+1\/2\s+-\s+-\s+main checkout/);
+    assert.match(lines[6]!, /^ {6}main\s+running\s+2\/2\s+work-123\s+tailscale\s+main checkout/);
+    assert.match(text(app), /▸ blog\s+stopped\s+folder gone {2}~\/dev\/blog/);
+    assert.match(lines.at(-1)!, /R reload/);
     assert.equal(lines.length, 24);
   });
 
@@ -66,13 +73,13 @@ describe('project list', () => {
     for (const width of [60, 40, 24]) {
       for (const line of app.render(width, 20)) assert.ok(visibleWidth(line) <= width, `${width}: "${line}"`);
     }
-    assert.doesNotMatch(app.render(40, 20).join('\n'), /FOLDER/);
+    assert.doesNotMatch(app.render(40, 20).join('\n'), /WHERE/);
   });
 
   it('filters by name or folder', () => {
     const { app } = start();
     type(app, '/', 'o', 'l', 'd', ENTER);
-    assert.match(text(app), /> old-app/);
+    assert.match(text(app), /> ▾ old-app/);
     assert.doesNotMatch(text(app), /todo/);
     assert.match(text(app), /filter: old/);
     type(app, ESC);
@@ -81,7 +88,7 @@ describe('project list', () => {
 
   it('asks before down, then runs portler down in the project folder', () => {
     const { app, host } = start();
-    type(app, DOWN, 'd');
+    type(app, DOWN, DOWN, DOWN, 'd');
     assert.match(text(app), /Stop todo \(2 services\)\?/);
     assert.match(text(app), /\$ cd ~\/dev\/todo && portler down/);
     type(app, 'n');
@@ -99,15 +106,16 @@ describe('project list', () => {
 
   it('opens a project with enter or a click on the selected row, and quits with q', () => {
     const { app, host } = start();
+    const screen = (): Screen => app.screen;
     type(app, DOWN, ENTER);
-    assert.ok(app.screen instanceof ProjectScreen);
+    assert.ok(screen() instanceof ProjectScreen);
     type(app, ESC);
-    assert.ok(app.screen instanceof ProjectListScreen);
+    assert.ok(screen() instanceof ProjectListScreen);
     text(app);
-    app.click(5);
-    assert.ok(app.screen instanceof ProjectListScreen, 'the first click selects');
-    app.click(5);
-    assert.ok(app.screen instanceof ProjectScreen);
+    app.click(7);
+    assert.ok(screen() instanceof ProjectListScreen, 'the first click selects');
+    app.click(7);
+    assert.ok(screen() instanceof ProjectScreen);
     assert.equal((app.screen as ProjectScreen).dir, `${HOME}/dev/blog`);
     type(app, ESC, 'q');
     assert.equal(host.quitWith, 0);
@@ -184,22 +192,28 @@ describe('project screen', () => {
 });
 
 describe('all volumes', () => {
-  it('lists every volume with its project, set, use and owner, in use first', () => {
+  it('lists every volume under its project, with set, use and checkout, projects in use first', () => {
     const { app } = start(new VolumesScreen());
     const lines = app.render(120, 24);
     assert.match(lines[0]!, /All volumes\s+7 Portler volumes, 5 unused/);
-    assert.match(lines[3]!, /^> db-data\s+work-123\s+todo\s+running/);
-    assert.match(lines.join('\n'), /cache\s+-\s+old-app\s+stopped/);
-    assert.match(lines.join('\n'), /data\s+-\s+blog\s+none\s+1MB\s+~\/dev\/blog \(gone\)/);
-    assert.match(lines.join('\n'), /website\s+-\s+site\s+none\s+1MB\s+production name/);
-    assert.match(lines.join('\n'), /used by portler-todo-abc-db \(running, db\)/);
+    assert.match(lines[3]!, /^> ▾ old-app\s+1 volume, 1 in use\s+~\/dev\/old-app/);
+    assert.match(lines[4]!, /^ {6}cache\s+base\s+stopped\s+1MB\s+main$/);
+    assert.match(lines[5]!, /▾ todo\s+4 volumes, 1 in use\s+~\/dev\/todo/);
+    assert.match(lines[9]!, /db-data\s+base\s+none\s+1MB\s+todo-wt \(folder gone\)/, 'a gone checkout stays under its project');
+    assert.match(lines.join('\n'), /▸ blog\s+1 volume, none in use\s+folder gone {2}~\/dev\/blog/);
+    assert.match(lines.join('\n'), /▸ site\s+1 volume, none in use\s+production name/);
+    type(app, '/', ...'work-123'.split(''), ENTER, DOWN);
+    const shown = app.render(160, 24).join('\n');
+    assert.match(shown, /of ~\/dev\/todo {2}used by portler-todo-abc-db \(running, db\)/);
   });
 
   it('refuses to remove a volume in use, and asks before removing an unused one', () => {
     const { app, host } = start(new VolumesScreen());
     type(app, 'x');
+    assert.match(text(app, 120), /Pick one volume/);
+    type(app, '/', ...'work-123'.split(''), ENTER, DOWN, 'x');
     assert.match(text(app, 120), /in use by portler-todo-abc-db/);
-    type(app, '/', ...'baseline'.split(''), ENTER, 'x');
+    type(app, ESC, '/', ...'baseline'.split(''), ENTER, DOWN, 'x');
     assert.match(text(app, 120), /Delete volume portler-todo-abc-db-data--baseline/);
     type(app, 'y');
     assert.deepEqual(host.runs[0]!.steps, [{ cwd: TODO.dir, args: ['volumes', 'remove', 'portler-todo-abc-db-data--baseline'] }]);
@@ -225,7 +239,7 @@ describe('after review', () => {
 
   it('drops a pending question when the lists change under it', () => {
     const { app, host } = start();
-    type(app, DOWN, 'd');
+    type(app, DOWN, DOWN, DOWN, 'd');
     assert.match(text(app), /Stop todo/);
     app.setSnapshot({ ps: PS, volumes: VOLUMES, warnings: [] });
     assert.match(text(app), /The lists changed/);
@@ -299,7 +313,7 @@ describe('after review', () => {
     assert.match(text(app), /u runs: portler down && portler up -d/);
   });
 
-  it('clears the picks with c, so u on a crashed stack starts it as it ran', () => {
+  it('clears the picks with backspace, so u on a crashed stack starts it as it ran', () => {
     const crashed = project('cr', { services: [service('db', { status: 'dead' })] });
     const { app } = start(new ProjectScreen(crashed.dir));
     app.setSnapshot({ ps: { projects: [crashed], problems: [] }, volumes: VOLUMES, warnings: [] });
@@ -307,8 +321,8 @@ describe('after review', () => {
     const off = app.render(100, 24).findLastIndex((line) => /off/.test(line));
     app.click(off);
     type(app, 'u');
-    assert.match(text(app), /c clears the picks/);
-    type(app, 'c');
+    assert.match(text(app), /backspace clears the picks/);
+    type(app, '\x7f');
     assert.match(text(app), /u runs: portler restart/);
     assert.match(text(app), /r restart/);
   });
@@ -342,7 +356,7 @@ describe('after review', () => {
   it('refuses an action when the selected project left the list, and acts after it is shown', () => {
     const { app, host } = start();
     type(app, 'G');
-    assert.match(text(app), /> old-app/);
+    assert.match(text(app), /> ▸ old-app/);
     app.setSnapshot({ ps: { projects: PS.projects.slice(1), problems: [] }, volumes: VOLUMES, warnings: [] });
     // A frame drawn in between does not hide that the row left.
     text(app);
@@ -357,7 +371,7 @@ describe('after review', () => {
   it('takes no y typed together with the key that opened the question', () => {
     const { app, host } = start(new VolumesScreen());
     app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume('portler-todo-1-d--x', 'd', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
-    app.render(100, 24);
+    type(app, ' ', DOWN);
     app.handleInput('x');
     app.handleInput('y');
     assert.equal(host.runs.length, 0);
@@ -372,7 +386,7 @@ describe('after review', () => {
     const { app, host } = start(new VolumesScreen());
     const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
     app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
-    type(app, 'x');
+    type(app, ' ', DOWN, 'x');
     assert.match(app.render(20, 5).at(-1)!, /too small/);
     type(app, 'y');
     assert.equal(host.runs.length, 0);
@@ -384,10 +398,10 @@ describe('after review', () => {
   it('acts on the selected project after a reload sorted the list, before it is drawn again', () => {
     const { app, host } = start();
     type(app, 'G');
-    assert.match(text(app), /> old-app/);
+    assert.match(text(app), /> ▸ old-app/);
     const started = { ...PS.projects[0]!, status: 'running' as const, services: [running('app')] };
     app.setSnapshot({ ps: { projects: [started, ...PS.projects.slice(1)], problems: [] }, volumes: VOLUMES, warnings: [] });
-    type(app, 'r');
+    type(app, 'r', 'y');
     assert.equal(host.runs.at(-1)!.steps[0]!.cwd, started.dir);
   });
 
@@ -403,7 +417,7 @@ describe('after review', () => {
     const { app } = start(new VolumesScreen());
     const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
     app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
-    type(app, 'x');
+    type(app, ' ', DOWN, 'x');
     const lines = app.render(30, 8);
     assert.equal(lines.length, 8);
     assert.match(lines.join('\n'), /Delete volume/);
@@ -424,7 +438,7 @@ describe('after review', () => {
     const { app } = start(new VolumesScreen());
     const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
     app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
-    type(app, 'x');
+    type(app, ' ', DOWN, 'x');
     const lines = app.render(40, 8);
     assert.equal(lines.length, 8);
     assert.match(lines.join('\n'), /Delete volume/);
@@ -445,7 +459,7 @@ describe('after review', () => {
     const { app } = start(new VolumesScreen());
     const long = 'portler-todo-1ldyapf-db-data--feature-billing-export-v2';
     app.setSnapshot({ ps: PS, volumes: { ...VOLUMES, volumes: [volume(long, 'db-data', { owner: TODO.dir, ownerKind: 'folder', ownerFolder: 'present' })] }, warnings: [] });
-    type(app, 'x');
+    type(app, ' ', DOWN, 'x');
     const shown = app.render(50, 24).join('');
     assert.ok(shown.replace(/\s+/g, '').includes(`Deletevolume${long}`), shown);
   });
@@ -481,10 +495,10 @@ describe('after review', () => {
   it('keeps the selection on the same project when a reload sorts the list again', () => {
     const { app } = start();
     type(app, 'G');
-    assert.match(text(app), /> old-app/);
+    assert.match(text(app), /> ▸ old-app/);
     const started = { ...PS.projects[0]!, status: 'running' as const, services: [running('app')] };
     app.setSnapshot({ ps: { projects: [started, ...PS.projects.slice(1)], problems: [] }, volumes: VOLUMES, warnings: [] });
-    assert.match(text(app), /> old-app\s+running/);
+    assert.match(text(app), /> ▸ old-app\s+1 of 1 running/);
   });
 
   it('takes an existing set named "new" as that set', () => {

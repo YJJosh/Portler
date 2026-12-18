@@ -41,11 +41,29 @@ Services are known once a project has run: in a folder that never ran, `portler 
 
 ## Screens
 
-**Projects.** Every project Portler knows on this machine (as [`ps --all`](/reference/cli/ps#all-projects-ps-all) lists them), running ones first, with how many services run, the volume set and share they run with, and the folder. Type `/` to filter by name or folder. `enter` (or a click on the selected row) opens a project.
+**Projects.** Every project Portler knows on this machine (as [`ps --all`](/reference/cli/ps#all-projects-ps-all) lists them), with its instances under it:
+
+```
+  INSTANCE           STATUS   SERVICES  SET   SHARE  WHERE
+> ▾ shop             3 of 4 running                  ~/dev/shop
+      main           running  3/3       base  -      main checkout
+      checkout-flow  running  3/3       demo  -      Workler workspace
+        try-2        stopped  -         -     -      Workler workspace of checkout-flow
+      search         running  3/3       base  -      Git worktree  ../shop-search
+  ▸ blog             stopped                         folder gone  ~/dev/blog
+```
+
+- A project is the main checkout with every [git worktree and Workler workspace](/guide/volumes#git-worktrees-and-clones) made from it. Its name is `name:` from the main checkout's `portler.yml`, else that folder's name. It shows also when only its workspaces ever ran.
+- An instance is one checkout: `main`, the Workler workspace's name, or the branch the git worktree has checked out. A workspace made inside another one stands indented under it.
+- `WHERE` gives the folder of the project, of a git worktree, and of a Workler workspace made with `--target`. Any other workspace sits in `.workspaces/`. `c` copies the full folder of any row.
+- `space` folds and unfolds a project. Projects where nothing runs start folded.
+- `/` filters by project and instance name or folder, and keeps the project row of an instance it finds.
+- `enter` (or a click on the selected row) opens an instance; on a project row, its main checkout or its only instance.
+- `u`, `d` and `r` on a project row act on all its instances, after one question that names them and shows each command. Instances the action does not fit (already running, folder gone) are left out, with the reason. If one command fails, the ones after it do not run, and the app prints them.
 
 **A project.** Its services with mode, state, port and URL, then its **volume set** and **share**. `enter` on either opens a picker: the volume sets that exist for this project (from [`volumes --all`](/reference/cli/volumes#volumes-all)) or a new name, and `off`, `tailscale`, `tailscale-dns` or an IP address of this machine. `space` picks services; with none picked, an action applies to all. The line at the bottom shows the command `u` runs.
 
-**All volumes** (`v`). Every Portler volume on this machine: its project, set, size, whether a running or stopped container uses it, and its owner folder, also when that folder is gone. The selected volume shows its full name and the containers that use it.
+**All volumes** (`v`). Every Portler volume on this machine under its project, as in the project list: its set, whether a running or stopped container uses it, its size, and the instance it belongs to, also when that folder is gone. The selected volume shows its full name, its owner folder and the containers that use it.
 
 ## What each key runs
 
@@ -58,7 +76,8 @@ Commands run in the project's folder, on the normal screen, as if typed; the app
 | `u` on a running project, new set or share | `portler down`, then `portler up -d …` with the new settings | yes |
 | `u` after that failed | the same `down` and `up` again (the stack may be half down) | yes |
 | `u` on a project whose services all died | `portler restart`, which starts them as they ran (`--prod`, images, volume set) | no |
-| `u` with a new set or share while a service is dead | nothing: start it first (`c` clears the picks, then `u`) or run `portler down`, as `down` forgets how it ran | - |
+| `u` with a new set or share while a service is dead | nothing: start it first (`backspace` clears the picks, then `u`) or run `portler down`, as `down` forgets how it ran | - |
+| `u`, `d`, `r` on a project row | the same command in each of its instances | yes |
 | `d` | `portler down [service...]` | yes |
 | `r` | `portler restart [service...]` | no |
 | `l` | `portler logs [service] --follow --tail 100` (Ctrl-C goes back) | no |
@@ -76,10 +95,16 @@ The app never passes `--force`, and runs nothing while it reads the lists. It of
 | `esc`, `q` | Back (quit on the first screen) |
 | `/` | Filter |
 | `R` | Read the lists again |
-| `c` | Clear the picked services, volume set and share (a project) |
+| `space` | Fold or unfold a project; pick a service (on a project's screen) |
+| `c` | Copy the full folder: the main checkout's on a project row, else the instance's or the volume owner's |
+| `backspace` | Clear the picked services, volume set and share (on a project's screen) |
 | Ctrl-C | Quit |
 
 The mouse wheel moves, and a click selects (a second click opens). Colors follow [`NO_COLOR`](https://no-color.org); the selection stays visible without them. The app uses the terminal's alternate screen, as `less` and `htop` do, and works in tmux and over SSH.
+
+## Copying a path
+
+`c` copies through the terminal (OSC 52), so it also works over SSH, and in tmux through tmux's own buffer. On this machine it also uses `pbcopy`, `wl-copy`, `xclip` or `clip.exe`. The line at the bottom then says `copied <path>`. A terminal does not answer whether it took the text: iTerm2 and some others ask for permission first or have it switched off. When nothing is known to take it, the line shows the path to select by hand. The app uses the mouse, so hold Shift (Option in Terminal.app and iTerm2) while you select.
 
 ## For tools and agents
 

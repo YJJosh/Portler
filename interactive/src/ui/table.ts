@@ -9,12 +9,16 @@ export interface Column {
   optional?: boolean;
 }
 
-const GAP = 2;
+export const COLUMN_GAP = 2;
 
-/** Column widths that fit `width`; a width of 0 drops the column. `prefix` is the selection marker's width. */
-export function fitColumns(columns: readonly Column[], rows: readonly string[][], width: number, prefix = 2): number[] {
+/** Column widths that fit `width`; a width of 0 drops the column. `prefix` is the selection marker's width;
+ * `between` the room a header row needs across the columns between the first and the last. */
+export function fitColumns(columns: readonly Column[], rows: readonly string[][], width: number, prefix = 2, between = 0): number[] {
   const widths = columns.map((column, index) => Math.max(visibleWidth(column.header), ...rows.map((row) => visibleWidth(row[index] ?? ''))));
-  const total = (): number => prefix + widths.reduce((sum, w) => sum + (w > 0 ? w + GAP : 0), 0) - GAP;
+  const middle = widths.slice(1, -1);
+  if (middle.length > 0) widths[1] = widths[1]! + Math.max(0, between - middle.reduce((sum, w) => sum + w, COLUMN_GAP * (middle.length - 1)));
+  const natural = [...widths];
+  const total = (): number => prefix + widths.reduce((sum, w) => sum + (w > 0 ? w + COLUMN_GAP : 0), 0) - COLUMN_GAP;
   for (let index = columns.length - 1; index >= 0 && total() > width; index -= 1) {
     const min = columns[index]!.min ?? 8;
     if (!columns[index]!.flexible || widths[index]! <= min) continue;
@@ -23,6 +27,11 @@ export function fitColumns(columns: readonly Column[], rows: readonly string[][]
   for (let index = columns.length - 1; index >= 0 && total() > width; index -= 1) {
     if (columns[index]!.optional) widths[index] = 0;
   }
+  // What a dropped column leaves goes back to the cut ones, first to last.
+  widths.forEach((current, index) => {
+    const spare = width - total();
+    if (current > 0 && spare > 0) widths[index] = Math.min(natural[index]!, current + spare);
+  });
   return widths;
 }
 
@@ -41,7 +50,7 @@ export function tableLine(
     const padded = cut + ' '.repeat(Math.max(0, w - visibleWidth(cut)));
     parts.push(style ? style(index, padded) : padded);
   });
-  return parts.join(' '.repeat(GAP)).trimEnd();
+  return parts.join(' '.repeat(COLUMN_GAP)).trimEnd();
 }
 
 /** The first row to show so `selected` stays in a window of `height` rows. */

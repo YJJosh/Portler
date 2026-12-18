@@ -1,6 +1,6 @@
 // The app without a terminal: screens, dialogs and what runs. `Host` is the terminal side (src/ui/terminal.ts), and a
 // fake one in the tests, so every screen can be rendered and driven as text.
-import { decodePrintableKey, matchesKey, truncateToWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
+import { decodePrintableKey, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { describeStep, isBlocked, type Outcome, type Plan } from '../commands.ts';
 import type { Snapshot } from '../portler.ts';
 import { windowStart } from './table.ts';
@@ -12,6 +12,8 @@ export interface Host {
   reload(): Promise<void>;
   quit(code: number): void;
   requestRender(): void;
+  /** Puts text on the clipboard; false when nothing here is known to take it. */
+  copy(text: string): Promise<boolean>;
   readonly home: string;
 }
 
@@ -66,6 +68,17 @@ export function keyName(data: string): string {
     if (matchesKey(data, key)) return key;
   }
   return decodePrintableKey(data) ?? (data.length === 1 && data >= ' ' ? data : '');
+}
+
+/** Key hints on up to `max` lines, never broken inside a hint; hints are separated by two or more spaces. */
+export function keyLines(hints: string, width: number, max: number): string[] {
+  const lines: string[] = [];
+  for (const hint of hints.split(/ {2,}/)) {
+    const last = lines.at(-1);
+    if (last !== undefined && (lines.length === max || visibleWidth(last) + 2 + visibleWidth(hint) <= width)) lines[lines.length - 1] = `${last}  ${hint}`;
+    else lines.push(hint);
+  }
+  return lines;
 }
 
 const PASTE = /^\x1b\[200~([\s\S]*)\x1b\[201~$/;
@@ -130,6 +143,30 @@ export class App {
     this.host.requestRender();
   }
 
+  /** Projects folded or unfolded, by list and project, while the app runs. */
+  private readonly folds = new Map<string, boolean>();
+
+  /** `initial` decides the first time a project shows; after that only the person folds it. */
+  isOpen(key: string, initial: boolean): boolean {
+    if (!this.folds.has(key)) this.folds.set(key, initial);
+    return this.folds.get(key)!;
+  }
+
+  setOpen(key: string, open: boolean): void {
+    this.folds.set(key, open);
+  }
+
+  private inputs = 0;
+
+  /** Copies a folder and says so; the path is in the message, so it can also be selected by hand. */
+  copy(dir: string): void {
+    const input = this.inputs;
+    void this.host.copy(dir).then((copied) => {
+      // A clipboard tool can take a moment; its answer does not replace what a later key showed.
+      if (input === this.inputs) this.say(copied ? `copied ${dir}` : `no clipboard here, select the path: ${dir}`);
+    });
+  }
+
   /** Counts the lists read completely, so a screen can tell a fresh list from the one before an action. */
   generation = 0;
 
@@ -169,7 +206,10 @@ export class App {
         this.host.requestRender();
       });
     };
-    if (outcome.confirm) this.confirm(outcome.confirm, outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), run);
+    if (outcome.confirm) {
+      const skipped = (outcome.skipped ?? []).map((reason) => `left out: ${reason}`);
+      this.confirm(outcome.confirm, [...outcome.steps.map((step) => '$ ' + describeStep(step, this.host.home)), ...skipped], run);
+    }
     else run();
   }
 
@@ -195,6 +235,7 @@ export class App {
   }
 
   handleInput(data: string): void {
+    this.inputs += 1;
     const key = keyName(data);
     if (key === 'ctrl+c') {
       this.host.quit(130);
@@ -248,6 +289,7 @@ export class App {
   }
 
   click(line: number): void {
+    this.inputs += 1;
     if (this.dialog) {
       if (this.dialog.kind === 'picker') {
         const index = this.dialog.start + line - this.optionsTop;
@@ -277,8 +319,10 @@ export class App {
     // The frame never gets taller than the screen: options and confirm lines give way first.
     const maxOptions = Math.max(1, Math.min(Math.max(3, Math.floor(height / 2) - 3), height - 4));
     if (this.dialog) bottom.push(...this.renderDialog(this.dialog, width, maxOptions, Math.max(2, height - 2)));
-    else bottom.push(this.message ? theme.yellow(this.message) : '');
-    bottom.push(theme.dim(this.dialog ? this.dialogKeys(this.dialog) : this.screen.keys(this)));
+    // Wrapped, not cut: a copied path must show whole.
+    else bottom.push(...(this.message ? wrapTextWithAnsi(theme.yellow(this.message), Math.max(10, width)).slice(0, Math.max(1, Math.floor(height / 2))) : ['']));
+    if (this.dialog) bottom.push(theme.dim(this.dialogKeys(this.dialog)));
+    else bottom.push(...keyLines(this.screen.keys(this), width, height >= 12 ? 2 : 1).map((line) => theme.dim(line)));
     const bodyHeight = Math.max(0, height - bottom.length);
     // The frame keeps its last rows, so a dialog taller than the screen loses its top: the question.
     if (bottom.length > height) this.confirmFits = false;
@@ -303,7 +347,7 @@ export class App {
       this.confirmFits = question.length === whole.length;
       const room = maxLines - question.length - 1;
       const detail = dialog.detail.flatMap((line) => wrap(theme.dim(line)));
-      const shown = detail.length > room ? [...detail.slice(0, Math.max(0, room - 1)), theme.dim(theme.ellipsis)].slice(0, Math.max(0, room)) : detail;
+      const shown = detail.length > room ? [...detail.slice(0, Math.max(0, room - 1)), theme.dim(`${theme.ellipsis} ${detail.length - Math.max(0, room - 1)} more lines`)].slice(0, Math.max(0, room)) : detail;
       return [...(room >= 0 ? [rule] : []), ...question, ...shown];
     }
     if (dialog.kind === 'picker') {

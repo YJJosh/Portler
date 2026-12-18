@@ -231,7 +231,7 @@ describe('what the project records', () => {
     const crashed = project('crash', { services: [service('db', { status: 'dead', prod: true, image: 'pg@1', mode: 'docker', volumeSet: 'blue' }), service('api', { status: 'dead', prod: true })] });
     assert.deepEqual(args(planUp(crashed, keep, [], {})), [['restart', '--prod']]);
     assert.deepEqual(args(planRestart(crashed, [], {})), [['restart', '--prod']]);
-    assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; c clears the picks/);
+    assert.match((planUp(crashed, { services: [], volumeSet: 'green', share: undefined }, [], {}) as { blocked: string }).blocked, /died; backspace clears the picks/);
   });
 
   it('does not relaunch a stack that runs only in containers, as up and up docker look the same', () => {

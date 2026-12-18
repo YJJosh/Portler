@@ -3,6 +3,9 @@
 export interface Theme {
   /** "…", or "~" without a UTF-8 locale. */
   ellipsis: string;
+  /** Before a project whose checkouts show, and one whose are hidden. */
+  unfolded: string;
+  folded: string;
   /** The line above a dialog: "─", or "-". */
   rule: string;
   bold(text: string): string;
@@ -30,6 +33,8 @@ export function makeTheme(env: NodeJS.ProcessEnv = process.env): Theme {
   const plain = (text: string): string => text;
   return {
     ellipsis: utf8 ? '…' : '~',
+    unfolded: utf8 ? '▾' : '-',
+    folded: utf8 ? '▸' : '+',
     rule: utf8 ? '─' : '-',
     bold: sgr('1', '22'),
     dim: sgr('2', '22'),
@@ -44,6 +49,8 @@ export function makeTheme(env: NodeJS.ProcessEnv = process.env): Theme {
 /** No styles at all, for tests that compare text. */
 export const PLAIN_THEME: Theme = {
   ellipsis: '…',
+  unfolded: '▾',
+  folded: '▸',
   rule: '-',
   bold: (text) => text,
   dim: (text) => text,

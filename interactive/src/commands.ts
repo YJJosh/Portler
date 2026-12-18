@@ -3,7 +3,7 @@
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
 import path from 'node:path';
-import { currentSettings, runningServices, shortPath, type Project, type Service, type Volume } from './data.ts';
+import { currentSettings, runningServices, shortPath, title, type Project, type Service, type Volume } from './data.ts';
 
 /** One `portler` command line, run in `cwd`. `env` entries are set for it (an empty value clears a fallback). */
 export interface Step {
@@ -22,6 +22,8 @@ export interface Plan {
   up?: boolean;
   /** For `down` then `up`: what the second step starts, which `u` runs again if a step fails. */
   again?: Relaunch;
+  /** For a whole project: checkouts the steps leave out, each with the reason. Shown with the question. */
+  skipped?: string[];
 }
 
 /** A refused action: the reason is shown instead. */
@@ -77,14 +79,14 @@ export function shareTargetProblem(target: string): string | undefined {
 }
 
 function blockedByProject(project: Project): Blocked | undefined {
-  if (project.folder === 'gone') return { blocked: `${project.name}'s folder is gone; "portler clean --global" stops what it left running` };
-  if (project.folder === 'unknown') return { blocked: `${project.name}'s folder cannot be checked` };
+  if (project.folder === 'gone') return { blocked: `${title(project)}'s folder is gone; "portler clean --global" stops what it left running` };
+  if (project.folder === 'unknown') return { blocked: `${title(project)}'s folder cannot be checked` };
   const odd = project.services.find((service) => !SERVICE_NAME.test(service.name));
   // A name from .portler/pids.json that portler.yml could not have given; as an argument it could be a flag.
-  if (odd) return { blocked: `${project.name} records a service named "${odd.name}" that Portler does not accept; use portler itself` };
+  if (odd) return { blocked: `${title(project)} records a service named "${odd.name}" that Portler does not accept; use portler itself` };
   // As the first argument, `docker` and `k8s` name a mode, so `down k8s` would stop the whole stack.
   const mode = project.services.find((service) => MODE_WORDS.includes(service.name));
-  if (mode) return { blocked: `${project.name} has a service named "${mode.name}", which Portler reads as a mode; use portler itself` };
+  if (mode) return { blocked: `${title(project)} has a service named "${mode.name}", which Portler reads as a mode; use portler itself` };
   return undefined;
 }
 
@@ -137,7 +139,7 @@ function prodArgs(project: Project): string[] | undefined {
 }
 
 function mixedProd(project: Project): Blocked {
-  return { blocked: `${project.name} runs some services with --prod and some without; use portler itself` };
+  return { blocked: `${title(project)} runs some services with --prod and some without; use portler itself` };
 }
 
 /** `--image` pins recorded for the services an `up` starts (Portler refuses a pin for one it does not start). */
@@ -171,13 +173,13 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
   const running = runningServices(project).map((service) => service.name);
   const wanted = choice.services.length > 0 ? choice.services : all;
   // A dead pod forward counts too: Kubernetes stacks are left to the CLI.
-  if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
+  if (isK8s(project)) return { blocked: `${title(project)} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   // The proxy of a `proxy:` block starts with any `up` or `restart`, so a dead one is no dead service of the stack.
   const dead = project.services.filter((service) => service.status === 'dead' && !(project.projectUrl !== null && service.name === PROXY));
   if (running.length === 0 && dead.length > 0) {
     // Portler still records how they ran (--prod, images, set, run mode); `restart` starts them again that way.
     if (choice.volumeSet !== undefined || choice.share !== undefined) {
-      return { blocked: `${project.name}'s services died; c clears the picks so u starts them again as they ran, or run portler down first` };
+      return { blocked: `${title(project)}'s services died; backspace clears the picks so u starts them again as they ran, or run portler down first` };
     }
     // A picked service that never ran gets --prod named, as beside running ones.
     const prod = prodArgs(project);
@@ -215,11 +217,11 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     // The proxy of a `proxy:` block is a local process in either mode.
     const live = runningServices(project).filter((service) => !(project.projectUrl !== null && service.name === PROXY));
     if (live.length > 0 && live.every((service) => service.mode === 'docker')) {
-      return { blocked: `${project.name} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
+      return { blocked: `${title(project)} runs only in containers, maybe from "portler up docker", which Portler does not list; run portler down, then portler up (docker) -d with the new settings` };
     }
-    if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${project.name} runs with --prod, which takes no --share` };
-    if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${project.name}'s services run on different volume sets; pick one first` };
-    if (now.share === undefined && choice.share === undefined) return { blocked: `${project.name}'s services run with different shares; pick one first` };
+    if (prod.length > 0 && shareChanged && choice.share) return { blocked: `${title(project)} runs with --prod, which takes no --share` };
+    if (now.mixedSets && choice.volumeSet === undefined) return { blocked: `${title(project)}'s services run on different volume sets; pick one first` };
+    if (now.share === undefined && choice.share === undefined) return { blocked: `${title(project)}'s services run with different shares; pick one first` };
     const what = [setChanged ? `volume set ${target ?? 'base'}` : '', shareChanged ? (choice.share ? `share ${choice.share}` : 'no share') : '']
       .filter(Boolean)
       .join(' and ');
@@ -231,7 +233,7 @@ export function planUp(project: Project, choice: UpChoice, volumes: readonly Vol
     return {
       up: true,
       again: relaunch,
-      confirm: `${project.name} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${project.name} and start it again with ${what}?`,
+      confirm: `${title(project)} runs ${running.length} service${running.length === 1 ? '' : 's'}. Stop ${title(project)} and start it again with ${what}?`,
       steps: relaunchSteps(project, relaunch, env),
     };
   }
@@ -253,7 +255,7 @@ export function planRetry(project: Project, relaunch: Relaunch, choice: UpChoice
   if (refused) return refused;
   const maybeRunning = project.services.filter((service) => service.status === 'unknown').map((service) => service.name);
   if (maybeRunning.length > 0) return { blocked: `Portler cannot tell whether ${maybeRunning.join(', ')} still run${maybeRunning.length === 1 ? 's' : ''}; see portler ps` };
-  if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
+  if (isK8s(project)) return { blocked: `${title(project)} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const proxyOnly = onlyProxy(project, choice.services);
   if (proxyOnly) return proxyOnly;
   const services = choice.services;
@@ -270,11 +272,11 @@ export function planRetry(project: Project, relaunch: Relaunch, choice: UpChoice
     share: choice.share === undefined ? relaunch.share : choice.share,
     pins,
   };
-  if (pins.includes('--prod') && next.share) return { blocked: `${project.name} ran with --prod, which takes no --share` };
+  if (pins.includes('--prod') && next.share) return { blocked: `${title(project)} ran with --prod, which takes no --share` };
   return {
     up: true,
     again: next,
-    confirm: `The last start of ${project.name} failed. Stop what still runs and start it again?`,
+    confirm: `The last start of ${title(project)} failed. Stop what still runs and start it again?`,
     steps: relaunchSteps(project, next, env),
   };
 }
@@ -283,12 +285,12 @@ export function planDown(project: Project, services: readonly string[] = [], env
   const refused = blockedByProject(project);
   if (refused) return refused;
   const live = project.services.filter((service) => service.status === 'running' || service.status === 'unknown').map((service) => service.name);
-  if (live.length === 0) return { blocked: `${project.name} is not running` };
+  if (live.length === 0) return { blocked: `${title(project)} is not running` };
   const stopping = services.length > 0 ? services.filter((name) => live.includes(name)) : live;
   if (stopping.length === 0) return { blocked: `${services.join(', ')} ${services.length === 1 ? 'is' : 'are'} not running` };
   const mode = isK8s(project) ? ['k8s'] : [];
   return {
-    confirm: `Stop ${services.length > 0 ? stopping.join(', ') + ' in ' + project.name : project.name} (${stopping.length} service${stopping.length === 1 ? '' : 's'})?`,
+    confirm: `Stop ${services.length > 0 ? stopping.join(', ') + ' in ' + title(project) : title(project)} (${stopping.length} service${stopping.length === 1 ? '' : 's'})?`,
     steps: [step(project.dir, ['down', ...mode, ...(services.length > 0 ? stopping : []), ...fileArgs(project)], env)],
   };
 }
@@ -297,14 +299,49 @@ export function planRestart(project: Project, services: readonly string[] = [], 
   const refused = blockedByProject(project);
   if (refused) return refused;
   const dead = project.services.some((service) => service.status === 'dead');
-  if (runningServices(project).length === 0 && !dead) return { blocked: `${project.name} is not running; u starts it` };
-  if (isK8s(project)) return { blocked: `${project.name} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
+  if (runningServices(project).length === 0 && !dead) return { blocked: `${title(project)} is not running; u starts it` };
+  if (isK8s(project)) return { blocked: `${title(project)} runs in Kubernetes; use portler down k8s and portler up k8s -d` };
   const proxyOnly = onlyProxy(project, services);
   if (proxyOnly) return proxyOnly;
   // As for `u`: a picked service that never ran beside the --prod ones would start without it.
   const prod = prodArgs(project);
   if (!prod) return mixedProd(project);
   return { steps: [step(project.dir, ['restart', ...named(project, services), ...prod, ...fileArgs(project)], env)] };
+}
+
+export type GroupAction = 'start' | 'stop' | 'restart';
+
+/**
+ * One action on every checkout of a project: the steps each would run on its own, after one question that names
+ * them. A checkout whose own action is refused is left out, with the reason.
+ */
+export function planGroup(
+  action: GroupAction,
+  group: { name: string; instances: ReadonlyArray<{ name: string; project: Project }> },
+  volumes: readonly Volume[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): Outcome {
+  const steps: Step[] = [];
+  const names: string[] = [];
+  const skipped: string[] = [];
+  for (const { name, project: known } of group.instances) {
+    // Beside each other, the checkouts go by their own names in the reasons.
+    const project = group.instances.length > 1 ? { ...known, name, checkout: null } : known;
+    const outcome =
+      action === 'start'
+        ? planUp(project, { services: [], volumeSet: undefined, share: undefined }, volumes, env)
+        : action === 'stop'
+          ? planDown(project, [], env)
+          : planRestart(project, [], env);
+    if (isBlocked(outcome)) skipped.push(group.instances.length === 1 || outcome.blocked.startsWith(name) ? outcome.blocked : `${name}: ${outcome.blocked}`);
+    else {
+      steps.push(...outcome.steps);
+      names.push(name);
+    }
+  }
+  if (steps.length === 0) return { blocked: skipped.length === 1 ? skipped[0]! : `nothing to ${action} in ${group.name}: ${skipped.join('; ')}` };
+  const verb = { start: 'Start', stop: 'Stop', restart: 'Restart' }[action];
+  return { confirm: `${verb} ${names.length} instance${names.length === 1 ? '' : 's'} of ${group.name}: ${names.join(', ')}?`, steps, skipped };
 }
 
 export function planLogs(project: Project, service?: string, env: NodeJS.ProcessEnv = process.env): Outcome {
