@@ -537,7 +537,7 @@ export async function removeVolume(config: PortlerConfig, volumeArg: string, for
 
   const users = await containersUsing(fullName);
   if (users.length > 0 && !force) {
-    throw new Error(`volume ${fullName} is in use by ${users.join(', ')}. Stop the services that use it (portler down), then remove it again.`);
+    throw new Error(`volume ${fullName} is in use by ${users.join(', ')}. Stop the services that use it (portler down), then try again.`);
   }
 
   // The volume can be recreated during the in-use query, so re-check right before removing.

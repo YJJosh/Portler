@@ -174,5 +174,6 @@ describe('exit codes', () => {
     const broken = path.join(dir, 'broken.yml');
     await fs.writeFile(broken, 'services: [\n');
     assert.equal(portler('ports', '--file', broken).status, 1);
+    assert.equal(portler('volumes', 'prune', '--prod', '--file', broken).status, 2, 'a flag is refused before the file is read');
   });
 });
