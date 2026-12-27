@@ -240,7 +240,7 @@ function exportEnvValue(reference: string, key: string, assignments: Assignments
       ? configEnvValue(options.config, exporter, key, assignments, options)
       : undefined;
   if (found === undefined) {
-    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}; supply ${key} through your shell, the platform environment or a use_env file${exporterInContainer(options, exporter) ? `, and name it in the env of "${exporter}": a container gets no other variable of your shell` : ''}`);
+    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}; supply ${key} through your shell, the platform environment or a use_env file${exporterInContainer(options, exporter) ? `, and name it in the env of "${exporter}": a container gets only the variables portler.yml names for it` : ''}`);
   }
   if (found.secret) options.onSecret?.();
   return found.value;
