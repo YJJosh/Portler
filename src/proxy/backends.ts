@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { serviceLiveness } from '../process/liveness.ts';
+import { runCommand } from '../util/exec.ts';
 import { isPidRunning, isPidsFile, pidsPath, processGroupAlive } from '../process/pids.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import type { PidsFile, PidServiceInfo } from '../types/index.ts';
@@ -7,8 +8,8 @@ import type { PidsFile, PidServiceInfo } from '../types/index.ts';
 /** Where a service listens now. */
 export interface Backend {
   port: number;
-  /** Started with `share: false`, or without `--share`. */
-  local: boolean;
+  /** Started with `share: false`, or without `--share`. Undefined when an older Portler's entry leaves it open. */
+  local?: boolean;
 }
 
 /** Undefined while the service does not run. */
@@ -27,8 +28,10 @@ interface Check {
   runs: Promise<boolean>;
 }
 
-function isShared(info: PidServiceInfo): boolean {
-  return info.share !== undefined && info.url?.includes(`://${urlHostForm(info.share.urlHost)}:`) === true;
+function isLocal(info: PidServiceInfo): boolean | undefined {
+  if (info.shared !== undefined) return !info.shared;
+  // An older Portler's entry: a shared service has the shared URL, but `url_host` can give a local one the same.
+  return info.share !== undefined && info.url?.includes(`://${urlHostForm(info.share.urlHost)}:`) ? undefined : true;
 }
 
 /**
@@ -49,39 +52,35 @@ export function recordedBackends(projectDir: string): FindBackend {
     return Object.hasOwn(services, service) ? services[service] : undefined;
   };
 
-  const runs = (service: string, info: PidServiceInfo): Promise<boolean> => {
+  const checkOf = (service: string, info: PidServiceInfo): Check => {
     const key = `${service} ${info.pid} ${info.startedAt}`;
     const last = checks.get(key);
-    if (last && (last.settledAt === undefined || (Date.now() - last.settledAt < LIVENESS_MS && last.still()))) return last.runs;
+    if (last && (last.settledAt === undefined || (Date.now() - last.settledAt < LIVENESS_MS && last.still()))) return last;
     for (const old of checks.keys()) if (old.startsWith(`${service} `)) checks.delete(old);
     const check: Check = { still: () => true, runs: Promise.resolve(false) };
-    let timer: NodeJS.Timeout | undefined;
-    check.runs = Promise.race([
-      serviceLiveness(projectDir, service, info).then((liveness) => {
-        if (liveness.status !== 'running') return false;
-        if (liveness.via === 'pid') check.still = () => isPidRunning(info.pid);
-        if (liveness.via === 'group') check.still = () => processGroupAlive(info.pid);
-        return true;
-      }),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), LIVENESS_TIMEOUT_MS);
-      }),
-    ]).catch(() => false).finally(() => {
-      clearTimeout(timer);
+    const signal = AbortSignal.timeout(LIVENESS_TIMEOUT_MS);
+    check.runs = serviceLiveness(projectDir, service, info, (command, args, input) => runCommand(command, args, input, signal)).then((liveness) => {
+      if (liveness.status !== 'running') return false;
+      if (liveness.via === 'pid') check.still = () => isPidRunning(info.pid);
+      if (liveness.via === 'group') check.still = () => processGroupAlive(info.pid);
+      return true;
+    }).catch(() => false).finally(() => {
       check.settledAt = Date.now();
     });
     checks.set(key, check);
-    return check.runs;
+    return check;
   };
 
   // So that a `.portler` deleted before the first request leaves the entries known.
   void read('');
   return async (service) => {
     const checked = await read(service);
-    if (checked?.port === undefined || !(await runs(service, checked))) return undefined;
+    if (checked?.port === undefined) return undefined;
+    const check = checkOf(service, checked);
+    if (!(await check.runs)) return undefined;
     // The check can take a while, and `down` or a restart can change the entry meanwhile.
     const info = await read(service);
-    if (info?.port === undefined || info.pid !== checked.pid || info.startedAt !== checked.startedAt) return undefined;
-    return { port: info.port, local: !isShared(info) };
+    if (info?.port === undefined || info.pid !== checked.pid || info.startedAt !== checked.startedAt || !check.still()) return undefined;
+    return { port: info.port, local: isLocal(info) };
   };
 }

@@ -304,10 +304,9 @@ async function handleRequest(options: ProxyServerOptions, shared: boolean, req: 
     res.end(`portler proxy: no route matches ${req.url ?? '/'}\n`);
     return;
   }
-  // A shared visitor to a route known to be local starts no lookup.
-  const backend = findBackend && !(shared && matched.local) ? await findBackend(matched.service) : matched;
+  const backend = findBackend ? await findBackend(matched.service) : matched;
   if (res.destroyed) return;
-  if (shared && backend?.local) {
+  if (shared && backend && (backend.local ?? matched.local)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(`portler proxy: service "${matched.service}" is not shared (share: false)\n`);
     return;
@@ -409,13 +408,13 @@ async function handleUpgrade(
     socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
     return;
   }
-  const backend = findBackend && !(shared && matched.local) ? await findBackend(matched.service) : matched;
+  const backend = findBackend ? await findBackend(matched.service) : matched;
   // The client may have gone meanwhile; a relay started now would never see its end.
   if (socket.destroyed || socket.readableEnded) {
     socket.destroy();
     return;
   }
-  if (shared && backend?.local) {
+  if (shared && backend && (backend.local ?? matched.local)) {
     socket.resume();
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;

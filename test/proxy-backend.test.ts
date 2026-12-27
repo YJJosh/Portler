@@ -203,6 +203,17 @@ describe('proxy backends', () => {
     assert.match(answer, /^HTTP\/1\.1 502 /);
   });
 
+  it('stops a docker that hangs, and leaves no process of it', { timeout: 30_000 }, async () => {
+    const { proxyPort } = await start();
+    await fakeDocker(true, 60);
+    await updatePids(project, ({ services }) => {
+      Object.assign(services.api!, { dockerContainer: 'api', pid: 2 ** 22 + 1, startedAt: 'container' });
+    });
+    assert.equal((await get(proxyPort)).status, 502);
+    const left = spawnSync('pgrep', ['-f', path.join(bin, 'docker')], { encoding: 'utf8' }).stdout;
+    assert.equal(left, '');
+  });
+
   it('ends a request or upgrade whose lookup fails', { timeout: 10_000 }, async () => {
     const options = { host: '127.0.0.1', port: 0, allowedHosts: [], trustedProxies: [], routes: [{ prefix: '/api', service: 'api', host: '127.0.0.1', port: 1 }] };
     const server = await startProxyServer(options, () => Promise.reject(new Error('no answer')));
@@ -218,12 +229,15 @@ describe('proxy backends', () => {
     const entry = (url: string) => ({ pid: process.pid, command: 'x', cwd: project, startedAt: 'now', port: 27950, url, share });
     await fs.mkdir(path.join(project, '.portler'));
     await writePids(project, {
-      version: 1, project, startedAt: 'now', services: { api: entry('http://100.64.0.1:27950'), web: entry('http://localhost:27950') },
+      version: 1, project, startedAt: 'now', services: {
+        api: entry('http://100.64.0.1:27950'), web: entry('http://localhost:27950'), named: { ...entry('http://100.64.0.1:27950'), shared: false },
+      },
     });
     try {
       const find = recordedBackends(project);
-      assert.deepEqual(await find('api'), { port: 27950, local: false });
+      assert.deepEqual(await find('api'), { port: 27950, local: undefined });
       assert.deepEqual(await find('web'), { port: 27950, local: true });
+      assert.deepEqual(await find('named'), { port: 27950, local: true }, 'whatever its URL says');
     } finally {
       // Or the cleanup would stop this test's own process.
       await fs.rm(path.join(project, '.portler'), { recursive: true });
