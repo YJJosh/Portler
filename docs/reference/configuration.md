@@ -552,6 +552,7 @@ services:
       setup: []
       env:
         LOG_LEVEL: info
+        PUBLIC_ORIGIN: https://app.example.com   # Portler's proxy runs only under `up`
     cwd: backend
     port: 4000
     port_env: PORT

@@ -159,9 +159,14 @@ function parseReference(reference: string): { serviceName: string; property: str
 }
 
 function missingAssignment(reference: string, serviceName: string, assignments: Assignments, config: PortlerConfig | undefined): Error {
-  // A service of this config, or its proxy, is meant as one: its reference is no text to keep.
-  const known = serviceOf(config, serviceName) !== undefined || (serviceName === PROXY_SERVICE_NAME && config?.proxy !== undefined);
-  return new (known ? Error : UnknownReferenceError)(
+  if (serviceName === PROXY_SERVICE_NAME && config?.proxy !== undefined) {
+    return new Error(
+      `cannot resolve "${reference}": only "portler up" starts the proxy, so it has no address here. ` +
+        'Give the public address yourself: for an env key, set it under prod.env and use --prod, or mark it "required: prod" so the deployment supplies it.',
+    );
+  }
+  // A service of this config is meant as one: its reference is no text to keep.
+  return new (serviceOf(config, serviceName) !== undefined ? Error : UnknownReferenceError)(
     `cannot resolve "${reference}": service "${serviceName}" has no assigned port` +
       `${didYouMean(serviceName, Object.keys(assignments))}. ` +
       'Check that the service exists in portler.yml and declares a "port".',

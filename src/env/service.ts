@@ -101,6 +101,15 @@ function serviceResolveOptions(
   };
 }
 
+/** Names the env key in the error of `resolve`, as its place in portler.yml. */
+export function atEnvKey<T>(service: ServiceConfig, key: string, resolve: () => T): T {
+  try {
+    return resolve();
+  } catch (error) {
+    throw new Error(`${Object.hasOwn(service.env, key) ? `services.${service.name}.env` : 'env'}.${key}: ${(error as Error).message}`);
+  }
+}
+
 /** `${env.KEY}` in an export: the value the exporting service gets, as it runs. */
 export function exportEnvReader(config: PortlerConfig, baseEnv: EnvMap, generatedEnv: EnvMap, assignments: Assignments, options: Pick<BuildEnvOptions, 'deploymentPrecedence' | 'platformEnv'> = {}): NonNullable<ResolveOptions['exportEnv']> {
   return (exporter, key) => {
