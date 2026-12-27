@@ -17,6 +17,7 @@ import { waitForServiceReady } from '../src/readiness/index.ts';
 import { buildGeneratedEnv } from '../src/env/generate.ts';
 import { resolveEnvValue } from '../src/env/resolve.ts';
 import {
+  exportEnvReader,
   assertEnvRequirements,
   buildEffectiveEnv,
   buildPrintableEnv,
@@ -305,6 +306,29 @@ describe('mode-aware addresses and exports', () => {
     const effective = new Map<string, boolean>();
     buildEffectiveEnv(cfg, cfg.services.api!, { STRIPE_KEY: 'sk' }, {}, assignments, effective);
     assert.equal(effective.get('DATABASE_URL'), true);
+  });
+
+  it('gives a container\'s export only values that reach the container', async () => {
+    const cfg = await config(`services:
+  host: { command: x, docker: { image: example/host } }
+  box:
+    image: example/box
+    env:
+      DECLARED: { default: fallback }
+`);
+    const baseEnv = { FROM_FILE: 'from-file' };
+    const read = (mode: PortlerConfig, service: string, key: string) =>
+      exportEnvReader(mode, baseEnv, {}, {}, { platformEnv: { SHELL_ONLY: 'shell', DECLARED: 'from-shell' } })(service, key)?.value;
+    for (const mode of [cfg, applyDockerMode(cfg), applyK8sMode(cfg)]) {
+      assert.equal(read(mode, 'box', 'SHELL_ONLY'), undefined);
+      assert.equal(read(mode, 'box', 'DECLARED'), 'from-shell');
+      assert.equal(read(mode, 'box', 'FROM_FILE'), 'from-file');
+    }
+    assert.equal(read(cfg, 'host', 'SHELL_ONLY'), 'shell', 'a process on this machine gets the whole shell');
+    assert.equal(read(applyDockerMode(cfg), 'host', 'SHELL_ONLY'), undefined);
+    const exporting = await config("services: {box: {image: x, exports: {token: '${env.NOT_NAMED}'}}, api: {command: x, env: {T: '${box.token}'}}}\n");
+    withProcessEnv({ NOT_NAMED: 'shell' }, () =>
+      assert.throws(() => buildServiceEnv(exporting, exporting.services.api!, {}, {}, {}), /has no env value for NOT_NAMED; .* and name it in the env of "box"/));
   });
 
   it('refuses exports that read exports, env.KEY outside exports, self without a service, bad export names, and the self and env service names', async () => {

@@ -278,7 +278,7 @@ Each built-in preset declares a managed volume `@<service>-data`, a readiness co
 
 ## exports
 
-`exports:` gives a service named values that other services read like a property: `${db.database_url}`. A template can use `${self.*}` properties and `${env.KEY}`, the value the exporting service itself gets for `KEY` (from config, your shell or a `use_env` file).
+`exports:` gives a service named values that other services read like a property: `${db.database_url}`. A template can use `${self.*}` properties and `${env.KEY}`, the value the exporting service itself gets for `KEY` (from config, your shell or a `use_env` file). A container gets a variable of your shell only when its `env:` names the key, so an export of a container needs that too.
 
 ```yaml
 services:
