@@ -11,7 +11,7 @@ import { didYouMean } from '../../util/suggest.ts';
 import type { EnvMap, PortlerConfig } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { parseRunMode, recordedRunMode } from '../services.ts';
-import { deployedInCluster, ensureAssignments, runningImagePins, upCommand } from './env.ts';
+import { assertLaunchable, deployedInCluster, ensureAssignments, runningImagePins, upCommand } from './env.ts';
 import { k8sForwardConfig } from './up-k8s.ts';
 
 function listTasks(config: PortlerConfig): number {
@@ -85,6 +85,7 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     const modeConfig = configForRunMode(productionServices(loadedConfig, prod, serviceName ? [serviceName] : []), mode);
     const pins = await runningImagePins(loadedConfig, modeConfig, mode, recordedServices, recorded ? serviceName : undefined);
     const runConfig = applyProduction(applyImageOverrides(modeConfig, pins), prod);
+    if (modeExplicit && serviceName) assertLaunchable(runConfig, [serviceName], mode);
     // Before ports are reserved; a missing cwd otherwise fails as "spawn /bin/sh ENOENT".
     if (serviceName && runConfig.services[serviceName]) assertServiceCwd(runConfig, runConfig.services[serviceName]!);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);
