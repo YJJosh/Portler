@@ -92,12 +92,13 @@ describe('portler init finds the apps', () => {
       ['nodemon -w src server.js', { express: '5' }, 'app'],
       ['pnpm exec nodemon -w src server.js', {}, 'app'],
       ['next dev --turbo', {}, 'web'],
+      ['npm run build --prefix client && node server.js', { express: '5' }, 'app'],
       ['concurrently "node server.js" "npm run dev --prefix client"', { express: '5' }, 'app'],
     ];
     for (const [dev, dependencies, name] of roots) {
       const result = (await detect({ 'package.json': { scripts: { dev }, dependencies }, ...client }))!;
       assert.deepEqual(Object.keys(result.services), [name], dev);
-      assert.match(result.notes.join(), /left out client\/: add a service for each one that the root dev script does not start/, dev);
+      assert.match(result.notes.join(), /left out client\/: add a service for each one that serves something and that the root dev script does not start/, dev);
     }
     // The root of an Nx repository lists the packages of all its apps.
     for (const dependencies of [{}, { express: '5', next: '16' }]) {
@@ -106,7 +107,15 @@ describe('portler init finds the apps', () => {
         assert.deepEqual(Object.keys(result.services), ['client'], dev);
       }
     }
-    assert.deepEqual(Object.keys((await detect({ 'package.json': { scripts: { dev: 'run-p dev:*' } }, ...client }))!.services), ['client']);
+    for (const dev of ['run-p dev:*', 'npm run dev:next']) {
+      const result = (await detect({ 'package.json': { scripts: { dev, 'dev:next': 'next dev' } }, ...client }))!;
+      assert.deepEqual(Object.keys(result.services), ['client']);
+      assert.match(result.notes.join(), /left out the root package: its dev script seems to start only the others/, dev);
+    }
+    const quiet = (await detect({ 'package.json': { scripts: { dev: 'turbo dev' } }, ...client }))!;
+    assert.deepEqual(quiet.notes, []);
+    const socket = (await detect({ 'package.json': { scripts: { dev: 'next dev' } }, 'server/package.json': { scripts: { dev: 'node index.js' }, dependencies: { 'socket.io': '4' } } }))!;
+    assert.match(socket.notes.join(), /left out server\//);
   });
 
   it('says so when the port cannot be passed on, or the app must read it', async () => {

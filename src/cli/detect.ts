@@ -125,7 +125,11 @@ const isServer = (app: App): boolean => SERVER_PACKAGES.some((name) => app.pkg.p
 
 /** The programs a script runs in its own folder, each with its arguments. */
 const ownPrograms = (app: App): string[] =>
-  app.pkg.scripts[app.script]!.split(/[;|"']|(?<!&)&(?!&)/).filter((program) => !leavesFolder(program) && !/^\s*(concurrently\b.*)?$/.test(program));
+  app.pkg.scripts[app.script]!.split(/[;|"']|(?<!&)&(?!&)/).flatMap((chain) => {
+    const programs = chain.split('&&');
+    const cd = programs.findIndex((program) => /^\s*cd\b/.test(program));
+    return cd === -1 ? programs : programs.slice(0, cd);
+  }).filter((program) => !leavesFolder(program) && !/^\s*(concurrently\b.*)?$/.test(program));
 
 /** Whether the root package is no app of its own: its script only starts the apps in the folders below. */
 function onlyStartsOthers(app: App): boolean {
@@ -226,10 +230,14 @@ export async function detectProject(root: string): Promise<Detected | undefined>
   if (own && (below.length === 0 || (!workspace && !onlyStartsOthers(own)))) {
     // Folders below an app may be examples or parts its own script starts.
     apps = [own];
-    if (below.length > 0) notes.push(`left out ${list(below)}: add a service for each one that the root ${own.script} script does not start`);
+    const left = [...below, ...unknown];
+    if (left.length > 0) notes.push(`left out ${list(left)}: add a service for each one that serves something and that the root ${own.script} script does not start`);
   } else {
     const rootServes = own && workspace && !onlyStartsOthers(own) && (own.framework || isServer(own));
     apps = rootServes ? [own, ...below] : below;
+    if (own && !rootServes && !leavesFolder(own.pkg.scripts[own.script]!)) {
+      notes.push(`left out the root package: its ${own.script} script seems to start only the others; add a service if it is an app itself`);
+    }
     if (apps.length > 0 && unknown.length > 0) notes.push(`left out ${list(unknown)}: add a service for each one that serves something`);
   }
   if (apps.length === 0) return undefined;
