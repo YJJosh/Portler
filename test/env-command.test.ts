@@ -418,3 +418,21 @@ describe('env development view and env entries', () => {
   });
 });
 
+describe('env after an edit', () => {
+  it('shows an edited port, protocol and bind host of a stopped service', async () => {
+    assert.equal(run('backend').status, 0);
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), CONFIG.replace('port: 4000', 'port: 4443\n    protocol: https\n    host: 0.0.0.0'));
+    const { stdout, stderr } = run('backend');
+    assert.equal(value(stdout, 'PORTLER_BACKEND_DESIRED_PORT'), '4443', stderr);
+    assert.equal(value(stdout, 'PORTLER_BACKEND_HOST'), '0.0.0.0');
+    assert.match(value(stdout, 'PORTLER_BACKEND_URL')!, /^https:/);
+  });
+
+  it('keeps showing the address a running service was started with', async () => {
+    const before = run('backend').stdout;
+    await record({ port: Number(value(before, 'PORTLER_BACKEND_PORT')) });
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), CONFIG.replace('port: 4000', 'port: 4443\n    protocol: https\n    host: 0.0.0.0'));
+    const { stdout, stderr } = run('postgres');
+    for (const key of ['PORTLER_BACKEND_URL', 'PORTLER_BACKEND_HOST', 'PORTLER_BACKEND_DESIRED_PORT']) assert.equal(value(stdout, key), value(before, key), stderr);
+  });
+});

@@ -37,6 +37,16 @@ export function makeAssignment(service: ServiceConfig, port: number): ServiceAss
   };
 }
 
+/** A running service still listens as it was started, whatever portler.yml says by now. */
+function runningAssignment(service: ServiceConfig, port: number, saved: ServiceAssignment | undefined): ServiceAssignment {
+  if (saved?.port !== port) return makeAssignment(service, port);
+  const { host, protocol, transport, desiredPort } = saved;
+  // The URL host follows portler.yml (and `--share`) unless the bind address it goes with was edited.
+  const urlHosts = host === service.host ? {}
+    : service.localUrlHost === undefined ? { urlHost: saved.localUrlHost ?? saved.urlHost } : { localUrlHost: saved.localUrlHost ?? saved.urlHost };
+  return { ...makeAssignment({ ...service, ...urlHosts, host, protocol, transport }, port), desiredPort };
+}
+
 export function servicesToAllocate(config: PortlerConfig): ServiceConfig[] {
   const services = Object.values(config.services).filter((service) => service.port !== undefined);
   if (config.proxy) services.push(proxyServiceConfig(config, config.proxy));
@@ -249,7 +259,7 @@ async function assign(
         (recordedPort !== undefined && isPort(recordedPort) ? recordedPort : undefined);
       if (port === undefined) continue;
 
-      assignments[service.name] = makeAssignment(service, port);
+      assignments[service.name] = runningAssignment(service, port, state?.services[service.name]);
       reservedPorts.add(port);
     }
 

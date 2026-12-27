@@ -65,12 +65,17 @@ export async function ensureAssignments(
       (service.port === undefined && service.name !== PROXY_SERVICE_NAME) ||
       (state?.services[service.name]?.urlHost === service.urlHost && state.services[service.name]?.localUrlHost === service.localUrlHost),
   );
+  // A running service keeps the address it was started with until its restart.
+  const hasFreshAddresses = servicesToAllocate(config).every((service) => {
+    const saved = state?.services[service.name];
+    return running.has(service.name) || (saved?.desiredPort === service.port && saved?.protocol === service.protocol && saved?.host === service.host);
+  });
   // As allocateAssignments: a stopped service leaves a port outside a since narrowed port_range.
   const hasPortsInRange = servicesToAllocate(config).every((service) => {
     const port = state?.services[service.name]?.port;
     return port === undefined || running.has(service.name) || inPortRange(config, port) || (service.preferDeclaredPort && port === service.port);
   });
-  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts && hasPortsInRange) {
+  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts && hasFreshAddresses && hasPortsInRange) {
     // state.json can also hold removed services or ones prod.services leaves out: `env --prod` must
     // not show them, nor `setup --prod` resolve a `${db.url}` that `up --prod` rejects.
     const configured = new Set(configuredWithPorts);
