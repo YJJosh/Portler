@@ -159,7 +159,7 @@ describe('generate: true', () => {
   });
 
   it('treats a length like true: masked, asked for under --prod, and refused with a value or secret: false', async () => {
-    const dir = await project('env:\n  K: plain\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: 24, secret: true }\n');
+    const dir = await project('env:\n  K: plain\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: 24 }\n');
     const cfg = await loadConfig(dir);
     const secrets = new Map<string, boolean>();
     const printed = buildPrintableEnv(cfg, cfg.services.a!, {}, {}, {}, secrets);
