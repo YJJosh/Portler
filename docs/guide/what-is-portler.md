@@ -62,10 +62,23 @@ The same file also describes production. `--prod` applies the `prod:` overrides 
 
 See [Setup & production](/guide/setup-and-production) and [Docker](/guide/docker) for the details.
 
-## What Portler is not
+## Where Portler fits
 
-- **Not a cluster orchestrator.** Portler runs a project on one machine: a developer machine, a CI runner or a server. It does not spread services across hosts, and it has no rolling or zero-downtime deploys: `restart` stops a service and then starts its replacement. Kubernetes mode is meant for local clusters (kind, k3d, minikube, Docker Desktop and the like): by default it refuses a context or API endpoint it does not recognize as local, and runs against one only when you allow it by its exact name (`PORTLER_ALLOW_K8S_CONTEXT` for the context, `PORTLER_ALLOW_K8S_ENDPOINT` for the API server URL). It is not built to deploy to a production cluster.
-- **Not a crash supervisor.** `up` does not restart a service that crashes, and nothing comes back by itself after a reboot. In production, leave that to the platform or an init system: `portler start` runs one service in the foreground so the platform can supervise and restart it.
+Portler is for development and for production. It runs a project on **one machine**:
+
+| Where | How |
+| --- | --- |
+| Developer machine | `portler up`, in as many checkouts side by side as you like |
+| CI runner | The same `portler up`, see [CI](/guide/ci) |
+| Production server with Docker | `portler up docker --prod -d` |
+| Platform with a start command | `portler start <service> --prod` |
+
+Know these limits before you go to production:
+
+- **Restarts have a short gap.** `restart` stops a service and then starts its replacement; there are no rolling updates.
+- **Nothing comes back by itself.** `up` does not restart a service that crashed, or any service after a reboot. Let the platform or an init system do that: `portler start` runs one service in the foreground, so they can watch it and start it again.
+- **One machine per project.** Portler does not spread services over several servers.
+- **Kubernetes mode is for local clusters** (kind, k3d, minikube, Docker Desktop and the like). It refuses a context or API address it does not recognize as local, unless you allow it by its exact name (`PORTLER_ALLOW_K8S_CONTEXT` for the context, `PORTLER_ALLOW_K8S_ENDPOINT` for the API server URL). For a production cluster, [render plain manifests](/guide/kubernetes#rendering-production-release-manifests) from the same `portler.yml` and apply them with your own tools.
 
 ## Requirements
 
