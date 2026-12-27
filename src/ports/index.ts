@@ -1,1 +1,1 @@
-export { allocateAssignments, inPortRange, makeAssignment, predictAssignments, pruneGlobalRegistry, releasePorts, servicesToAllocate } from './allocate.ts';
+export { allocateAssignments, inPortRange, makeAssignment, predictAssignments, pruneGlobalRegistry, releasePorts, runningAssignment, servicesToAllocate } from './allocate.ts';

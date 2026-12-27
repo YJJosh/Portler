@@ -7,8 +7,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { buildEffectiveEnv, buildGeneratedEnv, buildPrintableEnv, envRequirementProblems, maskSecrets } from '../../env/index.ts';
 import { deployedK8sServices, k8sManifestDir, k8sServiceNames, launchCluster, NAMESPACE_MANIFEST_FILE } from '../../k8s/index.ts';
 import { formatDotEnv } from '../../parse/dotenv.ts';
-import { allocateAssignments, inPortRange, servicesToAllocate } from '../../ports/index.ts';
-import { serviceTransport } from '../../ports/transport.ts';
+import { allocateAssignments, inPortRange, makeAssignment, runningAssignment, servicesToAllocate } from '../../ports/index.ts';
 import { liveServiceNames, readPids, serviceLiveness } from '../../process/index.ts';
 import { readState, writeRuntimeEnv, writeState } from '../../state/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
@@ -50,27 +49,23 @@ export async function ensureAssignments(
   const configuredWithPorts = servicesWithPorts(config, Object.keys(config.services));
   if (config.proxy) configuredWithPorts.push(PROXY_SERVICE_NAME);
 
-  const hasAll = configuredWithPorts.every((serviceName) => state?.services?.[serviceName]);
   const hasFreshDockerMetadata = Object.values(config.services).every((service) => {
     if (!service.docker || service.port === undefined) return true;
     return state?.services?.[service.name]?.containerName === service.docker.containerName;
   });
-  // A cached TCP port says nothing about UDP after a transport edit, so reallocate;
-  // live services keep their ports (below).
-  const hasFreshTransportMetadata = Object.values(config.services).every((service) =>
-    service.port === undefined || (state?.services[service.name]?.transport ?? 'tcp') === serviceTransport(service),
-  );
-  const hasFreshUrlHosts = [...Object.values(config.services), ...(config.proxy ? [proxyServiceConfig(config, config.proxy)] : [])].every(
-    (service) =>
-      (service.port === undefined && service.name !== PROXY_SERVICE_NAME) ||
-      (state?.services[service.name]?.urlHost === service.urlHost && state.services[service.name]?.localUrlHost === service.localUrlHost),
-  );
+  // A stopped service gets the address portler.yml gives now, a running one keeps the one it was started with.
+  const hasFreshAddresses = servicesToAllocate(config).every((service) => {
+    const saved = state?.services[service.name];
+    if (!saved) return false;
+    const expected = running.has(service.name) ? runningAssignment(service, saved.port, saved) : makeAssignment(service, saved.port);
+    return (['desiredPort', 'host', 'urlHost', 'localUrlHost', 'protocol', 'transport'] as const).every((key) => saved[key] === expected[key]);
+  });
   // As allocateAssignments: a stopped service leaves a port outside a since narrowed port_range.
   const hasPortsInRange = servicesToAllocate(config).every((service) => {
     const port = state?.services[service.name]?.port;
     return port === undefined || running.has(service.name) || inPortRange(config, port) || (service.preferDeclaredPort && port === service.port);
   });
-  if (state && hasAll && hasFreshDockerMetadata && hasFreshTransportMetadata && hasFreshUrlHosts && hasPortsInRange) {
+  if (state && hasFreshDockerMetadata && hasFreshAddresses && hasPortsInRange) {
     // state.json can also hold removed services or ones prod.services leaves out: `env --prod` must
     // not show them, nor `setup --prod` resolve a `${db.url}` that `up --prod` rejects.
     const configured = new Set(configuredWithPorts);
@@ -87,7 +82,11 @@ export async function ensureAssignments(
   const reserveServices = configuredWithPorts.filter((serviceName) => !running.has(serviceName));
 
   const assignments = await allocateAssignments(config, state, reserveServices, running, { recorded: pids?.services });
-  if (!view) await writeState(config.projectDir, assignments);
+  if (!view) {
+    // `prod.services` leaves out services that may still run from a development `up`.
+    const omitted = Object.entries(state?.services ?? {}).filter(([name]) => running.has(name) && !assignments[name]);
+    await writeState(config.projectDir, { ...Object.fromEntries(omitted), ...assignments });
+  }
   return { assignments, generatedEnv: buildGeneratedEnv(assignments, config), view };
 }
 
