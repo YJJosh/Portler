@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isObject, isPort, isString } from '../util/guards.ts';
 import { normalizeIpAddress } from '../util/ip.ts';
 import { isTailnetAddress } from '../share/tailnet.ts';
-import type { BackendPort } from './backends.ts';
+import type { FindBackend } from './backends.ts';
 
 export interface ProxyTarget {
   /** Normalized route prefix ('/' or '/api' — no trailing slash otherwise). */
@@ -81,7 +81,7 @@ export function isProxyServerOptions(value: unknown): value is ProxyServerOption
 }
 
 // A partial `up` can start a routed service on a new port while this proxy keeps running;
-// state.json then has the new one. The routes change in place; the port of each request comes from BackendPort.
+// state.json then has the new one. The routes change in place; the port of each request comes from FindBackend.
 // Only the port: state.json gives a running service the bind host of the current portler.yml, which
 // it started before; its port stays until it restarts.
 export function followAssignments(
@@ -290,7 +290,7 @@ function badGatewayMessage(route: ProxyTarget, error: Error, shared: boolean): s
   return `portler proxy: service "${route.service}" is not reachable at ${route.host}:${route.port} (${error.message})\n`;
 }
 
-async function handleRequest(options: ProxyServerOptions, shared: boolean, req: IncomingMessage, res: ServerResponse, backendPort?: BackendPort): Promise<void> {
+async function handleRequest(options: ProxyServerOptions, shared: boolean, req: IncomingMessage, res: ServerResponse, findBackend?: FindBackend): Promise<void> {
   if (!hasAllowedRequestHost(req, options.allowedHosts)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(rejectForbiddenHost(req.headers.host));
@@ -304,19 +304,19 @@ async function handleRequest(options: ProxyServerOptions, shared: boolean, req: 
     res.end(`portler proxy: no route matches ${req.url ?? '/'}\n`);
     return;
   }
-  if (shared && matched.local) {
+  const backend = findBackend ? await findBackend(matched.service) : matched;
+  if (res.destroyed) return;
+  if (shared && (matched.local || backend?.local)) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(`portler proxy: service "${matched.service}" is not shared (share: false)\n`);
     return;
   }
-  const port = backendPort ? await backendPort(matched.service) : matched.port;
-  if (res.destroyed) return;
-  if (port === undefined) {
+  if (backend === undefined) {
     res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(notRunningMessage(matched));
     return;
   }
-  const route = { ...matched, port };
+  const route = { ...matched, port: backend.port };
 
   const upstream = http.request({
     host: route.host,
@@ -388,7 +388,7 @@ function rawUpgradeHead(req: IncomingMessage, options: ProxyServerOptions): stri
 }
 
 async function handleUpgrade(
-  options: ProxyServerOptions, shared: boolean, req: IncomingMessage, socket: net.Socket, head: Buffer, backendPort?: BackendPort,
+  options: ProxyServerOptions, shared: boolean, req: IncomingMessage, socket: net.Socket, head: Buffer, findBackend?: FindBackend,
 ): Promise<void> {
   socket.on('error', () => {});
 
@@ -408,17 +408,20 @@ async function handleUpgrade(
     socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
     return;
   }
-  if (shared && matched.local) {
+  const backend = findBackend ? await findBackend(matched.service) : matched;
+  if (socket.destroyed) return;
+  if (shared && (matched.local || backend?.local)) {
+    socket.resume();
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
   }
-  const port = backendPort ? await backendPort(matched.service) : matched.port;
-  if (socket.destroyed) return;
-  if (port === undefined) {
+  if (backend === undefined) {
+    // Read on, or bytes the client already sent keep the refused socket open.
+    socket.resume();
     socket.end(`HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${notRunningMessage(matched)}`);
     return;
   }
-  const route = { ...matched, port };
+  const route = { ...matched, port: backend.port };
 
   let handshakeSent = false;
   const upstream = net.connect(route.port, route.host, () => {
@@ -545,10 +548,10 @@ function isSharedConnection(options: ProxyServerOptions, socket: net.Socket): bo
   return local === undefined || options.sharedAddresses.includes(local);
 }
 
-function createProxyServer(options: ProxyServerOptions, backendPort?: BackendPort): http.Server {
+function createProxyServer(options: ProxyServerOptions, findBackend?: FindBackend): http.Server {
   const shared = new WeakSet<net.Socket>();
-  const server = http.createServer((req, res) => void handleRequest(options, shared.has(req.socket), req, res, backendPort));
-  server.on('upgrade', (req, socket, head) => void handleUpgrade(options, shared.has(req.socket), req, socket as net.Socket, head, backendPort));
+  const server = http.createServer((req, res) => void handleRequest(options, shared.has(req.socket), req, res, findBackend));
+  server.on('upgrade', (req, socket, head) => void handleUpgrade(options, shared.has(req.socket), req, socket as net.Socket, head, findBackend));
   server.on('connection', (socket: net.Socket) => {
     if (!isSharedConnection(options, socket)) return;
     if (options.tailnetOnly && !isTailnetAddress(socket.remoteAddress ?? '')) socket.destroy();
@@ -567,17 +570,17 @@ function listen(server: http.Server, port: number, host: string): Promise<http.S
   });
 }
 
-/** Resolves once the server is listening. With `backendPort`, each request asks it for the port instead of using the route's. */
-export function startProxyServer(options: ProxyServerOptions, backendPort?: BackendPort): Promise<http.Server> {
-  return listen(createProxyServer(options, backendPort), options.port, options.host);
+/** Resolves once the server is listening. With `findBackend`, each request asks it for the port instead of using the route's. */
+export function startProxyServer(options: ProxyServerOptions, findBackend?: FindBackend): Promise<http.Server> {
+  return listen(createProxyServer(options, findBackend), options.port, options.host);
 }
 
 /** One listener per share address, on the proxy's port. Closing them is up to the caller. */
-export async function startProxyShareServers(options: ProxyServerOptions, backendPort?: BackendPort): Promise<http.Server[]> {
+export async function startProxyShareServers(options: ProxyServerOptions, findBackend?: FindBackend): Promise<http.Server[]> {
   const servers: http.Server[] = [];
   try {
     for (const address of options.shareAddresses ?? []) {
-      const server = createProxyServer(options, backendPort);
+      const server = createProxyServer(options, findBackend);
       servers.push(await listen(server, options.port, address));
     }
   } catch (error) {

@@ -5,17 +5,23 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { isPidAlive, readPids, updatePids } from '../src/process/pids.ts';
+import { recordedBackends } from '../src/proxy/backends.ts';
+import { isPidAlive, readPids, updatePids, writePids } from '../src/process/pids.ts';
+import { stopServices } from '../src/process/stop.ts';
+import type { PidsFile } from '../src/types/index.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 let project: string;
 let bin: string;
 let occupant: http.Server | undefined;
+/** As `up` recorded them, before a test edits pids.json. */
+let started: PidsFile | null;
 
 function portler(...args: string[]): void {
   const result = spawnSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], {
@@ -27,6 +33,7 @@ function portler(...args: string[]): void {
 }
 
 beforeEach(async () => {
+  started = null;
   project = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'portler-test-backend-')));
   bin = path.join(project, 'bin');
   await fs.mkdir(bin);
@@ -59,19 +66,19 @@ proxy:
 afterEach(async () => {
   if (occupant?.listening) await new Promise((resolve) => occupant!.close(resolve));
   occupant = undefined;
-  for (const info of Object.values((await readPids(project))?.services ?? {})) {
-    try {
-      process.kill(-info.pid, 'SIGKILL');
-    } catch {
-      // Already gone.
-    }
-  }
+  if (started) await writePids(project, started);
+  await stopServices(project, undefined, { force: true });
   await fs.rm(project, { recursive: true, force: true });
 });
 
+async function up(...args: string[]): Promise<PidsFile> {
+  portler('up', '-d', ...args);
+  started = (await readPids(project))!;
+  return started;
+}
+
 async function start(): Promise<{ proxyPort: number; apiPort: number; apiPid: number }> {
-  portler('up', '-d');
-  const { api, proxy } = (await readPids(project))!.services;
+  const { api, proxy } = (await up()).services;
   return { proxyPort: proxy!.port!, apiPort: api!.port!, apiPid: api!.pid };
 }
 
@@ -103,9 +110,9 @@ async function occupy(port: number): Promise<() => number> {
   return () => connections;
 }
 
-async function fakeDocker(running: boolean): Promise<void> {
+async function fakeDocker(running: boolean, seconds = 0): Promise<void> {
   const answer = { id: 'abc', labels: { 'portler.project': project, 'portler.service': 'api' }, running };
-  await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho x >> "${project}/docker-calls"\necho '${JSON.stringify(answer)}'\n`, { mode: 0o755 });
+  await fs.writeFile(path.join(bin, 'docker'), `#!/bin/sh\necho x >> "${project}/docker-calls"\nsleep ${seconds}\necho '${JSON.stringify(answer)}'\n`, { mode: 0o755 });
 }
 
 describe('proxy backends', () => {
@@ -132,9 +139,9 @@ describe('proxy backends', () => {
     const connections = await occupy(apiPort);
     assert.equal((await get(proxyPort)).status, 502);
 
-    portler('up', '-d', 'api');
+    const { api } = (await up('api')).services;
     assert.deepEqual(await get(proxyPort), { status: 200, body: 'api' });
-    assert.notEqual((await readPids(project))!.services.api!.port, apiPort);
+    assert.notEqual(api!.port, apiPort);
     assert.equal(connections(), 0);
   });
 
@@ -162,12 +169,53 @@ describe('proxy backends', () => {
     assert.equal((await get(proxyPort)).status, 502);
   });
 
-  it('keeps routing to running services when .portler is deleted under a foreground up', { timeout: 30_000 }, async () => {
+  it('keeps routing to running services when pids.json is deleted before the first request', { timeout: 30_000 }, async () => {
     const { proxyPort } = await start();
-    assert.equal((await get(proxyPort)).status, 200);
-    const pids = await fs.readFile(path.join(project, '.portler', 'pids.json'));
     await fs.rm(path.join(project, '.portler', 'pids.json'));
     assert.equal((await get(proxyPort)).status, 200);
-    await fs.writeFile(path.join(project, '.portler', 'pids.json'), pids);
+  });
+
+  it('asks a slow docker once at a time, and refuses an entry that is gone when it answers', { timeout: 30_000 }, async () => {
+    const { proxyPort } = await start();
+    await fakeDocker(true, 1.5);
+    await updatePids(project, ({ services }) => {
+      Object.assign(services.api!, { dockerContainer: 'api', pid: 2 ** 22 + 1, startedAt: 'container' });
+    });
+    const requests = [get(proxyPort), get(proxyPort)];
+    await sleep(1_100);
+    requests.push(get(proxyPort));
+    await updatePids(project, ({ services }) => {
+      delete services.api;
+    });
+    assert.deepEqual((await Promise.all(requests)).map(({ status }) => status), [502, 502, 502]);
+    assert.equal((await fs.readFile(path.join(project, 'docker-calls'), 'utf8')).trim(), 'x');
+  });
+
+  it('closes a refused upgrade whose client sent more bytes', { timeout: 30_000 }, async () => {
+    const { proxyPort } = await start();
+    portler('down', 'api');
+    const socket = net.connect(proxyPort, '127.0.0.1');
+    let answer = '';
+    socket.on('data', (chunk) => (answer += chunk));
+    socket.write(`GET /api HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n${'x'.repeat(1_000)}`);
+    await once(socket, 'end');
+    assert.match(answer, /^HTTP\/1\.1 502 /);
+  });
+
+  it('takes the port and whether it is shared from the same entry', async () => {
+    const share = { target: '100.64.0.1', addresses: ['100.64.0.1'], urlHost: '100.64.0.1', hostNames: ['100.64.0.1'], tailnetOnly: false };
+    const entry = (url: string) => ({ pid: process.pid, command: 'x', cwd: project, startedAt: 'now', port: 27950, url, share });
+    await fs.mkdir(path.join(project, '.portler'));
+    await writePids(project, {
+      version: 1, project, startedAt: 'now', services: { api: entry('http://100.64.0.1:27950'), web: entry('http://localhost:27950') },
+    });
+    try {
+      const find = recordedBackends(project);
+      assert.deepEqual(await find('api'), { port: 27950, local: false });
+      assert.deepEqual(await find('web'), { port: 27950, local: true });
+    } finally {
+      // Or the cleanup would stop this test's own process.
+      await fs.rm(path.join(project, '.portler'), { recursive: true });
+    }
   });
 });
