@@ -11,6 +11,7 @@ import { commandUp } from '../src/cli/commands/up.ts';
 import { releasePorts } from '../src/ports/index.ts';
 import { readRegistry } from '../src/ports/registry.ts';
 import { readPids, serviceLogPath, stopServices } from '../src/process/index.ts';
+import { writePids } from '../src/process/pids.ts';
 import { readState } from '../src/state/index.ts';
 import { projectHash } from '../src/util/hash.ts';
 import { trustTestKey } from '../src/runtime/pgp.ts';
@@ -116,7 +117,7 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
       fs.rename = async (from, to) => {
         if (to.startsWith(process.cwd()) && to.endsWith('/pids.json')) {
           const { services } = JSON.parse(await fs.readFile(from, 'utf8'));
-          if (services.api) {
+          if (services.api?.startedAt !== 'before') {
             await fs.writeFile('forward-pid', String(services.api.pid));
             throw new Error('cannot record the forward');
           }
@@ -124,6 +125,8 @@ describe('Kubernetes proxy lifecycle (fake kubectl)', () => {
         return rename(from, to);
       };
     `);
+    // Left by an earlier run: it says nothing about this run's forward.
+    await writePids(projectDir, { version: 1, project: projectDir, startedAt: 'before', services: { api: { pid: 2 ** 22 + 1, command: 'x', cwd: projectDir, startedAt: 'before' } } });
     const cli = path.join(previousCwd, 'bin/portler.ts');
     const result = spawnSync(process.execPath, ['--experimental-strip-types', '--import', hook, cli, 'up', 'k8s', '-d'], { encoding: 'utf8', timeout: 25_000 });
     assert.equal(result.status, 1, result.stderr);
