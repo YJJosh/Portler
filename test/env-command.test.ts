@@ -428,11 +428,26 @@ describe('env after an edit', () => {
     assert.match(value(stdout, 'PORTLER_BACKEND_URL')!, /^https:/);
   });
 
-  it('keeps showing the address a running service was started with', async () => {
+  it('keeps the address a running service was started with when another one gets a port', async () => {
     const before = run('backend').stdout;
     await record({ port: Number(value(before, 'PORTLER_BACKEND_PORT')) });
-    await fs.writeFile(path.join(projectDir, 'portler.yml'), CONFIG.replace('port: 4000', 'port: 4443\n    protocol: https\n    host: 0.0.0.0'));
-    const { stdout, stderr } = run('postgres');
-    for (const key of ['PORTLER_BACKEND_URL', 'PORTLER_BACKEND_HOST', 'PORTLER_BACKEND_DESIRED_PORT']) assert.equal(value(stdout, key), value(before, key), stderr);
+    const edited = CONFIG.replace('port: 4000', 'port: 4443\n    protocol: https\n    host: 0.0.0.0\n    transport: tcp+udp');
+    const withWorker = `${edited}  worker: {command: x, port: 5000}\n`;
+    const state = path.join(projectDir, '.portler', 'state.json');
+    const keptIn = (stdout: string) => {
+      for (const key of ['PORTLER_BACKEND_URL', 'PORTLER_BACKEND_HOST', 'PORTLER_BACKEND_DESIRED_PORT']) assert.equal(value(stdout, key), value(before, key));
+    };
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), withWorker);
+    const { stdout } = run('worker');
+    assert.match(value(stdout, 'PORTLER_WORKER_PORT')!, /^\d+$/);
+    keptIn(stdout);
+    const saved = await fs.readFile(state, 'utf8');
+    keptIn(run('worker').stdout);
+    assert.equal(await fs.readFile(state, 'utf8'), saved, 'not written again');
+
+    // A production view without the running service must not forget its address.
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), `${withWorker.replace('port: 5000', 'port: 5001')}prod: {services: [worker]}\n`);
+    assert.equal(run('worker', '--prod').status, 0);
+    keptIn(run('worker').stdout);
   });
 });

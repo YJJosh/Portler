@@ -38,7 +38,7 @@ export function makeAssignment(service: ServiceConfig, port: number): ServiceAss
 }
 
 /** A running service still listens as it was started, whatever portler.yml says by now. */
-function runningAssignment(service: ServiceConfig, port: number, saved: ServiceAssignment | undefined): ServiceAssignment {
+export function runningAssignment(service: ServiceConfig, port: number, saved: ServiceAssignment | undefined): ServiceAssignment {
   if (saved?.port !== port) return makeAssignment(service, port);
   const { host, protocol, transport, desiredPort } = saved;
   // The URL host follows portler.yml (and `--share`) unless the bind address it goes with was edited.
