@@ -21,15 +21,16 @@ function normalizeRoutePrefix(rawPrefix: string): string {
   return rawPrefix;
 }
 
-/** Routes sorted longest prefix first. Throws for a route to an unknown service or one without a port. */
-export function normalizeProxyConfig(root: UnknownMap, services: Record<string, ServiceConfig>): ProxyConfig | undefined {
+/** Routes sorted longest prefix first. Throws for a route to an unknown service or one without a port, and for `clash`,
+ * a service that generates the proxy's own PORTLER_PROXY_* names. */
+export function normalizeProxyConfig(root: UnknownMap, services: Record<string, ServiceConfig>, clash?: string): ProxyConfig | undefined {
   const rawProxy = root.proxy;
   if (rawProxy === undefined || rawProxy === null) return undefined;
   if (!isObject(rawProxy)) throw new Error('proxy must be an object with routes');
   assertKnownKeys(rawProxy, PROXY_KEYS, 'proxy.');
 
-  if (services[PROXY_SERVICE_NAME]) {
-    throw new Error(`service name "${PROXY_SERVICE_NAME}" is reserved when a proxy block exists; rename the service`);
+  if (clash !== undefined) {
+    throw new Error(`service name "${clash}" is reserved when a proxy block exists; rename the service`);
   }
 
   const rawRoutes = rawProxy.routes;

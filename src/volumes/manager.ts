@@ -85,7 +85,10 @@ export function resolveVolumeName(config: PortlerConfig, volumeArg: string): str
   }
 
   const name = normalizeVolumeToken(short.slice(0, separatorIndex), 'volume name');
-  const volumeSet = normalizeVolumeSet(short.slice(separatorIndex + VOLUME_SET_SEPARATOR.length));
+  const writtenSet = short.slice(separatorIndex + VOLUME_SET_SEPARATOR.length);
+  // An empty set would name the base volume, not the set someone forgot to type.
+  if (!writtenSet.trim()) throw new Error(`the volume set must not be empty in "${volumeArg}"; write ${name}--<set>, or ${name} alone`);
+  const volumeSet = normalizeVolumeSet(writtenSet);
   return volumeFullName(volumeScope(config).prefix, name, volumeSet);
 }
 
