@@ -133,6 +133,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     notes: [
       'Portler\'s own options go before "--".',
       '"run <service>" uses the mode, --prod and --image the service was last started with.',
+      'A typed docker or k8s is refused when "up" could not start the service, or one it depends on, in that mode. A task without a service is not checked.',
       'Use "portler exec" for a command that only needs the "runtime:" tools.',
     ],
   },
