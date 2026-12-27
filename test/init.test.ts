@@ -84,6 +84,23 @@ describe('portler init finds the apps', () => {
     assert.equal(result.services.web!.command, 'yarn run dev');
   });
 
+  it('makes a valid service name of any folder name', async () => {
+    const app = { scripts: { dev: 'next dev' } };
+    const result = (await detect({
+      'apps/api.server/package.json': app, 'apps/my_app/package.json': app, 'apps/my-app/package.json': app, 'apps/2: [x] #y/package.json': app, 'apps/äö/package.json': app, "apps/it's/package.json": app,
+    }))!;
+    assert.deepEqual(Object.keys(result.services).sort(), ['2-x-y', 'api-server', 'app', 'it-s', 'my-app', 'my-app-2']);
+    assert.equal(path.basename(result.services['2-x-y']!.cwd!), '2: [x] #y');
+    assert.equal(path.basename(result.services['it-s']!.cwd!), "it's");
+  });
+
+  it('gives DATABASE_URL to one database only, and says what to do with the other', async () => {
+    const result = (await detect({ 'package.json': { scripts: { dev: 'next dev' }, dependencies: { pg: '8', mysql2: '3' } } }))!;
+    assert.equal(result.services.web!.env.DATABASE_URL, '${postgres.database_url}');
+    assert.deepEqual(result.services.web!.dependsOn.map((entry) => entry.service), ['postgres', 'mysql']);
+    assert.match(result.notes.join(), /give the app \$\{mysql\.database_url\} under the name it reads for MySQL/);
+  });
+
   it('finds nothing in an empty folder, a broken package.json or a library', async () => {
     assert.equal(await detect({}), undefined);
     assert.equal(await detect({ 'package.json': '{' }), undefined);

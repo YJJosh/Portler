@@ -1,7 +1,6 @@
 /** Finds the JavaScript apps in a folder and writes a portler.yml for them (`portler init`). */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { slug } from '../config/naming.ts';
 import { isObject } from '../util/guards.ts';
 
 type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
@@ -120,10 +119,15 @@ async function appFolders(root: string): Promise<string[]> {
   return [...(await below('.')), ...(await below('apps')), ...(await below('packages'))];
 }
 
+/** A folder name as a service name. Only `-` separates words: `my_app` and `my-app` would share one PORTLER_MY_APP_* prefix. */
+function serviceName(folder: string): string {
+  return folder.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
+}
+
 function nameApps(apps: App[]): void {
   const used = new Set<string>();
   for (const app of apps) {
-    const folder = app.pkg.dir === '.' ? (app.framework ? 'web' : 'app') : slug(path.basename(app.pkg.dir));
+    const folder = app.pkg.dir === '.' ? (app.framework ? 'web' : 'app') : serviceName(path.basename(app.pkg.dir));
     const base = TAKEN_NAMES.includes(folder) ? `${folder}-app` : folder;
     let name = base;
     for (let n = 2; used.has(name); n += 1) name = `${base}-${n}`;
@@ -186,7 +190,16 @@ export async function detectProject(root: string): Promise<Detected | undefined>
     if (!rootPackage?.workspaces) lines.push(`    setup: [{run: ${app.manager} install, if_missing: node_modules}]`);
     if (mine.length > 0) {
       lines.push(`    depends_on: [${mine.map((database) => database.service).join(', ')}]`, '    env:');
-      for (const database of mine) lines.push(`      ${database.key}: \${${database.value}}`);
+      const keys = new Map<string, string>();
+      for (const database of mine) {
+        const taken = keys.get(database.key);
+        if (taken === undefined) {
+          keys.set(database.key, database.label);
+          lines.push(`      ${database.key}: \${${database.value}}`);
+        } else {
+          notes.push(`${app.name}: ${database.key} is the ${taken} one; give the app \${${database.value}} under the name it reads for ${database.label}`);
+        }
+      }
     }
     if (app.script === 'dev' && app.pkg.scripts.start) {
       const build = app.pkg.scripts.build ? [`${app.manager} run build`] : [];
