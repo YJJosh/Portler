@@ -36,6 +36,8 @@ interface Package {
   scripts: Record<string, string>;
   packages: Set<string>;
   packageManager?: PackageManager;
+  /** Whether the lockfile of its package manager lies next to it, which a clean install needs. */
+  locked: boolean;
   workspaces: boolean;
 }
 
@@ -45,8 +47,6 @@ interface App {
   manager: PackageManager;
   script: 'dev' | 'start';
   framework?: Framework;
-  /** False when the port arguments cannot be appended, because the script starts more than one program. */
-  portArgsFit: boolean;
 }
 
 export interface Detected {
@@ -82,29 +82,35 @@ async function readPackage(root: string, dir: string): Promise<Package | undefin
     return undefined;
   }
   if (!isObject(json)) return undefined;
+  const lockfile = await lockfileManager(folder);
   const declared = typeof json.packageManager === 'string' ? /^(npm|pnpm|yarn|bun)@/.exec(json.packageManager)?.[1] : undefined;
   return {
     dir,
     scripts: strings(json.scripts),
     packages: new Set([...Object.keys(strings(json.dependencies)), ...Object.keys(strings(json.devDependencies))]),
-    packageManager: (declared as PackageManager | undefined) ?? (await lockfileManager(folder)),
+    packageManager: (declared as PackageManager | undefined) ?? lockfile,
+    locked: lockfile !== undefined && (declared === undefined || declared === lockfile),
     workspaces: json.workspaces !== undefined || (await exists(path.join(folder, 'pnpm-workspace.yaml'))),
   };
 }
 
+/** The framework whose program a script starts. */
+function frameworkOf(script: string): Framework | undefined {
+  const program = script.split(/[\s;&|"']+/).find((word) => Object.hasOwn(FRAMEWORKS, word));
+  return program === undefined ? undefined : FRAMEWORKS[program];
+}
+
+const startsSeveral = (script: string): boolean => /[;&|]|\b(concurrently|npm-run-all|run-p|run-s)\b/.test(script);
+const setsPort = (script: string): boolean => /(^|\s)(-p|--port)[\s=]*\d|\bPORT=\d/.test(script);
+const passesPort = (script: string): boolean => /\$\{?PORT\b/.test(script);
+/** Whether a root script only starts the apps in other folders. */
+const startsOtherFolders = (script: string): boolean =>
+  startsSeveral(script) || /\b(turbo|nx|lerna)\b|(^|\s)(--prefix|--filter|--workspaces?|--cwd|-C|-w|-F)\b/.test(script);
+
 function toApp(pkg: Package, rootManager: PackageManager | undefined): App | undefined {
   const script = pkg.scripts.dev ? 'dev' : pkg.scripts.start ? 'start' : undefined;
   if (!script) return undefined;
-  const words = pkg.scripts[script]!.split(/[\s;&|]+/);
-  const program = words.find((word) => Object.hasOwn(FRAMEWORKS, word));
-  return {
-    name: '',
-    pkg,
-    manager: pkg.packageManager ?? rootManager ?? 'npm',
-    script,
-    framework: program === undefined ? undefined : FRAMEWORKS[program],
-    portArgsFit: !/[;&|]/.test(pkg.scripts[script]!) && !words.includes('concurrently'),
-  };
+  return { name: '', pkg, manager: pkg.packageManager ?? rootManager ?? 'npm', script, framework: frameworkOf(pkg.scripts[script]!) };
 }
 
 /** Folders that may hold one app each: directly below the root, and one deeper in the usual workspace folders. */
@@ -112,7 +118,7 @@ async function appFolders(root: string): Promise<string[]> {
   const below = async (dir: string): Promise<string[]> => {
     const entries = await fs.readdir(path.join(root, dir), { withFileTypes: true }).catch(() => []);
     return entries
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules')
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules' && !/\p{Cc}/u.test(entry.name))
       .map((entry) => path.posix.join(dir, entry.name))
       .sort();
   };
@@ -136,32 +142,47 @@ function nameApps(apps: App[]): void {
   }
 }
 
-function command(app: App): string {
-  const run = `${app.manager} run ${app.script}`;
-  const args = app.portArgsFit ? app.framework?.portArgs : undefined;
+function command(app: App, script: 'dev' | 'start'): string {
+  const text = app.pkg.scripts[script]!;
+  const run = `${app.manager} run ${script}`;
+  const args = startsSeveral(text) || passesPort(text) ? undefined : frameworkOf(text)?.portArgs;
   if (!args) return run;
   // npm keeps arguments that start with a dash for itself unless `--` comes first; the others pass them on.
   return `${run} ${app.manager === 'npm' ? '-- ' : ''}${args}`;
+}
+
+/** What the user still has to change for the app to listen on the port Portler gives it. */
+function portNote(app: App): string | undefined {
+  const text = app.pkg.scripts[app.script]!;
+  if (passesPort(text)) return undefined;
+  if (setsPort(text)) return `${app.name}: its ${app.script} script sets a port itself; remove that, so the app listens on the port in the PORT variable`;
+  if (!app.framework) return `${app.name}: the app must listen on the port in the PORT variable`;
+  if (app.framework.portArgs && startsSeveral(text)) {
+    return `${app.name}: its ${app.script} script starts several programs, so add ${app.framework.portArgs} to ${app.framework.label} yourself`;
+  }
+  return undefined;
 }
 
 const CLEAN_INSTALL: Record<PackageManager, string> = {
   npm: 'npm ci', pnpm: 'pnpm install --frozen-lockfile', yarn: 'yarn install', bun: 'bun install --frozen-lockfile',
 };
 
-const quote = (value: string): string => (/^[A-Za-z0-9._/-]+$/.test(value) ? value : `'${value.replaceAll("'", "''")}'`);
+// Always quoted: a folder may be called `2024`, `true` or `null`.
+const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
 /** A portler.yml for the apps in `root`, or undefined when it holds none this function knows. */
 export async function detectProject(root: string): Promise<Detected | undefined> {
   const rootPackage = await readPackage(root, '.');
   const own = rootPackage && !rootPackage.workspaces ? toApp(rootPackage, undefined) : undefined;
-  const apps: App[] = own ? [own] : [];
-  if (!own) {
+  let apps: App[] = own && !startsOtherFolders(own.pkg.scripts[own.script]!) ? [own] : [];
+  if (apps.length === 0) {
     for (const dir of await appFolders(root)) {
       const pkg = await readPackage(root, dir);
       const app = pkg && toApp(pkg, rootPackage?.packageManager);
       // A library has a dev script too (`tsc --watch`): only what serves something is a service.
       if (app && (app.framework || SERVER_PACKAGES.some((name) => app.pkg.packages.has(name)))) apps.push(app);
     }
+    if (apps.length === 0 && own) apps = [own];
   }
   if (apps.length === 0) return undefined;
   nameApps(apps);
@@ -184,7 +205,7 @@ export async function detectProject(root: string): Promise<Detected | undefined>
   }
   for (const app of apps) {
     const mine = databases.filter((database) => database.packages.some((name) => app.pkg.packages.has(name)));
-    lines.push(`  ${app.name}:`, `    command: ${command(app)}`);
+    lines.push(`  ${app.name}:`, `    command: ${command(app, app.script)}`);
     if (app.pkg.dir !== '.') lines.push(`    cwd: ${quote(app.pkg.dir)}`);
     lines.push(`    port: ${app.framework?.port ?? 3000}   # in a container; on this machine Portler picks a free port`, '    port_env: PORT');
     if (!rootPackage?.workspaces) lines.push(`    setup: [{run: ${app.manager} install, if_missing: node_modules}]`);
@@ -202,16 +223,16 @@ export async function detectProject(root: string): Promise<Detected | undefined>
       }
     }
     if (app.script === 'dev' && app.pkg.scripts.start) {
-      const build = app.pkg.scripts.build ? [`${app.manager} run build`] : [];
-      const install = rootPackage?.workspaces ? [] : [CLEAN_INSTALL[app.manager]];
-      lines.push('    prod:', `      command: ${app.manager} run start`);
-      if (install.length + build.length > 0) lines.push(`      setup: [${[...install, ...build].join(', ')}]`);
+      const steps: string[] = [];
+      if (!rootPackage?.workspaces) steps.push(app.pkg.locked ? CLEAN_INSTALL[app.manager] : `${app.manager} install`);
+      if (app.pkg.scripts.build) steps.push(`${app.manager} run build`);
+      lines.push('    prod:', `      command: ${command(app, 'start')}`);
+      // A plain step runs once per checkout, so a second deploy would serve the old build.
+      if (steps.length > 0) lines.push('      setup:', ...steps.map((step) => `        - {run: ${step}, always: true}`));
     }
     lines.push('');
-    if (app.framework?.portArgs && !app.portArgsFit) {
-      notes.push(`${app.name}: its ${app.script} script starts several programs, so add ${app.framework.portArgs} to ${app.framework.label} yourself`);
-    }
-    if (!app.framework) notes.push(`${app.name}: the app must listen on the port in the PORT variable`);
+    const note = portNote(app);
+    if (note) notes.push(note);
   }
   return { yml: `${lines.join('\n').trimEnd()}\n`, found, notes };
 }

@@ -40,7 +40,7 @@ describe('portler init finds the apps', () => {
     assert.equal(web.port, 3000);
     assert.deepEqual(web.dependsOn.map((entry) => entry.service), ['postgres']);
     assert.equal(web.env.DATABASE_URL, '${postgres.database_url}');
-    assert.match(result.yml, /prod:\n {6}command: npm run start\n {6}setup: \[npm ci, npm run build\]/);
+    assert.match(result.yml, /prod:\n {6}command: npm run start\n {6}setup:\n {8}- \{run: npm ci, always: true\}\n {8}- \{run: npm run build, always: true\}/);
   });
 
   it('passes the port to tools that do not read PORT, in the way each package manager wants', async () => {
@@ -50,6 +50,34 @@ describe('portler init finds the apps', () => {
     assert.equal(await commandWith({ 'package.json': vite, 'pnpm-lock.yaml': '' }), 'pnpm run dev --port $PORT --strictPort');
     assert.equal(await commandWith({ 'package.json': { ...vite, packageManager: 'yarn@4.5.0' }, 'package-lock.json': '{}' }), 'yarn run dev --port $PORT --strictPort');
     assert.equal(await commandWith({ 'package.json': { scripts: { dev: 'NODE_ENV=x astro dev' } }, 'bun.lock': '' }), 'bun run dev --port $PORT');
+  });
+
+  it('gives the start script its port too, and installs without a lockfile when there is none', async () => {
+    const result = (await detect({ 'package.json': { scripts: { dev: 'astro dev', start: 'astro preview' }, packageManager: 'pnpm@10.0.0' } }))!;
+    assert.match(result.yml, /prod:\n {6}command: pnpm run start --port \$PORT\n {6}setup:\n {8}- \{run: pnpm install, always: true\}/);
+  });
+
+  it('says so when the script sets a port itself', async () => {
+    for (const dev of ['next dev --turbopack --port 3000', 'next dev -p 3000', 'next dev --port=3000', 'PORT=3000 next dev']) {
+      assert.match((await detect({ 'package.json': { scripts: { dev } } }))!.notes.join(), /its dev script sets a port itself; remove that/, dev);
+    }
+    for (const dev of ['next dev --profile', 'vite --port $PORT', 'vite --port ${PORT:-5173}']) {
+      const result = (await detect({ 'package.json': { scripts: { dev } } }))!;
+      assert.deepEqual([result.notes, result.services.web!.command], [[], 'npm run dev'], dev);
+    }
+  });
+
+  it('uses the apps in the folders below when the root script only starts those', async () => {
+    const apps = {
+      'backend/package.json': { scripts: { dev: 'nodemon server.js' }, dependencies: { express: '5', pg: '8' } },
+      'frontend/package.json': { scripts: { dev: 'vite' } },
+    };
+    for (const dev of ['concurrently "npm run dev --prefix backend" "npm run dev --prefix frontend"', 'npm run dev --prefix frontend', 'cd backend && npm run dev', 'turbo dev']) {
+      const result = (await detect({ 'package.json': { scripts: { dev } }, ...apps }))!;
+      assert.deepEqual(Object.keys(result.services), ['postgres', 'backend', 'frontend'], dev);
+    }
+    const own = (await detect({ 'package.json': { scripts: { dev: 'next dev' } }, ...apps }))!;
+    assert.deepEqual(Object.keys(own.services), ['web']);
   });
 
   it('says so when the port cannot be passed on, or the app must read it', async () => {
@@ -92,6 +120,11 @@ describe('portler init finds the apps', () => {
     assert.deepEqual(Object.keys(result.services).sort(), ['2-x-y', 'api-server', 'app', 'it-s', 'my-app', 'my-app-2']);
     assert.equal(path.basename(result.services['2-x-y']!.cwd!), '2: [x] #y');
     assert.equal(path.basename(result.services['it-s']!.cwd!), "it's");
+    for (const folder of ['2024', '0', '1e3', '-1', 'true', 'False', 'null', '~', '_app', 'example.com', '#x', '$HOME', '${a.b}', '`x`', '"', '&a', '*a', '- a', 'a: b', '@x', '%x', '!x']) {
+      const { services } = (await detect({ [`${folder}/package.json`]: app }))!;
+      assert.equal(path.basename(Object.values(services)[0]!.cwd!), folder);
+    }
+    assert.equal(await detect({ 'a\nb/package.json': app }), undefined);
   });
 
   it('gives DATABASE_URL to one database only, and says what to do with the other', async () => {
