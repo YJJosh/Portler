@@ -20,6 +20,8 @@ const FRAMEWORKS: Record<string, Framework> = {
   astro: { label: 'Astro', port: 4321, portArgs: '--port $PORT' },
   'react-router': { label: 'React Router', port: 5173, portArgs: '--port $PORT' },
 };
+/** What these programs do besides serving: `vite build --watch` is a library's dev script. */
+const NOT_SERVING = ['build', 'check', 'generate', 'info', 'lint', 'optimize', 'prepare', 'sync', 'typecheck', 'typegen'];
 const SERVER_PACKAGES = ['express', 'fastify', 'hono', 'koa', '@nestjs/core', 'elysia'];
 
 const DATABASES = [
@@ -38,6 +40,7 @@ interface Package {
   packageManager?: PackageManager;
   /** Whether the lockfile of its package manager lies next to it, which a clean install needs. */
   locked: boolean;
+  /** Whether it lists workspace folders. */
   workspaces: boolean;
 }
 
@@ -90,13 +93,13 @@ async function readPackage(root: string, dir: string): Promise<Package | undefin
     packages: new Set([...Object.keys(strings(json.dependencies)), ...Object.keys(strings(json.devDependencies))]),
     packageManager: (declared as PackageManager | undefined) ?? lockfile,
     locked: lockfile !== undefined && (declared === undefined || declared === lockfile),
-    workspaces: json.workspaces !== undefined || (await exists(path.join(folder, 'pnpm-workspace.yaml'))),
+    workspaces: Array.isArray(json.workspaces) ? json.workspaces.length > 0 : isObject(json.workspaces),
   };
 }
 
 /** The framework whose program a script starts. */
 function frameworkOf(script: string): Framework | undefined {
-  const program = script.split(/[\s;&|"']+/).find((word) => Object.hasOwn(FRAMEWORKS, word));
+  const program = script.split(/[\s;&|"']+/).find((word, index, words) => Object.hasOwn(FRAMEWORKS, word) && !NOT_SERVING.includes(words[index + 1] ?? ''));
   return program === undefined ? undefined : FRAMEWORKS[program];
 }
 
@@ -167,18 +170,25 @@ const CLEAN_INSTALL: Record<PackageManager, string> = {
   npm: 'npm ci', pnpm: 'pnpm install --frozen-lockfile', yarn: 'yarn install', bun: 'bun install --frozen-lockfile',
 };
 
+// A clean install fails without a lockfile.
+const install = (manager: PackageManager, locked: boolean): string => (locked ? CLEAN_INSTALL[manager] : `${manager} install`);
+const hasProduction = (app: App): boolean => app.script === 'dev' && Boolean(app.pkg.scripts.start);
+
 // Always quoted: a folder may be called `2024`, `true` or `null`.
 const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 
 /** A portler.yml for the apps in `root`, or undefined when it holds none this function knows. */
 export async function detectProject(root: string): Promise<Detected | undefined> {
   const rootPackage = await readPackage(root, '.');
-  const own = rootPackage && !rootPackage.workspaces ? toApp(rootPackage, undefined) : undefined;
-  let apps: App[] = own && !startsOtherFolders(own.pkg.scripts[own.script]!) ? [own] : [];
+  const rootLockfile = await lockfileManager(root);
+  const workspace = rootPackage?.workspaces === true || (await exists(path.join(root, 'pnpm-workspace.yaml')));
+  const rootManager = rootPackage?.packageManager ?? rootLockfile;
+  const own = rootPackage && toApp(rootPackage, undefined);
+  let apps: App[] = own && !workspace && !startsOtherFolders(own.pkg.scripts[own.script]!) ? [own] : [];
   if (apps.length === 0) {
     for (const dir of await appFolders(root)) {
       const pkg = await readPackage(root, dir);
-      const app = pkg && toApp(pkg, rootPackage?.packageManager);
+      const app = pkg && toApp(pkg, rootManager);
       // A library has a dev script too (`tsc --watch`): only what serves something is a service.
       if (app && (app.framework || SERVER_PACKAGES.some((name) => app.pkg.packages.has(name)))) apps.push(app);
     }
@@ -188,7 +198,7 @@ export async function detectProject(root: string): Promise<Detected | undefined>
   nameApps(apps);
 
   const databases = DATABASES.filter((database) => apps.some((app) => database.packages.some((name) => app.pkg.packages.has(name))));
-  const manager = rootPackage?.packageManager ?? 'npm';
+  const manager = rootManager ?? 'npm';
   const found = [
     ...apps.map((app) => `${app.framework?.label ?? 'Node.js'} app${app.pkg.dir === '.' ? '' : ` in ${app.pkg.dir}/`}`),
     ...databases.map((database) => `${database.label} client`),
@@ -198,7 +208,10 @@ export async function detectProject(root: string): Promise<Detected | undefined>
     '# Written by `portler init` from the package.json files here. Check it, then run `portler up`.',
     '# Every key: https://yjjosh.github.io/Portler/reference/configuration',
   ];
-  if (rootPackage?.workspaces) lines.push(`setup: [{run: ${manager} install, if_missing: node_modules}]`);
+  if (workspace) {
+    lines.push(`setup: [{run: ${manager} install, if_missing: node_modules}]`);
+    if (apps.some(hasProduction)) lines.push(`prod: {setup: [{run: ${install(manager, rootLockfile === manager)}, always: true}]}`);
+  }
   lines.push('', 'services:');
   for (const database of databases) {
     lines.push(`  ${database.service}:`, `    use: ${database.preset}   # built-in preset, runs in Docker`, '');
@@ -208,7 +221,7 @@ export async function detectProject(root: string): Promise<Detected | undefined>
     lines.push(`  ${app.name}:`, `    command: ${command(app, app.script)}`);
     if (app.pkg.dir !== '.') lines.push(`    cwd: ${quote(app.pkg.dir)}`);
     lines.push(`    port: ${app.framework?.port ?? 3000}   # in a container; on this machine Portler picks a free port`, '    port_env: PORT');
-    if (!rootPackage?.workspaces) lines.push(`    setup: [{run: ${app.manager} install, if_missing: node_modules}]`);
+    if (!workspace) lines.push(`    setup: [{run: ${app.manager} install, if_missing: node_modules}]`);
     if (mine.length > 0) {
       lines.push(`    depends_on: [${mine.map((database) => database.service).join(', ')}]`, '    env:');
       const keys = new Map<string, string>();
@@ -222,9 +235,9 @@ export async function detectProject(root: string): Promise<Detected | undefined>
         }
       }
     }
-    if (app.script === 'dev' && app.pkg.scripts.start) {
+    if (hasProduction(app)) {
       const steps: string[] = [];
-      if (!rootPackage?.workspaces) steps.push(app.pkg.locked ? CLEAN_INSTALL[app.manager] : `${app.manager} install`);
+      if (!workspace) steps.push(install(app.manager, app.pkg.locked));
       if (app.pkg.scripts.build) steps.push(`${app.manager} run build`);
       lines.push('    prod:', `      command: ${command(app, 'start')}`);
       // A plain step runs once per checkout, so a second deploy would serve the old build.

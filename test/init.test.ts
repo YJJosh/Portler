@@ -84,6 +84,11 @@ describe('portler init finds the apps', () => {
     const several = (await detect({ 'package.json': { scripts: { dev: 'vite & node api.js' } } }))!;
     assert.equal(several.services.web!.command, 'npm run dev');
     assert.match(several.notes.join(), /starts several programs, so add --port \$PORT --strictPort to Vite yourself/);
+    for (const dev of ['concurrently "vite" "node api.js"', 'npm-run-all -p vite api']) {
+      const quoted = (await detect({ 'package.json': { scripts: { dev } } }))!;
+      assert.equal(quoted.services.web!.command, 'npm run dev');
+      assert.match(quoted.notes.join(), /starts several programs/);
+    }
     const plain = (await detect({ 'package.json': { scripts: { start: 'node server.js' } } }))!;
     assert.equal(plain.services.app!.command, 'npm run start');
     assert.match(plain.notes.join(), /app must listen on the port in the PORT variable/);
@@ -102,6 +107,26 @@ describe('portler init finds the apps', () => {
     assert.equal(result.services['redis-app']!.command, 'pnpm run dev');
     assert.match(result.yml, /^setup: \[\{run: pnpm install, if_missing: node_modules\}\]$/m);
     assert.doesNotMatch(result.yml, /^ {4}setup:/m);
+  });
+
+  it('installs a workspace cleanly at the root under --prod, also without a root package.json', async () => {
+    const web = { 'apps/web/package.json': { scripts: { dev: 'next dev', build: 'next build', start: 'next start' } } };
+    const clean = /^prod: \{setup: \[\{run: pnpm install --frozen-lockfile, always: true\}\]\}$/m;
+    for (const files of [{ 'package.json': { packageManager: 'pnpm@10.0.0' } }, {}]) {
+      const result = (await detect({ ...files, 'pnpm-workspace.yaml': 'packages: [apps/*]', 'pnpm-lock.yaml': '', ...web }))!;
+      assert.match(result.yml, clean);
+      assert.match(result.yml, /setup:\n {8}- \{run: pnpm run build, always: true\}\n$/);
+      assert.equal(result.services.web!.command, 'pnpm run dev');
+    }
+    assert.match((await detect({ 'package.json': { workspaces: ['apps/*'] }, ...web }))!.yml, /^prod: \{setup: \[\{run: npm install, always: true\}\]\}$/m);
+  });
+
+  it('takes the root app when no workspace folder holds an app', async () => {
+    const library = { 'packages/ui/package.json': { scripts: { dev: 'vite build --watch' }, devDependencies: { vite: '7' } } };
+    for (const workspaces of [false, [], null, ['packages/*'], { packages: ['packages/*'] }]) {
+      const result = (await detect({ 'package.json': { workspaces, scripts: { dev: 'next dev' } }, ...library }))!;
+      assert.deepEqual(Object.keys(result.services), ['web'], JSON.stringify(workspaces));
+    }
   });
 
   it('gives separate apps their own install, and apps of the same name different service names', async () => {
@@ -139,5 +164,6 @@ describe('portler init finds the apps', () => {
     assert.equal(await detect({ 'package.json': '{' }), undefined);
     assert.equal(await detect({ 'package.json': { scripts: { build: 'tsc' } } }), undefined);
     assert.equal(await detect({ 'package.json': { scripts: 'dev', workspaces: true } }), undefined);
+    assert.equal(await detect({ 'lib/package.json': { scripts: { dev: 'vite build --watch' } } }), undefined);
   });
 });
