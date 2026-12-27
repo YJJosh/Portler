@@ -7,6 +7,8 @@ type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
 interface Framework {
   label: string;
+  /** The npm package that brings the program. */
+  package: string;
   port: number;
   /** Arguments that make it listen on $PORT; none when it reads PORT itself. */
   portArgs?: string;
@@ -14,11 +16,11 @@ interface Framework {
 
 // By the program the dev script starts.
 const FRAMEWORKS: Record<string, Framework> = {
-  next: { label: 'Next.js', port: 3000 },
-  nuxt: { label: 'Nuxt', port: 3000 },
-  vite: { label: 'Vite', port: 5173, portArgs: '--port $PORT --strictPort' },
-  astro: { label: 'Astro', port: 4321, portArgs: '--port $PORT' },
-  'react-router': { label: 'React Router', port: 5173, portArgs: '--port $PORT' },
+  next: { label: 'Next.js', package: 'next', port: 3000 },
+  nuxt: { label: 'Nuxt', package: 'nuxt', port: 3000 },
+  vite: { label: 'Vite', package: 'vite', port: 5173, portArgs: '--port $PORT --strictPort' },
+  astro: { label: 'Astro', package: 'astro', port: 4321, portArgs: '--port $PORT' },
+  'react-router': { label: 'React Router', package: '@react-router/dev', port: 5173, portArgs: '--port $PORT' },
 };
 /** What these programs do besides serving: `vite build --watch` is a library's dev script. */
 const NOT_SERVING = ['build', 'check', 'generate', 'info', 'lint', 'optimize', 'prepare', 'sync', 'typecheck', 'typegen'];
@@ -106,14 +108,23 @@ function frameworkOf(script: string): Framework | undefined {
 const startsSeveral = (script: string): boolean => /[;&|]|\b(concurrently|npm-run-all|run-p|run-s)\b/.test(script);
 const setsPort = (script: string): boolean => /(^|\s)(-p|--port)[\s=]*\d|\bPORT=\d/.test(script);
 const passesPort = (script: string): boolean => /\$\{?PORT\b/.test(script);
-/** Whether a root script only starts the apps in other folders. */
-const startsOtherFolders = (script: string): boolean =>
-  startsSeveral(script) || /\b(turbo|nx|lerna)\b|(^|\s)(--prefix|--filter|--workspaces?|--cwd|-C|-w|-F)\b/.test(script);
+/** Whether a script runs something in another folder: `cd web && ...`, `--prefix web`, `turbo dev`. */
+const leavesFolder = (script: string): boolean =>
+  /\b(turbo|nx|lerna)\b|(^|[\s"'])(cd|--prefix|--filter|--workspaces?|--cwd)\b|\b(npm|pnpm|yarn|bun)\b[^;&|]*\s-[CFw]\b/.test(script);
 
 function toApp(pkg: Package, rootManager: PackageManager | undefined): App | undefined {
   const script = pkg.scripts.dev ? 'dev' : pkg.scripts.start ? 'start' : undefined;
   if (!script) return undefined;
   return { name: '', pkg, manager: pkg.packageManager ?? rootManager ?? 'npm', script, framework: frameworkOf(pkg.scripts[script]!) };
+}
+
+const isServer = (app: App): boolean => SERVER_PACKAGES.some((name) => app.pkg.packages.has(name));
+
+/** Whether the root package is no app of its own: its script only starts the apps in the folders below. */
+function onlyStartsOthers(app: App): boolean {
+  const text = app.pkg.scripts[app.script]!;
+  if (isServer(app) || (app.framework && (app.pkg.packages.has(app.framework.package) || !leavesFolder(text)))) return false;
+  return leavesFolder(text) || startsSeveral(text);
 }
 
 /** Folders that may hold one app each: directly below the root, and one deeper in the usual workspace folders. */
@@ -155,15 +166,21 @@ function command(app: App, script: 'dev' | 'start'): string {
 }
 
 /** What the user still has to change for the app to listen on the port Portler gives it. */
-function portNote(app: App): string | undefined {
-  const text = app.pkg.scripts[app.script]!;
-  if (passesPort(text)) return undefined;
-  if (setsPort(text)) return `${app.name}: its ${app.script} script sets a port itself; remove that, so the app listens on the port in the PORT variable`;
-  if (!app.framework) return `${app.name}: the app must listen on the port in the PORT variable`;
-  if (app.framework.portArgs && startsSeveral(text)) {
-    return `${app.name}: its ${app.script} script starts several programs, so add ${app.framework.portArgs} to ${app.framework.label} yourself`;
+function portNotes(app: App): string[] {
+  const notes: string[] = [];
+  for (const script of hasProduction(app) ? (['dev', 'start'] as const) : [app.script]) {
+    const text = app.pkg.scripts[script]!;
+    if (passesPort(text)) continue;
+    const framework = frameworkOf(text);
+    if (setsPort(text)) {
+      notes.push(`${app.name}: its ${script} script sets a port itself; remove that, so the app listens on the port in the PORT variable`);
+    } else if (framework?.portArgs && startsSeveral(text)) {
+      notes.push(`${app.name}: its ${script} script starts several programs, so add ${framework.portArgs} to ${framework.label} yourself`);
+    } else if (!framework && script === app.script) {
+      notes.push(`${app.name}: the app must listen on the port in the PORT variable`);
+    }
   }
-  return undefined;
+  return notes;
 }
 
 const CLEAN_INSTALL: Record<PackageManager, string> = {
@@ -184,13 +201,13 @@ export async function detectProject(root: string): Promise<Detected | undefined>
   const workspace = rootPackage?.workspaces === true || (await exists(path.join(root, 'pnpm-workspace.yaml')));
   const rootManager = rootPackage?.packageManager ?? rootLockfile;
   const own = rootPackage && toApp(rootPackage, undefined);
-  let apps: App[] = own && !workspace && !startsOtherFolders(own.pkg.scripts[own.script]!) ? [own] : [];
+  let apps: App[] = own && !workspace && !onlyStartsOthers(own) ? [own] : [];
   if (apps.length === 0) {
     for (const dir of await appFolders(root)) {
       const pkg = await readPackage(root, dir);
       const app = pkg && toApp(pkg, rootManager);
       // A library has a dev script too (`tsc --watch`): only what serves something is a service.
-      if (app && (app.framework || SERVER_PACKAGES.some((name) => app.pkg.packages.has(name)))) apps.push(app);
+      if (app && (app.framework || isServer(app))) apps.push(app);
     }
     if (apps.length === 0 && own) apps = [own];
   }
@@ -244,8 +261,7 @@ export async function detectProject(root: string): Promise<Detected | undefined>
       if (steps.length > 0) lines.push('      setup:', ...steps.map((step) => `        - {run: ${step}, always: true}`));
     }
     lines.push('');
-    const note = portNote(app);
-    if (note) notes.push(note);
+    notes.push(...portNotes(app));
   }
   return { yml: `${lines.join('\n').trimEnd()}\n`, found, notes };
 }

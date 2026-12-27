@@ -61,6 +61,8 @@ describe('portler init finds the apps', () => {
     for (const dev of ['next dev --turbopack --port 3000', 'next dev -p 3000', 'next dev --port=3000', 'PORT=3000 next dev']) {
       assert.match((await detect({ 'package.json': { scripts: { dev } } }))!.notes.join(), /its dev script sets a port itself; remove that/, dev);
     }
+    const start = (await detect({ 'package.json': { scripts: { dev: 'vite', start: 'vite preview --port 4173' } } }))!;
+    assert.match(start.notes.join(), /its start script sets a port itself/);
     for (const dev of ['next dev --profile', 'vite --port $PORT', 'vite --port ${PORT:-5173}']) {
       const result = (await detect({ 'package.json': { scripts: { dev } } }))!;
       assert.deepEqual([result.notes, result.services.web!.command], [[], 'npm run dev'], dev);
@@ -76,8 +78,27 @@ describe('portler init finds the apps', () => {
       const result = (await detect({ 'package.json': { scripts: { dev } }, ...apps }))!;
       assert.deepEqual(Object.keys(result.services), ['postgres', 'backend', 'frontend'], dev);
     }
-    const own = (await detect({ 'package.json': { scripts: { dev: 'next dev' } }, ...apps }))!;
-    assert.deepEqual(Object.keys(own.services), ['web']);
+  });
+
+  it('keeps a root app next to app folders, whatever else its script does', async () => {
+    const client = { 'client/package.json': { scripts: { dev: 'vite' } } };
+    const roots: Array<[string, Record<string, string>, string]> = [
+      ['next dev', {}, 'web'],
+      ['prisma generate && next dev', { next: '16' }, 'web'],
+      ['next dev | pino-pretty', { next: '16' }, 'web'],
+      ['concurrently "vite" "cd server && npm run dev"', { vite: '7' }, 'web'],
+      ['nodemon -w src server.js', {}, 'app'],
+      ['nodemon -w src server.js', { express: '5' }, 'app'],
+      ['concurrently "node server.js" "npm run dev --prefix client"', { express: '5' }, 'app'],
+    ];
+    for (const [dev, dependencies, name] of roots) {
+      const result = (await detect({ 'package.json': { scripts: { dev }, dependencies }, ...client }))!;
+      assert.deepEqual(Object.keys(result.services), [name], dev);
+    }
+    for (const dev of ['cd client && vite', 'npm run dev -w client', 'pnpm -C client dev', 'run-p dev:*']) {
+      const result = (await detect({ 'package.json': { scripts: { dev } }, ...client }))!;
+      assert.deepEqual(Object.keys(result.services), ['client'], dev);
+    }
   });
 
   it('says so when the port cannot be passed on, or the app must read it', async () => {
