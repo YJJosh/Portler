@@ -97,6 +97,22 @@ describe('env without --reveal', () => {
   });
 });
 
+describe('run in a typed mode', () => {
+  it('refuses a mode the service cannot be started in, as env does', async () => {
+    await fs.writeFile(path.join(projectDir, 'portler.yml'), 'services:\n  local-only: {command: node server.js, port: 4000}\ntasks:\n  check: {run: echo ran, service: local-only}\n  plain: {run: echo ran}\n');
+    for (const mode of ['docker', 'k8s']) {
+      const shown = portler('env', mode, 'local-only');
+      assert.notEqual(shown.status, 0);
+      for (const args of [['local-only', '--', 'echo', 'ran'], ['check']]) {
+        const result = portler('run', mode, ...args);
+        assert.notEqual(result.status, 0, `run ${mode} ${args.join(' ')} printed ${result.stdout}`);
+        assert.equal(result.stderr, shown.stderr);
+      }
+      assert.equal(portler('run', mode, 'plain').stdout.trim(), 'ran');
+    }
+  });
+});
+
 describe('env for a running service', () => {
   it('prints the Docker-mode environment, with its --image pin, for a service started with "up docker"', async () => {
     await record({ runMode: 'docker', dockerContainer: 'c-backend', image: 'example/backend@sha256:pinned' });

@@ -138,6 +138,15 @@ function maskConfigSecrets(env: EnvMap, secrets: ReadonlyMap<string, boolean>): 
   return Object.fromEntries(Object.entries(env).map(([key, value]) => [key, secrets.get(key) && value !== '' ? '***' : value]));
 }
 
+/** Refuses what `up docker` or `up k8s` would for these services (none: all) and their dependencies. */
+export function assertLaunchable(config: PortlerConfig, serviceNames: string[], mode: RunMode): void {
+  if (mode === 'local') return;
+  const launched = expandAndOrderServices(config, selectServiceNames(config, serviceNames));
+  if (mode === 'docker') return validateDockerMode(config, launched);
+  validateK8sMode(config, launched);
+  validateK8sForwards(config, launched);
+}
+
 export async function commandEnv(args: ParsedArgs): Promise<number> {
   const { mode: requestedMode, requested } = parseRunMode(args.positionals);
   const modeExplicit = requested.length < args.positionals.length;
@@ -194,14 +203,7 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     if (serviceName && !service) throw unknownService(serviceName, Object.keys(config.services));
     // A typed mode token must describe a possible launch: refuse what `up docker` or `up k8s`
     // would, for the service and its dependencies, or every service when none is named.
-    if (modeExplicit && mode !== 'local') {
-      const launched = expandAndOrderServices(config, selectServiceNames(config, service ? [service.name] : []));
-      if (mode === 'docker') validateDockerMode(config, launched);
-      else {
-        validateK8sMode(config, launched);
-        validateK8sForwards(config, launched);
-      }
-    }
+    if (modeExplicit) assertLaunchable(config, service ? [service.name] : [], mode);
 
     // `config` carries the running containers' pins, so the assignments name their images.
     // A k8s launch forwards only TCP to this machine, as `up k8s` allocates it.
