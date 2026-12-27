@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import { serviceLiveness } from '../process/liveness.ts';
 import { runCommand } from '../util/exec.ts';
-import { isPidRunning, isPidsFile, pidsPath, processGroupAlive } from '../process/pids.ts';
+import { isPidAlive, isPidRunning, isPidsFile, pidsPath, processGroupAlive } from '../process/pids.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import type { PidsFile, PidServiceInfo } from '../types/index.ts';
 
@@ -19,6 +19,9 @@ export type FindBackend = (service: string) => Promise<Backend | undefined>;
 const LIVENESS_MS = 1_000;
 /** A Docker daemon that hangs must not hold requests forever. */
 const LIVENESS_TIMEOUT_MS = 5_000;
+
+// On macOS isPidAlive starts a `ps`, and launchd leaves no zombies.
+const stillAlive = process.platform === 'darwin' ? isPidRunning : isPidAlive;
 
 interface Check {
   /** Undefined while it runs. */
@@ -61,7 +64,7 @@ export function recordedBackends(projectDir: string): FindBackend {
     const signal = AbortSignal.timeout(LIVENESS_TIMEOUT_MS);
     check.runs = serviceLiveness(projectDir, service, info, (command, args, input) => runCommand(command, args, input, signal)).then((liveness) => {
       if (liveness.status !== 'running') return false;
-      if (liveness.via === 'pid') check.still = () => isPidRunning(info.pid);
+      if (liveness.via === 'pid') check.still = () => stillAlive(info.pid);
       if (liveness.via === 'group') check.still = () => processGroupAlive(info.pid);
       return true;
     }).catch(() => false).finally(() => {
