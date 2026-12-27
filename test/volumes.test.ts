@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { projectVolumeName } from '../src/config/naming.ts';
-import { forkVolume, listProjectVolumes, missingManagedVolumes, podmanVolumeSizes, removeVolume, warnMissingVolumeSetVariants } from '../src/volumes/manager.ts';
+import { forkVolume, listProjectVolumes, missingManagedVolumes, podmanVolumeSizes, removeVolume, resolveVolumeName, warnMissingVolumeSetVariants } from '../src/volumes/manager.ts';
 import type { PortlerConfig } from '../src/types/index.ts';
 
 let tempDir: string;
@@ -142,6 +142,15 @@ describe('volume lookups', () => {
     assert.deepEqual(await missingManagedVolumes(withService(), []), [], 'no services, no Docker call needed');
     process.env.MOCK_DOCKER_MODE = 'ls-error';
     assert.equal(await missingManagedVolumes(withService(), ['api']), undefined, 'docker volume ls failed');
+  });
+
+  it('refuses a name that ends in the volume-set separator instead of taking the base volume', async () => {
+    const base = projectVolumeName(volumeRoot, 'data');
+    process.env.MOCK_VOLUMES = [base, `${base}--active`].join(',');
+    for (const name of ['data--', '@data-- ']) {
+      await assert.rejects(removeVolume(withService('active'), name, false), /volume set must not be empty/);
+    }
+    assert.equal(resolveVolumeName(withService('active'), 'data--other'), `${base}--other`);
   });
 
   it('says "base" is a set of its own when --volume-set base would make one next to the base set', async (t) => {

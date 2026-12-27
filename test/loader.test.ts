@@ -186,6 +186,22 @@ describe('loadConfig', () => {
     }
   });
 
+  it('rejects service names every JavaScript object already has', async () => {
+    for (const serviceName of ['constructor', 'toString', 'valueOf']) {
+      const dir = await makeProject({ 'portler.yml': `services: {${serviceName}: {command: x, port: 3000}}\n` });
+      await assert.rejects(loadConfig(dir), new RegExp(`service name "${serviceName}" is reserved`));
+    }
+  });
+
+  it('rejects a service whose generated env names are those of the proxy', async () => {
+    for (const serviceName of ['PROXY', 'proxy-']) {
+      const dir = await makeProject({ 'portler.yml': `services: {${serviceName}: {command: x, port: 3000}}\nproxy: {routes: {/: ${serviceName}}}\n` });
+      await assert.rejects(loadConfig(dir), new RegExp(`service name "${serviceName}" is reserved when a proxy block exists`));
+      await fs.writeFile(path.join(dir, 'portler.yml'), `services: {${serviceName}: {command: x, port: 3000}}\n`);
+      assert.ok((await loadConfig(dir)).services[serviceName]);
+    }
+  });
+
   it('rejects service names that collapse onto the same generated env prefix', async () => {
     for (const [left, right, prefix] of [
       ['api-main', 'api_main', 'API_MAIN'],

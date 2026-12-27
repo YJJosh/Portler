@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { DEFAULT_PORT_RANGE } from '../constants.ts';
+import { DEFAULT_PORT_RANGE, PROXY_SERVICE_NAME } from '../constants.ts';
 import { parseDotEnv } from '../parse/dotenv.ts';
 import { parseYaml } from '../parse/yaml.ts';
 import { isPortTransport, PORT_TRANSPORTS, usesTcp } from '../ports/transport.ts';
@@ -85,6 +85,8 @@ function validateServiceName(serviceName: string): void {
       `invalid service name "${serviceName}": use 1-63 ASCII letters, digits, "_" or "-", starting with a letter or digit`,
     );
   }
+  // `constructor`: a lookup by this name in the port and process records would find what every object inherits.
+  if (serviceName in {}) throw new Error(`service name "${serviceName}" is reserved (every JavaScript object has a property of that name); rename the service`);
 }
 
 /**
@@ -557,7 +559,7 @@ async function configOf(root: UnknownMap, filePath: string, projectDir: string, 
     }
   }
 
-  config.proxy = normalizeProxyConfig(root, config.services);
+  config.proxy = normalizeProxyConfig(root, config.services, serviceByEnvPrefix.get(generatedEnvPrefix(PROXY_SERVICE_NAME)));
   const tasks = normalizeTasks(root.tasks, config.services);
   if (tasks !== undefined) config.tasks = tasks;
 
