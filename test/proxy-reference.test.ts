@@ -33,7 +33,7 @@ const RENDERS = [['compose', 'render', '--prod'], ['k8s', 'render', '--prod']];
 
 describe('a reference to the proxy where none runs', () => {
   it('fails with the env key and where to give the address', async () => {
-    const advice = /services\.web\.env\.PUBLIC_ORIGIN: cannot resolve "proxy\.url": only "portler up" starts the proxy.*prod\.env.*--prod.*required: prod/;
+    const advice = /PUBLIC_ORIGIN"?: cannot resolve "proxy\.url": only "portler up" starts the proxy.*prod\.env.*--prod.*required: prod/;
     for (const origin of ['proxy.url', '{ default: "${proxy.url}/x" }']) {
       await write('image: nginx:1', origin);
       for (const args of [['compose', 'render'], ...RENDERS]) {

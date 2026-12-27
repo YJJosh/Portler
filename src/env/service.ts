@@ -101,12 +101,13 @@ function serviceResolveOptions(
   };
 }
 
-/** Names the env key in the error of `resolve`, as its place in portler.yml. */
+/** Names the env key in the error of `resolve`. */
 export function atEnvKey<T>(service: ServiceConfig, key: string, resolve: () => T): T {
   try {
     return resolve();
   } catch (error) {
-    throw new Error(`${Object.hasOwn(service.env, key) ? `services.${service.name}.env` : 'env'}.${key}: ${(error as Error).message}`);
+    if (error instanceof Error) error.message = `service "${service.name}", env key "${key}": ${error.message}`;
+    throw error;
   }
 }
 
