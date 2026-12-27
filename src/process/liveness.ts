@@ -23,7 +23,7 @@ export type ServiceLiveness =
 export async function serviceLiveness(projectDir: string, serviceName: string, info: PidServiceInfo, run: CommandRunner = runCommand): Promise<ServiceLiveness> {
   const exists = isPidAlive(info.pid);
   const identity = recordedIdentity(info);
-  const verdict = identityVerdict(identity.token, exists ? await identity.read(info.pid) : null, exists);
+  const verdict = identityVerdict(identity.token, exists ? await identity.read(info.pid, run) : null, exists);
   if (verdict === 'match' || verdict === 'unverifiable') return { status: 'running', via: 'pid' };
   // Track a surviving group without permission to signal it; a 'reused' pid's group is not ours.
   if (verdict === 'gone' && processGroupAlive(info.pid)) {

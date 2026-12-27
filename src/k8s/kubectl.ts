@@ -682,7 +682,7 @@ export async function portForwardPidInfo(
     ...(await startIdentity(child.pid)),
     startedAt: new Date().toISOString(),
     runMode: 'k8s',
-    ...(config.share ? { share: config.share } : {}),
+    ...(config.share ? { share: config.share, shared: assignment.localUrlHost !== undefined } : {}),
     // The --image pin, as a container entry records it: `env` rebuilds state from it.
     ...(image !== undefined ? { image } : {}),
   };

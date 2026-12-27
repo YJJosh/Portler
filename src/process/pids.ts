@@ -42,6 +42,7 @@ export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
     isOptionalBoolean(value.setup) &&
     isOptionalString(value.volumeSet) &&
     (value.share === undefined || isShareSettings(value.share)) &&
+    isOptionalBoolean(value.shared) &&
     isOptionalString(value.startToken) &&
     isOptionalString(value.startTime) &&
     isOptionalStringArray(value.dependsOn) &&
@@ -684,7 +685,7 @@ export async function pidInfoFor(
     ...(service.docker?.volumes.some((volume) => managedVolumeName(volume) !== undefined)
       ? { volumeSet: config.volumeSet ?? '' }
       : {}),
-    ...(config.share ? { share: config.share } : {}),
+    ...(config.share ? { share: config.share, shared: assignment?.localUrlHost !== undefined } : {}),
     ...(await startIdentity(child.pid)),
     // Always recorded, even empty: a missing field means an older Portler wrote it.
     dependsOn: service.dependsOn.map((dependency) => dependency.service),

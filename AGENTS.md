@@ -95,7 +95,7 @@ user documentation lives in [`docs/`](docs/).
   and 32767: below the ephemeral ports the OS hands out for outgoing
   connections (Linux 32768-60999, macOS 49152-65535), which can take a port
   between Portler's free-port check and the bind, and clear of ports common
-  tools use (3000, 5000, 5432, 6379, 8000-9000, 27017). Taken: 21000-27699
+  tools use (3000, 5000, 5432, 6379, 8000-9000, 27017). Taken: 21000-27999
   (`grep -rn "port_range\|portRange" test/` lists them); pick the next free one.
 - A test server that writes to a socket needs `socket.on('error', ...)`: a
   client that resets the connection otherwise crashes it under load.

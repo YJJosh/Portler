@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import { urlHostForm } from '../share/tailnet.ts';
 import { projectStatePath } from '../state/index.ts';
+import { recordedBackends } from './backends.ts';
 import { followAssignments, isProxyServerOptions, PROXY_LISTENING, startProxyServer, startProxyShareServers } from './server.ts';
 
 function fail(message: string): never {
@@ -86,10 +87,11 @@ export async function runProxyDaemon(rawOptions: string | undefined): Promise<vo
   if (!isProxyServerOptions(options)) fail('invalid proxy options');
 
   try {
-    const server = await startProxyServer(options);
+    const findBackend = options.follow ? recordedBackends(options.follow.project) : undefined;
+    const server = await startProxyServer(options, findBackend);
     server.on('error', (error) => fail(error.message));
     process.stdout.write(`listening on http://${options.host}:${options.port}\n`);
-    for (const shared of await startProxyShareServers(options)) {
+    for (const shared of await startProxyShareServers(options, findBackend)) {
       shared.on('error', (error) => fail(error.message));
       const address = shared.address();
       if (address && typeof address === 'object') process.stdout.write(`shared on ${urlHostForm(address.address)}:${address.port}\n`);

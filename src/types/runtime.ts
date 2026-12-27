@@ -48,6 +48,8 @@ export interface PidServiceInfo {
   volumeSet?: string;
   /** Set when started with `--share`; `restart` and a later `up` keep it. */
   share?: ShareSettings;
+  /** Set with `share`: false for a `share: false` service. Absent in an older entry. */
+  shared?: boolean;
   /** Opaque OS start time of `pid`, re-read before signalling to prove it was not recycled. Absent before 0.2.0. */
   startToken?: string;
   /**
