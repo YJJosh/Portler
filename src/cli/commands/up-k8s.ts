@@ -32,7 +32,7 @@ import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { pullThroughMirror } from '../../net/images.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
-import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
+import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopOwnChildren, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
@@ -275,6 +275,9 @@ async function startK8sPhase(
     for (const stop of logStreams.splice(0)) stop();
     // As in local mode: stop this run's entries and dead ones, never a live entry another run wrote.
     const current = await readPids(config.projectDir);
+    // A forward without an entry (its write failed) is known only as this process's child.
+    const unlisted = [...children].filter(([serviceName]) => current?.services[serviceName] === undefined);
+    if (unlisted.length > 0) await stopOwnChildren(new Map(unlisted));
     const replaced = new Set<string>();
     const ownStops: string[] = [];
     for (const serviceName of stopNames) {
