@@ -37,7 +37,7 @@ On Windows, use WSL2. You need Docker or Kubernetes tools only for services that
 
 ## Quick start
 
-`portler init` writes a starter `portler.yml`. A web app with a database looks like this:
+`portler init` looks at your project and writes its `portler.yml`. A web app with a database looks like this:
 
 ```yaml
 runtime: node@24                    # installs Node 24
@@ -111,7 +111,7 @@ proxy     51237  http://localhost:51237
 | **[Terminal app](https://yjjosh.github.io/Portler/guide/interactive)** | `portler -i` to pick projects, services and volume sets |
 | **[CI](https://yjjosh.github.io/Portler/guide/ci)** | The same `portler.yml` in CI jobs |
 | **[Coding agents](https://yjjosh.github.io/Portler/guide/agent-skill)** | `npx skills add YJJosh/Portler` installs the skill |
-| **[Company networks](https://yjjosh.github.io/Portler/guide/mirrors)** | HTTP proxies, mirrors, logins and own CAs in `~/.portler/config.yml`; an [admin policy](https://yjjosh.github.io/Portler/guide/admin-policy) for the whole machine |
+| **[Proxies and mirrors](https://yjjosh.github.io/Portler/guide/mirrors)** | HTTP proxies, mirrors, logins and own CAs in `~/.portler/config.yml`; an [admin policy](https://yjjosh.github.io/Portler/guide/admin-policy) for the whole machine |
 
 ## Security
 
