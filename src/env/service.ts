@@ -120,6 +120,9 @@ export function exportEnvReader(config: PortlerConfig, baseEnv: EnvMap, generate
       deploymentPrecedence: options.deploymentPrecedence, platformEnv: options.platformEnv, only: key, exports: false,
     });
     if (!Object.hasOwn(built.env, key)) return undefined;
+    // A container gets only what is forwarded to it, not all of this machine's env.
+    const inContainer = serviceViewer(config, target) !== 'host';
+    if (inContainer && (!built.explicitKeys.has(key) || PORTLER_INTERNAL_ENV_KEYS.has(key))) return undefined;
     const value = built.env[key]!;
     // A URL password counts as secret wherever the value came from, unless portler.yml gives it with secret: false.
     const passwordInUrl = built.secrets.get(key) !== false && urlCredentials(value).length > 0;
