@@ -107,6 +107,76 @@ portler down        # stop everything
 
 See the [CLI reference](/reference/cli/) for every command and flag.
 
+## A complete example
+
+A web app with a database, setup steps, a production command and tasks:
+
+```yaml
+runtime: node@24                    # installs Node 24; also builds Docker images
+
+proxy:
+  routes:
+    /api: backend                   # one URL for the whole stack, no CORS issues
+    /: frontend
+
+services:
+  postgres:
+    use: postgres@18                # preset: image, port, @postgres-data volume, check
+
+  backend:
+    cwd: backend
+    command: npm run dev
+    setup:
+      - run: npm install
+        if_missing: node_modules    # runs while node_modules is absent
+      - run: npm run codegen
+        watch: [api.yaml]           # runs again when api.yaml changes
+    port: 4000
+    port_env: PORT
+    depends_on: [postgres]
+    healthcheck:
+      url: http://localhost:${self.port}/health
+    env:
+      DATABASE_URL: ${postgres.database_url}
+    prod:
+      command: npm start            # overrides command and env under --prod
+      env:
+        NODE_ENV: production
+
+  frontend:
+    cwd: frontend
+    command: npm run dev
+    setup:
+      - run: npm install
+        if_missing: node_modules
+    port: 3000
+    port_env: PORT
+    depends_on: [backend]
+
+tasks:
+  psql: docker exec -it ${postgres.container} psql -U postgres app
+  migrate: { run: npm run db:migrate, service: backend }
+```
+
+Run it in any mode, and run its tasks:
+
+```bash
+portler up                          # start everything in the foreground
+portler run migrate                 # run a task with backend's env
+portler up docker -d                # the same stack, every service in a container
+portler up k8s -d                   # the same stack in a local Kubernetes cluster
+portler up --prod -d                # with the prod: overrides
+```
+
+On `portler up`:
+
+- Portler installs Node 24 if missing and puts it first on `PATH` for `setup`, `command`, and `tasks`.
+- Every service gets a free host port passed via `port_env`, so multiple projects and checkouts run side by side.
+- Postgres runs in Docker with the managed `@postgres-data` volume. `${postgres.database_url}` resolves to its assigned port locally, or `postgres:5432` inside containers under `portler up docker`.
+- `npm install` runs while `node_modules` is absent; `npm run codegen` runs again when `api.yaml` changes.
+- `backend` starts after Postgres passes its healthcheck, and `frontend` after `backend`'s HTTP check passes.
+- The proxy serves the stack on one `project url`, forwarding `/api` to `backend` (path unchanged) and `/` to `frontend`, including WebSockets.
+
 ## The runtime directory
 
 Portler writes runtime state to `.portler/` in your project, together with a `.gitignore` that keeps git away from all of it, so you don't need to add anything to your own `.gitignore`. If teammates use Portler 0.6 or older, which does not write that file, add `.portler/` to your `.gitignore` too. See [Generated files](/reference/generated-files) for what lives there.

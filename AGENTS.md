@@ -282,6 +282,10 @@ A change to a command, flag or config key also updates:
 - `docs/reference/configuration.md` for config keys;
 - `skills/portler/SKILL.md` if it changes how an agent should use Portler.
 
+The GIF in the README and on the docs home page is a recording of the published
+Portler: `scripts/demo/record.sh` makes `docs/public/demo.gif` again (needs
+Docker). Look at its frames before you commit it.
+
 The `portler.yml` format may still change in breaking ways before 1.0. Call
 out any breaking change in the PR description so it reaches the release notes.
 

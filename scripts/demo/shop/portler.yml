@@ -1,0 +1,13 @@
+proxy:
+  routes: { /api: api, /: web }
+
+services:
+  api:
+    command: node api.js
+    port: 4000
+    port_env: PORT
+  web:
+    command: node web.js
+    port: 3000
+    port_env: PORT
+    depends_on: [api]
