@@ -1,5 +1,5 @@
 // Deterministic Docker Compose renderer for `portler compose render`.
-import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
+import { envEntrySecret, envEntrySource, isEnvSpec, isGenerated, mergeEnvMaps } from '../config/env-spec.ts';
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
 import { topLevelSetupMatters } from '../config/production.ts';
@@ -219,12 +219,12 @@ function renderSingleEnvKey(
     return { value: `\${${key}:?required}`, hasInterpolation: true };
   }
 
-  // `secret: true` and `generate: true` never print their values, nor do --prod and --release renders a
+  // `secret: true` and `generate` never print their values, nor do --prod and --release renders a
   // secret-looking name (like k8s render); fail loudly when a value was withheld.
   if (explicitSecret === true || (withhold && isSecretEnvKey(key, entry))) {
     const hasHiddenValue =
       !isEnvSpec(entry) ||
-      entry.generate === true ||
+      isGenerated(entry) ||
       entry.value !== undefined ||
       entry.default !== undefined;
     return {

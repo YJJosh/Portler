@@ -129,7 +129,7 @@ describe('generate: true', () => {
     const cfg = applyProduction(await loadConfig(dir), true);
     assert.throws(
       () => assertEnvRequirements(cfg, ['api', 'db'], {}),
-      /requires PROD_ONLY_SECRET in production \(generate: true, which generates values in development only\)/,
+      /requires PROD_ONLY_SECRET in production \(generate, which generates values in development only\)/,
     );
     assert.doesNotThrow(() =>
       assertEnvRequirements(cfg, ['api', 'db'], { PROD_ONLY_SECRET: 'p', POSTGRES_PASSWORD: 'p', DEV_PASSWORD: 'p' }),
@@ -142,7 +142,40 @@ describe('generate: true', () => {
   it('rejects generate with a value or with secret: false', async () => {
     await assert.rejects(loadConfig(await project('env:\n  K: { value: x, generate: true }\nservices:\n  a: { command: x }\n')), /cannot set both value and generate/);
     await assert.rejects(loadConfig(await project('env:\n  K: { secret: false, generate: true }\nservices:\n  a: { command: x }\n')), /always secret/);
-    await assert.rejects(loadConfig(await project('env:\n  K: { generate: yes please }\nservices:\n  a: { command: x }\n')), /generate must be true or false/);
+    await assert.rejects(loadConfig(await project('env:\n  K: { generate: yes please }\nservices:\n  a: { command: x }\n')), /generate must be true, false or a length from 12 to 256/);
+  });
+
+  it('generates as many letters and digits as a length asks for, and keeps a stored value when the length changes', async () => {
+    const text = (length: number) => `env:\n  K: { generate: ${length} }\nservices:\n  a: { command: x }\n`;
+    for (const length of [12, 24, 256]) assert.match(env(await loadConfig(await project(text(length))), 'a').K!, new RegExp(`^[A-Za-z0-9]{${length}}$`));
+
+    const dir = await project(text(24));
+    const cfg = await loadConfig(dir);
+    const stored = env(cfg, 'a').K!;
+    await fs.writeFile(path.join(dir, 'portler.yml'), text(32));
+    assert.equal(env(await loadConfig(dir), 'a').K, stored);
+    await fs.rm(generatedSecretFile(cfg.volumeRoot, 'K'));
+    assert.match(env(await loadConfig(dir), 'a').K!, /^[A-Za-z0-9]{32}$/);
+  });
+
+  it('treats a length like true: masked, asked for under --prod, and refused with a value or secret: false', async () => {
+    const dir = await project('env:\n  K: plain\nservices:\n  a:\n    command: x\n    env:\n      K: { generate: 24 }\n');
+    const cfg = await loadConfig(dir);
+    const secrets = new Map<string, boolean>();
+    const printed = buildPrintableEnv(cfg, cfg.services.a!, {}, {}, {}, secrets);
+    assert.match(printed.K!, /^[A-Za-z0-9]{24}$/, 'it replaces the lower value');
+    assert.equal(maskSecrets(printed, false, secrets).K, '***');
+    assert.throws(() => assertEnvRequirements(applyProduction(cfg, true), ['a'], {}), /requires K in production/);
+    for (const [entry, message] of [
+      ['{ value: x, generate: 24 }', /cannot set both value and generate/],
+      ['{ secret: false, generate: 24 }', /always secret/],
+      ['{ generate: 11 }', /a length from 12 to 256/],
+      ['{ generate: 257 }', /a length from 12 to 256/],
+      ['{ generate: 24.5 }', /a length from 12 to 256/],
+      ['{ generate: "24" }', /a length from 12 to 256/],
+    ] as const) {
+      await assert.rejects(loadConfig(await project(`env:\n  K: ${entry}\nservices:\n  a: { command: x }\n`)), message, entry);
+    }
   });
 
   it('lets a service layer turn off a top-level generate, or replace a lower layer value with a generated one', async () => {

@@ -199,6 +199,7 @@ env:
     description: Test key from the Stripe dashboard
   PUBLIC_URL: { value: "http://localhost:${web.port}", required: prod }
   SESSION_SECRET: { generate: true, description: Signs session cookies }
+  ADMIN_PASSWORD: { generate: 24 }                  # 24 random letters and digits
 ```
 
 | Key | Meaning |
@@ -208,7 +209,7 @@ env:
 | `required` | `true`: the key must end up non-empty wherever the service runs, from your shell, a `use_env` file, or a non-empty `value`/`default`. `prod`: under `--prod` the deployment must supply it, like [`prod.require`](#setup-and-prod); its config value still works in development |
 | `secret` | `true` hides the value in [`portler env`](/reference/cli/env), in development too, and so does a value that reads it through an [export](#exports). `false` keeps a secret-looking name (`PASSWORD_MIN_LENGTH`) visible under `--prod`, but does not unmask a value read from a secret export, nor a value your shell or a `use_env` file gives instead of `portler.yml`. For `up` it only changes what Portler prints: the value still reaches the process as plain env, and `up k8s` (like a plain [`k8s render`](/reference/cli/k8s-render)) writes it into the Deployment as a plain `value`. `k8s render --prod`/`--release` reads it from the Kubernetes Secret named by `--secret`, and [`compose render`](/reference/cli/compose-render) writes `${KEY:?required}` |
 | `description` | Shown next to the key when it is missing |
-| `generate` | `true`: in development, when nothing else gives the key a value, Portler generates a random value (32 bytes as hex) once and reuses it. Your shell, a `use_env` file and a `default` win over it, so `{ default: postgres, generate: true }` keeps the known password locally. Under `--prod` and in [`portler start`](/reference/cli/start) the deployment must supply the key, as with `required: prod` (a deployment platform such as Cloudler can generate and keep one). Always secret, unless a value a higher layer sets over it says `secret: false`; cannot be combined with `value` in one entry, and over a lower layer's `value` it replaces that value. `false` turns off a lower layer's `generate` |
+| `generate` | `true`: in development, when nothing else gives the key a value, Portler generates a random value (32 bytes as hex, 64 characters) once and reuses it. A length from 12 to 256 (`generate: 24`) makes it that many letters and digits instead, for an app that wants a fixed or shorter length. Your shell, a `use_env` file and a `default` win over it, so `{ default: postgres, generate: true }` keeps the known password locally. Under `--prod` and in [`portler start`](/reference/cli/start) the deployment must supply the key, as with `required: prod` (a deployment platform such as Cloudler can generate and keep one). Always secret, unless a value a higher layer sets over it says `secret: false`; cannot be combined with `value` in one entry, and over a lower layer's `value` it replaces that value. `false` turns off a lower layer's `generate` |
 
 A mapping with only `required`, `secret` or `description` sets no value: the key comes from your shell or a `use_env` file, and is forwarded to containers like the keys those files set. `up`, `setup`, `restart` and `start` check `required: true` before anything runs or stops and report every missing key in one error; `env` and `run` print the same report as a warning.
 
@@ -225,7 +226,7 @@ Where a key's value comes from, highest first:
 | 5 | Config `default` | |
 | 6 | A [generated value](#generated-values) | |
 
-A key the deployment must supply (`prod.require`, `required: prod`, `generate: true` without a `value`, a blank `prod.env` entry) skips the config row under `--prod`; `portler start` never generates a value. Within config, the service's entry beats the top-level one, and the mode's `docker.env`/`k8s.env`/`prod.env` beats both.
+A key the deployment must supply (`prod.require`, `required: prod`, `generate` without a `value`, a blank `prod.env` entry) skips the config row under `--prod`; `portler start` never generates a value. Within config, the service's entry beats the top-level one, and the mode's `docker.env`/`k8s.env`/`prod.env` beats both.
 
 ### Generated values
 
@@ -235,11 +236,12 @@ A generated value lives in `~/.portler/secrets/<project>-<hash>/<KEY>`, keyed by
 - **Other checkouts:** a git worktree uses the main checkout's value, and a Workler clone reads the source's before it generates its own (see [git worktrees and clones](/guide/volumes#git-worktrees-and-clones)).
 - **[`portler clean`](/reference/cli/clean) keeps it,** so a database volume keeps working with the password it was created with.
 - **Your own value:** write it into that file as one line, or set the key in a `use_env` file. Portler makes the file readable only by you, and uses it as written, so it must not contain `${`; a value that is exactly a reference such as `db.port` is resolved like one written in portler.yml.
-- **A new value:** delete the file.
+- **A new value:** delete the file. Changing the length in `portler.yml` keeps the stored value, because a database may already use it.
+- **One value per key:** services that generate the same key share one value, so give the key the same length everywhere.
 - **A database that already has data:** a database stores its password in its volume when it first starts, so a new value does not reach an existing volume. When you add `generate: true` to a database that already has data, write its current password into that file.
 - **With a [preset](#use-presets),** the preset's `default` (`postgres`) stays in development, and only the deployment's value changes.
 
-Portler 0.5 and older refuse `generate:`, so everyone working on the project needs a Portler that knows it.
+Portler 0.5 and older refuse `generate:`, and 0.8 and older refuse a length, so everyone working on the project needs a Portler that knows it.
 
 ## use (presets) {#use-presets}
 

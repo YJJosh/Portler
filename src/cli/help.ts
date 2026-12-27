@@ -105,7 +105,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['--drain-ms <ms>', 'After the command exits, wait up to <ms> for the rest of its process group (default 10000)'],
     ],
     examples: ['portler start web --prod'],
-    notes: ['"start" generates no "generate: true" values. The deployment must supply those keys.'],
+    notes: ['"start" generates no "generate" values. The deployment must supply those keys.'],
   },
   setup: {
     group: 'Run',

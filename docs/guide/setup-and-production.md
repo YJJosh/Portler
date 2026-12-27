@@ -217,7 +217,7 @@ env:
   BETTER_AUTH_SECRET: { generate: true, description: Signs Better Auth sessions }
 ```
 
-Portler generates a value once on your machine and reuses it. Under `--prod`, the key is required just like `required: prod`.
+Portler generates a value once on your machine and reuses it. `generate: 24` makes it 24 letters and digits, for an app that wants a fixed length. Under `--prod`, the key is required just like `required: prod`.
 
 #### `prod.services` (external services)
 
