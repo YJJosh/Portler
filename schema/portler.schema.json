@@ -312,8 +312,17 @@
           "description": "Shown when the key is missing."
         },
         "generate": {
-          "type": "boolean",
-          "description": "true: in development, a random value (32 bytes as hex) is generated once and reused; a default, your shell or a use_env file wins over it. Under --prod the deployment must supply it, and Cloudler generates and keeps one. Always secret; cannot be combined with value."
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer",
+              "minimum": 12,
+              "maximum": 256
+            }
+          ],
+          "description": "true: in development, a random value (32 bytes as hex) is generated once and reused; a length (12 to 256) makes it that many letters and digits; a default, your shell or a use_env file wins over it. Under --prod the deployment must supply it, and Cloudler generates and keeps one. Always secret; cannot be combined with value."
         }
       },
       "allOf": [
@@ -333,7 +342,9 @@
             ],
             "properties": {
               "generate": {
-                "const": true
+                "not": {
+                  "const": false
+                }
               }
             }
           }
@@ -349,7 +360,9 @@
                 "const": false
               },
               "generate": {
-                "const": true
+                "not": {
+                  "const": false
+                }
               }
             }
           }

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { compareCodePoint, unwrapDockerExec } from '../compose/render.ts';
 import { releaseProjectName } from '../compose/release.ts';
-import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../config/env-spec.ts';
+import { envEntrySecret, envEntrySource, isEnvSpec, isGenerated, mergeEnvMaps } from '../config/env-spec.ts';
 import { k8sName, slug } from '../config/naming.ts';
 import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '../config/volumes.ts';
 import { topLevelSetupMatters } from '../config/production.ts';
@@ -191,7 +191,7 @@ function classifyEnvKey(
     const hasHiddenValue =
       entry !== null &&
       (!isEnvSpec(entry) ||
-        entry.generate === true ||
+        isGenerated(entry) ||
         entry.value !== undefined ||
         entry.default !== undefined);
     return { kind: 'secret', optional: !(requiredFinal || hasHiddenValue) };

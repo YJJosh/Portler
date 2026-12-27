@@ -287,14 +287,14 @@ function ownerEntries(config: PortlerConfig, service?: ServiceConfig): UnknownMa
   return service ? mergeEnvMaps(config.env, service.env) : config.env;
 }
 
-/** Keys an env entry marks `required: prod` or `generate: true` without a value: the deployment supplies them under --prod. */
+/** Keys an env entry marks `required: prod` or `generate` without a value: the deployment supplies them under --prod. */
 export function specProductionKeys(config: PortlerConfig, service?: ServiceConfig): string[] {
   return Object.entries(ownerEntries(config, service))
     .filter(([, entry]) => isEnvSpec(entry) && (entry.required === 'prod' || isGeneratedInDevOnly(entry)))
     .map(([key]) => key);
 }
 
-/** Keys `generate: true` asks the deployment for under --prod. */
+/** Keys `generate` asks the deployment for under --prod. */
 export function generatedKeys(config: PortlerConfig, service?: ServiceConfig): Set<string> {
   return new Set(Object.entries(ownerEntries(config, service)).filter(([, entry]) => isGeneratedInDevOnly(entry)).map(([key]) => key));
 }
@@ -355,7 +355,7 @@ function requiredEnvMessage(
     ['prod.require', missing.filter((key) => !blank.has(key) && !details.fromSpec?.has(key))],
     ['left blank in prod.env', missing.filter((key) => blank.has(key))],
     ['required: prod', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && !details.generated?.has(key))],
-    ['generate: true, which generates values in development only', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && details.generated?.has(key))],
+    ['generate, which generates values in development only', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && details.generated?.has(key))],
   ];
   const used = groups.filter(([, keys]) => keys.length > 0);
   const source = used.length === 1 ? used[0]![0] : used.map(([label, keys]) => `${label}: ${keys.join(', ')}`).join('; ');

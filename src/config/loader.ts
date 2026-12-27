@@ -569,7 +569,7 @@ async function configOf(root: UnknownMap, filePath: string, projectDir: string, 
 // applyProduction removes these again: under --prod the deployment supplies generated keys.
 function attachGeneratedValues(config: PortlerConfig): void {
   const attach = (env: UnknownMap) =>
-    withGeneratedValues(env, (key) => generatedSecret(config.secretsRoot ?? config.volumeRoot, key, config.secretsSource));
+    withGeneratedValues(env, (key, length) => generatedSecret(config.secretsRoot ?? config.volumeRoot, key, config.secretsSource, length));
   config.env = attach(config.env);
   for (const service of Object.values(config.services)) {
     service.env = attach(service.env);
