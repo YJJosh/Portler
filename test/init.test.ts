@@ -90,6 +90,8 @@ describe('portler init finds the apps', () => {
       ['prisma generate && node server.js', { 'socket.io': '4' }, 'app'],
       ['nodemon -w src server.js', {}, 'app'],
       ['nodemon -w src server.js', { express: '5' }, 'app'],
+      ['pnpm exec nodemon -w src server.js', {}, 'app'],
+      ['next dev --turbo', {}, 'web'],
       ['concurrently "node server.js" "npm run dev --prefix client"', { express: '5' }, 'app'],
     ];
     for (const [dev, dependencies, name] of roots) {
@@ -97,10 +99,14 @@ describe('portler init finds the apps', () => {
       assert.deepEqual(Object.keys(result.services), [name], dev);
       assert.match(result.notes.join(), /left out client\/: add a service for each one that the root dev script does not start/, dev);
     }
-    for (const dev of ['cd client && vite', 'npm run dev -w client', 'pnpm -C client dev', 'run-p dev:*']) {
-      const result = (await detect({ 'package.json': { scripts: { dev } }, ...client }))!;
-      assert.deepEqual(Object.keys(result.services), ['client'], dev);
+    // The root of an Nx repository lists the packages of all its apps.
+    for (const dependencies of [{}, { express: '5', next: '16' }]) {
+      for (const dev of ['cd client && vite', 'npm run dev -w client', 'pnpm -C client dev', 'pnpm --dir client dev', 'pnpm -r dev', 'yarn workspace client dev', 'nx run-many -t dev', 'npx turbo dev', 'concurrently -k "npm run dev --prefix client"']) {
+        const result = (await detect({ 'package.json': { scripts: { dev }, dependencies }, ...client }))!;
+        assert.deepEqual(Object.keys(result.services), ['client'], dev);
+      }
     }
+    assert.deepEqual(Object.keys((await detect({ 'package.json': { scripts: { dev: 'run-p dev:*' } }, ...client }))!.services), ['client']);
   });
 
   it('says so when the port cannot be passed on, or the app must read it', async () => {
@@ -147,7 +153,7 @@ describe('portler init finds the apps', () => {
 
   it('takes the root app when no workspace folder holds an app', async () => {
     const library = { 'packages/ui/package.json': { scripts: { dev: 'vite build --watch' }, devDependencies: { vite: '7' } } };
-    for (const workspaces of [false, [], null, ['packages/*'], { packages: ['packages/*'] }]) {
+    for (const workspaces of [false, [], null, {}, { packages: [] }, ['packages/*'], { packages: ['packages/*'] }]) {
       const result = (await detect({ 'package.json': { workspaces, scripts: { dev: 'next dev' } }, ...library }))!;
       assert.deepEqual(Object.keys(result.services), ['web'], JSON.stringify(workspaces));
     }

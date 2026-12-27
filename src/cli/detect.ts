@@ -94,7 +94,7 @@ async function readPackage(root: string, dir: string): Promise<Package | undefin
     packages: new Set([...Object.keys(strings(json.dependencies)), ...Object.keys(strings(json.devDependencies))]),
     packageManager: (declared as PackageManager | undefined) ?? lockfile,
     locked: lockfile !== undefined && (declared === undefined || declared === lockfile),
-    workspaces: Array.isArray(json.workspaces) ? json.workspaces.length > 0 : isObject(json.workspaces),
+    workspaces: [json.workspaces, isObject(json.workspaces) && json.workspaces.packages].some((list) => Array.isArray(list) && list.length > 0),
   };
 }
 
@@ -109,7 +109,7 @@ const setsPort = (script: string): boolean => /(^|\s)(-p|--port)[\s=]*\d|\bPORT=
 const passesPort = (script: string): boolean => /\$\{?PORT\b/.test(script);
 /** Whether a script runs something in another folder: `cd web && ...`, `--prefix web`, `turbo dev`. */
 const leavesFolder = (script: string): boolean =>
-  /\b(turbo|nx|lerna)\b|(^|[\s"'])(cd|--prefix|--filter|--workspaces?|--cwd)\b|\b(npm|pnpm|yarn|bun)\b[^;&|]*\s-[CFw]\b/.test(script);
+  /(^|[\s"'])(turbo|nx|lerna|cd|--prefix|--filter|--workspaces?|--cwd|--dir)\b|\bnpm\b[^;&|]*\s-ws?\b|\bpnpm\b[^;&|]*\s-[CFr]\b|\byarn workspaces?\b/.test(script);
 
 /** Whether a script only compiles, like a library's `tsc --watch`. */
 const onlyBuilds = (script: string): boolean =>
@@ -124,11 +124,15 @@ function toApp(pkg: Package, rootManager: PackageManager | undefined): App | und
 const isServer = (app: App): boolean => SERVER_PACKAGES.some((name) => app.pkg.packages.has(name));
 
 /** The programs a script runs in its own folder, each with its arguments. */
-const ownPrograms = (app: App): string[] => app.pkg.scripts[app.script]!.split(/[;|"']|(?<!&)&(?!&)/).filter((program) => !leavesFolder(program));
+const ownPrograms = (app: App): string[] =>
+  app.pkg.scripts[app.script]!.split(/[;|"']|(?<!&)&(?!&)/).filter((program) => !leavesFolder(program) && !/^\s*(concurrently\b.*)?$/.test(program));
 
 /** Whether the root package is no app of its own: its script only starts the apps in the folders below. */
 function onlyStartsOthers(app: App): boolean {
-  if (isServer(app) || ownPrograms(app).some((program) => frameworkOf(program) || /\b(node|nodemon|tsx|ts-node)\s/.test(program))) return false;
+  const own = ownPrograms(app);
+  // A root with the packages of all its apps is a server only when it runs something itself.
+  if (own.length > 0 && isServer(app)) return false;
+  if (own.some((program) => frameworkOf(program) || /\b(node|nodemon|tsx|ts-node)\s/.test(program))) return false;
   const text = app.pkg.scripts[app.script]!;
   return leavesFolder(text) || /\b(concurrently|npm-run-all|run-p|run-s)\b|\b(npm|pnpm|yarn|bun) run\b/.test(text);
 }
@@ -224,7 +228,7 @@ export async function detectProject(root: string): Promise<Detected | undefined>
     apps = [own];
     if (below.length > 0) notes.push(`left out ${list(below)}: add a service for each one that the root ${own.script} script does not start`);
   } else {
-    const rootServes = own && workspace && (isServer(own) || ownPrograms(own).some((program) => frameworkOf(program)));
+    const rootServes = own && workspace && !onlyStartsOthers(own) && (own.framework || isServer(own));
     apps = rootServes ? [own, ...below] : below;
     if (apps.length > 0 && unknown.length > 0) notes.push(`left out ${list(unknown)}: add a service for each one that serves something`);
   }
