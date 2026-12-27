@@ -326,7 +326,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Portler',
     summary: 'Write a portler.yml for this project',
     usage: ['init'],
-    about: 'Writes a portler.yml for the JavaScript apps it finds here (Next.js, Nuxt, Vite, Astro, React Router, Node.js servers), with PostgreSQL, MySQL or Redis when an app has a client for it. Without one it writes a sample to adapt. Refuses when portler.yml or portler.yaml exists.',
+    about: 'Writes a portler.yml for the JavaScript apps it finds here (Next.js, Nuxt, Vite, Astro, React Router, Create React App, Node.js servers), with PostgreSQL, MySQL or Redis when an app has a client for it. Without one it writes a sample to adapt. Refuses when portler.yml or portler.yaml exists.',
     flags: [],
     examples: ['portler init'],
   },

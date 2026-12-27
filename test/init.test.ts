@@ -87,6 +87,7 @@ describe('portler init finds the apps', () => {
       ['prisma generate && next dev', { next: '16' }, 'web'],
       ['next dev | pino-pretty', { next: '16' }, 'web'],
       ['concurrently "vite" "cd server && npm run dev"', { vite: '7' }, 'web'],
+      ['prisma generate && node server.js', { 'socket.io': '4' }, 'app'],
       ['nodemon -w src server.js', {}, 'app'],
       ['nodemon -w src server.js', { express: '5' }, 'app'],
       ['concurrently "node server.js" "npm run dev --prefix client"', { express: '5' }, 'app'],
@@ -94,6 +95,7 @@ describe('portler init finds the apps', () => {
     for (const [dev, dependencies, name] of roots) {
       const result = (await detect({ 'package.json': { scripts: { dev }, dependencies }, ...client }))!;
       assert.deepEqual(Object.keys(result.services), [name], dev);
+      assert.match(result.notes.join(), /left out client\/: add a service for each one that the root dev script does not start/, dev);
     }
     for (const dev of ['cd client && vite', 'npm run dev -w client', 'pnpm -C client dev', 'run-p dev:*']) {
       const result = (await detect({ 'package.json': { scripts: { dev } }, ...client }))!;
@@ -139,6 +141,7 @@ describe('portler init finds the apps', () => {
       assert.match(result.yml, /setup:\n {8}- \{run: pnpm run build, always: true\}\n$/);
       assert.equal(result.services.web!.command, 'pnpm run dev');
     }
+    assert.match((await detect({ 'pnpm-workspace.yaml': '', ...web }))!.yml, /^setup: \[\{run: pnpm install, if_missing: node_modules\}\]\nprod: \{setup: \[\{run: pnpm install, always: true\}\]\}$/m);
     assert.match((await detect({ 'package.json': { workspaces: ['apps/*'] }, ...web }))!.yml, /^prod: \{setup: \[\{run: npm install, always: true\}\]\}$/m);
   });
 
@@ -148,6 +151,26 @@ describe('portler init finds the apps', () => {
       const result = (await detect({ 'package.json': { workspaces, scripts: { dev: 'next dev' } }, ...library }))!;
       assert.deepEqual(Object.keys(result.services), ['web'], JSON.stringify(workspaces));
     }
+  });
+
+  it('writes the root app of a workspace next to the others, and names the folders it leaves out', async () => {
+    const result = (await detect({
+      'package.json': { workspaces: ['apps/*'], scripts: { dev: 'next dev' } },
+      'apps/api/package.json': { scripts: { dev: 'tsx server.ts' }, dependencies: { fastify: '5' } },
+      'apps/worker/package.json': { scripts: { dev: 'node worker.js' } },
+      'packages/ui/package.json': { scripts: { dev: 'tsc --watch' } },
+    }))!;
+    assert.deepEqual(Object.keys(result.services), ['web', 'api']);
+    assert.match(result.notes.join(), /left out apps\/worker\/: add a service/);
+  });
+
+  it('starts both parts of a MERN project, and a compiled server with its start script', async () => {
+    const result = (await detect({
+      'package.json': { scripts: { dev: 'concurrently "npm run dev --prefix server" "npm start --prefix client"' } },
+      'server/package.json': { scripts: { dev: 'tsc --watch', start: 'node dist/index.js' }, dependencies: { express: '5' } },
+      'client/package.json': { scripts: { start: 'react-scripts start', build: 'react-scripts build' } },
+    }))!;
+    assert.deepEqual(Object.entries(result.services).map(([name, service]) => [name, service.command]), [['client', 'npm run start'], ['server', 'npm run start']]);
   });
 
   it('gives separate apps their own install, and apps of the same name different service names', async () => {
@@ -170,6 +193,7 @@ describe('portler init finds the apps', () => {
       const { services } = (await detect({ [`${folder}/package.json`]: app }))!;
       assert.equal(path.basename(Object.values(services)[0]!.cwd!), folder);
     }
+    assert.deepEqual(Object.keys((await detect({ [`${'long-name-'.repeat(9)}/package.json`]: app, [`${'long-name-'.repeat(10)}/package.json`]: app }))!.services), ['long-name-long-name-long-name-long-name', 'long-name-long-name-long-name-long-name-2']);
     assert.equal(await detect({ 'a\nb/package.json': app }), undefined);
   });
 
@@ -185,6 +209,7 @@ describe('portler init finds the apps', () => {
     assert.equal(await detect({ 'package.json': '{' }), undefined);
     assert.equal(await detect({ 'package.json': { scripts: { build: 'tsc' } } }), undefined);
     assert.equal(await detect({ 'package.json': { scripts: 'dev', workspaces: true } }), undefined);
+    for (const dev of ['tsc --watch', 'vite build --watch']) assert.equal(await detect({ 'package.json': { workspaces: ['packages/*'], scripts: { dev } } }), undefined, dev);
     assert.equal(await detect({ 'lib/package.json': { scripts: { dev: 'vite build --watch' } } }), undefined);
   });
 });

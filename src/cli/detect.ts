@@ -7,8 +7,6 @@ type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
 
 interface Framework {
   label: string;
-  /** The npm package that brings the program. */
-  package: string;
   port: number;
   /** Arguments that make it listen on $PORT; none when it reads PORT itself. */
   portArgs?: string;
@@ -16,14 +14,15 @@ interface Framework {
 
 // By the program the dev script starts.
 const FRAMEWORKS: Record<string, Framework> = {
-  next: { label: 'Next.js', package: 'next', port: 3000 },
-  nuxt: { label: 'Nuxt', package: 'nuxt', port: 3000 },
-  vite: { label: 'Vite', package: 'vite', port: 5173, portArgs: '--port $PORT --strictPort' },
-  astro: { label: 'Astro', package: 'astro', port: 4321, portArgs: '--port $PORT' },
-  'react-router': { label: 'React Router', package: '@react-router/dev', port: 5173, portArgs: '--port $PORT' },
+  next: { label: 'Next.js', port: 3000 },
+  nuxt: { label: 'Nuxt', port: 3000 },
+  vite: { label: 'Vite', port: 5173, portArgs: '--port $PORT --strictPort' },
+  astro: { label: 'Astro', port: 4321, portArgs: '--port $PORT' },
+  'react-router': { label: 'React Router', port: 5173, portArgs: '--port $PORT' },
+  'react-scripts': { label: 'Create React App', port: 3000 },
 };
 /** What these programs do besides serving: `vite build --watch` is a library's dev script. */
-const NOT_SERVING = ['build', 'check', 'generate', 'info', 'lint', 'optimize', 'prepare', 'sync', 'typecheck', 'typegen'];
+const NOT_SERVING = ['build', 'check', 'generate', 'info', 'lint', 'optimize', 'prepare', 'sync', 'test', 'typecheck', 'typegen'];
 const SERVER_PACKAGES = ['express', 'fastify', 'hono', 'koa', '@nestjs/core', 'elysia'];
 
 const DATABASES = [
@@ -112,19 +111,26 @@ const passesPort = (script: string): boolean => /\$\{?PORT\b/.test(script);
 const leavesFolder = (script: string): boolean =>
   /\b(turbo|nx|lerna)\b|(^|[\s"'])(cd|--prefix|--filter|--workspaces?|--cwd)\b|\b(npm|pnpm|yarn|bun)\b[^;&|]*\s-[CFw]\b/.test(script);
 
+/** Whether a script only compiles, like a library's `tsc --watch`. */
+const onlyBuilds = (script: string): boolean =>
+  !startsSeveral(script) && (/^\s*(tsc|tsup|tsdown|unbuild|rollup)\b/.test(script) || (!frameworkOf(script) && Object.hasOwn(FRAMEWORKS, script.trim().split(/\s+/)[0]!)));
+
 function toApp(pkg: Package, rootManager: PackageManager | undefined): App | undefined {
-  const script = pkg.scripts.dev ? 'dev' : pkg.scripts.start ? 'start' : undefined;
+  const script = (['dev', 'start'] as const).find((name) => pkg.scripts[name] && !onlyBuilds(pkg.scripts[name]));
   if (!script) return undefined;
   return { name: '', pkg, manager: pkg.packageManager ?? rootManager ?? 'npm', script, framework: frameworkOf(pkg.scripts[script]!) };
 }
 
 const isServer = (app: App): boolean => SERVER_PACKAGES.some((name) => app.pkg.packages.has(name));
 
+/** The programs a script runs in its own folder, each with its arguments. */
+const ownPrograms = (app: App): string[] => app.pkg.scripts[app.script]!.split(/[;|"']|(?<!&)&(?!&)/).filter((program) => !leavesFolder(program));
+
 /** Whether the root package is no app of its own: its script only starts the apps in the folders below. */
 function onlyStartsOthers(app: App): boolean {
+  if (isServer(app) || ownPrograms(app).some((program) => frameworkOf(program) || /\b(node|nodemon|tsx|ts-node)\s/.test(program))) return false;
   const text = app.pkg.scripts[app.script]!;
-  if (isServer(app) || (app.framework && (app.pkg.packages.has(app.framework.package) || !leavesFolder(text)))) return false;
-  return leavesFolder(text) || startsSeveral(text);
+  return leavesFolder(text) || /\b(concurrently|npm-run-all|run-p|run-s)\b|\b(npm|pnpm|yarn|bun) run\b/.test(text);
 }
 
 /** Folders that may hold one app each: directly below the root, and one deeper in the usual workspace folders. */
@@ -141,7 +147,7 @@ async function appFolders(root: string): Promise<string[]> {
 
 /** A folder name as a service name. Only `-` separates words: `my_app` and `my-app` would share one PORTLER_MY_APP_* prefix. */
 function serviceName(folder: string): string {
-  return folder.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
+  return folder.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40).replace(/^-+|-+$/g, '') || 'app';
 }
 
 function nameApps(apps: App[]): void {
@@ -198,18 +204,29 @@ const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`;
 export async function detectProject(root: string): Promise<Detected | undefined> {
   const rootPackage = await readPackage(root, '.');
   const rootLockfile = await lockfileManager(root);
-  const workspace = rootPackage?.workspaces === true || (await exists(path.join(root, 'pnpm-workspace.yaml')));
-  const rootManager = rootPackage?.packageManager ?? rootLockfile;
-  const own = rootPackage && toApp(rootPackage, undefined);
-  let apps: App[] = own && !workspace && !onlyStartsOthers(own) ? [own] : [];
-  if (apps.length === 0) {
-    for (const dir of await appFolders(root)) {
-      const pkg = await readPackage(root, dir);
-      const app = pkg && toApp(pkg, rootManager);
-      // A library has a dev script too (`tsc --watch`): only what serves something is a service.
-      if (app && (app.framework || isServer(app))) apps.push(app);
-    }
-    if (apps.length === 0 && own) apps = [own];
+  const pnpmWorkspace = await exists(path.join(root, 'pnpm-workspace.yaml'));
+  const workspace = rootPackage?.workspaces === true || pnpmWorkspace;
+  const rootManager = rootPackage?.packageManager ?? rootLockfile ?? (pnpmWorkspace ? 'pnpm' : undefined);
+  const own = rootPackage && toApp(rootPackage, rootManager);
+  const below: App[] = [];
+  const unknown: App[] = [];
+  for (const dir of await appFolders(root)) {
+    const pkg = await readPackage(root, dir);
+    const app = pkg && toApp(pkg, rootManager);
+    if (app) (app.framework || isServer(app) ? below : unknown).push(app);
+  }
+
+  const notes: string[] = [];
+  const list = (left: App[]): string => left.map((app) => `${app.pkg.dir}/`).join(', ');
+  let apps: App[];
+  if (own && (below.length === 0 || (!workspace && !onlyStartsOthers(own)))) {
+    // Folders below an app may be examples or parts its own script starts.
+    apps = [own];
+    if (below.length > 0) notes.push(`left out ${list(below)}: add a service for each one that the root ${own.script} script does not start`);
+  } else {
+    const rootServes = own && workspace && (isServer(own) || ownPrograms(own).some((program) => frameworkOf(program)));
+    apps = rootServes ? [own, ...below] : below;
+    if (apps.length > 0 && unknown.length > 0) notes.push(`left out ${list(unknown)}: add a service for each one that serves something`);
   }
   if (apps.length === 0) return undefined;
   nameApps(apps);
@@ -220,7 +237,6 @@ export async function detectProject(root: string): Promise<Detected | undefined>
     ...apps.map((app) => `${app.framework?.label ?? 'Node.js'} app${app.pkg.dir === '.' ? '' : ` in ${app.pkg.dir}/`}`),
     ...databases.map((database) => `${database.label} client`),
   ];
-  const notes: string[] = [];
   const lines = [
     '# Written by `portler init` from the package.json files here. Check it, then run `portler up`.',
     '# Every key: https://yjjosh.github.io/Portler/reference/configuration',
