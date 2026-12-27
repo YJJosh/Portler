@@ -45,7 +45,7 @@
 
 | Command | What it does |
 | --- | --- |
-| [`portler init`](/reference/cli/init) | Write a starter `portler.yml` |
+| [`portler init`](/reference/cli/init) | Write a `portler.yml` for this project |
 | [`portler update`](/reference/cli/update) | Update Portler to the newest release |
 | [`portler interactive`](/reference/cli/interactive) | Show, install or remove the [interactive app](/guide/interactive), which `portler -i` opens |
 | [`portler policy`](/reference/cli/policy) | Show the admin policy and where each network and update setting comes from |

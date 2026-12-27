@@ -13,7 +13,7 @@ Portler allocates conflict-free ports per checkout (`51000–59999`) for local p
 - **References & exports:** `${svc.port}`, `svc.url` (also `host`, `protocol`, `container`, `image`), exports like `${db.database_url}`, `$${a.b}` for the literal text `${a.b}`, and reader-aware `${svc.address}` (`localhost:<assigned>` on host, `svc:<declared>` in containers/pods, `host.docker.internal:<assigned>` container→host; on Linux, a host process reached from a container must bind a bridge-reachable interface, e.g. `0.0.0.0`). Portler docs: `guide/services`.
 
 ```
-portler init                              # write a starter portler.yml
+portler init                              # write a portler.yml for the JavaScript apps found here (else a sample); check it before `up`
 portler up [docker|k8s] [service...] -d   # allocate ports, run setup (local/Docker), start detached
 portler ps [service...]                   # status, pid, port, URL, container
 portler ps -a [--json]                    # every project on this machine: running ones with their services, then stopped ones (read-only, any folder)

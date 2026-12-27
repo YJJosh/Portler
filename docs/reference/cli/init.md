@@ -1,6 +1,6 @@
 # portler init
 
-Write a starter `portler.yml` into the current directory.
+Write a `portler.yml` for the project in the current directory.
 
 ```bash
 portler init
@@ -8,8 +8,25 @@ portler init
 
 ## Behavior
 
-- Writes the canonical sample config: a Postgres container with a managed volume and healthcheck, a backend, and a frontend wired together with references.
+- Reads the `package.json` in the current folder and writes a service for the app it finds. When there is none with a `dev` or `start` script, or it belongs to a workspace, `init` looks in the folders below and in `apps/` and `packages/`, and writes one service per app.
+- Prints what it found and what you still have to check. It runs and installs nothing.
+- Finds no app: it writes the sample config, a Postgres container, a backend and a frontend wired together with references.
 - Refuses to overwrite: if `portler.yml` or `portler.yaml` already exists, also as a link, it errors instead.
 - Refuses in a folder whose `.portler` is, or would hold, Portler's global folder, such as the home folder.
+
+## What it recognizes
+
+| Found in `package.json` | Written |
+| --- | --- |
+| A `dev` script that starts `next` or `nuxt` | `npm run dev`; both read `PORT` |
+| A `dev` script that starts `vite`, `astro` or `react-router` | `npm run dev -- --port $PORT`, because these do not read `PORT` |
+| Another `dev` or `start` script | That script. The app must listen on the port in `PORT`. In a subfolder, only an app with a server package (Express, Fastify, Hono, Koa, NestJS, Elysia) counts, so libraries stay out |
+| `pg`, `postgres` or `@prisma/adapter-pg` | The [`postgres` preset](/guide/databases) and `DATABASE_URL` |
+| `mysql` or `mysql2` | The `mysql` preset and `DATABASE_URL` |
+| `redis`, `ioredis` or `bullmq` | The `redis` preset and `REDIS_URL` |
+| `packageManager`, or a lockfile | npm, pnpm, Yarn or Bun commands, and an install step that runs while `node_modules` is missing |
+| `build` and `start` scripts | `prod:` with a clean install, the build and `start` |
+
+`DATABASE_URL` and `REDIS_URL` in `portler.yml` win over the ones in your `.env`. Remove them if the app should keep using a database of its own.
 
 See [Getting started](/guide/getting-started) for the generated file and how to adapt it.

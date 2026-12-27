@@ -14,13 +14,13 @@ Docker is only required if you use Docker services, and `kubectl` plus a local c
 
 ## Create a portler.yml
 
-Run `portler init` in your project root to generate a starter config:
+Run `portler init` in your project root:
 
 ```bash
 portler init
 ```
 
-It writes this `portler.yml` (shown here without its comment lines):
+For a Next.js, Nuxt, Vite, Astro, React Router or Node.js project it writes a `portler.yml` that fits, with the database the app uses ([what it recognizes](/reference/cli/init#what-it-recognizes)). In any other folder it writes this sample (shown here without its comment lines):
 
 ```yaml
 use_env: .env

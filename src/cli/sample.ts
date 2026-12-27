@@ -1,5 +1,5 @@
 /**
- * Canonical starter `portler.yml` that `portler init` writes.
+ * The `portler.yml` that `portler init` writes when it finds no app it knows.
  * docs/guide/getting-started.md shows it without the comment lines.
  */
 export const SAMPLE_PORTLER_YML = `# Optional setup runs on up. A plain step runs once per checkout (again when it
