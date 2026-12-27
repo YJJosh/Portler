@@ -71,6 +71,7 @@ A minimal release manifest:
 | `healthcheck` | `command` healthchecks (with `docker exec ${self.container}` unwrapped) and `none` (`disable: true`) render to `healthcheck:`; host-side `http` and `tcp` checks are omitted with a stderr warning |
 | `@name` managed volumes | Named Compose volumes with project-scoped `name:` (`portler-<name>--<volume>` under `--prod`/`--release`) and `portler.*` labels; plain named volumes preserve their literal engine `name:` with `external: true` so `docker compose down -v` never deletes them |
 | `deploy.json` `name`, `version`, `source.commit` | `portler.release.name`, `portler.release.version`, `portler.release.commit` labels on each service that runs its `images.<service>.ref` |
+| `proxy.url` and other references to the proxy | An error: no Portler proxy runs next to a Compose file. Give the address under `prod.env` ([details](/guide/proxy#referencing-the-proxy)) |
 | `proxy:` routes | Service labels on routed services (`portler.proxy.routes`, `portler.proxy.target_port`, plus optional `portler.proxy.port`, `portler.proxy.allowed_hosts`, `portler.proxy.trusted_proxies`) |
 | `setup:` steps | Omitted with a warning on stderr (Docker Compose cannot run host setup steps); no warning for the steps of a service built from `runtime:`, which run in its image build, nor for top-level `setup:` when one service is built from `runtime:` and the others run plain images ([details](/guide/docker)) |
 

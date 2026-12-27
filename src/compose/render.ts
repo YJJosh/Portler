@@ -3,7 +3,7 @@ import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../conf
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
 import { topLevelSetupMatters } from '../config/production.ts';
-import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { atEnvKey, isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
@@ -294,7 +294,7 @@ function renderServiceEnvironment(
   const sorted = [...keys].sort(compareCodePoint);
   const output: Record<string, string> = {};
   for (const key of sorted) {
-    const rendered = renderSingleEnvKey(config, service, key, assignments, true, warnings, withhold);
+    const rendered = atEnvKey(service, key, () => renderSingleEnvKey(config, service, key, assignments, true, warnings, withhold));
     if (rendered !== undefined) output[key] = rendered.value;
   }
   return output;

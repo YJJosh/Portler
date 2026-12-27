@@ -66,7 +66,12 @@ services:
     port_env: PORT
     env:
       PUBLIC_ORIGIN: proxy.url
+    prod:
+      env:
+        PUBLIC_ORIGIN: https://app.example.com
 ```
+
+Only `portler up` (in every mode) starts the proxy. A file from `compose render` or `k8s render --prod` and a service under `portler start` run without it, so there `proxy.url` stops with an error. Give the public address under `prod.env` as above and use `--prod`, or mark the key `required: prod` so the deployment supplies it.
 
 ::: warning
 With a `proxy:` block present, `proxy` is a reserved name and cannot be used as a service name.

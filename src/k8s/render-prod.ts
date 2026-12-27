@@ -7,7 +7,7 @@ import { envEntrySecret, envEntrySource, isEnvSpec, mergeEnvMaps } from '../conf
 import { k8sName, slug } from '../config/naming.ts';
 import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '../config/volumes.ts';
 import { topLevelSetupMatters } from '../config/production.ts';
-import { isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { atEnvKey, isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
@@ -256,7 +256,7 @@ function renderServiceEnv(
 
   const output: UnknownMap[] = [];
   for (const key of [...keys].sort(compareCodePoint)) {
-    const outcome = classifyEnvKey(config, service, key, assignments, true);
+    const outcome = atEnvKey(service, key, () => classifyEnvKey(config, service, key, assignments, true));
     if (outcome === undefined) continue;
     if (outcome.kind === 'literal') {
       output.push({ name: key, value: escapeK8sExpansion(outcome.value) });

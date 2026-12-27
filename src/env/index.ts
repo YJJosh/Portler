@@ -14,6 +14,7 @@ export {
   deploymentEnv,
   envDescriptions,
   envRequirementProblems,
+  atEnvKey,
   exportEnvReader,
   generatedKeys,
   hostResolveOptions,
