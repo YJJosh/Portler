@@ -106,8 +106,14 @@ async function occupy(port: number): Promise<() => number> {
   let connections = 0;
   occupant = http.createServer((_, res) => res.end('another program'));
   occupant.on('connection', () => (connections += 1));
-  occupant.listen(port, '127.0.0.1');
-  await once(occupant, 'listening');
+  // On Linux the last threads of a process that exited can hold its port a moment longer.
+  for (let tries = 0; !occupant.listening; tries += 1) {
+    occupant.listen(port, '127.0.0.1');
+    await once(occupant, 'listening').catch(async (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EADDRINUSE' || tries === 200) throw error;
+      await sleep(10);
+    });
+  }
   return () => connections;
 }
 
