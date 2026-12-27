@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { recordedBackends } from '../src/proxy/backends.ts';
+import { startProxyServer } from '../src/proxy/server.ts';
 import { isPidAlive, readPids, updatePids, writePids } from '../src/process/pids.ts';
 import { stopServices } from '../src/process/stop.ts';
 import type { PidsFile } from '../src/types/index.ts';
@@ -200,6 +201,16 @@ describe('proxy backends', () => {
     socket.write(`GET /api HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n${'x'.repeat(1_000)}`);
     await once(socket, 'end');
     assert.match(answer, /^HTTP\/1\.1 502 /);
+  });
+
+  it('ends a request or upgrade whose lookup fails', { timeout: 10_000 }, async () => {
+    const options = { host: '127.0.0.1', port: 0, allowedHosts: [], trustedProxies: [], routes: [{ prefix: '/api', service: 'api', host: '127.0.0.1', port: 1 }] };
+    const server = await startProxyServer(options, () => Promise.reject(new Error('no answer')));
+    const { port } = server.address() as net.AddressInfo;
+    await assert.rejects(get(port));
+    await assert.rejects(upgradeStatus(port), /hang up|ECONNRESET/);
+    server.close();
+    await once(server, 'close');
   });
 
   it('takes the port and whether it is shared from the same entry', async () => {

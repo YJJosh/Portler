@@ -304,9 +304,10 @@ async function handleRequest(options: ProxyServerOptions, shared: boolean, req: 
     res.end(`portler proxy: no route matches ${req.url ?? '/'}\n`);
     return;
   }
-  const backend = findBackend ? await findBackend(matched.service) : matched;
+  // A shared visitor to a route known to be local starts no lookup.
+  const backend = findBackend && !(shared && matched.local) ? await findBackend(matched.service) : matched;
   if (res.destroyed) return;
-  if (shared && (matched.local || backend?.local)) {
+  if (shared && backend?.local) {
     res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
     res.end(`portler proxy: service "${matched.service}" is not shared (share: false)\n`);
     return;
@@ -408,9 +409,13 @@ async function handleUpgrade(
     socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
     return;
   }
-  const backend = findBackend ? await findBackend(matched.service) : matched;
-  if (socket.destroyed) return;
-  if (shared && (matched.local || backend?.local)) {
+  const backend = findBackend && !(shared && matched.local) ? await findBackend(matched.service) : matched;
+  // The client may have gone meanwhile; a relay started now would never see its end.
+  if (socket.destroyed || socket.readableEnded) {
+    socket.destroy();
+    return;
+  }
+  if (shared && backend?.local) {
     socket.resume();
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     return;
@@ -550,8 +555,12 @@ function isSharedConnection(options: ProxyServerOptions, socket: net.Socket): bo
 
 function createProxyServer(options: ProxyServerOptions, findBackend?: FindBackend): http.Server {
   const shared = new WeakSet<net.Socket>();
-  const server = http.createServer((req, res) => void handleRequest(options, shared.has(req.socket), req, res, findBackend));
-  server.on('upgrade', (req, socket, head) => void handleUpgrade(options, shared.has(req.socket), req, socket as net.Socket, head, findBackend));
+  const server = http.createServer((req, res) => {
+    handleRequest(options, shared.has(req.socket), req, res, findBackend).catch(() => res.destroy());
+  });
+  server.on('upgrade', (req, socket, head) => {
+    handleUpgrade(options, shared.has(req.socket), req, socket as net.Socket, head, findBackend).catch(() => socket.destroy());
+  });
   server.on('connection', (socket: net.Socket) => {
     if (!isSharedConnection(options, socket)) return;
     if (options.tailnetOnly && !isTailnetAddress(socket.remoteAddress ?? '')) socket.destroy();
