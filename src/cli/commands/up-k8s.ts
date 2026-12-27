@@ -32,7 +32,7 @@ import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { pullThroughMirror } from '../../net/images.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
-import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
+import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopOwnChildren, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
@@ -273,6 +273,10 @@ async function startK8sPhase(
   const runId = randomBytes(6).toString('hex');
   const teardown = async (): Promise<void> => {
     for (const stop of logStreams.splice(0)) stop();
+    // A forward without an entry (its write failed, or pids.json is unreadable) is known only as this process's child.
+    const listed = (await readPids(config.projectDir).catch(() => null))?.services;
+    const unlisted = [...children].filter(([serviceName, child]) => listed?.[serviceName]?.pid !== child.pid);
+    if (unlisted.length > 0) await stopOwnChildren(new Map(unlisted));
     // As in local mode: stop this run's entries and dead ones, never a live entry another run wrote.
     const current = await readPids(config.projectDir);
     const replaced = new Set<string>();
