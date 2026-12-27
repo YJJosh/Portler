@@ -40,6 +40,8 @@ features:
     details: Start in depends_on order with healthchecks, run setup steps (if_missing, watch), tasks, --prod overrides, and the portler -i terminal app.
 ---
 
+![Two checkouts of one project run at the same time, each on its own free ports](/demo.gif)
+
 ## Quick taste
 
 ::: code-group
