@@ -7,7 +7,7 @@ import { envEntrySecret, envEntrySource, isEnvSpec, isGenerated, mergeEnvMaps } 
 import { k8sName, slug } from '../config/naming.ts';
 import { managedVolumeName, normalizePvcSizeKey, normalizeVolumeToken } from '../config/volumes.ts';
 import { topLevelSetupMatters } from '../config/production.ts';
-import { atEnvKey, isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { atEnvKey, isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, readsNeighbour, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYamlDocuments } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
@@ -182,7 +182,7 @@ function classifyEnvKey(
   const entry = entries[key];
   const explicitSecret = envEntrySecret(entry);
   const secretByPolicy = isSecretEnvKey(key, entry);
-  const mustSupply = requiredProd.has(key);
+  const mustSupply = requiredProd.has(key) || readsNeighbour(config, entry);
   const requiredFinal = isEnvSpec(entry) && entry.required === true;
 
   if (mustSupply) return { kind: 'secret', optional: false };

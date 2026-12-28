@@ -2,6 +2,7 @@ import { assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig } from '../
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { assertEnvRequirements, buildServiceEnv, hostResolveOptions } from '../../env/index.ts';
 import { buildProjectEnv, pruneSetupReceipts, runSetupStep, setupCommands, setupModeKey, type SetupReferences } from '../../setup/index.ts';
+import { readNeighbours, warnMissingNeighbour } from '../../neighbours/index.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { EnvMap } from '../../types/index.ts';
@@ -25,8 +26,10 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     // here in every mode. `up` in development still requires it.
     const baseEnv = await loadBaseEnv(config, { allowMissing: true });
     assertEnvRequirements(config, names, baseEnv);
+    // A fresh group of projects runs setup before any of them runs, and most steps need no address.
+    await readNeighbours(config);
     // Only build the project view for project steps: it rejects `self.*` in shared env.
-    const projectEnv = config.setup?.length ? buildProjectEnv(config, baseEnv, assignments, generatedEnv) : {};
+    const projectEnv = config.setup?.length ? buildProjectEnv(config, baseEnv, assignments, generatedEnv, warnMissingNeighbour) : {};
     // Setup steps run on this machine, also for a container service, so they get its env as
     // seen from here: `${db.address}` is the database's port on this machine, not its alias.
     const serviceEnvs = new Map<string, EnvMap>();
@@ -34,8 +37,8 @@ export async function commandSetup(args: ParsedArgs): Promise<number> {
     const requiredEnvs = new Map<string, EnvMap>();
     for (const name of names) {
       const service = config.services[name]!;
-      serviceEnvs.set(name, buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env);
-      requiredEnvs.set(name, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments).env : serviceEnvs.get(name)!);
+      serviceEnvs.set(name, buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host', onMissingValue: warnMissingNeighbour }).env);
+      requiredEnvs.set(name, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { onMissingValue: warnMissingNeighbour }).env : serviceEnvs.get(name)!);
     }
     // Check the resolved values too, before any setup step runs.
     assertEnvRequirements(config, names, baseEnv, { projectEnv, envs: requiredEnvs });

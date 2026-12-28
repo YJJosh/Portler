@@ -5,7 +5,7 @@ import type { UnknownMap } from '../types/index.ts';
 /** The keys portler.yml may use; `x-` keys are free for the user's own notes. schema/portler.schema.json lists the same. */
 export const TOP_LEVEL_KEYS = [
   'docker_network', 'env', 'env_file', 'host', 'k8s_namespace', 'min_portler_version', 'name', 'port_end', 'port_range',
-  'port_start', 'prefer_declared_port', 'prod', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host',
+  'port_start', 'prefer_declared_port', 'prod', 'projects', 'protocol', 'proxy', 'runtime', 'services', 'setup', 'tasks', 'url_host',
   'use_env', 'version', 'worktrees',
 ] as const;
 export const SERVICE_KEYS = [

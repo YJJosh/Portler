@@ -2,7 +2,7 @@ import { envEntrySecret, envEntrySource, envEntryValue, isEnvSpec, isGeneratedIn
 import { checkoutId } from '../config/naming.ts';
 import { maskUrlCredentials, urlCredentials } from '../util/url-credentials.ts';
 import { hostOwnEnv, withHostEnvKeys } from './host-keys.ts';
-import { isSecretEnvKey, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
+import { isSecretEnvKey, readsNeighbour, resolveEnvMap, serviceViewer, type EnvViewer, type ResolveOptions } from './resolve.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 function processEnvAsMap(): EnvMap {
@@ -36,7 +36,7 @@ export interface BuildEnvOptions {
   only?: string;
   /** false: the env an export reads, which must not use exports itself. */
   exports?: boolean;
-  onMissingExportValue?: ResolveOptions['onMissingExportValue'];
+  onMissingValue?: ResolveOptions['onMissingValue'];
 }
 
 interface ConfigLayers {
@@ -97,7 +97,7 @@ function serviceResolveOptions(
     self: service.name,
     exports: options.exports,
     exportEnv: exportEnvReader(config, baseEnv, generatedEnv, assignments, options),
-    ...(options.onMissingExportValue ? { onMissingExportValue: options.onMissingExportValue } : {}),
+    ...(options.onMissingValue ? { onMissingValue: options.onMissingValue } : {}),
   };
 }
 
@@ -223,12 +223,12 @@ export function composeProjectEnv(
   baseEnv: EnvMap,
   assignments: Assignments,
   generatedEnv: EnvMap = {},
-  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
+  onMissingValue?: ResolveOptions['onMissingValue'],
 ): ServiceEnv {
   const processEnv = processEnvAsMap();
   const required = config.production ? requiredEnvKeys(config) : [];
   const supplied = new Set([...Object.keys(baseEnv), ...Object.keys(processEnv)]);
-  const options = { ...hostResolveOptions(config, null, baseEnv, generatedEnv, assignments), ...(onMissingExportValue ? { onMissingExportValue } : {}) };
+  const options = { ...hostResolveOptions(config, null, baseEnv, generatedEnv, assignments), ...(onMissingValue ? { onMissingValue } : {}) };
   const layers = resolveConfigLayers(config.production === true, config.env, assignments, supplied, required, options);
   // As in a service's env, the generated value wins over one in the shell.
   const generated = { PORTLER_CHECKOUT_ID: checkoutId(config) };
@@ -250,14 +250,14 @@ export function buildPrintableEnv(
   assignments: Assignments,
   baseEnv: EnvMap = {},
   secrets?: Map<string, boolean>,
-  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
+  onMissingValue?: ResolveOptions['onMissingValue'],
 ): EnvMap {
   const entries = service ? mergeEnvMaps(config.env, service.env) : config.env;
   const options: ResolveOptions = {
     ...(service
       ? serviceResolveOptions(config, service, baseEnv, generatedEnv, assignments, {})
       : hostResolveOptions(config, null, baseEnv, generatedEnv, assignments)),
-    ...(onMissingExportValue ? { onMissingExportValue } : {}),
+    ...(onMissingValue ? { onMissingValue } : {}),
   };
   const supplied = { ...processEnvAsMap(), ...baseEnv };
   // As in buildServiceEnv, a root key the service's env replaces is not resolved.
@@ -300,11 +300,16 @@ function ownerEntries(config: PortlerConfig, service?: ServiceConfig): UnknownMa
   return service ? mergeEnvMaps(config.env, service.env) : config.env;
 }
 
-/** Keys an env entry marks `required: prod` or `generate` without a value: the deployment supplies them under --prod. */
-export function specProductionKeys(config: PortlerConfig, service?: ServiceConfig): string[] {
+/** Keys an env entry marks `required: prod` or `generate` without a value, or whose value reads another project: the
+ * deployment supplies them under --prod. */
+function specProductionKeys(config: PortlerConfig, service?: ServiceConfig): string[] {
   return Object.entries(ownerEntries(config, service))
-    .filter(([, entry]) => isEnvSpec(entry) && (entry.required === 'prod' || isGeneratedInDevOnly(entry)))
+    .filter(([, entry]) => (isEnvSpec(entry) && (entry.required === 'prod' || isGeneratedInDevOnly(entry))) || readsNeighbour(config, entry))
     .map(([key]) => key);
+}
+
+function neighbourKeys(config: PortlerConfig, service?: ServiceConfig): Set<string> {
+  return new Set(Object.entries(ownerEntries(config, service)).filter(([, entry]) => readsNeighbour(config, entry)).map(([key]) => key));
 }
 
 /** Keys `generate` asks the deployment for under --prod. */
@@ -354,12 +359,29 @@ function describeKeys(keys: string[], descriptions: ReadonlyMap<string, string> 
   return lines.join('');
 }
 
+interface RequirementDetails {
+  fromSpec?: ReadonlySet<string>;
+  generated?: ReadonlySet<string>;
+  neighbours?: ReadonlySet<string>;
+  descriptions?: ReadonlyMap<string, string>;
+}
+
+/** Which line of portler.yml asks for each key of requiredEnvKeys, for assertRequiredEnv. */
+export function requirementDetails(config: PortlerConfig, service?: ServiceConfig): RequirementDetails {
+  return {
+    fromSpec: new Set(specProductionKeys(config, service)),
+    generated: generatedKeys(config, service),
+    neighbours: neighbourKeys(config, service),
+    descriptions: envDescriptions(config, service),
+  };
+}
+
 function requiredEnvMessage(
   owner: string,
   required: string[],
   env: EnvMap,
   blank: ReadonlySet<string>,
-  details: { fromSpec?: ReadonlySet<string>; generated?: ReadonlySet<string>; descriptions?: ReadonlyMap<string, string> },
+  details: RequirementDetails,
 ): string | undefined {
   const missing = required.filter((key) => !Object.hasOwn(env, key) || env[key] === '');
   if (missing.length === 0) return undefined;
@@ -367,8 +389,9 @@ function requiredEnvMessage(
   const groups: Array<[string, string[]]> = [
     ['prod.require', missing.filter((key) => !blank.has(key) && !details.fromSpec?.has(key))],
     ['left blank in prod.env', missing.filter((key) => blank.has(key))],
-    ['required: prod', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && !details.generated?.has(key))],
+    ['required: prod', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && !details.generated?.has(key) && !details.neighbours?.has(key))],
     ['generate, which generates values in development only', missing.filter((key) => !blank.has(key) && details.fromSpec?.has(key) && details.generated?.has(key))],
+    ['read from another project in development only', missing.filter((key) => !blank.has(key) && !details.generated?.has(key) && details.neighbours?.has(key))],
   ];
   const used = groups.filter(([, keys]) => keys.length > 0);
   const source = used.length === 1 ? used[0]![0] : used.map(([label, keys]) => `${label}: ${keys.join(', ')}`).join('; ');
@@ -388,7 +411,7 @@ export function assertRequiredEnv(
   required: string[],
   env: EnvMap,
   blank: ReadonlySet<string> = new Set(),
-  details: { fromSpec?: ReadonlySet<string>; generated?: ReadonlySet<string>; descriptions?: ReadonlyMap<string, string> } = {},
+  details: RequirementDetails = {},
 ): void {
   const message = requiredEnvMessage(owner, required, env, blank, details);
   if (message !== undefined) throw new Error(message);
@@ -403,11 +426,7 @@ export function deploymentEnv(baseEnv: EnvMap, platformEnv: EnvMap = processEnvA
 }
 
 function productionMessage(config: PortlerConfig, owner: string, keys: string[], supplied: EnvMap, service?: ServiceConfig): string | undefined {
-  return requiredEnvMessage(owner, keys, supplied, blankRequiredKeys(config, service), {
-    fromSpec: new Set(specProductionKeys(config, service)),
-    generated: generatedKeys(config, service),
-    descriptions: envDescriptions(config, service),
-  });
+  return requiredEnvMessage(owner, keys, supplied, blankRequiredKeys(config, service), requirementDetails(config, service));
 }
 
 // Checks `effective` when given, else predicts the winning layer. A key the deployment
@@ -544,12 +563,12 @@ export function buildEffectiveEnv(
   generatedEnv: EnvMap,
   assignments: Assignments,
   secrets?: Map<string, boolean>,
-  onMissingExportValue?: ResolveOptions['onMissingExportValue'],
+  onMissingValue?: ResolveOptions['onMissingValue'],
 ): EnvMap {
   const output: EnvMap = {};
   const built = service
-    ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, onMissingExportValue ? { onMissingExportValue } : {})
-    : composeProjectEnv(config, baseEnv, assignments, generatedEnv, onMissingExportValue);
+    ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, onMissingValue ? { onMissingValue } : {})
+    : composeProjectEnv(config, baseEnv, assignments, generatedEnv, onMissingValue);
   for (const [key, secret] of built.secrets) secrets?.set(key, secret);
   const env = service ? built.env : { ...built.env, ...generatedEnv };
   const keys = service ? built.explicitKeys : new Set([...built.explicitKeys, ...Object.keys(generatedEnv)]);

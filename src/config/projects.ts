@@ -1,0 +1,23 @@
+// The `projects:` block: names for neighbour projects, which have a portler.yml of their own.
+import { isObject } from './scalars.ts';
+import type { NeighbourProject } from '../types/index.ts';
+
+const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+
+export function normalizeProjects(value: unknown): Record<string, NeighbourProject> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isObject(value)) throw new Error('projects must be a mapping of name: path, such as "api: ../api"');
+  const output = Object.create(null) as Record<string, NeighbourProject>;
+  for (const [name, path] of Object.entries(value)) {
+    if (!PROJECT_NAME.test(name)) throw new Error(`projects.${name}: project names use letters, digits, "_" or "-", starting with a letter or digit`);
+    // The same file must work on every machine: no absolute path, home folder, Windows drive or repository URL.
+    if (typeof path !== 'string' || path.trim() === '' || /^[/~]|[\\:]/.test(path)) {
+      throw new Error(
+        `projects.${name} must be the path of the other project's folder, relative to this one and with "/" between folders, such as ../${name}` +
+          (typeof path === 'string' && path.includes(':') && !/^[A-Za-z]:/.test(path) ? '; a repository URL does not belong in portler.yml' : ''),
+      );
+    }
+    output[name] = { path };
+  }
+  return output;
+}

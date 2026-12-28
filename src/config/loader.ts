@@ -21,6 +21,7 @@ import { checkPortlerVersion, loadUnderNotice, versionWarning } from './portler-
 import { normalizeK8sConfig } from './k8s.ts';
 import { defaultDockerNetwork, defaultK8sNamespace, k8sName, VOLUME_SET_SEPARATOR } from './naming.ts';
 import { normalizeProduction, normalizeSetup } from './production.ts';
+import { normalizeProjects } from './projects.ts';
 import { normalizeProxyConfig } from './proxy.ts';
 import { mergeRuntime, normalizeRuntime, withRuntimeImage } from './runtime.ts';
 import { collectDeclaredVolumes, normalizeVolumeSet, releaseVolumeRoot, resolveLinkedCheckout } from './volumes.ts';
@@ -421,6 +422,7 @@ async function configOf(root: UnknownMap, filePath: string, projectDir: string, 
   const dockerNetwork = optionalString(root.docker_network, 'docker_network');
   const runtime = normalizeRuntime(root.runtime, 'runtime');
   const worktreeVolumes = normalizeWorktrees(root.worktrees);
+  const projects = normalizeProjects(root.projects);
 
   const config: PortlerConfig = {
     filePath,
@@ -436,6 +438,7 @@ async function configOf(root: UnknownMap, filePath: string, projectDir: string, 
     portRange: normalizePortRange(root),
     preferDeclaredPort,
     ...(name === undefined ? {} : { name }),
+    ...(projects === undefined ? {} : { projects }),
     dockerNetwork: dockerNetwork ?? defaultDockerNetwork(projectDir),
     ...(dockerNetwork === undefined ? {} : { dockerNetworkExplicit: true as const }),
     ...(worktreeVolumes === undefined ? {} : { worktreeVolumes }),

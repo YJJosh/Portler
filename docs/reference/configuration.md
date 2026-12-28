@@ -30,6 +30,7 @@ It completes keys and flags typos such as `healtcheck:` while you type. Portler 
 | `name` | string | — | Stable project name. Under `--prod` it names the Docker network, the containers and the managed volumes instead of the directory hash; `[a-z0-9][a-z0-9_.-]*` ending in a letter or digit, no `--`, up to 40 characters. See [Stable identity on a server](/guide/setup-and-production#stable-identity-on-a-server) |
 | `prod` | object | — | Production `setup` replacement, `env` overrides, `require` (keys the deployment must supply) and `services` (which services run), used with `--prod` |
 | `services` | mapping | — (required unless the file has `tasks`, `runtime` or `setup`) | The services to run; see [Service options](#service-options) and [a file without services](#a-file-without-services) |
+| `projects` | mapping | — | Neighbour projects this one reads addresses from, as `name: path`; see [projects](#projects) |
 | `tasks` | mapping | — | Named commands for [`portler run`](/reference/cli/run); see [tasks](#tasks) |
 | `use_env` | string \| list | `[]` | `.env` file(s) loaded for all services, later files win. Alias: `env_file` |
 | `env` | mapping \| list | `{}` | Env values shared by all services; [references](#service-references) resolve. An entry can be a mapping with `default`, `required`, `secret`, `description` and `generate`; see [env entries](#env-entries) |
@@ -298,6 +299,28 @@ services:
 
 An export resolves for whoever reads it, so `${self.address}` inside it is the address [as the reader sees it](#service-references). A value that reads a `secret: true` key is hidden by `portler env` too. Names use lowercase letters, digits and `_` and cannot hide a built-in property such as `url`. An export cannot use another export, and the env values an export reads cannot use one either, so exports never form a loop. `${env.KEY}` only works inside `exports`.
 
+## projects
+
+`projects:` names other projects on this machine, each with its own repository and `portler.yml`. An env value can then read where one of their services runs:
+
+```yaml
+projects:
+  api: ../api
+services:
+  web:
+    env:
+      API_URL: ${api:server.url}   # service "server" of the project in ../api
+```
+
+- **The path** is relative to the folder of this project, with `/` between folders. Absolute paths, `~`, `\` and repository URLs are errors. Which repository belongs there is not Portler's business; a [Workler project group](https://yjjosh.github.io/Workler/guide/project-groups) can hold that.
+- **Names** use letters, digits, `_` and `-`. A project and a service may have the same name.
+- **What can be read:** `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `address`, `address_host` and `address_port` of a service (or of `proxy`) that runs there as a local process. Not its exports, env values or containers, so no secret of the other project can end up here.
+- **Where:** only in `env:` values. Elsewhere (setup steps, healthchecks, tasks, build args, exports), use the env key: `$API_URL`.
+- **Read only:** Portler never starts, stops or changes the other project. Its `portler.yml` is not read either.
+- **In production** the deployment supplies the value, as with `required: prod`: under `--prod`, in `start`, and in every render. For `--prod` it can also stand in the service's [`prod.env`](#prod).
+
+What each command does and which folder it uses: [Values from another project](/guide/services#values-from-another-project).
+
 ## tasks
 
 `tasks:` names commands for [`portler run`](/reference/cli/run). A task is a command, or a mapping:
@@ -493,6 +516,7 @@ Env values (top-level and per-service) can reference other services, either as t
 
 - **Properties:** `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `desired_port`, `container`, `image`, `name`, `address`, `address_host`, `address_port`, plus the service's [exports](#exports).
 - **`self`** names the service whose env, setup, healthcheck or exports it is (`${self.port}`).
+- **`${project:service.property}`** reads the address of a service in another project; see [projects](#projects).
 - **`${portler.checkout_id}`** is an id of this checkout, different in each worktree or clone ([one value per checkout](/guide/services#one-value-per-checkout)); `portler` is no service's name.
 - **Escaping:** `$${a.b}` gives the text `${a.b}` instead of resolving it. In an env value (and a build arg or export), `${}` and a `${a.b` with no `}` before the next `$` are errors; write `$${}` or `$${a.b` for that text. Commands (`setup`, `healthcheck`, `tasks`) pass them on as written, `$${}` too, since a shell or script may mean them. Any other `$$` stays as written.
 

@@ -169,8 +169,8 @@ export async function forgetVolumeSetupReceipts(config: PortlerConfig): Promise<
 
 /** Env for top-level setup steps: `default:` entries, process env, base `.env` files, then root config env. In production
  * the deployment wins: config env, `.env` files, then process env, and keys it supplies skip config (see buildServiceEnv). */
-export function buildProjectEnv(config: PortlerConfig, baseEnv: EnvMap, assignments: Assignments, generatedEnv: EnvMap = {}): EnvMap {
-  return composeProjectEnv(config, baseEnv, assignments, generatedEnv).env;
+export function buildProjectEnv(config: PortlerConfig, baseEnv: EnvMap, assignments: Assignments, generatedEnv: EnvMap = {}, onMissingValue?: ResolveOptions['onMissingValue']): EnvMap {
+  return composeProjectEnv(config, baseEnv, assignments, generatedEnv, onMissingValue).env;
 }
 
 const BARE_REFERENCE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$/;

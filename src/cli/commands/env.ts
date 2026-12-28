@@ -6,6 +6,7 @@ import { applyShare, liveShare } from '../../share/settings.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { buildEffectiveEnv, buildGeneratedEnv, buildPrintableEnv, envRequirementProblems, maskSecrets } from '../../env/index.ts';
 import { deployedK8sServices, k8sManifestDir, k8sServiceNames, launchCluster, NAMESPACE_MANIFEST_FILE } from '../../k8s/index.ts';
+import { readNeighbours } from '../../neighbours/index.ts';
 import { formatDotEnv } from '../../parse/dotenv.ts';
 import { allocateAssignments, inPortRange, makeAssignment, runningAssignment, servicesToAllocate } from '../../ports/index.ts';
 import { liveServiceNames, readPids, serviceLiveness } from '../../process/index.ts';
@@ -213,12 +214,13 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
 
     // A missing required value is reported, not fatal: this view is how one finds out.
     const baseEnv = await loadBaseEnv(config, { allowMissing: true, quiet: !prod });
+    await readNeighbours(config);
     for (const problem of envRequirementProblems(config, service ? [service.name] : [], baseEnv, { project: !service })) {
       process.stderr.write(`[portler] ${problem}\n`);
     }
     const secrets = new Map<string, boolean>();
-    const notShown = (key: string, message: string): void => {
-      process.stderr.write(`[portler] ${key} is not shown: ${message}\n`);
+    const notShown = (key: string, error: Error): void => {
+      process.stderr.write(`[portler] ${key} is not shown: ${printable(error.message)}\n`);
     };
     // On this machine the service (or a task, without one) runs with the `runtime:` entries, whose variables replace
     // the env's; in Docker or Kubernetes mode the image sets them.
@@ -227,9 +229,9 @@ export async function commandEnv(args: ParsedArgs): Promise<number> {
     if (!prod) {
       // The development view prints config values, so it hides only what the config marks secret
       // (also through an export) and secret-looking values from the shell or a use_env file.
-      const printable = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets, notShown);
+      const development = buildPrintableEnv(config, service, generatedEnv, assignments, baseEnv, secrets, notShown);
       const marked = new Map([...secrets].filter(([, secret]) => secret));
-      return { env: args.reveal ? printable : maskConfigSecrets(printable, marked), runtime, owner, config, baseEnv };
+      return { env: args.reveal ? development : maskConfigSecrets(development, marked), runtime, owner, config, baseEnv };
     }
     // The deployment view: what `up --prod` hands the service, with the deployment's values
     // (process env, then the use_env file, then config) and only the keys it forwards.

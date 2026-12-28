@@ -1,4 +1,5 @@
 import type { UnknownMap } from './common.ts';
+import type { ServiceAssignment } from './runtime.ts';
 
 export type DependencyCondition = 'started' | 'ready';
 
@@ -242,6 +243,16 @@ export interface PortlerConfig {
   share?: ShareSettings;
   /** Named commands for `portler run`. */
   tasks?: Record<string, TaskConfig>;
+  /** Neighbour projects whose services env values read as `${name:service.property}`. */
+  projects?: Record<string, NeighbourProject>;
+}
+
+/** An entry of `projects:`. */
+export interface NeighbourProject {
+  /** As written: relative to the project folder, with `/` between folders. */
+  path: string;
+  /** Set by readNeighbours, in development only: where the neighbour's service runs now. Throws when it has no address to give. */
+  service?: (name: string) => ServiceAssignment;
 }
 
 /** Where `--share` makes a stack reachable from other machines; recorded on every pid entry of a shared run. */

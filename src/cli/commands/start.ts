@@ -14,9 +14,9 @@ import {
   generatedKeys,
   GENERATED_SERVICE_ENV_SUFFIXES,
   requiredEnvKeys,
+  requirementDetails,
   resolveEnvValue,
   serviceEnvPrefix,
-  specProductionKeys,
 } from '../../env/index.ts';
 import { runShell } from '../../process/shell.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceConfig } from '../../types/index.ts';
@@ -107,7 +107,7 @@ export async function buildStartEnv(
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error('invalid env key');
       const entry = envEntryValue(value);
       if (entry === undefined) continue;
-      env[key] = resolveEnvValue(entry.value, assignments, { ...resolveOptions, envValue: true });
+      env[key] = resolveEnvValue(entry.value, assignments, { ...resolveOptions, envValue: true, neighbours: true });
     } catch (error) {
       const source = Object.hasOwn(service.env, key) ? `services.${service.name}.env` : 'env';
       throw new Error(`${source}.${key}: ${(error as Error).message}`);
@@ -158,7 +158,7 @@ export function assertStartRequirements(
       required.filter((key) => !service.portEnv.includes(key)),
       deploymentEnv(baseEnv, Object.fromEntries(Object.entries(platformEnv).filter((entry): entry is [string, string] => entry[1] !== undefined))),
       blankRequiredKeys(config, service),
-      { fromSpec: new Set(specProductionKeys(config, service)), generated: generatedKeys(config, service), descriptions: envDescriptions(config, service) },
+      requirementDetails(config, service),
     );
   } catch (error) { messages.push((error as Error).message); }
   if (messages.length > 0) throw new Error(messages.join('\n'));

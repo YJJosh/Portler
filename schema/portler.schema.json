@@ -218,6 +218,18 @@
         "^x-": {}
       }
     },
+    "projects": {
+      "type": ["object", "null"],
+      "description": "Neighbour projects with a portler.yml of their own: a name and the path of the folder, relative to this one. In development, env values read where a service there runs: ${api:server.url}.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^(?![/~])[^\\\\:]*[^\\\\:\\s][^\\\\:]*$",
+        "examples": ["../api"]
+      }
+    },
     "tasks": {
       "type": "object",
       "description": "Named commands for `portler run <task>`.",
@@ -385,7 +397,7 @@
       ]
     },
     "env": {
-      "description": "KEY: value pairs, or a list of KEY=value strings. Values may reference services: ${api.url}, ${db.address}, ${db.database_url}.",
+      "description": "KEY: value pairs, or a list of KEY=value strings. Values may reference services: ${api.url}, ${db.address}, ${db.database_url}, and the address of one in another project under \"projects\": ${api:server.url}.",
       "oneOf": [
         {
           "type": "object",

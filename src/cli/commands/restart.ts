@@ -6,6 +6,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, exportEnvReader, hostOwnEnv, hostResolveOptions, resolveEnvValue, serviceViewer } from '../../env/index.ts';
 import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
+import { readNeighbours } from '../../neighbours/index.ts';
 import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
 import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
@@ -463,6 +464,7 @@ async function prepareRestart(
     await assertVolumesOwned(runConfig, names);
     if (Object.keys(plan.images).length > 0) validateImageOverrideTargets(plan.images, names, liveNow);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: plan.prod });
+    await readNeighbours(runConfig);
     const projectSetup = plan.setup !== false;
     assertEnvRequirements(runConfig, names, baseEnv, { projectSetup });
     // Every reference resolves too, as startPhase does after the stop, and the composed envs meet their requirements:
