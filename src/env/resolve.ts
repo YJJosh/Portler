@@ -309,10 +309,11 @@ function neighbourValue(reference: string, options: ResolveOptions): string {
   return propertyValue(reference, serviceName, property, { [serviceName]: assignment }, { ...options, config: { ...options.config!, services: {} } });
 }
 
-/** Whether `${prefix:a.b}` is meant for Portler: `${HOST:example.com}` is another tool's placeholder. */
+/** Whether `${prefix:a.b}` is meant for Portler, a typo of the name included: `${HOST:example.com}` is another tool's placeholder. */
 function isNeighbourReference(reference: string, config: PortlerConfig | undefined): boolean {
   const [project, own] = reference.split(':') as [string, string];
-  return neighbourOf(config, project) !== undefined || isReferenceProperty(own.split('.')[1]!) || didYouMean(project, Object.keys(config?.projects ?? {})) !== '';
+  return neighbourOf(config, project) !== undefined ||
+    (NEIGHBOUR_PROPERTIES.includes(own.split('.')[1]!) && didYouMean(project, Object.keys(config?.projects ?? {})) !== '');
 }
 
 /** Whether an env entry reads a neighbour project: a development address, which no deployment may get. */
@@ -393,8 +394,12 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
     }
   }
 
-  if (options.envValue) assertNoBrokenReference(value, options.config);
-  return value.replaceAll(options.envValue ? ENV_VALUE_REFERENCE : REFERENCE, (full, escape: string, body: string) => {
+  let text = value;
+  if (options.envValue) {
+    assertNoBrokenReference(value, options.config);
+    text = value.replaceAll(BROKEN_NEIGHBOUR_REFERENCE, (full, escape: string, project: string) => (escape && neighbourOf(options.config, project) ? full.slice(1) : full));
+  }
+  return text.replaceAll(options.envValue ? ENV_VALUE_REFERENCE : REFERENCE, (full, escape: string, body: string) => {
     if (body.includes(':') && !isNeighbourReference(body.slice(0, -1), options.config)) return full;
     // `$${a.b}` is the text `${a.b}`, and so on for the broken forms assertNoBrokenReference allows escaped.
     if (escape) return full.slice(1);
@@ -403,14 +408,16 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   });
 }
 
+// No `-` after the colon: `${VAR:-a.b}` is a shell default.
+const WHOLE_REFERENCE = String.raw`(?:[A-Za-z0-9_-]+:(?!-))?[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\}`;
 /** `${a.b}` or `${project:a.b}`, or `$${a.b}` for its text. */
-const REFERENCE = /(\$?)\$\{((?:[A-Za-z0-9_-]+:)?[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})/g;
+const REFERENCE = new RegExp(String.raw`(\$?)\$\{(${WHOLE_REFERENCE})`, 'g');
 /** `${}`, and `${a.b` with no `}` before the next `$`: they look like references but name none. */
 const BROKEN_REFERENCE = String.raw`\}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]*(?![A-Za-z0-9_.}])(?![^}$]*\})`;
 /** REFERENCE plus the broken forms, so that `$${}` and `$${a.b` give their text. */
-const ENV_VALUE_REFERENCE = new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE}|(?:[A-Za-z0-9_-]+:)?[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})`, 'g');
-/** `${project:` followed by anything but `service.property}`. */
-const BROKEN_NEIGHBOUR_REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+):(?![A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})[^}$]*\}?/g;
+const ENV_VALUE_REFERENCE = new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE}|${WHOLE_REFERENCE})`, 'g');
+/** `${project:` followed by anything but `service.property}` or a shell default. */
+const BROKEN_NEIGHBOUR_REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+):(?!-|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})[^}$]*\}?/g;
 
 /** Says what is wrong with a broken reference in an env value, instead of passing it on as text. */
 function assertNoBrokenReference(value: string, config: PortlerConfig | undefined): void {

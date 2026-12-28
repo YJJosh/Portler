@@ -45,6 +45,8 @@ interface ConfigLayers {
   /** `default:` entries, which yield to the shell and the use_env files in every mode. */
   defaults: EnvMap;
   secrets: Map<string, boolean>;
+  /** Keys reported to onMissingValue: a lower layer's value must not stand in for them. */
+  missing: Set<string>;
 }
 
 // A default for a `supplied` key is never used, so it is not resolved; with deployment
@@ -67,10 +69,14 @@ function resolveConfigLayers(
   }
   const notUsed = new Set([...supplied, ...required]);
   const exportSecrets = new Set<string>();
+  const missing = new Set<string>();
+  const report = options.onMissingValue;
+  const reading: ResolveOptions = report ? { ...options, onMissingValue: (key, error) => { report(key, error); missing.add(key); } } : options;
   const output: ConfigLayers = {
-    values: resolveEnvMap(values, assignments, deploymentPrecedence ? notUsed : undefined, options, exportSecrets),
-    defaults: resolveEnvMap(defaults, assignments, notUsed, options, exportSecrets),
+    values: resolveEnvMap(values, assignments, deploymentPrecedence ? notUsed : undefined, reading, exportSecrets),
+    defaults: resolveEnvMap(defaults, assignments, notUsed, reading, exportSecrets),
     secrets: new Map(),
+    missing,
   };
   for (const [key, entry] of Object.entries(entries)) {
     const secret = envEntrySecret(entry);
@@ -189,6 +195,7 @@ export function buildServiceEnv(
   const env: EnvMap = deploymentPrecedence
     ? { ...layers.defaults, ...layers.values, ...baseEnv, ...processEnv, ...generatedEnv, PORTLER_SERVICE_NAME: service.name }
     : { ...layers.defaults, ...processEnv, ...baseEnv, ...layers.values, ...generatedEnv, PORTLER_SERVICE_NAME: service.name };
+  for (const key of layers.missing) delete env[key];
 
   // In production a container gets only the keys portler.yml names for it, so one use_env file
   // can hold every secret of a deployment without each container seeing all of them.
@@ -235,6 +242,7 @@ export function composeProjectEnv(
   const env: EnvMap = config.production
     ? { ...layers.defaults, ...layers.values, ...baseEnv, ...processEnv, ...generated }
     : { ...layers.defaults, ...processEnv, ...baseEnv, ...layers.values, ...generated };
+  for (const key of layers.missing) delete env[key];
   const explicitKeys = new Set([...(config.production ? required : Object.keys(baseEnv)), ...Object.keys(config.env), ...Object.keys(generated)]);
   return { env, explicitKeys, secrets: layers.secrets };
 }

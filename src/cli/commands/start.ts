@@ -1,6 +1,7 @@
 import net from 'node:net';
 import { assertServiceCwd, loadBaseEnv, loadConfig, resolveServiceCwd } from '../../config/index.ts';
 import { applyProduction, productionServices, withoutGeneration } from '../../config/production.ts';
+import { withSuppliedNeighbours } from '../../config/projects.ts';
 import { withOwnerRuntime } from '../../runtime/index.ts';
 import { envEntryValue, mergeEnvMaps } from '../../config/env-spec.ts';
 import {
@@ -169,7 +170,7 @@ export const DEFAULT_DRAIN_MS = 10_000;
 
 export async function commandStart(args: ParsedArgs): Promise<number> {
   // A platform's replicas and restarts would each generate their own value, so start never generates.
-  const config = withoutGeneration(applyProduction(productionServices(await loadConfig(process.cwd(), args.file), args.prod, args.positionals), args.prod));
+  const config = withSuppliedNeighbours(withoutGeneration(applyProduction(productionServices(await loadConfig(process.cwd(), args.file), args.prod, args.positionals), args.prod)));
   const service = selectStartService(config, args.positionals);
   assertServiceCwd(config, service);
   const baseEnv = await loadBaseEnv(config, { allowMissing: true });

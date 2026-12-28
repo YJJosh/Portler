@@ -1,5 +1,5 @@
-import { readsNeighbour } from '../env/resolve.ts';
-import { mergeEnvMaps, normalizeEnvSpecs, valueAsDefault } from './env-spec.ts';
+import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
+import { withSuppliedNeighbours } from './projects.ts';
 import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
 import { generatedDockerConfig } from './runtime.ts';
 import { assertKnownKeys } from './keys.ts';
@@ -68,11 +68,6 @@ export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string):
   };
 }
 
-// No pod can reach another project's process on this machine, so what the shell or a use_env file supplies wins.
-function yieldingNeighbours(config: PortlerConfig, env: UnknownMap): UnknownMap {
-  return Object.fromEntries(Object.entries(env).map(([key, entry]) => [key, readsNeighbour(config, entry) ? valueAsDefault(entry) : entry]));
-}
-
 /** The config for `up k8s` and `k8s render`: container config as in Docker mode, with `k8s.env` on top. */
 export function applyK8sMode(config: PortlerConfig): PortlerConfig {
   const services: Record<string, ServiceConfig> = {};
@@ -85,17 +80,17 @@ export function applyK8sMode(config: PortlerConfig): PortlerConfig {
       ...service,
       docker,
       k8s,
-      env: yieldingNeighbours(config, mergeEnvMaps(mergeEnvMaps(service.env, docker?.env), k8s.env)),
+      env: mergeEnvMaps(mergeEnvMaps(service.env, docker?.env), k8s.env),
       // A `command` healthcheck usually shells into a Docker container, which k8s mode does
       // not have; the default TCP check goes through the port-forward.
       healthcheck: service.healthcheck?.type === 'command' ? undefined : service.healthcheck,
     };
   }
 
-  return {
+  // No pod can reach another project's process on this machine.
+  return withSuppliedNeighbours({
     ...config,
-    env: yieldingNeighbours(config, config.env),
     runMode: 'k8s',
     services,
-  };
+  });
 }

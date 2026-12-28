@@ -4,13 +4,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCheckoutLink } from '../config/checkouts.ts';
 import { configIn } from '../config/find.ts';
-import { resolveLinkedCheckout } from '../config/volumes.ts';
+import { gitRepository, resolveLinkedCheckout } from '../config/volumes.ts';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { MissingValueError, NeighbourValueError } from '../env/resolve.ts';
 import { shellQuote } from '../process/docker.ts';
-import { serviceLiveness } from '../process/liveness.ts';
-import { recordedPidsFile } from '../process/pids.ts';
-import { assertUsablePortlerDir, readState } from '../state/index.ts';
+import { identityVerdict, recordedIdentity } from '../process/identity.ts';
+import { isPidAlive, pidsPath, recordedPidsFile } from '../process/pids.ts';
+import { urlHostForm } from '../share/tailnet.ts';
+import { assertUsablePortlerDir, readState, statePath } from '../state/index.ts';
 import { didYouMean } from '../util/suggest.ts';
 import { isWithin, pathExists } from '../util/fs.ts';
 import { printable } from '../util/terminal.ts';
@@ -67,6 +68,9 @@ async function readNeighbour(projectDir: string, name: string, project: Neighbou
 async function runningServices(dir: string): Promise<{ running: Record<string, ServiceAssignment>; elsewhere: Map<string, string> }> {
   const running = Object.create(null) as Record<string, ServiceAssignment>;
   const elsewhere = new Map<string, string>();
+  // A FIFO in their place would block the read.
+  const files = await Promise.all([pidsPath(dir), statePath(dir)].map((file) => fs.stat(file).catch(() => undefined)));
+  if (files.some((stat) => stat !== undefined && !stat.isFile())) return { running, elsewhere };
   const [pids, state] = await Promise.all([recordedPidsFile(dir), readState(dir).catch(() => null)]);
   // A record written for another folder came with a copy of it.
   if (pids?.project !== dir) return { running, elsewhere };
@@ -75,20 +79,26 @@ async function runningServices(dir: string): Promise<{ running: Record<string, S
       elsewhere.set(service, `was started in ${info.runMode === 'k8s' ? 'Kubernetes' : 'a container'}; only a service that runs as a local process can be read. Start it there with "portler up", or supply the value yourself`);
       return;
     }
-    const live = await serviceLiveness(dir, service, info);
-    // Without a start token nothing proves that Portler started this pid: a downloaded folder can bring any record.
-    if (live.status !== 'running' || live.via !== 'pid' || (info.startToken ?? info.startTime) === undefined) return;
+    // Only a matching start time proves that Portler started this pid: a downloaded folder can bring any record.
+    const identity = recordedIdentity(info);
+    if (!isPidAlive(info.pid) || identityVerdict(identity.token, await identity.read(info.pid), true) !== 'match') return;
     const assignment = state && Object.hasOwn(state.services, service) ? state.services[service] : undefined;
-    if (assignment && assignment.port === info.port) running[service] = assignment;
+    if (assignment && assignment.port === info.port && isPlainAddress(assignment)) running[service] = assignment;
     else elsewhere.set(service, 'runs, but has no address: it declares no port, or its state is incomplete');
   }));
   return { running, elsewhere };
 }
 
+/** Whether the recorded address is built only of a scheme, host names and the port, as Portler writes it. */
+function isPlainAddress({ protocol, host, urlHost, localUrlHost, port, url }: ServiceAssignment): boolean {
+  return /^[a-z][a-z0-9+.-]*$/.test(protocol) && [host, urlHost, localUrlHost ?? urlHost].every((name) => /^[A-Za-z0-9._:-]+$/.test(name)) &&
+    url === `${protocol}://${urlHostForm(urlHost)}:${port}`;
+}
+
 /** The neighbour's folder: next to this checkout, else next to the checkout this one was made from. `note` says which when
  * there were two to choose from. */
 async function findNeighbour(projectDir: string, name: string, written: string): Promise<{ dir: string; note: string }> {
-  const { main } = await readCheckoutLink(projectDir);
+  const main = await mainRoot(projectDir);
   const looked: string[] = [];
   const found: Array<{ dir: string; own: boolean }> = [];
   let itself = false;
@@ -98,8 +108,9 @@ async function findNeighbour(projectDir: string, name: string, written: string):
     const candidate = path.resolve(checkout, written);
     const dir = await fs.realpath(candidate).catch(() => undefined);
     if (dir === undefined || !(await fs.stat(dir)).isDirectory()) looked.push(candidate);
+    else if (dir === await fs.realpath(checkout)) itself = true;
     // `../api` of a workspace in web/.workspaces/ can be web's own workspace "api".
-    else if ((await readCheckoutLink(dir)).main === main) itself = true;
+    else if (main !== undefined && (await checkoutRoot(dir)) !== (await checkoutRoot(checkout)) && (await mainRoot(dir)) === main) continue;
     else if (!found.some((earlier) => earlier.dir === dir)) found.push({ dir, own: checkout === projectDir });
   }
   const [used, other] = found;
@@ -107,13 +118,23 @@ async function findNeighbour(projectDir: string, name: string, written: string):
     const next = used.own ? (other ? 'next to this checkout' : '') : 'next to the checkout this one was made from';
     return { dir: used.dir, note: next && ` (${next}${other ? `; not ${other.dir}` : ''})` };
   }
-  if (itself) throw new Error(`projects.${name} is this project itself; read its own services without "${name}:"`);
+  if (itself || looked.length === 0) throw new Error(`projects.${name} is this project itself; read its own services without "${name}:"`);
   const wanted = looked.at(-1)!;
   const group = await groupThatClones(wanted);
   throw new NeighbourValueError(
     `the folder of project "${name}" is missing: ${looked.join(' and ')} ${looked.length === 1 ? 'does' : 'do'} not exist. ` +
       (group === undefined ? `Clone its repository to ${wanted}` : `Get it first: cd ${shellQuote(group)} && workler clone`),
   );
+}
+
+async function checkoutRoot(dir: string): Promise<string | undefined> {
+  return (await gitRepository(dir).catch(() => undefined))?.top;
+}
+
+/** The root of the main checkout of the repository `dir` is in. */
+async function mainRoot(dir: string): Promise<string | undefined> {
+  const root = await checkoutRoot(dir);
+  return root === undefined ? undefined : (await readCheckoutLink(root)).main;
 }
 
 /** The Workler group above `dir` that `workler clone` gets it with: a `remote` line for it, or for a folder it is in. */

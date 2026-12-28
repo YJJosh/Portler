@@ -11,7 +11,7 @@ import { normalizeProjects } from '../src/config/projects.ts';
 
 const cli = fileURLToPath(new URL('../bin/portler.ts', import.meta.url));
 
-const API = `port_range: {start: 28000, end: 28049}
+const API = `port_range: {start: 28000, end: 28029}
 services:
   server:
     command: exec sleep 300
@@ -124,7 +124,7 @@ describe('projects: reading a neighbour', () => {
     assert.equal(apiUrl(web), first);
 
     portler(api, ['down']);
-    await write(path.join(api, 'portler.yml'), API.replace('start: 28000', 'start: 28040'));
+    await write(path.join(api, 'portler.yml'), API.replace('start: 28000, end: 28029', 'start: 28030, end: 28049'));
     const second = up(api, 'server');
     assert.notEqual(second, first);
     assert.equal(portler(web, ['restart', 'web']).status, 0);
@@ -164,7 +164,7 @@ describe('projects: reading a neighbour', () => {
     assert.equal(env.status, 0);
     assert.match(env.stderr, /API_URL is not shown: .*is not running/);
     assert.doesNotMatch(env.stdout, /API_URL/);
-    const run = portler(web, ['run', 'web', '--', 'sh', '-c', 'echo "[$API_URL]"']);
+    const run = portler(web, ['run', 'web', '--', 'sh', '-c', 'echo "[$API_URL]"'], { API_URL: 'http://old.example.com' });
     assert.equal(run.stdout, '[]\n');
     assert.match(run.stderr, /warning: portler\.yml gives API_URL no value now: .*is not running/);
 
@@ -174,7 +174,7 @@ describe('projects: reading a neighbour', () => {
     assert.match(setup.stdout, /prepared/);
     assert.match(setup.stderr, /warning: portler\.yml gives API_URL no value now/);
     await write(path.join(web, 'portler.yml'), webConfig().replace('API_URL: "${api:server.url}"', 'API_URL: { value: "${api:server.url}", required: true }'));
-    assert.match(portler(web, ['setup']).stderr, /required env is missing[^]*API_URL/);
+    assert.match(portler(web, ['setup'], { API_URL: 'http://old.example.com' }).stderr, /required env is missing[^]*API_URL/);
   });
 
   it('does not need the neighbour for a default: the shell replaces, or for a service that does not read it', async () => {
@@ -217,6 +217,33 @@ describe('projects: which folder', () => {
     const env = portler(solo, ['env', 'web']);
     assert.match(env.stdout, new RegExp(`API_URL=${url}\\n`));
     assert.match(env.stderr, new RegExp(`project api: ${api} \\(next to the checkout this one was made from\\)`));
+  });
+
+  it('skips a workspace of this project also for a path into a subfolder, and when the real neighbour is missing', async () => {
+    const config = webConfig().replace('../api', '../api/server');
+    const neighbour = path.join(api, 'server');
+    await write(path.join(neighbour, 'portler.yml'), API);
+    const solo = await workspace(web, 'solo', config);
+    const other = await workspace(web, 'api', config);
+    await write(path.join(other, 'server', 'portler.yml'), API);
+    assert.match(portler(solo, ['env', 'web']).stderr, new RegExp(`Start it first: cd ${neighbour} && portler up server`));
+
+    await write(path.join(solo, 'portler.yml'), webConfig());
+    await fs.rename(api, path.join(group, 'away'));
+    const env = portler(solo, ['env', 'web']);
+    assert.equal(env.status, 0);
+    assert.match(env.stderr, new RegExp(`the folder of project "api" is missing: ${api} does not exist`));
+  });
+
+  it('in one repository, reads the project in the folder next to it, in a workspace too', async () => {
+    const config = webConfig();
+    for (const [dir, text] of [['web', config], ['api', API]] as const) await write(path.join(web, 'apps', dir, 'portler.yml'), text);
+    const copy = await workspace(web, 'solo', config);
+    for (const [dir, text] of [['web', config], ['api', API]] as const) await write(path.join(copy, 'apps', dir, 'portler.yml'), text);
+    for (const checkout of [web, copy]) {
+      const neighbour = path.join(checkout, 'apps', 'api');
+      assert.match(portler(path.join(checkout, 'apps', 'web'), ['env', 'web']).stderr, new RegExp(`Start it first: cd ${neighbour} && portler up server`));
+    }
   });
 
   it('in a workspace of the whole group, uses the one in the workspace and names the other', async () => {
@@ -291,7 +318,18 @@ describe('projects: what can be read', () => {
     assert.match(await changed({ dockerContainer: 'api-server' }), /was started in a container; only a service that runs as a local process can be read/);
     assert.match(await changed({ runMode: 'k8s' }), /was started in Kubernetes/);
     assert.match(await changed({ startToken: undefined, startTime: undefined }), /is not running/, 'a record without proof of its process');
+    assert.match(await changed({ startToken: 'other', startTime: undefined }), /is not running/, 'a record of another process');
     await fs.writeFile(pidsFile, recorded);
+
+    const stateFile = path.join(api, '.portler', 'state.json');
+    const state = JSON.parse(await fs.readFile(stateFile, 'utf8')) as { services: Record<string, Record<string, unknown>> };
+    for (const change of [{ url: 'http://user:pass@localhost:1' }, { urlHost: 'x$(id)' }, { protocol: 'a b' }]) {
+      await fs.writeFile(stateFile, JSON.stringify({ ...state, services: { ...state.services, server: { ...state.services.server, ...change } } }));
+      assert.match(portler(web, ['env', 'web']).stderr, /API_URL is not shown: .*its state is incomplete/);
+    }
+    spawnSync('rm', [stateFile]);
+    assert.equal(spawnSync('mkfifo', [stateFile]).status, 0);
+    assert.match(portler(web, ['env', 'web']).stderr, /is not running/, 'a FIFO blocks nothing');
   });
 
   it('follows no link in the neighbour\'s .portler', async () => {
@@ -306,8 +344,14 @@ describe('projects: what can be read', () => {
     const task = portler(web, ['run', 'ask']);
     assert.equal(task.status, 1);
     assert.match(task.stderr, /a value of another project works only in an env value/);
-    await write(path.join(web, 'portler.yml'), 'services:\n  web:\n    command: x\n    env: { A: "${api:server.url}", B: "${HOST:example.com}" }\n');
-    assert.match(portler(web, ['env', 'web']).stderr, /"projects:" in portler\.yml has no project "api"/);
+    await write(path.join(web, 'portler.yml'), webConfig('$${api:server} ${API:-example.name} ${APP:example.com}', 'tasks:\n  greet: echo "${api:-hello.name}"\n'));
+    assert.equal(apiUrl(web), '${api:server} ${API:-example.name} ${APP:example.com}');
+    assert.equal(portler(web, ['run', 'greet']).stdout, 'hello.name\n');
+
+    const placeholders = '${api:server.url} ${HOST:mail.host} ${SMTP:-mail.host}';
+    await write(path.join(web, 'portler.yml'), `tasks:\n  greet: echo "\${GREETING:-hello.name}"\nservices:\n  web:\n    command: x\n    env: { API_URL: "${placeholders}" }\n`);
+    assert.equal(apiUrl(web), placeholders, 'a file without projects: keeps every placeholder');
+    assert.equal(portler(web, ['run', 'greet']).stdout, 'hello.name\n');
   });
 
   it('never puts a development address into a deployment: it must supply the value', async () => {
@@ -327,9 +371,12 @@ describe('projects: what can be read', () => {
     assert.match(portler(web, ['k8s', 'render']).stderr, /an address on this machine, which a pod cannot reach/);
     assert.match(portler(web, ['k8s', 'render'], { API_URL: 'https://api.example.com' }).stdout, /https:\/\/api\.example\.com/);
 
+    assert.match(portler(web, ['k8s', 'render'], { API_URL: '' }).stderr, /required env is missing[^]*API_URL/);
+
     await write(path.join(web, 'portler.yml'), webConfig());
     assert.match(portler(web, ['start', '--prod', 'web']).stderr, supply);
     assert.match(portler(web, ['start', 'web']).stderr, /API_URL: .*this command does not read other projects/);
+    assert.match(portler(web, ['start', 'web'], { API_URL: '' }).stderr, /required env is missing[^]*API_URL/);
     await write(path.join(web, 'portler.yml'), webConfig('${api:server.url}', '    prod: { env: { API_URL: "https://api.example.com" } }\n'));
     assert.equal(apiUrl(web, '--prod'), 'https://api.example.com');
 

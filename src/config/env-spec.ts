@@ -162,10 +162,10 @@ export function mergeEnvEntry(lower: unknown, upper: unknown): unknown {
   });
 }
 
-/** An entry whose value yields to the shell and use_env files. */
-export function valueAsDefault(entry: unknown): EnvSpec {
+/** `entry` as one the shell or a use_env file must supply, not empty. Its own value stays as the default, for messages. */
+export function suppliedEntry(entry: unknown): EnvSpec {
   const spec = isEnvSpec(entry) ? entry : new EnvSpec({ value: entry });
-  return new EnvSpec({ ...spec, value: undefined, default: spec.value ?? spec.default });
+  return new EnvSpec({ ...spec, value: undefined, default: spec.value ?? spec.default, required: true });
 }
 
 /** Whether the deployment must supply `entry` under --prod because it is generated in development only. */

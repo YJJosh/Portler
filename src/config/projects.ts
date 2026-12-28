@@ -1,6 +1,8 @@
 // The `projects:` block: names for neighbour projects, which have a portler.yml of their own.
+import { readsNeighbour } from '../env/resolve.ts';
+import { suppliedEntry } from './env-spec.ts';
 import { isObject } from './scalars.ts';
-import type { NeighbourProject } from '../types/index.ts';
+import type { NeighbourProject, PortlerConfig, UnknownMap } from '../types/index.ts';
 
 const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 
@@ -20,4 +22,16 @@ export function normalizeProjects(value: unknown): Record<string, NeighbourProje
     output[name] = { path };
   }
   return output;
+}
+
+/** For what does not run as a development process here: the shell or a use_env file must supply each value read from a neighbour. */
+export function withSuppliedNeighbours(config: PortlerConfig): PortlerConfig {
+  if (!config.projects) return config;
+  const supplied = (env: UnknownMap): UnknownMap =>
+    Object.fromEntries(Object.entries(env).map(([key, entry]) => [key, readsNeighbour(config, entry) ? suppliedEntry(entry) : entry]));
+  return {
+    ...config,
+    env: supplied(config.env),
+    services: Object.fromEntries(Object.entries(config.services).map(([name, service]) => [name, { ...service, env: supplied(service.env) }])),
+  };
 }
