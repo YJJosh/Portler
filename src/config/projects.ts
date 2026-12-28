@@ -24,9 +24,10 @@ export function normalizeProjects(value: unknown): Record<string, NeighbourProje
   return output;
 }
 
-/** For what does not run as a development process here: the shell or a use_env file must supply each value read from a neighbour. */
+/** For what does not run as a development process here: the shell or a use_env file must supply each value read from a neighbour.
+ * Under --prod requiredEnvKeys asks for them. */
 export function withSuppliedNeighbours(config: PortlerConfig): PortlerConfig {
-  if (!config.projects) return config;
+  if (!config.projects || config.production) return config;
   // Over the merged entry: a service can replace a top-level value, or change only its `required`.
   const supplied = (env: UnknownMap): UnknownMap => Object.fromEntries(
     Object.entries(mergeEnvMaps(config.env, env)).filter(([, entry]) => readsNeighbour(config, entry)).map(([key, entry]) => [key, suppliedEntry(entry)]),

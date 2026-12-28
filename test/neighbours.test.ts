@@ -279,6 +279,12 @@ describe('projects: which folder', () => {
     await write(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`);
     await write(path.join(worktree, 'portler.yml'), webConfig());
     assert.equal(apiUrl(worktree), url);
+
+    const named = webConfig().replace('../api', path.relative(web, worktree));
+    await write(path.join(web, 'portler.yml'), named);
+    assert.match(portler(web, ['env', 'web']).stderr, new RegExp(`Start it first: cd ${worktree} && portler up server`), 'the worktree itself as neighbour');
+    await write(path.join(worktree, 'portler.yml'), named);
+    assert.match(portler(worktree, ['env', 'web']).stderr, /projects\.api is this project itself/);
   });
 
   it('says how to get a missing folder, with workler clone in a cloned group', async () => {
@@ -396,7 +402,12 @@ describe('projects: what can be read', () => {
     assert.match(portler(web, ['k8s', 'render'], { API_URL: '' }).stderr, /required env is missing[^]*API_URL/);
 
     await write(path.join(web, 'portler.yml'), webConfig());
-    assert.match(portler(web, ['start', '--prod', 'web']).stderr, supply);
+    for (const value of [undefined, '']) {
+      const { status, stderr } = portler(web, ['start', '--prod', 'web'], value === undefined ? {} : { API_URL: value });
+      assert.equal(status, 1);
+      assert.match(stderr, supply);
+      assert.doesNotMatch(stderr, /required: true/);
+    }
     assert.match(portler(web, ['start', 'web']).stderr, /API_URL: .*this command does not read other projects/);
     assert.match(portler(web, ['start', 'web'], { API_URL: '' }).stderr, /required env is missing[^]*API_URL/);
     for (const [entry, needed] of [['{ required: false }', true], ['""', false]] as const) {

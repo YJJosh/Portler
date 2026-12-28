@@ -102,24 +102,25 @@ async function findNeighbour(projectDir: string, name: string, written: string):
   const looked: string[] = [];
   const found: Array<{ dir: string; own: boolean }> = [];
   let itself = false;
-  const seen = new Set<string>();
-  for (let checkout: string | undefined = projectDir; checkout !== undefined && !seen.has(checkout); checkout = (await readCheckoutLink(checkout)).source ?? undefined) {
-    seen.add(checkout);
-    const from = await fs.realpath(checkout).catch(() => checkout!);
+  const self = await fs.realpath(projectDir);
+  for (let checkout: string | null = projectDir; checkout !== null;) {
+    const link = await readCheckoutLink(checkout);
     const candidate = path.resolve(checkout, written);
     const dir = await fs.realpath(candidate).catch(() => undefined);
     if (dir === undefined || !(await fs.stat(dir)).isDirectory()) looked.push(candidate);
-    else if (dir === from) itself = true;
-    // `../api` of a workspace in web/.workspaces/ can be web's own workspace "api".
-    else if (main !== undefined && await inOtherCheckout(dir, main, await checkoutRoot(from))) continue;
-    else if (!found.some((earlier) => earlier.dir === dir)) found.push({ dir, own: checkout === projectDir });
+    else if (dir === link.dir || dir === self) itself = true;
+    // `../api` of a workspace in web/.workspaces/ can be web's own workspace "api". Next to the main checkout it is meant.
+    else if ((link.source === null || !(await inOtherCheckout(dir, main, await checkoutRoot(link.dir)))) && !found.some((earlier) => earlier.dir === dir)) {
+      found.push({ dir, own: checkout === projectDir });
+    }
+    checkout = link.source;
   }
   const [used, other] = found;
   if (used) {
     const next = used.own ? (other ? 'next to this checkout' : '') : 'next to the checkout this one was made from';
     return { dir: used.dir, note: next && ` (${next}${other ? `; not ${other.dir}` : ''})` };
   }
-  if (itself || looked.length === 0) throw new Error(`projects.${name} is this project itself; read its own services without "${name}:"`);
+  if (itself) throw new Error(`projects.${name} is this project itself; read its own services without "${name}:"`);
   const wanted = looked.at(-1)!;
   const group = await groupThatClones(wanted);
   throw new NeighbourValueError(
@@ -139,7 +140,7 @@ async function mainRoot(dir: string): Promise<string | undefined> {
 }
 
 /** Whether `dir` is in a checkout of the repository of `main` other than `own`, also inside a repository nested there. */
-async function inOtherCheckout(dir: string, main: string, own: string | undefined): Promise<boolean> {
+async function inOtherCheckout(dir: string, main: string | undefined, own: string | undefined): Promise<boolean> {
   for (let root = await checkoutRoot(dir); root !== undefined && root !== own; root = await checkoutRoot(path.dirname(root))) {
     if ((await mainRoot(root)) === main) return true;
     if (path.dirname(root) === root) return false;
