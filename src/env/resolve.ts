@@ -207,7 +207,7 @@ function propertyValue(reference: string, serviceName: string, property: Referen
     const { host, port } = addressOf(reference, serviceName, assignments, options);
     if (property === 'address_host') return host;
     if (property === 'address_port') return String(port);
-    return `${host.includes(':') ? `[${host}]` : host}:${port}`;
+    return `${urlHostForm(host)}:${port}`;
   }
   // A service's name needs no port.
   if (property === 'name' && serviceOf(options.config, serviceName)) return serviceName;

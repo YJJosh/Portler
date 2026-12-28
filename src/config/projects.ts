@@ -1,6 +1,6 @@
 // The `projects:` block: names for neighbour projects, which have a portler.yml of their own.
 import { readsNeighbour } from '../env/resolve.ts';
-import { suppliedEntry } from './env-spec.ts';
+import { mergeEnvMaps, suppliedEntry } from './env-spec.ts';
 import { isObject } from './scalars.ts';
 import type { NeighbourProject, PortlerConfig, UnknownMap } from '../types/index.ts';
 
@@ -27,11 +27,12 @@ export function normalizeProjects(value: unknown): Record<string, NeighbourProje
 /** For what does not run as a development process here: the shell or a use_env file must supply each value read from a neighbour. */
 export function withSuppliedNeighbours(config: PortlerConfig): PortlerConfig {
   if (!config.projects) return config;
-  const supplied = (env: UnknownMap): UnknownMap =>
-    Object.fromEntries(Object.entries(env).map(([key, entry]) => [key, readsNeighbour(config, entry) ? suppliedEntry(entry) : entry]));
+  // Over the merged entry: a service can replace a top-level value, or change only its `required`.
+  const supplied = (env: UnknownMap): UnknownMap => Object.fromEntries(
+    Object.entries(mergeEnvMaps(config.env, env)).filter(([, entry]) => readsNeighbour(config, entry)).map(([key, entry]) => [key, suppliedEntry(entry)]),
+  );
   return {
     ...config,
-    env: supplied(config.env),
-    services: Object.fromEntries(Object.entries(config.services).map(([name, service]) => [name, { ...service, env: supplied(service.env) }])),
+    services: Object.fromEntries(Object.entries(config.services).map(([name, service]) => [name, { ...service, env: { ...service.env, ...supplied(service.env) } }])),
   };
 }

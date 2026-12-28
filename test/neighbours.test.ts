@@ -227,6 +227,8 @@ describe('projects: which folder', () => {
     const other = await workspace(web, 'api', config);
     await write(path.join(other, 'server', 'portler.yml'), API);
     assert.match(portler(solo, ['env', 'web']).stderr, new RegExp(`Start it first: cd ${neighbour} && portler up server`));
+    await write(path.join(other, 'server', '.git', 'config'), '[core]\n\tbare = false\n');
+    assert.match(portler(solo, ['env', 'web']).stderr, new RegExp(`Start it first: cd ${neighbour} && portler up server`), 'a repository nested in that workspace');
 
     await write(path.join(solo, 'portler.yml'), webConfig());
     await fs.rename(api, path.join(group, 'away'));
@@ -249,7 +251,6 @@ describe('projects: which folder', () => {
   it('in one repository, finds the project next to a source that is written with a symbolic link', async () => {
     const neighbour = path.join(web, 'apps', 'api');
     await write(path.join(neighbour, 'portler.yml'), API);
-    await write(path.join(web, 'apps', 'web', 'portler.yml'), webConfig());
     const copy = await workspace(web, 'solo', webConfig());
     const link = path.join(group, 'link');
     await fs.symlink(web, link);
@@ -341,6 +342,9 @@ describe('projects: what can be read', () => {
     const ipv6 = `http://[::1]:${String(state.services.server!.port)}`;
     await setState({ urlHost: '[::1]', url: ipv6 });
     assert.equal(apiUrl(web), ipv6);
+    await write(path.join(web, 'portler.yml'), webConfig('http://${api:server.address}'));
+    assert.equal(apiUrl(web), ipv6);
+    await write(path.join(web, 'portler.yml'), webConfig());
     for (const change of [{ url: 'http://user:pass@localhost:1' }, { urlHost: 'x$(id)' }, { protocol: 'a b' }]) {
       await setState(change);
       assert.match(portler(web, ['env', 'web']).stderr, /API_URL is not shown: .*its state is incomplete/);
@@ -395,6 +399,13 @@ describe('projects: what can be read', () => {
     assert.match(portler(web, ['start', '--prod', 'web']).stderr, supply);
     assert.match(portler(web, ['start', 'web']).stderr, /API_URL: .*this command does not read other projects/);
     assert.match(portler(web, ['start', 'web'], { API_URL: '' }).stderr, /required env is missing[^]*API_URL/);
+    for (const [entry, needed] of [['{ required: false }', true], ['""', false]] as const) {
+      await write(path.join(web, 'portler.yml'),
+        `projects: { api: ../api }\nenv: { API_URL: "\${api:server.url}" }\nservices:\n  web:\n    command: "true"\n    env: { API_URL: ${entry} }\n`);
+      const start = portler(web, ['start', 'web'], { API_URL: '' });
+      assert.equal(start.status, needed ? 1 : 0, start.stderr);
+      if (needed) assert.match(start.stderr, /required env is missing[^]*API_URL/);
+    }
     await write(path.join(web, 'portler.yml'), webConfig('${api:server.url}', '    prod: { env: { API_URL: "https://api.example.com" } }\n'));
     assert.equal(apiUrl(web, '--prod'), 'https://api.example.com');
 

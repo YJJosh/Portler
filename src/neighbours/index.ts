@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCheckoutLink } from '../config/checkouts.ts';
 import { configIn } from '../config/find.ts';
-import { gitRepository, resolveLinkedCheckout } from '../config/volumes.ts';
+import { gitRepository } from '../config/volumes.ts';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { MissingValueError, NeighbourValueError } from '../env/resolve.ts';
 import { shellQuote } from '../process/docker.ts';
@@ -91,7 +91,7 @@ async function runningServices(dir: string): Promise<{ running: Record<string, S
 
 /** Whether the recorded address is built only of a scheme, host names and the port, as Portler writes it. */
 function isPlainAddress({ protocol, host, urlHost, localUrlHost, port, url }: ServiceAssignment): boolean {
-  return /^[a-z][a-z0-9+.-]*$/.test(protocol) && [host, urlHost, localUrlHost ?? urlHost].every((name) => /^([A-Za-z0-9._:-]+|\[[A-Fa-f0-9.:]+\])$/.test(name)) &&
+  return /^[a-z][a-z0-9+.-]*$/.test(protocol) && [host, urlHost, localUrlHost ?? urlHost].every((name) => /^([\p{L}\p{M}\p{N}._:-]+|\[[A-Fa-f0-9.:]+\])$/u.test(name)) &&
     url === `${protocol}://${urlHostForm(urlHost)}:${port}`;
 }
 
@@ -103,7 +103,7 @@ async function findNeighbour(projectDir: string, name: string, written: string):
   const found: Array<{ dir: string; own: boolean }> = [];
   let itself = false;
   const seen = new Set<string>();
-  for (let checkout: string | undefined = projectDir; checkout !== undefined && !seen.has(checkout); checkout = (await resolveLinkedCheckout(checkout))?.source) {
+  for (let checkout: string | undefined = projectDir; checkout !== undefined && !seen.has(checkout); checkout = (await readCheckoutLink(checkout)).source ?? undefined) {
     seen.add(checkout);
     const from = await fs.realpath(checkout).catch(() => checkout!);
     const candidate = path.resolve(checkout, written);
@@ -111,7 +111,7 @@ async function findNeighbour(projectDir: string, name: string, written: string):
     if (dir === undefined || !(await fs.stat(dir)).isDirectory()) looked.push(candidate);
     else if (dir === from) itself = true;
     // `../api` of a workspace in web/.workspaces/ can be web's own workspace "api".
-    else if (main !== undefined && (await checkoutRoot(dir)) !== (await checkoutRoot(from)) && (await mainRoot(dir)) === main) continue;
+    else if (main !== undefined && await inOtherCheckout(dir, main, await checkoutRoot(from))) continue;
     else if (!found.some((earlier) => earlier.dir === dir)) found.push({ dir, own: checkout === projectDir });
   }
   const [used, other] = found;
@@ -136,6 +136,15 @@ async function checkoutRoot(dir: string): Promise<string | undefined> {
 async function mainRoot(dir: string): Promise<string | undefined> {
   const root = await checkoutRoot(dir);
   return root === undefined ? undefined : (await readCheckoutLink(root)).main;
+}
+
+/** Whether `dir` is in a checkout of the repository of `main` other than `own`, also inside a repository nested there. */
+async function inOtherCheckout(dir: string, main: string, own: string | undefined): Promise<boolean> {
+  for (let root = await checkoutRoot(dir); root !== undefined && root !== own; root = await checkoutRoot(path.dirname(root))) {
+    if ((await mainRoot(root)) === main) return true;
+    if (path.dirname(root) === root) return false;
+  }
+  return false;
 }
 
 /** The Workler group above `dir` that `workler clone` gets it with: a `remote` line for it, or for a folder it is in. */
