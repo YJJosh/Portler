@@ -11,6 +11,8 @@ portler env docker|k8s [service] [--prod] [--reveal] [--json]
 
 The development view hides only what the config marks secret: keys with `secret: true` or `generate: true` (unless a value set over it says `secret: false`), values that read one through an [export](/reference/configuration#exports) (a `DATABASE_URL` built from `POSTGRES_PASSWORD`), and a value from your shell or a `use_env` file that is secret-looking or carries a URL password (`secret: false` does not unhide those; it only vouches for a value `portler.yml` gives). Other values print as they are, so the output can be sourced (`set -a; . ./env.out`): a value with spaces or shell characters is double-quoted with `$`, `` ` ``, `"` and `\` escaped (a line break stays a line break), so a POSIX shell reads it exactly as written and runs nothing in it. That makes it shell syntax, not a dotenv file: a dotenv reader such as `node --env-file` keeps the `\` before a `$`. A masked value sources as the literal `***`. `--reveal` shows everything.
 
+A value that reads [another project](/guide/services#values-from-another-project) which does not run is left out, and a line on stderr says why.
+
 Missing values are reported on stderr in both views: keys marked `required: true`, and under `--prod` the keys the deployment must supply (`prod.require`, blank `prod.env` entries, `required: prod`, `generate: true` without a `value`). `env` still prints, since this is how you find out what is missing.
 
 ## Behavior

@@ -1,4 +1,5 @@
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
+import { withSuppliedNeighbours } from './projects.ts';
 import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
 import { generatedDockerConfig } from './runtime.ts';
 import { assertKnownKeys } from './keys.ts';
@@ -86,9 +87,10 @@ export function applyK8sMode(config: PortlerConfig): PortlerConfig {
     };
   }
 
-  return {
+  // No pod can reach another project's process on this machine.
+  return withSuppliedNeighbours({
     ...config,
     runMode: 'k8s',
     services,
-  };
+  });
 }

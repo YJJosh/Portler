@@ -131,6 +131,62 @@ services:
 
 Inside an export, `${env.KEY}` is the value the exporting service itself gets for `KEY` (config, shell or `.env`), and `${self.address}` is the address as the service that reads the export sees it. See [exports](/reference/configuration#exports) and [Databases & presets](/guide/databases).
 
+### Values from another project
+
+A project in another repository can be a neighbour: name its folder under `projects:` and read where its service runs.
+
+```yaml
+# web/portler.yml
+projects:
+  api: ../api
+services:
+  web:
+    command: npm run dev
+    port: 3000
+    port_env: PORT
+    env:
+      API_URL: ${api:server.url}
+```
+
+```text
+$ cd ../api && portler up server -d
+$ cd ../web && portler up -d
+[portler] project api: /home/me/shop/api
+$ portler env web
+API_URL=http://localhost:51240
+```
+
+Portler only reads there. You start and stop the other project yourself, and when it does not run, the error has the command:
+
+```text
+cannot resolve "api:server.url": service "server" of project "api" is not running. Start it first: cd /home/me/shop/api && portler up server
+```
+
+| Command | When the other service does not run |
+| --- | --- |
+| `up`, `restart` | Stops with that error, if a service it starts reads the value. `restart` checks before it stops anything |
+| `env`, `run`, `setup` | Warns and leaves the key out. With `required: true` on the key, `setup` stops |
+| `start`, `--prod`, `compose render`, `k8s render`, `up k8s` | Never reads another project. The value must come from the environment or a `use_env` file |
+
+- **A new port:** the value is read when a service starts. After the other project got another port, run `portler restart web`.
+- **Another backend, such as staging:** write `API_URL: { default: "${api:server.url}" }`. Then `API_URL` from your shell or a `use_env` file wins, and the other project need not run.
+- **Two projects that read each other:** start first a service that reads nothing (`portler up server`), then the rest. When each service needs the other one first, use `default:` on one side and supply that value for the first start.
+- **Containers there:** a service that runs in a container or in Kubernetes cannot be read yet, also not its published port.
+- **Containers here:** use `${api:server.address}`; [One address for every mode](#one-address-for-every-mode) says what a container needs to reach a local process.
+- **On Portler 0.9 and older**, `projects` is an unknown key and every command stops with how to update.
+
+**Which folder.** The path starts at this project's folder. A [git worktree or Workler workspace](/guide/volumes#git-worktrees-and-clones) may have no such folder next to it, so Portler then looks next to the checkout it was made from:
+
+| You work in | `../api` is |
+| --- | --- |
+| The project itself | The folder next to it |
+| A workspace of the whole group | The `api` of the same workspace, also when only the original one runs |
+| A workspace or git worktree of `web` alone | The `api` next to the original `web` |
+
+The line `project api: <folder>` on stderr names the folder that was used, and the other one when there were two.
+
+All rules: [projects](/reference/configuration#projects).
+
 ## Environment layering
 
 Each service's final environment is composed from (lowest to highest precedence):

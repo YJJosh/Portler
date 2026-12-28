@@ -4,7 +4,7 @@ import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { urlHostForm } from '../share/tailnet.ts';
 import { UnknownConfigError } from '../update/hint.ts';
 import { didYouMean } from '../util/suggest.ts';
-import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
+import type { Assignments, EnvMap, NeighbourProject, PortlerConfig, ServiceAssignment, ServiceConfig, UnknownMap } from '../types/index.ts';
 
 /** Where the process reading a value runs (setup steps and healthcheck commands are 'host'); `address` depends on it. */
 export type EnvViewer = 'host' | 'container' | 'cluster';
@@ -29,11 +29,15 @@ export interface ResolveOptions {
   exports?: boolean;
   /** Internal: the export being resolved, as `service.name`. */
   exportOf?: string;
-  /** resolveEnvMap leaves out a key whose export reads a value its service lacks, and reports it here, instead of failing. */
-  onMissingExportValue?: (key: string, message: string) => void;
+  /** An env value of a service or the project: the one place that may read a neighbour project. */
+  neighbours?: boolean;
+  /** resolveEnvMap leaves out a key whose value is missing now, and reports it here, instead of failing. */
+  onMissingValue?: (key: string, error: MissingValueError) => void;
 }
 
-export class MissingExportValueError extends Error {}
+/** An export reads a value its service lacks, or (NeighbourValueError) a neighbour project has none to give. */
+export class MissingValueError extends Error {}
+export class NeighbourValueError extends MissingValueError {}
 
 /** The name before the dot of `portler.checkout_id`; no service can have it. */
 export const PORTLER_REFERENCE = 'portler';
@@ -203,7 +207,7 @@ function propertyValue(reference: string, serviceName: string, property: Referen
     const { host, port } = addressOf(reference, serviceName, assignments, options);
     if (property === 'address_host') return host;
     if (property === 'address_port') return String(port);
-    return `${host.includes(':') ? `[${host}]` : host}:${port}`;
+    return `${urlHostForm(host)}:${port}`;
   }
   // A service's name needs no port.
   if (property === 'name' && serviceOf(options.config, serviceName)) return serviceName;
@@ -245,7 +249,7 @@ function exportEnvValue(reference: string, key: string, assignments: Assignments
       ? configEnvValue(options.config, exporter, key, assignments, options)
       : undefined;
   if (found === undefined) {
-    throw new MissingExportValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}; supply ${key} through your shell, the platform environment or a use_env file${exporterInContainer(options, exporter) ? `, and name it in the env of "${exporter}": a container gets only the variables portler.yml names for it` : ''}`);
+    throw new MissingValueError(`export "${options.exportOf}" reads env.${key}, but service "${exporter}" has no env value for ${key}; supply ${key} through your shell, the platform environment or a use_env file${exporterInContainer(options, exporter) ? `, and name it in the env of "${exporter}": a container gets only the variables portler.yml names for it` : ''}`);
   }
   if (found.secret) options.onSecret?.();
   return found.value;
@@ -262,7 +266,66 @@ function portlerValue(reference: string, property: string, options: ResolveOptio
   return checkoutId(options.config);
 }
 
+/** What a neighbour's service gives: its address. The rest names containers, or means nothing outside its project. */
+const NEIGHBOUR_PROPERTIES = ['url', 'local_url', 'port', 'host', 'url_host', 'protocol', 'address', 'address_host', 'address_port'];
+
+function neighbourOf(config: PortlerConfig | undefined, name: string): NeighbourProject | undefined {
+  return config?.projects && Object.hasOwn(config.projects, name) ? config.projects[name] : undefined;
+}
+
+/** `project:service.property`, a value of a neighbour project under `projects:`. */
+function neighbourValue(reference: string, options: ResolveOptions): string {
+  const [project, own] = reference.split(':') as [string, string];
+  const { serviceName, property } = parseReference(own);
+  const neighbour = neighbourOf(options.config, project);
+  if (!neighbour) {
+    throw new UnknownReferenceError(
+      `cannot resolve "${reference}": "projects:" in portler.yml has no project "${project}"${didYouMean(project, Object.keys(options.config?.projects ?? {}))}.`,
+    );
+  }
+  if (!options.neighbours) {
+    throw new Error(`cannot resolve "${reference}" here: a value of another project works only in an env value. Give a key under "env:" this value and use that key here.`);
+  }
+  if (!NEIGHBOUR_PROPERTIES.includes(property) || !isReferenceProperty(property)) {
+    throw unknownProperty(
+      (suggestion) => `cannot read "${property}" in "${reference}"${suggestion}. A service of another project gives only its address: ${NEIGHBOUR_PROPERTIES.join(', ')}.`,
+      property,
+      NEIGHBOUR_PROPERTIES,
+    );
+  }
+  const instead = 'Supply the value through the environment or a use_env file.';
+  if (options.viewer === 'cluster') {
+    throw new NeighbourValueError(`cannot resolve "${reference}": it is an address on this machine, which a pod cannot reach. ${instead}`);
+  }
+  if (!neighbour.service) throw new NeighbourValueError(`cannot resolve "${reference}": this command does not read other projects. ${instead}`);
+  let assignment: ServiceAssignment;
+  try {
+    assignment = neighbour.service(serviceName);
+  } catch (error) {
+    const message = `cannot resolve "${reference}": ${(error as Error).message}`;
+    throw error instanceof MissingValueError ? new NeighbourValueError(message) : new Error(message);
+  }
+  // Without this project's services: one of the same name is another service.
+  return propertyValue(reference, serviceName, property, { [serviceName]: assignment }, { ...options, config: { ...options.config!, services: {} } });
+}
+
+/** Whether `${prefix:a.b}` is meant for Portler, not another tool's placeholder like `${HOST:example.com}`. In a file with
+ * `projects:` an address property is, so that a project missing there is an error. */
+function isNeighbourReference(reference: string, config: PortlerConfig | undefined): boolean {
+  const [project, own] = reference.split(':') as [string, string];
+  return neighbourOf(config, project) !== undefined ||
+    (config?.projects !== undefined && NEIGHBOUR_PROPERTIES.includes(own.split('.')[1]!));
+}
+
+/** Whether an env entry reads a neighbour project: a development address, which no deployment may get. */
+export function readsNeighbour(config: PortlerConfig, entry: unknown): boolean {
+  const written = isEnvSpec(entry) ? entry.value ?? entry.default : entry;
+  return typeof written === 'string' &&
+    [...written.matchAll(REFERENCE)].some(([, escape, body]) => !escape && body!.includes(':') && neighbourOf(config, body!.split(':')[0]!) !== undefined);
+}
+
 function resolveReference(reference: string, assignments: Assignments, options: ResolveOptions): string {
+  if (reference.includes(':')) return neighbourValue(reference, options);
   const { serviceName: written, property } = parseReference(reference);
   if (written === 'env') return exportEnvValue(reference, property, assignments, options);
   if (written === PORTLER_REFERENCE) return portlerValue(reference, property, options);
@@ -281,10 +344,12 @@ function resolveReference(reference: string, assignments: Assignments, options: 
       throw new Error(`cannot resolve "${reference}": an export cannot read an env value that uses an export ("${name}")`);
     }
     try {
-      return resolveEnvValue(exports[property], assignments, { ...options, envValue: true, self: serviceName, exportOf: name });
+      return resolveEnvValue(exports[property], assignments, { ...options, envValue: true, neighbours: false, self: serviceName, exportOf: name });
     } catch (error) {
       const message = `in export "${name}": ${(error as Error).message}`;
-      throw error instanceof MissingExportValueError ? new MissingExportValueError(message) : new Error(message);
+      if (!(error instanceof MissingValueError)) throw new Error(message);
+      error.message = message;
+      throw error;
     }
   }
 
@@ -330,8 +395,13 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
     }
   }
 
-  if (options.envValue) assertNoBrokenReference(value);
-  return value.replaceAll(options.envValue ? ENV_VALUE_REFERENCE : REFERENCE, (full, escape: string, body: string) => {
+  let text = value;
+  if (options.envValue) {
+    assertNoBrokenReference(value, options.config);
+    text = value.replaceAll(BROKEN_NEIGHBOUR_REFERENCE, (full, escape: string, project: string) => (escape && neighbourOf(options.config, project) ? full.slice(1) : full));
+  }
+  return text.replaceAll(options.envValue ? ENV_VALUE_REFERENCE : REFERENCE, (full, escape: string, body: string) => {
+    if (body.includes(':') && !isNeighbourReference(body.slice(0, -1), options.config)) return full;
     // `$${a.b}` is the text `${a.b}`, and so on for the broken forms assertNoBrokenReference allows escaped.
     if (escape) return full.slice(1);
     const reference = body.slice(0, -1);
@@ -339,15 +409,23 @@ export function resolveEnvValue(value: unknown, assignments: Assignments, option
   });
 }
 
-/** `${a.b}`, or `$${a.b}` for its text. */
-const REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})/g;
+// No `-` after the colon: `${VAR:-a.b}` is a shell default.
+const WHOLE_REFERENCE = String.raw`(?:[A-Za-z0-9_-]+:(?!-))?[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\}`;
+/** `${a.b}` or `${project:a.b}`, or `$${a.b}` for its text. */
+const REFERENCE = new RegExp(String.raw`(\$?)\$\{(${WHOLE_REFERENCE})`, 'g');
 /** `${}`, and `${a.b` with no `}` before the next `$`: they look like references but name none. */
 const BROKEN_REFERENCE = String.raw`\}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]*(?![A-Za-z0-9_.}])(?![^}$]*\})`;
 /** REFERENCE plus the broken forms, so that `$${}` and `$${a.b` give their text. */
-const ENV_VALUE_REFERENCE = new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})`, 'g');
+const ENV_VALUE_REFERENCE = new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE}|${WHOLE_REFERENCE})`, 'g');
+/** `${project:` followed by anything but `service.property}` or a shell's `:-`, `:+`, `:?` or `:=`. */
+const BROKEN_NEIGHBOUR_REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+):(?![-+?=]|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})[^}$]*\}?/g;
 
 /** Says what is wrong with a broken reference in an env value, instead of passing it on as text. */
-function assertNoBrokenReference(value: string): void {
+function assertNoBrokenReference(value: string, config: PortlerConfig | undefined): void {
+  for (const [text, escape, project] of value.matchAll(BROKEN_NEIGHBOUR_REFERENCE)) {
+    if (escape || !neighbourOf(config, project!)) continue;
+    throw new Error(`"${text}" names no value of project "${project}"; write a service and property, like \${${project}:server.url}. If you mean the text "${text}" itself, write "$${text}".`);
+  }
   for (const match of value.matchAll(new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE})`, 'g'))) {
     if (match[1]) continue;
     const body = match[2]!;
@@ -415,10 +493,10 @@ export function resolveEnvMap(
     const entry = envEntryValue(value);
     if (entry === undefined) continue;
     try {
-      output[key] = resolveEnvValue(entry.value, assignments, { ...options, envValue: true, ...(secrets ? { onSecret: () => secrets.add(key) } : {}) });
+      output[key] = resolveEnvValue(entry.value, assignments, { ...options, envValue: true, neighbours: true, ...(secrets ? { onSecret: () => secrets.add(key) } : {}) });
     } catch (error) {
-      if (!(error instanceof MissingExportValueError) || !options.onMissingExportValue) throw error;
-      options.onMissingExportValue(key, error.message);
+      if (!(error instanceof MissingValueError) || !options.onMissingValue) throw error;
+      options.onMissingValue(key, error);
     }
   }
 

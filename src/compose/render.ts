@@ -3,7 +3,7 @@ import { envEntrySecret, envEntrySource, isEnvSpec, isGenerated, mergeEnvMaps } 
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
 import { topLevelSetupMatters } from '../config/production.ts';
-import { atEnvKey, isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
+import { atEnvKey, isSecretEnvKey, PORTLER_INTERNAL_ENV_KEYS, readsNeighbour, requiredEnvKeys, resolveEnvValue, type ResolveOptions } from '../env/index.ts';
 import { formatYaml } from '../parse/yaml-format.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
 import { urlCredentials } from '../util/url-credentials.ts';
@@ -212,7 +212,7 @@ function renderSingleEnvKey(
 
   const entry = entries[key];
   const explicitSecret = envEntrySecret(entry);
-  const mustSupply = requiredProd.has(key);
+  const mustSupply = requiredProd.has(key) || readsNeighbour(config, entry);
   const requiredFinal = isEnvSpec(entry) && entry.required === true;
 
   if (mustSupply) {

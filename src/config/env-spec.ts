@@ -162,6 +162,12 @@ export function mergeEnvEntry(lower: unknown, upper: unknown): unknown {
   });
 }
 
+/** `entry` as one the shell or a use_env file must supply, not empty. Its own value stays as the default, for messages. */
+export function suppliedEntry(entry: unknown): EnvSpec {
+  const spec = isEnvSpec(entry) ? entry : new EnvSpec({ value: entry });
+  return new EnvSpec({ ...spec, value: undefined, default: spec.value ?? spec.default, required: true });
+}
+
 /** Whether the deployment must supply `entry` under --prod because it is generated in development only. */
 export function isGeneratedInDevOnly(entry: unknown): boolean {
   // A blank value over `generate` gives the key no value, so the deployment still has to.

@@ -51,6 +51,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       '"up" refuses when a service it would start still runs. Use "portler restart" for that.',
       'Ctrl-C while "up" still starts things, also with -d (not "up k8s -d"), stops what this run started and frees its ports. What ran before stays.',
       'A git worktree or Workler clone gets its own copy of the "@" volumes on its first "up".',
+      '"up" never starts another project ("projects:"). When a service reads the address of one that does not run, "up" stops and prints the command to start it.',
     ],
   },
   down: {
@@ -105,7 +106,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['--drain-ms <ms>', 'After the command exits, wait up to <ms> for the rest of its process group (default 10000)'],
     ],
     examples: ['portler start web --prod'],
-    notes: ['"start" generates no "generate" values. The deployment must supply those keys.'],
+    notes: ['"start" generates no "generate" values and reads no other project ("projects:"). The deployment must supply those keys.'],
   },
   setup: {
     group: 'Run',
@@ -117,6 +118,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['--volume-set <name>', 'Use the <volume>--<name> variant of each managed "@" volume'],
     ],
     examples: ['portler setup', 'portler setup docker api'],
+    notes: ['A value read from another project ("projects:") that does not run is left out, with a warning. With "required: true" on the key, "setup" stops.'],
   },
   run: {
     group: 'Run',
@@ -134,6 +136,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       'Portler\'s own options go before "--".',
       '"run <service>" uses the mode, --prod and --image the service was last started with.',
       'A typed docker or k8s is refused when "up" could not start the service, or one it depends on, in that mode. A task without a service is not checked.',
+      'A value read from another project ("projects:") that does not run is left out, with a warning.',
       'Use "portler exec" for a command that only needs the "runtime:" tools.',
     ],
   },
@@ -199,7 +202,10 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['--json', 'Print one JSON value instead of text'],
     ],
     examples: ['portler env api', 'portler env api --reveal', 'portler env docker api --json'],
-    notes: ['"env <service>" uses the mode, --prod and --image the service was last started with, and the ports of running services.'],
+    notes: [
+      '"env <service>" uses the mode, --prod and --image the service was last started with, and the ports of running services.',
+      'A value read from another project ("projects:") that does not run is left out, with a warning.',
+    ],
   },
   check: {
     group: 'Inspect',

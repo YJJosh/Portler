@@ -7,6 +7,7 @@ import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { assertEnvRequirements, buildGeneratedEnv, buildServiceEnv, hostOwnEnv, hostResolveOptions, resolveEnvValue, type ResolveOptions } from '../../env/index.ts';
 import type { ServiceEnv } from '../../env/index.ts';
 import { allocateAssignments, predictAssignments, releasePorts, servicesToAllocate } from '../../ports/index.ts';
+import { readNeighbours } from '../../neighbours/index.ts';
 import { assertContainerEnv, dockerHostEnv, shellQuote, volumeOwnerNotices } from '../../process/docker.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { clearStarting, processGroupAlive } from '../../process/pids.ts';
@@ -549,6 +550,7 @@ export async function setupBeforeStop(
     ...(options.recorded !== undefined ? { recorded: options.recorded } : {}),
   });
   const baseEnv = await loadBaseEnv(config, { allowMissing: options.prod });
+  await readNeighbours(config);
   const generatedEnv = buildGeneratedEnv(assignments, config);
   const references = (service: ServiceConfig | null): SetupReferences => ({
     assignments,
@@ -736,6 +738,7 @@ export async function startPhase(
   // Before any port is reserved: a missing use_env file must not leave one behind.
   // restart's early setup read it: one snapshot, so a setup step that edits a use_env file changes neither half alone.
   const baseEnv = options.earlySetup?.baseEnv ?? await loadBaseEnv(config, { allowMissing: options.prod });
+  await readNeighbours(config);
   // Ctrl-C may end the wait for another project's hold on the port registry: nothing
   // is reserved or started yet. Later waits are not cancellable on purpose: the pid
   // entry written after each spawn is how the rollback finds what to stop.

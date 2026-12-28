@@ -1,6 +1,7 @@
 import { applyProduction, productionServices } from '../../config/production.ts';
 import { applyImageOverrides, assertServiceCwd, configForRunMode, loadBaseEnv, loadConfig, resolveServiceCwd, type RunMode } from '../../config/index.ts';
 import { buildServiceEnv, envRequirementProblems, hostResolveOptions, resolveEnvValue, shellCommandOf } from '../../env/index.ts';
+import { readNeighbours, warnMissingNeighbour } from '../../neighbours/index.ts';
 import { shellQuote } from '../../process/docker.ts';
 import { readPids, serviceLiveness } from '../../process/index.ts';
 import { runForeground, runShell } from '../../process/shell.ts';
@@ -90,14 +91,15 @@ export async function commandRun(args: ParsedArgs): Promise<number> {
     if (serviceName && runConfig.services[serviceName]) assertServiceCwd(runConfig, runConfig.services[serviceName]!);
     const { assignments, generatedEnv } = await ensureAssignments(mode === 'k8s' ? k8sForwardConfig(runConfig) : runConfig);
     const baseEnv = await loadBaseEnv(runConfig, { allowMissing: prod });
+    await readNeighbours(runConfig);
     // A missing value is reported, not fatal: the command may not need it.
     for (const problem of envRequirementProblems(runConfig, serviceName ? [serviceName] : [], baseEnv, { project: !serviceName })) {
       process.stderr.write(`[portler] warning: ${problem}\n`);
     }
     const service = serviceName ? runConfig.services[serviceName] : undefined;
     const runEnv: EnvMap = service
-      ? buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env
-      : { ...buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv), ...generatedEnv };
+      ? buildServiceEnv(runConfig, service, baseEnv, generatedEnv, assignments, { viewer: 'host', onMissingValue: warnMissingNeighbour }).env
+      : { ...buildProjectEnv(runConfig, baseEnv, assignments, generatedEnv, warnMissingNeighbour), ...generatedEnv };
     // A task's command takes references like a healthcheck command: `${db.container}`.
     const resolveOptions = hostResolveOptions(runConfig, service ?? null, baseEnv, generatedEnv, assignments);
     let line: string;
