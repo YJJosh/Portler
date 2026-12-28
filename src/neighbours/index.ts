@@ -91,7 +91,7 @@ async function runningServices(dir: string): Promise<{ running: Record<string, S
 
 /** Whether the recorded address is built only of a scheme, host names and the port, as Portler writes it. */
 function isPlainAddress({ protocol, host, urlHost, localUrlHost, port, url }: ServiceAssignment): boolean {
-  return /^[a-z][a-z0-9+.-]*$/.test(protocol) && [host, urlHost, localUrlHost ?? urlHost].every((name) => /^[A-Za-z0-9._:-]+$/.test(name)) &&
+  return /^[a-z][a-z0-9+.-]*$/.test(protocol) && [host, urlHost, localUrlHost ?? urlHost].every((name) => /^([A-Za-z0-9._:-]+|\[[A-Fa-f0-9.:]+\])$/.test(name)) &&
     url === `${protocol}://${urlHostForm(urlHost)}:${port}`;
 }
 
@@ -105,12 +105,13 @@ async function findNeighbour(projectDir: string, name: string, written: string):
   const seen = new Set<string>();
   for (let checkout: string | undefined = projectDir; checkout !== undefined && !seen.has(checkout); checkout = (await resolveLinkedCheckout(checkout))?.source) {
     seen.add(checkout);
+    const from = await fs.realpath(checkout).catch(() => checkout!);
     const candidate = path.resolve(checkout, written);
     const dir = await fs.realpath(candidate).catch(() => undefined);
     if (dir === undefined || !(await fs.stat(dir)).isDirectory()) looked.push(candidate);
-    else if (dir === await fs.realpath(checkout)) itself = true;
+    else if (dir === from) itself = true;
     // `../api` of a workspace in web/.workspaces/ can be web's own workspace "api".
-    else if (main !== undefined && (await checkoutRoot(dir)) !== (await checkoutRoot(checkout)) && (await mainRoot(dir)) === main) continue;
+    else if (main !== undefined && (await checkoutRoot(dir)) !== (await checkoutRoot(from)) && (await mainRoot(dir)) === main) continue;
     else if (!found.some((earlier) => earlier.dir === dir)) found.push({ dir, own: checkout === projectDir });
   }
   const [used, other] = found;

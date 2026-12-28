@@ -246,6 +246,18 @@ describe('projects: which folder', () => {
     }
   });
 
+  it('in one repository, finds the project next to a source that is written with a symbolic link', async () => {
+    const neighbour = path.join(web, 'apps', 'api');
+    await write(path.join(neighbour, 'portler.yml'), API);
+    await write(path.join(web, 'apps', 'web', 'portler.yml'), webConfig());
+    const copy = await workspace(web, 'solo', webConfig());
+    const link = path.join(group, 'link');
+    await fs.symlink(web, link);
+    await write(path.join(copy, '.git', 'config'), `[workler]\n\troot = ${link}\n\tname = solo\n`);
+    await write(path.join(copy, 'apps', 'web', 'portler.yml'), webConfig());
+    assert.match(portler(path.join(copy, 'apps', 'web'), ['env', 'web']).stderr, new RegExp(`Start it first: cd ${neighbour} && portler up server`));
+  });
+
   it('in a workspace of the whole group, uses the one in the workspace and names the other', async () => {
     up(api, 'server');
     const member = await groupMember('feat', 'web', webConfig());
@@ -299,6 +311,7 @@ describe('projects: what can be read', () => {
       ['api:serve.url', /service "serve" of project "api" is not running.*did you mean "server"/],
       ['api:worker.url', /service "worker" of project "api".* runs, but has no address/],
       ['apii:server.url', /"projects:" in portler\.yml has no project "apii".*did you mean "api"/],
+      ['backend:server.url', /"projects:" in portler\.yml has no project "backend"\..*If you mean the text/],
       ['api:server', /"\$\{api:server\}" names no value of project "api"/],
     ] as const) {
       await write(path.join(web, 'portler.yml'), webConfig(`\${${reference}}`));
@@ -323,8 +336,13 @@ describe('projects: what can be read', () => {
 
     const stateFile = path.join(api, '.portler', 'state.json');
     const state = JSON.parse(await fs.readFile(stateFile, 'utf8')) as { services: Record<string, Record<string, unknown>> };
+    const setState = (change: Record<string, unknown>) =>
+      fs.writeFile(stateFile, JSON.stringify({ ...state, services: { ...state.services, server: { ...state.services.server, ...change } } }));
+    const ipv6 = `http://[::1]:${String(state.services.server!.port)}`;
+    await setState({ urlHost: '[::1]', url: ipv6 });
+    assert.equal(apiUrl(web), ipv6);
     for (const change of [{ url: 'http://user:pass@localhost:1' }, { urlHost: 'x$(id)' }, { protocol: 'a b' }]) {
-      await fs.writeFile(stateFile, JSON.stringify({ ...state, services: { ...state.services, server: { ...state.services.server, ...change } } }));
+      await setState(change);
       assert.match(portler(web, ['env', 'web']).stderr, /API_URL is not shown: .*its state is incomplete/);
     }
     spawnSync('rm', [stateFile]);
@@ -344,8 +362,8 @@ describe('projects: what can be read', () => {
     const task = portler(web, ['run', 'ask']);
     assert.equal(task.status, 1);
     assert.match(task.stderr, /a value of another project works only in an env value/);
-    await write(path.join(web, 'portler.yml'), webConfig('$${api:server} ${API:-example.name} ${APP:example.com}', 'tasks:\n  greet: echo "${api:-hello.name}"\n'));
-    assert.equal(apiUrl(web), '${api:server} ${API:-example.name} ${APP:example.com}');
+    await write(path.join(web, 'portler.yml'), webConfig('$${api:server} ${API:-example.name} ${api:+x} ${APP:example.com}', 'tasks:\n  greet: echo "${api:-hello.name}"\n'));
+    assert.equal(apiUrl(web), '${api:server} ${API:-example.name} ${api:+x} ${APP:example.com}');
     assert.equal(portler(web, ['run', 'greet']).stdout, 'hello.name\n');
 
     const placeholders = '${api:server.url} ${HOST:mail.host} ${SMTP:-mail.host}';

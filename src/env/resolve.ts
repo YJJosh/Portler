@@ -309,11 +309,12 @@ function neighbourValue(reference: string, options: ResolveOptions): string {
   return propertyValue(reference, serviceName, property, { [serviceName]: assignment }, { ...options, config: { ...options.config!, services: {} } });
 }
 
-/** Whether `${prefix:a.b}` is meant for Portler, a typo of the name included: `${HOST:example.com}` is another tool's placeholder. */
+/** Whether `${prefix:a.b}` is meant for Portler, not another tool's placeholder like `${HOST:example.com}`. In a file with
+ * `projects:` an address property is, so that a project missing there is an error. */
 function isNeighbourReference(reference: string, config: PortlerConfig | undefined): boolean {
   const [project, own] = reference.split(':') as [string, string];
   return neighbourOf(config, project) !== undefined ||
-    (NEIGHBOUR_PROPERTIES.includes(own.split('.')[1]!) && didYouMean(project, Object.keys(config?.projects ?? {})) !== '');
+    (config?.projects !== undefined && NEIGHBOUR_PROPERTIES.includes(own.split('.')[1]!));
 }
 
 /** Whether an env entry reads a neighbour project: a development address, which no deployment may get. */
@@ -416,8 +417,8 @@ const REFERENCE = new RegExp(String.raw`(\$?)\$\{(${WHOLE_REFERENCE})`, 'g');
 const BROKEN_REFERENCE = String.raw`\}|[A-Za-z0-9_-]+\.[A-Za-z0-9_]*(?![A-Za-z0-9_.}])(?![^}$]*\})`;
 /** REFERENCE plus the broken forms, so that `$${}` and `$${a.b` give their text. */
 const ENV_VALUE_REFERENCE = new RegExp(String.raw`(\$?)\$\{(${BROKEN_REFERENCE}|${WHOLE_REFERENCE})`, 'g');
-/** `${project:` followed by anything but `service.property}` or a shell default. */
-const BROKEN_NEIGHBOUR_REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+):(?!-|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})[^}$]*\}?/g;
+/** `${project:` followed by anything but `service.property}` or a shell's `:-`, `:+`, `:?` or `:=`. */
+const BROKEN_NEIGHBOUR_REFERENCE = /(\$?)\$\{([A-Za-z0-9_-]+):(?![-+?=]|[A-Za-z0-9_-]+\.[A-Za-z0-9_]+\})[^}$]*\}?/g;
 
 /** Says what is wrong with a broken reference in an env value, instead of passing it on as text. */
 function assertNoBrokenReference(value: string, config: PortlerConfig | undefined): void {

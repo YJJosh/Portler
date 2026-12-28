@@ -316,6 +316,7 @@ services:
 - **Names** use letters, digits, `_` and `-`. A project and a service may have the same name.
 - **What can be read:** `url`, `local_url`, `port`, `host`, `url_host`, `protocol`, `address`, `address_host` and `address_port` of a service (or of `proxy`) that runs there as a local process. Not its exports, env values or containers, so no secret of the other project can end up here.
 - **Where:** only in `env:` values. Elsewhere (setup steps, healthchecks, tasks, build args, exports), use the env key: `$API_URL`.
+- **Placeholders of other tools** such as `${HOST:example.com}` or `${VAR:-text}` stay text. One that ends in an address property (`${HOST:mail.host}`) is an error in a file with `projects:`; write `$${HOST:mail.host}` for the text.
 - **Read only:** Portler never starts, stops or changes the other project. Its `portler.yml` is not read either.
 - **In production** the deployment supplies the value, as with `required: prod`: under `--prod`, in `start`, and in every render. For `--prod` it can also stand in the service's [`prod.env`](#prod).
 
