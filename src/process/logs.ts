@@ -22,12 +22,12 @@ export function olderLogPath(filePath: string): string {
 }
 
 // $1 the process group that writes the log, $2 the log, $3 its inode, $4 its limit in 512-byte blocks, $5 seconds
-// between two looks. `mv` puts the finished copy in place, so nobody reads half of one and a link there is replaced, not
-// followed. A copy that fails (a full disk) still empties the log. The second inode check spares a new run's log.
+// between two looks. `mv` puts the finished copy in place, so nobody reads half of one; without the `rm` it
+// would move into the folder a link there names. A copy that fails (a full disk) still empties the log. The second inode check spares a new run's log.
 const LIMIT_SCRIPT = `ours() { [ "$(find "$1" -inum "$2" 2>/dev/null)" ]; }
 while kill -0 "-$1" 2>/dev/null && ours "$2" "$3"; do
   if [ "$(find "$2" -size "+$4" 2>/dev/null)" ]; then
-    copy=$(mktemp "$2.XXXXXX") && cp "$2" "$copy" && ours "$2" "$3" && mv -f "$copy" "$2.1" || rm -f "$copy"
+    copy=$(mktemp "$2.XXXXXX") && cp "$2" "$copy" && ours "$2" "$3" && rm -f "$2.1" && mv -f "$copy" "$2.1" || rm -f "$copy"
     ours "$2" "$3" && : > "$2"
   fi
   sleep "$5"

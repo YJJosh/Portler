@@ -275,6 +275,8 @@ it('prints the lines moved out of a full log before those in it, also for --tail
   await fs.writeFile(logPath, 'two\nd\n');
   assert.equal((await runLogs(t, ['api'])).output, '[api] a\n[api] b\n[api] cut in two\n[api] d\n');
   assert.equal((await runLogs(t, ['api', '--tail', '1'])).output, '[api] d\n');
+  assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] cut in two\n[api] d\n');
+  assert.equal((await runLogs(t, ['api', '--tail=0'])).output, '');
   assert.equal((await runLogs(t, ['api', '--tail', '3'])).output, '[api] b\n[api] cut in two\n[api] d\n');
   await fs.writeFile(logPath, '');
   await fs.writeFile(olderLogPath(logPath), 'a\nb\nc\n');
@@ -297,8 +299,8 @@ it('keeps the log of a running service at its limit, and stops with the service'
   };
   try {
     // A link where the older part goes is replaced, not written through.
-    await fs.writeFile(path.join(projectDir, 'private.txt'), 'untouched');
-    await fs.symlink(path.join(projectDir, 'private.txt'), olderLogPath(logPath));
+    await fs.mkdir(path.join(projectDir, 'elsewhere'));
+    await fs.symlink(path.join(projectDir, 'elsewhere'), olderLogPath(logPath));
     limitServiceLog(writer.pid!, logPath, logFd, 64 * 1024, 0.05);
     closeSync(logFd);
     let turns = 0;
@@ -313,7 +315,7 @@ it('keeps the log of a running service at its limit, and stops with the service'
     assert.equal(turns, 3);
     assert.equal((await fs.stat(olderLogPath(logPath))).mode & 0o777, 0o600);
     assert.match(await fs.readFile(olderLogPath(logPath), 'utf8'), /line \d+\nline \d+\n/);
-    assert.equal(await fs.readFile(path.join(projectDir, 'private.txt'), 'utf8'), 'untouched');
+    assert.deepEqual(await fs.readdir(path.join(projectDir, 'elsewhere')), []);
     assert.notEqual(await limiters(), '');
   } finally {
     process.kill(-writer.pid!, 'SIGKILL');

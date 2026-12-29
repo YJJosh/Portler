@@ -185,10 +185,10 @@ async function olderTailStart(older: FileHandle, buffer: Buffer, size: number, l
   return (await tailStart(older, buffer, size, last === LF || last === CR ? lines : lines + 1)).start;
 }
 
-// Prints the older log's lines that `tail` asks for and returns where to start in the log itself.
+// Prints the older log's lines that `tail` asks for, or its piece of the first line, and returns where to start in the log itself.
 async function startOfLog(handle: FileHandle, filePath: string, buffer: Buffer, printer: LinePrinter, size: number, tail: number | undefined): Promise<number> {
   const { start, missing } = tail === undefined ? { start: 0, missing: undefined } : await tailStart(handle, buffer, size, tail);
-  if (missing !== 0) await printOlderLog(filePath, buffer, printer, (older, olderSize) => (missing === undefined ? 0 : olderTailStart(older, buffer, olderSize, missing, size)));
+  if (start === 0) await printOlderLog(filePath, buffer, printer, (older, olderSize) => (missing === undefined ? 0 : olderTailStart(older, buffer, olderSize, missing, size)));
   return start;
 }
 
