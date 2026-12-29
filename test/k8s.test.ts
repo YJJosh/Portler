@@ -690,9 +690,6 @@ describe('managed volumes in up k8s', () => {
     assert.deepEqual(sameClaim.byService('a').map((manifest) => manifest.kind), ['Deployment']);
     const clash = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    k8s: {volume: 1Gi}\n  b:\n    image: alpine:3.20\n    volumes: ["@a-data:/x"]\n');
     assert.match(checkDevVolumes(clash.config, ['b'])[0]!, notShared);
-    const replicas = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@one:/data"]\n    k8s: {replicas: 2}\n');
-    assert.deepEqual(checkDevVolumes(replicas.config, ['a']), ['service "a": volume "@one:/data" is not mounted in Kubernetes mode: with replicas: 2, every replica would mount the same PVC']);
-    assert.deepEqual(replicas.byService('a').map((manifest) => manifest.kind), ['Deployment']);
 
     const samePath = await manifestsFor('services:\n  a:\n    image: alpine:3.20\n    volumes: ["@one:/data", "@two:/data/"]\n');
     assert.throws(() => checkDevVolumes(samePath.config, ['a']), /two volumes are mounted at \/data/);

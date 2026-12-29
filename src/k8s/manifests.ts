@@ -163,10 +163,8 @@ function unmountedClaims(config: PortlerConfig): Set<string> {
   return new Set([...users].filter(([, claimUsers]) => claimUsers.size > 1).map(([claim]) => claim));
 }
 
-// The `@name` volumes that get their own PVC: not those at or under the `k8s.volume` path, which stay in its PVC as
-// before, and none with several replicas, which would all mount the same PVC.
+// The `@name` volumes that get their own PVC: not those at or under the `k8s.volume` path, which stay in its PVC.
 function managedVolumes(config: PortlerConfig, service: ServiceConfig): DevVolume[] {
-  if ((service.k8s?.replicas ?? 1) > 1) return [];
   const legacy = legacyMountPath(service);
   const unmounted = unmountedClaims(config);
   return namedVolumes(config, service).filter((volume) => !unmounted.has(volume.pvcName) && !(legacy !== undefined && isAtOrUnder(volume.mountPath, legacy)));
@@ -182,7 +180,6 @@ export function checkDevVolumes(config: PortlerConfig, serviceNames: readonly st
     const mountPaths = [...managed.map((volume) => volume.mountPath), ...(legacyPath !== undefined ? [legacyPath] : [])];
     const repeated = mountPaths.find((mountPath, index) => mountPaths.indexOf(mountPath) !== index);
     if (repeated !== undefined) throw new Error(`service "${serviceName}": two volumes are mounted at ${repeated}`);
-    const replicas = service.k8s?.replicas ?? 1;
     for (const entry of service.docker?.volumes ?? []) {
       const target = entry.includes(':') ? normalMountPath(entry.split(':')[1]!) : entry;
       if (target === legacyPath) continue;
@@ -195,8 +192,6 @@ export function checkDevVolumes(config: PortlerConfig, serviceNames: readonly st
         }
       } else if (managed.some((volume) => volume.mountPath === target)) {
         warnings.push(`${prefix} mounts a PVC that starts empty: unlike Docker, files the image has at ${target} are not copied in`);
-      } else if (replicas > 1) {
-        warnings.push(`${prefix} is not mounted in Kubernetes mode: with replicas: ${replicas}, every replica would mount the same PVC`);
       } else {
         warnings.push(`${prefix} is not mounted in Kubernetes mode: another service or volume name would use its PVC too`);
       }
@@ -342,7 +337,7 @@ function deploymentManifest(
     kind: 'Deployment',
     metadata: namespacedMetadata(config, name, name, runId),
     spec: {
-      replicas: service.k8s?.replicas ?? 1,
+      replicas: 1,
       // A ReadWriteOnce PVC cannot follow a rolling update to another node. A client-side `kubectl apply` keeps the
       // server's default rollingUpdate, which Recreate forbids, unless the manifest sets it to null.
       ...(podSpec.volumes ? { strategy: { type: 'Recreate', rollingUpdate: null } } : {}),

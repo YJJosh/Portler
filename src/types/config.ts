@@ -64,7 +64,6 @@ export interface K8sVolumeConfig {
 }
 
 export interface K8sConfig {
-  replicas: number;
   /** Env overrides for in-cluster consumption (services reach each other via k8s DNS names). */
   env: UnknownMap;
   volume?: K8sVolumeConfig;
