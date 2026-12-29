@@ -1,6 +1,6 @@
 # What is Portler?
 
-Portler is a process runner for multi-service projects — like a small `docker compose`, but with **automatic port assignment**. The same `portler.yml` runs your stack on a developer machine and in production.
+Portler is a process runner for multi-service projects — like a small `docker compose`, but with **automatic port assignment**. It starts your stack for development; the same `portler.yml` also describes how the app runs in production.
 
 It reads a `portler.yml` file, assigns free localhost ports to your services, resolves service references like `backend.url` in environment values, and starts each service with the right environment variables.
 
@@ -58,25 +58,26 @@ In every mode, the generated URLs and environment variables keep working the sam
 The same file also describes production. `--prod` applies the `prod:` overrides (production commands, setup steps and env), and the deployment's own environment wins over the file:
 
 - **On a platform** with a build command and a start command, run `portler setup --prod` as the build step and `portler start <service> --prod` as the start command. The platform's `PORT` and secrets apply.
-- **On a server with Docker**, `portler up docker --prod -d` starts the stack, and `--image` with a digest reference (`api=ghcr.io/org/api@sha256:…`) runs the exact images CI built instead of building on the host. A tag is not enough: Docker reuses a cached copy of it without checking the registry.
+- **On a server with Docker**, [render a Compose file](/guide/docker#rendering-docker-compose), or let [systemd](/guide/setup-and-production#keep-it-running-with-systemd) run `portler up docker --prod`. `--image` with a digest reference (`api=ghcr.io/org/api@sha256:…`) runs the exact images CI built instead of building on the host. A tag is not enough: Docker reuses a cached copy of it without checking the registry.
 
 See [Setup & production](/guide/setup-and-production) and [Docker](/guide/docker) for the details.
 
 ## Where Portler fits
 
-Portler is for development and for production. It runs a project on **one machine**:
+Today Portler is mostly for development. It can run a production app on one server, but it does not start services again after a crash or a reboot. Use Docker Compose, systemd or Cloudler for that: Portler starts the app the right way, and they keep it alive.
 
 | Where | How |
 | --- | --- |
 | Developer machine | `portler up`, in as many checkouts side by side as you like |
 | CI runner | The same `portler up`, see [CI](/guide/ci) |
-| Production server with Docker | `portler up docker --prod -d` |
+| Server with Docker Compose | [`portler compose render --prod`](/reference/cli/compose-render) writes the Compose file; Docker starts the containers again |
+| Server with systemd | A unit that runs `portler up docker --prod` or `portler start <service> --prod`, see [Keep it running with systemd](/guide/setup-and-production#keep-it-running-with-systemd) |
 | Platform with a start command | `portler start <service> --prod` |
 
 Know these limits before you go to production:
 
 - **Restarts have a short gap.** `restart` stops a service and then starts its replacement; there are no rolling updates.
-- **Nothing comes back by itself.** `up` does not restart a service that crashed, or any service after a reboot. Let the platform or an init system do that: `portler start` runs one service in the foreground, so they can watch it and start it again.
+- **Nothing comes back by itself.** `up` does not restart a service that crashed, or any service after a reboot, also not with `--prod` or `-d`.
 - **One machine per project.** Portler does not spread services over several servers.
 - **Kubernetes mode is for local clusters** (kind, k3d, minikube, Docker Desktop and the like). It refuses a context or API address it does not recognize as local, unless you allow it by its exact name (`PORTLER_ALLOW_K8S_CONTEXT` for the context, `PORTLER_ALLOW_K8S_ENDPOINT` for the API server URL). For a production cluster, [render plain manifests](/guide/kubernetes#rendering-production-release-manifests) from the same `portler.yml` and apply them with your own tools.
 

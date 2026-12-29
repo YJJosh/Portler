@@ -48,6 +48,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['portler up -d --share tailscale', 'reachable from your tailnet'],
     ],
     notes: [
+      'Nothing starts a service again after a crash or a reboot, also not with --prod. Use Docker Compose ("portler compose render --prod"), systemd or Cloudler for that.',
       '"up" refuses when a service it would start still runs. Use "portler restart" for that.',
       'Ctrl-C while "up" still starts things, also with -d (not "up k8s -d"), stops what this run started and frees its ports. What ran before stays.',
       'A git worktree or Workler clone gets its own copy of the "@" volumes on its first "up".',
@@ -100,7 +101,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Run',
     summary: 'Run one service in the foreground, for a container or PaaS',
     usage: ['start [service] [--prod] [--drain-ms <ms>]'],
-    about: "Runs one service's command in the foreground, on the port the environment gives it ($PORT), as a container entrypoint or a PaaS start command does. It writes nothing to .portler/.",
+    about: "Runs one service's command in the foreground, on the port the environment gives it ($PORT), as a container entrypoint or a PaaS start command does. It writes nothing to .portler/ and does not start the command again when it ends: the platform or systemd does.",
     flags: [
       ['--prod', 'Use the "prod:" overrides'],
       ['--drain-ms <ms>', 'After the command exits, wait up to <ms> for the rest of its process group (default 10000)'],
@@ -275,7 +276,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Deploy',
     summary: 'Write a Docker Compose file',
     usage: ['compose render [service...] [options]'],
-    about: 'Prints a Docker Compose file for the project on stdout.',
+    about: 'Prints a Docker Compose file for the project on stdout. With --prod or --release, Docker starts a crashed container again and limits its log.',
     flags: [
       ['--prod', 'Use the "prod:" overrides'],
       ['--release <path>', 'Render from a deploy.json release manifest: checks the sha256 of the portler.yml in it and pins its image digests'],

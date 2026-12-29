@@ -7,7 +7,7 @@ const packageVersion = (
 
 export default defineConfig({
   title: 'Portler',
-  description: 'Process runner with automatic port assignment and env resolution, from local development to production.',
+  description: 'Runs all services of a project on free ports: locally, in Docker or in Kubernetes.',
   base: '/Portler/',
   cleanUrls: true,
   lastUpdated: true,

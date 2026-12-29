@@ -167,6 +167,71 @@ Platform setup checklist:
 
 **Vercel:** Use `portler setup --prod` as the **Build Command**. Standard Vercel framework and serverless deployments do not run a persistent start command, so use Vercel's framework adapter and output settings rather than `portler start`. Only use `portler start api --prod` on hosting products that support a long-running process.
 
+### Keep it running with systemd {#keep-it-running-with-systemd}
+
+Portler does not start a service again after a crash or a reboot. On a server without Docker Compose or a platform, let systemd do that. Portler must stay in the foreground for it: no `-d`.
+
+**A whole stack in Docker.** `/etc/systemd/system/shop.service`:
+
+```ini
+[Unit]
+Description=shop
+Wants=network-online.target
+After=network-online.target docker.service
+StartLimitIntervalSec=15min
+StartLimitBurst=10
+
+[Service]
+User=shop
+WorkingDirectory=/srv/shop
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/portler up docker --prod --no-setup
+ExecStopPost=/usr/local/bin/portler down
+Restart=always
+RestartSec=5
+SuccessExitStatus=143
+KillMode=mixed
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target
+```
+
+**One service without Docker.** The same, with these lines instead (and without `ExecStopPost` and `docker.service`):
+
+```ini
+[Service]
+Environment=PORT=4000
+EnvironmentFile=/etc/shop/api.env
+ExecStart=/usr/local/bin/portler start api --prod
+RestartSec=1
+TimeoutStopSec=30
+```
+
+Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now shop`. The output is in `journalctl -u shop`.
+
+What the lines are for:
+
+| Line | Why |
+| --- | --- |
+| `User=` | The user that owns the project folder. For Docker it must be in the `docker` group, which is as powerful as root |
+| `Environment=PATH=` | systemd does not read your shell profile. `portler`, `docker` and (for the npm package) `node` must be on this path |
+| `--no-setup` | A restart should not build again. Run `portler setup docker --prod` when you deploy |
+| `StartLimit…` | systemd's own limit (5 starts in 10 seconds) never stops a stack that takes a few seconds to fail. This one gives up after 10 starts in 15 minutes. After the fix: `systemctl reset-failed shop`, then `systemctl start shop` |
+| `ExecStopPost=` | Removes containers that are left when Portler itself is killed (out of memory, `kill -9`). Without it, the next start refuses with `already running` |
+| `SuccessExitStatus=143` | Portler ends with 143 (128 + SIGTERM) after a clean stop, which systemd would call a failure |
+| `KillMode=mixed` | Only Portler gets SIGTERM, and passes it on. Otherwise systemd signals the app too, and an app that takes a second SIGTERM as "quit now" drops its open requests |
+| `TimeoutStopSec=` | Longer than your app needs to stop. Portler gives a container 10 seconds and `start` waits `--drain-ms` |
+
+Know this before you use it:
+
+- **One crash restarts the whole stack.** When a service of a foreground `up` ends, Portler stops the others, the database too, and systemd starts everything again. For a restart of only the crashed service, use a [rendered Compose file](/guide/docker#rendering-docker-compose).
+- **Use `systemctl stop`, not `portler down`.** `portler down` next to the unit stops the services, and systemd starts them again.
+- **A restart of Docker** ends the containers. The unit brings the stack back, unless Docker stays away until the start limit is reached (about a minute).
+- **When Portler itself is killed while it still starts services**, the next start waits up to 30 seconds for its lock.
+- **A service that runs but does not answer** is not restarted. systemd only sees that Portler runs.
+- **Ports** stay the same over restarts as long as they are free. When a reverse proxy points at one, set [`prefer_declared_port: true`](/guide/ports#preferring-the-declared-port).
+
 ### Required values and external services {#required-values-and-external-services}
 
 ```yaml

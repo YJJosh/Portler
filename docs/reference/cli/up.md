@@ -28,7 +28,7 @@ With service names, `up` starts only those services **and what they depend on**.
 | `--share <target>` | Make the stack reachable from other machines: `tailscale`, `tailscale-dns`, an IP address of this machine, or `none` ([sharing](/guide/sharing)); env fallback `PORTLER_SHARE`. With `--prod` only `--share none` is accepted |
 | `--image <service>=<image>` | Run that Docker service from this image instead of building it; repeatable ([prebuilt images](/guide/docker#prebuilt-images)) |
 | `--volume-set <name>` | Run against the `--<name>` variants of all managed `@` volumes ([volume sets](/guide/volumes#volume-sets)); env fallback `PORTLER_VOLUME_SET`. Not for `up k8s` |
-| `--prod` | Use production setup, command and env overrides. Not for `up k8s` |
+| `--prod` | Use production setup, command and env overrides. It does not start services again after a crash or a reboot ([systemd](/guide/setup-and-production#keep-it-running-with-systemd), [Compose](/guide/docker#what-docker-keeps-running-and-what-not)). Not for `up k8s` |
 | `--setup` | Run every plain setup step of the selection, dependencies and root included, ignoring receipts. `if_missing` steps still skip while their path exists. Not for `up k8s` |
 | `--no-setup` | Run no setup command on this machine (receipts are still reconciled); cannot be combined with `--setup`. Steps built into an image from [`runtime:`](/guide/runtimes#setup-steps-run-in-the-build) still run in that build. Not for `up k8s` |
 | `-f, --file <path>` | Use a specific portler.yml |

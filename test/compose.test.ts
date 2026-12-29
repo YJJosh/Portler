@@ -261,6 +261,7 @@ services:
     const db = services.db!;
     assert.equal(db.image, 'postgres:18-alpine');
     assert.deepEqual(db.expose, ['5432']);
+    assert.ok(db.restart === undefined && db.logging === undefined, 'a development render sets neither');
     assert.equal(db.ports, undefined);
     const dbEnv = db.environment as Record<string, string>;
     assert.equal(dbEnv.POSTGRES_USER, '${POSTGRES_USER:-app$$1}');
@@ -370,6 +371,8 @@ services:
     const api = services.api!;
     assert.deepEqual(api.command, ['sh', '-lc', 'exec npm start']);
     assert.equal(api.depends_on, undefined, 'dependency on excluded prod service is dropped');
+    assert.equal(api.restart, 'unless-stopped');
+    assert.deepEqual(api.logging, { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } });
 
     const apiEnv = api.environment as Record<string, string>;
     assert.equal(apiEnv.NODE_ENV, 'production');
@@ -526,6 +529,10 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.deepEqual(Object.keys(services), ['api', 'web']);
     assert.equal(services.api!.image, `docker.io/traefik/whoami@${API_DIGEST}`);
     assert.deepEqual(services.api!.expose, ['80']);
+    for (const service of [services.api!, services.web!]) {
+      assert.equal(service.restart, 'unless-stopped');
+      assert.deepEqual(service.logging, { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } });
+    }
     assert.equal(services.api!.ports, undefined);
     assert.equal(services.api!.healthcheck, undefined);
     assert.equal((services.api!.labels as Record<string, string>)['portler.proxy.routes'], '["/api"]');
