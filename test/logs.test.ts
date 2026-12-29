@@ -324,6 +324,32 @@ it('keeps the log of a running service at its limit, and stops with the service'
   assert.equal(await limiters(), '');
 });
 
+it('leaves the log of a new run alone that starts while the old one is moved', async (t) => {
+  const logPath = serviceLogPath(projectDir, 'api');
+  const logFd = openServiceLog(logPath);
+  await fs.writeFile(logPath, 'old\n'.repeat(1000));
+  // The new run takes over the name in the middle of the move: right after the copy.
+  const bin = path.join(projectDir, 'bin');
+  await fs.mkdir(bin);
+  await fs.writeFile(path.join(bin, 'cp'), `#!/bin/sh\n/bin/cp "$@"\nprintf 'new run\\n' > '${logPath}.next'\nmv '${logPath}.next' '${logPath}'\n`, { mode: 0o755 });
+  const previousPath = process.env.PATH;
+  t.after(() => (process.env.PATH = previousPath));
+  process.env.PATH = `${bin}:${previousPath}`;
+  const old = spawn('sleep 30', { shell: true, detached: true, stdio: 'ignore' });
+  try {
+    limitServiceLog(old.pid!, logPath, logFd, 1024, 0.05);
+    closeSync(logFd);
+    const names = async (): Promise<string> => (await fs.readdir(path.dirname(logPath))).join();
+    for (let until = Date.now() + 10_000; Date.now() < until && !((await fs.readFile(logPath, 'utf8')) === 'new run\n' && (await names()) === 'api.log'); ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(await fs.readFile(logPath, 'utf8'), 'new run\n');
+    assert.equal(await names(), 'api.log', 'no copy, link or older part of the old run stays');
+  } finally {
+    process.kill(-old.pid!, 'SIGKILL');
+  }
+});
+
 it('prints a log larger than one read and reads no further until a slow reader drains', async (t) => {
   const line = `${'x'.repeat(99)}\n`;
   await fs.writeFile(serviceLogPath(projectDir, 'api'), line.repeat(5_000));
