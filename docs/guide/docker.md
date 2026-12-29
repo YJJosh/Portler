@@ -137,6 +137,8 @@ A pin is recorded in `pids.json` and replayed: a `restart` of that service witho
 
 `up --prod` still runs the `setup:` steps of `portler.yml` on the host, so a server with no toolchain adds `--no-setup`. That skips every setup step, including a migration declared there, so keep such steps in the image or run them separately.
 
+Portler does not start these containers again after a crash or a reboot. For that, [render a Compose file](#rendering-docker-compose) or [use systemd](/guide/setup-and-production#keep-it-running-with-systemd).
+
 ## Rendering Docker Compose
 
 When a server or orchestrator deploys ordinary Docker Compose stacks, render a portable `compose.yaml` from `portler.yml` or a Cloudler-style `deploy.json` release manifest:
@@ -145,7 +147,23 @@ When a server or orchestrator deploys ordinary Docker Compose stacks, render a p
 portler compose render --prod --release deploy.json > compose.yaml
 ```
 
-The output is deterministic and secret-safe: it reads no host environment or `.env` files, verifies `portler.sha256` on `--release` inputs, pins release images by digest, emits fixed container ports with `expose:` (`/udp` for UDP services; no host ports published), turns `proxy:` routes into service labels (`portler.proxy.routes` is a JSON array, longest prefix first), adds release labels, and renders secrets as `${KEY:?required}`, also inside preset exports such as `${db.database_url}`. Under `--prod` or `--release`, managed `@` volumes use `portler-<name>--<volume>` (falling back to `deploy.json`'s `name` when `portler.yml` omits `name:`).
+The output is deterministic and secret-safe: it reads no host environment or `.env` files, verifies `portler.sha256` on `--release` inputs, pins release images by digest, emits fixed container ports with `expose:` (`/udp` for UDP services; no host ports published), turns `proxy:` routes into service labels (`portler.proxy.routes` is a JSON array, longest prefix first), adds release labels, lets Docker restart crashed containers and limits their logs, and renders secrets as `${KEY:?required}`, also inside preset exports such as `${db.database_url}`. Under `--prod` or `--release`, managed `@` volumes use `portler-<name>--<volume>` (falling back to `deploy.json`'s `name` when `portler.yml` omits `name:`).
+
+### What Docker keeps running, and what not
+
+With `--prod` or `--release` each service gets `restart: unless-stopped` and a log limit of 3 files of 10 MB. A render without them stays as it is.
+
+- **A crash or a reboot:** Docker starts the container again. After a reboot this needs the Docker service to start at boot (`systemctl enable docker`), and a container you stopped by hand stays stopped.
+- **No order after a reboot:** `depends_on` only counts for `docker compose up`. After a reboot, or when the database alone restarts, the app may run before its database. It must try the connection again, or exit so that Docker starts it again.
+- **A container that runs but does not answer** is not restarted. A failing healthcheck only marks it `unhealthy`.
+- **Logs:** the file names Docker's `json-file` log driver, because Docker refuses to start a container when the host's default driver (`journald`, `syslog`, `fluentd`) does not know the size options. If your server sends logs somewhere else, choose the driver in a second file, and Compose drops the size options with it:
+
+  ```yaml
+  # compose.override.yaml, used by: docker compose -f compose.yaml -f compose.override.yaml up -d
+  services:
+    api:
+      logging: { driver: journald }
+  ```
 
 A few details to keep in mind when moving from `up docker` to Compose:
 

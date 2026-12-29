@@ -15,6 +15,9 @@ const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Portler polls readiness every 500ms only during startup; Compose runs healthchecks for the container's lifetime.
 const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
 const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
+// The driver is named because Docker refuses to start a container when the host's default driver (journald, syslog,
+// fluentd) does not know these options. Docker and Podman both know json-file.
+const PRODUCTION_KEYS = { restart: 'unless-stopped', logging: { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } } };
 const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
 // deploy.json is untrusted: without ":" no URL credentials fit, without "$" Compose interpolates nothing, and no line breaks or controls.
 const RELEASE_LABEL_FIELDS = [
@@ -557,7 +560,7 @@ export function renderCompose(
 ): RenderedCompose {
   const warnings: string[] = [];
   const releaseName = options.releaseName ?? options.release?.name;
-  const withhold = config.production === true || releaseName !== undefined;
+  const deployed = config.production === true || releaseName !== undefined;
 
   if ((config.setup?.length ?? 0) > 0 && topLevelSetupMatters(config, selectedNames)) {
     const count = config.setup!.length;
@@ -574,7 +577,7 @@ export function renderCompose(
   const healthyServices = new Set<string>();
   for (const name of selectedNames) {
     const service = config.services[name]!;
-    const hc = renderHealthcheck(config, service, selectedNames, warnings, withhold);
+    const hc = renderHealthcheck(config, service, selectedNames, warnings, deployed);
     healthchecks.set(name, hc);
     if (hc && hc.disable !== true) healthyServices.add(name);
   }
@@ -601,11 +604,12 @@ export function renderCompose(
     }
 
     const composeService: UnknownMap = {};
-    const build = renderBuild(config, service, assignments, warnings, withhold);
+    const build = renderBuild(config, service, assignments, warnings, deployed);
     if (!build || docker.imageExplicit) {
       composeService.image = escapeComposeInterpolation(docker.image);
     }
     if (build) composeService.build = build;
+    if (deployed) Object.assign(composeService, structuredClone(PRODUCTION_KEYS));
     if (docker.containerNameExplicit) composeService.container_name = escapeComposeInterpolation(docker.containerName);
     if (docker.command !== undefined) {
       composeService.command = ['sh', '-lc', escapeComposeInterpolation(containerShellCommand(docker.command))];
@@ -614,7 +618,7 @@ export function renderCompose(
     const expose = renderExpose(service);
     if (expose) composeService.expose = expose;
 
-    const environment = renderServiceEnvironment(config, service, assignments, warnings, withhold);
+    const environment = renderServiceEnvironment(config, service, assignments, warnings, deployed);
     if (Object.keys(environment).length > 0) composeService.environment = environment;
 
     const deps = service.dependsOn

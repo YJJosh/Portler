@@ -21,6 +21,7 @@ portler compose render [service...] [--prod] [--release <path>] [--file <path>] 
   - labels each service that runs its pinned image with the release, so tools can tell which release runs (see [Release labels](#release-labels)).
 - Refuses a service whose image Portler builds from `runtime:`, which Docker Compose cannot build: pin it with `--image <service>=<image>` or `--release`.
 - With `--prod`, applies `prod:` overrides (`prod.services`, `prod.env`, `prod.command`, `prod.require`, `prod.setup`).
+- With `--prod` or `--release`, Docker starts a crashed container again and its log is limited (see [Mapping](#mapping)). A render without them has neither.
 - With service names, renders only those services and their dependencies.
 
 ## The deploy.json file
@@ -73,6 +74,7 @@ A minimal release manifest:
 | `deploy.json` `name`, `version`, `source.commit` | `portler.release.name`, `portler.release.version`, `portler.release.commit` labels on each service that runs its `images.<service>.ref` |
 | `proxy.url` and other references to the proxy | An error: no Portler proxy runs next to a Compose file. Give the address under `prod.env` ([details](/guide/proxy#referencing-the-proxy)) |
 | `proxy:` routes | Service labels on routed services (`portler.proxy.routes`, `portler.proxy.target_port`, plus optional `portler.proxy.port`, `portler.proxy.allowed_hosts`, `portler.proxy.trusted_proxies`) |
+| `--prod` or `--release` | `restart: unless-stopped` and `logging:` with the `json-file` driver, `max-size: 10m` and `max-file: 3` on every service ([what Docker does and does not do](/guide/docker#what-docker-keeps-running-and-what-not)) |
 | `setup:` steps | Omitted with a warning on stderr (Docker Compose cannot run host setup steps); no warning for the steps of a service built from `runtime:`, which run in its image build, nor for top-level `setup:` when one service is built from `runtime:` and the others run plain images ([details](/guide/docker)) |
 
 ## Release labels

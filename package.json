@@ -1,7 +1,7 @@
 {
   "name": "portler",
   "version": "0.9.0",
-  "description": "Process runner with automatic port assignment and env resolution, from local development to production.",
+  "description": "Runs all services of a project on free ports: locally, in Docker or in Kubernetes.",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
