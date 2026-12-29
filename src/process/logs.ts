@@ -22,9 +22,14 @@ export function olderLogPath(filePath: string): string {
 }
 
 // $1 the process group that writes the log, $2 the log, $3 its inode, $4 its limit in 512-byte blocks, $5 seconds
-// between two looks. A copy that fails (a full disk) still empties the log.
-const LIMIT_SCRIPT = `while kill -0 "-$1" 2>/dev/null && [ "$(find "$2" -inum "$3" 2>/dev/null)" ]; do
-  if [ "$(find "$2" -size "+$4" 2>/dev/null)" ]; then cp "$2" "$2.1"; : > "$2"; fi
+// between two looks. `mv` puts the finished copy in place, so nobody reads half of one and a link there is replaced, not
+// followed. A copy that fails (a full disk) still empties the log. The second inode check spares a new run's log.
+const LIMIT_SCRIPT = `ours() { [ "$(find "$1" -inum "$2" 2>/dev/null)" ]; }
+while kill -0 "-$1" 2>/dev/null && ours "$2" "$3"; do
+  if [ "$(find "$2" -size "+$4" 2>/dev/null)" ]; then
+    copy=$(mktemp "$2.XXXXXX") && cp "$2" "$copy" && ours "$2" "$3" && mv -f "$copy" "$2.1" || rm -f "$copy"
+    ours "$2" "$3" && : > "$2"
+  fi
   sleep "$5"
 done`;
 
@@ -51,8 +56,8 @@ export function openServiceLog(filePath: string): number {
   // Owner-only: services print secrets (connection strings, tokens) to their logs.
   const fd = openSync(tempPath, 'ax', PRIVATE_FILE_MODE);
   try {
-    renameSync(tempPath, filePath);
     rmSync(olderLogPath(filePath), { force: true });
+    renameSync(tempPath, filePath);
     return fd;
   } catch (error) {
     closeSync(fd);

@@ -164,8 +164,8 @@ function readFailed(serviceName: string, error: unknown): 1 {
   return 1;
 }
 
-/** Prints the last `lines` lines (all without) that were moved out of a full log, or those from `position` on. */
-async function printOlderLog(filePath: string, buffer: Buffer, printer: LinePrinter, lines: number | undefined, position = 0): Promise<void> {
+// Prints what was moved out of a full log: from where `startAt` says for a copy of that size.
+async function printOlderLog(filePath: string, buffer: Buffer, printer: LinePrinter, startAt: (older: FileHandle, size: number) => number | Promise<number>): Promise<void> {
   const older = await fs.open(olderLogPath(filePath), 'r').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null;
     throw error;
@@ -173,16 +173,22 @@ async function printOlderLog(filePath: string, buffer: Buffer, printer: LinePrin
   if (!older) return;
   try {
     const { size } = await older.stat();
-    await printRange(older, buffer, printer, lines === undefined ? position : (await tailStart(older, buffer, size, lines)).start, size);
+    await printRange(older, buffer, printer, await startAt(older, size), size);
   } finally {
     await older.close();
   }
 }
 
+// The copy may end inside a line that goes on in the log, where it is counted already.
+async function olderTailStart(older: FileHandle, buffer: Buffer, size: number, lines: number, logSize: number): Promise<number> {
+  const last = size > 0 && logSize > 0 ? (await older.read(buffer, 0, 1, size - 1), buffer[0]) : LF;
+  return (await tailStart(older, buffer, size, last === LF || last === CR ? lines : lines + 1)).start;
+}
+
 // Prints the older log's lines that `tail` asks for and returns where to start in the log itself.
 async function startOfLog(handle: FileHandle, filePath: string, buffer: Buffer, printer: LinePrinter, size: number, tail: number | undefined): Promise<number> {
   const { start, missing } = tail === undefined ? { start: 0, missing: undefined } : await tailStart(handle, buffer, size, tail);
-  if (missing !== 0) await printOlderLog(filePath, buffer, printer, missing);
+  if (missing !== 0) await printOlderLog(filePath, buffer, printer, (older, olderSize) => (missing === undefined ? 0 : olderTailStart(older, buffer, olderSize, missing, size)));
   return start;
 }
 
@@ -211,7 +217,7 @@ function fileGeneration(stats: Stats): string {
 }
 
 // Polls until the file cannot be read (then resolves to 1); a missing file is waited for. A restart replaces the
-// file, so start over on a new generation. A shrink: the full log was moved aside, so its rest is read there. Nothing of the `skip` generation is printed.
+// file, so start over on a new generation. Each move of a full log makes a new older file: its rest is read there. Nothing of the `skip` generation is printed.
 async function followLogFile(serviceName: string, filePath: string, tail: number | undefined, skip?: string): Promise<number> {
   const printer = createLinePrinter(serviceName, process.stdout);
   const buffer = Buffer.alloc(READ_CHUNK);
@@ -219,6 +225,7 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
   let firstTail = tail;
   let position = 0;
   let generation: string | undefined;
+  let olderGeneration: string | undefined;
 
   for (;;) {
     try {
@@ -230,16 +237,24 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
       });
       if (handle) {
         try {
+          const older = await fs.stat(olderLogPath(filePath)).catch(() => undefined);
           const stats = await logStats(handle, filePath);
           const currentGeneration = fileGeneration(stats);
+          const moved = older !== undefined && fileGeneration(older) !== olderGeneration;
           if (currentGeneration === skip) {
             position = stats.size;
           } else if (currentGeneration !== generation) {
             // Do not merge an old run's trailing partial line into the new run.
             printer.flush();
             position = await startOfLog(handle, filePath, buffer, printer, stats.size, firstTail);
+            olderGeneration = older && fileGeneration(older);
+          } else if (moved && stats.size < older.size) {
+            // Not before the log was emptied, or its lines would show twice.
+            const readTo = position;
+            await printOlderLog(filePath, buffer, printer, () => readTo);
+            position = 0;
+            olderGeneration = fileGeneration(older);
           } else if (stats.size < position) {
-            await printOlderLog(filePath, buffer, printer, undefined, position);
             position = 0;
           }
           generation = currentGeneration;

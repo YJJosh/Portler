@@ -12,6 +12,7 @@ import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { PROXY_SERVICE_NAME } from '../src/constants.ts';
 import { releasePorts } from '../src/ports/index.ts';
+import { lastLogLines } from '../src/readiness/index.ts';
 import { limitServiceLog, olderLogPath, openServiceLog, serviceLogPath } from '../src/process/logs.ts';
 import { stopServices } from '../src/process/index.ts';
 import { spawnService } from '../src/process/spawn.ts';
@@ -113,9 +114,20 @@ it('follows equal-length and larger replacements made entirely between polls, an
     await fs.writeFile(logPath, 'D\n');
     await nextPoll();
     assert.ok(output.endsWith('[api] extra\n[api] not read yet\n[api] D\n'), output);
-    await fs.rm(olderLogPath(logPath));
+    // Moved, and longer again than what was printed of it, all between two looks.
+    await fs.appendFile(logPath, 'more\n'.repeat(20));
+    await fs.copyFile(logPath, `${logPath}.copy`);
+    await fs.rename(`${logPath}.copy`, olderLogPath(logPath));
+    await fs.writeFile(logPath, 'E\n'.repeat(10));
+    await nextPoll();
+    assert.ok(output.endsWith(`[api] D\n${'[api] more\n'.repeat(20)}${'[api] E\n'.repeat(10)}`), output);
+    output = '';
+    await fs.writeFile(logPath, 'D\n');
+    await nextPoll();
+    assert.equal(String(output), '[api] D\n', 'emptied by hand: nothing is printed twice');
     await fs.appendFile(logPath, 'tail');
     await nextPoll();
+    await fs.rm(olderLogPath(logPath));
     await fs.writeFile(`${logPath}.new`, 'EEE\n');
     await fs.rename(`${logPath}.new`, logPath);
     await nextPoll();
@@ -263,9 +275,12 @@ it('prints the lines moved out of a full log before those in it, also for --tail
   await fs.writeFile(logPath, 'two\nd\n');
   assert.equal((await runLogs(t, ['api'])).output, '[api] a\n[api] b\n[api] cut in two\n[api] d\n');
   assert.equal((await runLogs(t, ['api', '--tail', '1'])).output, '[api] d\n');
+  assert.equal((await runLogs(t, ['api', '--tail', '3'])).output, '[api] b\n[api] cut in two\n[api] d\n');
   await fs.writeFile(logPath, '');
   await fs.writeFile(olderLogPath(logPath), 'a\nb\nc\n');
   assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] b\n[api] c\n');
+  await fs.writeFile(logPath, 'd\n');
+  assert.deepEqual(lastLogLines(logPath, 3), ['b', 'c', 'd'], 'as a failed start shows them');
 });
 
 it('keeps the log of a running service at its limit, and stops with the service', async () => {
@@ -281,6 +296,9 @@ it('keeps the log of a running service at its limit, and stops with the service'
     return text.split('\n').filter((line) => line.includes('portler-log-limit') && line.includes(logPath)).join('\n');
   };
   try {
+    // A link where the older part goes is replaced, not written through.
+    await fs.writeFile(path.join(projectDir, 'private.txt'), 'untouched');
+    await fs.symlink(path.join(projectDir, 'private.txt'), olderLogPath(logPath));
     limitServiceLog(writer.pid!, logPath, logFd, 64 * 1024, 0.05);
     closeSync(logFd);
     let turns = 0;
@@ -295,6 +313,7 @@ it('keeps the log of a running service at its limit, and stops with the service'
     assert.equal(turns, 3);
     assert.equal((await fs.stat(olderLogPath(logPath))).mode & 0o777, 0o600);
     assert.match(await fs.readFile(olderLogPath(logPath), 'utf8'), /line \d+\nline \d+\n/);
+    assert.equal(await fs.readFile(path.join(projectDir, 'private.txt'), 'utf8'), 'untouched');
     assert.notEqual(await limiters(), '');
   } finally {
     process.kill(-writer.pid!, 'SIGKILL');
