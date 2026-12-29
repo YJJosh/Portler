@@ -169,14 +169,14 @@ Platform setup checklist:
 
 ### Keep it running with systemd {#keep-it-running-with-systemd}
 
-Portler does not start a service again after a crash or a reboot. On a server without Docker Compose or a platform, let systemd do that. Portler must stay in the foreground for it: no `-d`.
+Portler does not start a service again after a crash or a reboot. On a server without Docker Compose or a platform, let systemd do that. Portler must stay in the foreground for it: no `-d`. Replace `/usr/local/bin/portler` with what `command -v portler` prints for the unit's user: the [install script](/guide/install) puts it in `~/.local/bin`.
 
 **A whole stack in Docker.** `/etc/systemd/system/shop.service`:
 
 ```ini
 [Unit]
 Description=shop
-Wants=network-online.target
+Wants=network-online.target docker.service
 After=network-online.target docker.service
 StartLimitIntervalSec=15min
 StartLimitBurst=10
@@ -204,7 +204,6 @@ WantedBy=multi-user.target
 Environment=PORT=4000
 EnvironmentFile=/etc/shop/api.env
 ExecStart=/usr/local/bin/portler start api --prod
-RestartSec=1
 TimeoutStopSec=30
 ```
 
@@ -215,9 +214,9 @@ What the lines are for:
 | Line | Why |
 | --- | --- |
 | `User=` | The user that owns the project folder. For Docker it must be in the `docker` group, which is as powerful as root |
-| `Environment=PATH=` | systemd does not read your shell profile. `portler`, `docker` and (for the npm package) `node` must be on this path |
-| `--no-setup` | A restart should not build again. Run `portler setup docker --prod` when you deploy |
-| `StartLimit…` | systemd's own limit (5 starts in 10 seconds) never stops a stack that takes a few seconds to fail. This one gives up after 10 starts in 15 minutes. After the fix: `systemctl reset-failed shop`, then `systemctl start shop` |
+| `Environment=PATH=` | systemd does not read your shell profile. `docker` and (for the npm package of Portler) `node` must be on this path |
+| `--no-setup` | Runs no setup step on this machine at a restart: run `portler setup docker --prod` when you deploy. Images with `build:` or `runtime:` are still built at every start. [Pin them](/guide/docker#prebuilt-images) with `--image api=…@sha256:…` to avoid that |
+| `StartLimit…` | systemd's own limit (5 starts in 10 seconds) never stops a stack that takes a few seconds to fail. This one gives up after 10 starts in 15 minutes, so after about a minute when the app fails at once. After the fix: `systemctl reset-failed shop`, then `systemctl start shop` |
 | `ExecStopPost=` | Removes containers that are left when Portler itself is killed (out of memory, `kill -9`). Without it, the next start refuses with `already running` |
 | `SuccessExitStatus=143` | Portler ends with 143 (128 + SIGTERM) after a clean stop, which systemd would call a failure |
 | `KillMode=mixed` | Only Portler gets SIGTERM, and passes it on. Otherwise systemd signals the app too, and an app that takes a second SIGTERM as "quit now" drops its open requests |
@@ -226,8 +225,9 @@ What the lines are for:
 Know this before you use it:
 
 - **One crash restarts the whole stack.** When a service of a foreground `up` ends, Portler stops the others, the database too, and systemd starts everything again. For a restart of only the crashed service, use a [rendered Compose file](/guide/docker#rendering-docker-compose).
+- **The unit owns this folder's stack.** `ExecStopPost` stops everything Portler runs from it, also what you started there by hand. Use another checkout for that.
 - **Use `systemctl stop`, not `portler down`.** `portler down` next to the unit stops the services, and systemd starts them again.
-- **A restart of Docker** ends the containers. The unit brings the stack back, unless Docker stays away until the start limit is reached (about a minute).
+- **A restart of Docker** ends the containers. The unit brings the stack back, and starts Docker when it is stopped.
 - **When Portler itself is killed while it still starts services**, the next start waits up to 30 seconds for its lock.
 - **A service that runs but does not answer** is not restarted. systemd only sees that Portler runs.
 - **Ports** stay the same over restarts as long as they are free. When a reverse proxy points at one, set [`prefer_declared_port: true`](/guide/ports#preferring-the-declared-port).

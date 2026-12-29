@@ -721,6 +721,9 @@ describe('portler compose render --release round trip & determinism', () => {
     assert.deepEqual(services.api!.labels, release);
     assert.deepEqual(services.web!.labels, { 'portler.proxy.routes': '["/"]', 'portler.proxy.target_port': '80', ...release });
     assert.equal(services.db!.labels, undefined, 'a service the release does not pin gets no labels');
+    for (const service of Object.values(services)) {
+      assert.ok(service.restart === 'unless-stopped' && service.logging, 'a release render restarts and limits logs without --prod');
+    }
     assert.deepEqual(v1.parsed.volumes, { data: { name: 'portler-shop--data', labels: { 'portler.project': 'shop', 'portler.volume': 'data' } } });
     assert.equal(v1.parsed.networks, undefined);
     assert.equal(v1.stderr.includes('portler.release'), false, v1.stderr);

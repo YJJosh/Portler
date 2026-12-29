@@ -48,7 +48,7 @@ const COMMANDS: Record<string, CommandHelp> = {
       ['portler up -d --share tailscale', 'reachable from your tailnet'],
     ],
     notes: [
-      'Nothing starts a service again after a crash or a reboot, also not with --prod. Use Docker Compose ("portler compose render --prod"), systemd or Cloudler for that.',
+      'Portler does not start a service on this machine or in Docker again after a crash or a reboot, also not with --prod. Use Docker Compose ("portler compose render --prod"), systemd or Cloudler for that.',
       '"up" refuses when a service it would start still runs. Use "portler restart" for that.',
       'Ctrl-C while "up" still starts things, also with -d (not "up k8s -d"), stops what this run started and frees its ports. What ran before stays.',
       'A git worktree or Workler clone gets its own copy of the "@" volumes on its first "up".',

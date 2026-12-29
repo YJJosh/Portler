@@ -70,7 +70,7 @@ Today Portler is mostly for development. It can run a production app on one serv
 | --- | --- |
 | Developer machine | `portler up`, in as many checkouts side by side as you like |
 | CI runner | The same `portler up`, see [CI](/guide/ci) |
-| Server with Docker Compose | [`portler compose render --prod`](/reference/cli/compose-render) writes the Compose file; Docker starts the containers again |
+| Server with Docker Compose | [`portler compose render --prod`](/reference/cli/compose-render) writes the Compose file; Docker starts the containers again. The file publishes no host ports and runs no Portler proxy: add `ports:` or your own reverse proxy in a second Compose file |
 | Server with systemd | A unit that runs `portler up docker --prod` or `portler start <service> --prod`, see [Keep it running with systemd](/guide/setup-and-production#keep-it-running-with-systemd) |
 | Platform with a start command | `portler start <service> --prod` |
 
