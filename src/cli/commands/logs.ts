@@ -212,6 +212,10 @@ async function printLogFile(serviceName: string, filePath: string, tail: number 
   return 0;
 }
 
+async function olderStats(filePath: string): Promise<Stats | undefined> {
+  return fs.stat(olderLogPath(filePath)).catch(() => undefined);
+}
+
 function fileGeneration(stats: Stats): string {
   return `${stats.dev}:${stats.ino}:${stats.birthtimeMs}`;
 }
@@ -237,7 +241,7 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
       });
       if (handle) {
         try {
-          const older = await fs.stat(olderLogPath(filePath)).catch(() => undefined);
+          const older = await olderStats(filePath);
           const stats = await logStats(handle, filePath);
           const currentGeneration = fileGeneration(stats);
           const moved = older !== undefined && fileGeneration(older) !== olderGeneration;
@@ -254,7 +258,8 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
             await printOlderLog(filePath, buffer, printer, () => readTo);
             position = 0;
             olderGeneration = fileGeneration(older);
-          } else if (stats.size < position) {
+          } else if (stats.size < position && (await olderStats(filePath))?.ino === older?.ino) {
+            // Emptied by hand. A move that just happened is read at the next look instead.
             position = 0;
           }
           generation = currentGeneration;
