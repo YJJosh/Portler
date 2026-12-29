@@ -236,7 +236,7 @@ versions:
     await assert.rejects(loadConfig(await project({ 'p.yml': 'image: acme/db:${version}\n', 'portler.yml': 'services: {db: {use: ./p.yml}}' })), /uses \$\{version\} but lists no versions/);
     await assert.rejects(
       loadConfig(await project({ 'p.yml': 'image: x\nversions:\n  "1": {}\n  "2":\n    k8s: {replicas: 2}\n', 'portler.yml': 'services: {db: {use: ./p.yml@1}}' })),
-      /^Error: versions\.2\.k8s\.replicas in preset \.\/p\.yml@1 \(services\.db\.use\) is not a portler\.yml key anymore: /,
+      /^Error: versions\.2\.k8s\.replicas in preset \.\/p\.yml \(services\.db\.use\) is not a portler\.yml key anymore: /,
     );
   });
 });
