@@ -208,10 +208,10 @@ A few details to note:
 kubectl scale deployment/api --replicas=3     # or a HorizontalPodAutoscaler, or a kustomize patch
 ```
 
-A service that mounts a volume is rendered with `replicas: 1`: these volumes can be used by one pod only.
+A service that mounts a `PersistentVolumeClaim` is rendered with `replicas: 1`, because Portler's claims are for one pod only.
 
 ::: warning Moving from `k8s.replicas`
-Portler 0.9 and older had `k8s.replicas`. Remove it from `portler.yml`. The first `kubectl apply` after that sets the Deployment back to one pod, because the number is gone from the manifest: set it again right after, once.
+Portler 0.9 and older had `k8s.replicas`. Remove it from `portler.yml`. They also wrote `replicas` into every rendered Deployment, `1` without the key. So the first `kubectl apply` of a new render sets each Deployment back to one pod, because the number is gone from the manifest: set it again right after, once.
 :::
 
 See [`portler k8s render`](/reference/cli/k8s-render) for the full flag and mapping reference.

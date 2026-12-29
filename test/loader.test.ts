@@ -157,6 +157,8 @@ describe('loadConfig', () => {
       ['services:\n  api:\n    command: x\n    port: 1e20\n', /services\.api\.port must be a port between 1 and 65535, got 100000000000000000000$/],
       ['services:\n  api:\n    command: x\n    port: 3000\n    port_env: [app.port]\n', /port_env "app\.port" is not an env variable name/],
       ['services:\n  api:\n    image: example/api\n    k8s:\n      replicas: 2\n', /services\.api\.k8s\.replicas is not a portler\.yml key anymore: .*Remove it, and set the number in the cluster \("kubectl scale .*or in the tool that deploys/],
+      ['services:\n  api:\n    command: x\n    port: 3000\n    healthcheck: {timeout_ms: 9007199254740992}\n', /timeout_ms must be between -9007199254740991 and 9007199254740991, got 9007199254740992/],
+      ['services:\n  api:\n    command: x\n    port: 3000\n    healthcheck: {timeout_ms: -9007199254740992}\n', /timeout_ms must be between -9007199254740991 and 9007199254740991, got -9007199254740992/],
     ];
     for (const [yaml, error] of cases) {
       await assert.rejects(loadConfig(await makeProject({ 'portler.yml': yaml })), error, yaml);
