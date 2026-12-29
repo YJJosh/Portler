@@ -5,7 +5,7 @@ import fs, { type FileHandle } from 'node:fs/promises';
 import { loadConfig } from '../../config/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { type ClusterInfo, deployedK8sServices, launchCluster, launchedServices, podLogsArgs, readLaunchContext } from '../../k8s/index.ts';
-import { createLinePrinter, inspectResource, type LinePrinter, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath, SERVICE_LABEL } from '../../process/index.ts';
+import { createLinePrinter, inspectResource, type LinePrinter, olderLogPath, ownershipVerdict, prefixStream, readPids, serviceLiveness, serviceLogPath, SERVICE_LABEL } from '../../process/index.ts';
 import { closablePipe } from '../../process/relay.ts';
 import { runCommand } from '../../util/exec.ts';
 import { sleep } from '../../util/sleep.ts';
@@ -93,10 +93,11 @@ const CR = 0x0d;
 
 /**
  * Where the last `lines` lines start, counted as `createLinePrinter` prints them: a run of `\r` alone also ends a
- * line, and neither an empty redraw nor the empty end after a final line end counts.
+ * line, and neither an empty redraw nor the empty end after a final line end counts. `missing`: how many of the lines
+ * the file does not have.
  */
-async function tailStart(handle: FileHandle, buffer: Buffer, size: number, lines: number): Promise<number> {
-  if (lines === 0) return size;
+async function tailStart(handle: FileHandle, buffer: Buffer, size: number, lines: number): Promise<{ start: number; missing: number }> {
+  if (lines === 0) return { start: size, missing: 0 };
   let found = 0;
   // The line to the right of the scan: its length so far and the kind of line end after it.
   let length = 0;
@@ -117,14 +118,15 @@ async function tailStart(handle: FileHandle, buffer: Buffer, size: number, lines
       }
       if (length > 0 || endedBy === 'lf') {
         found += 1;
-        if (found === lines) return start + index + 1;
+        if (found === lines) return { start: start + index + 1, missing: 0 };
       }
       length = 0;
       endedBy = byte === LF ? 'lf' : 'cr';
     }
     end = start;
   }
-  return 0;
+  if (length > 0 || endedBy === 'lf') found += 1;
+  return { start: 0, missing: lines - found };
 }
 
 let stdoutDrain: Promise<unknown> | undefined;
@@ -162,6 +164,28 @@ function readFailed(serviceName: string, error: unknown): 1 {
   return 1;
 }
 
+/** Prints the last `lines` lines (all without) that were moved out of a full log, or those from `position` on. */
+async function printOlderLog(filePath: string, buffer: Buffer, printer: LinePrinter, lines: number | undefined, position = 0): Promise<void> {
+  const older = await fs.open(olderLogPath(filePath), 'r').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!older) return;
+  try {
+    const { size } = await older.stat();
+    await printRange(older, buffer, printer, lines === undefined ? position : (await tailStart(older, buffer, size, lines)).start, size);
+  } finally {
+    await older.close();
+  }
+}
+
+// Prints the older log's lines that `tail` asks for and returns where to start in the log itself.
+async function startOfLog(handle: FileHandle, filePath: string, buffer: Buffer, printer: LinePrinter, size: number, tail: number | undefined): Promise<number> {
+  const { start, missing } = tail === undefined ? { start: 0, missing: undefined } : await tailStart(handle, buffer, size, tail);
+  if (missing !== 0) await printOlderLog(filePath, buffer, printer, missing);
+  return start;
+}
+
 // Resolves to 1 when the file cannot be read. A file gone since the lookup has nothing to show.
 async function printLogFile(serviceName: string, filePath: string, tail: number | undefined): Promise<number> {
   const printer = createLinePrinter(serviceName, process.stdout);
@@ -170,7 +194,7 @@ async function printLogFile(serviceName: string, filePath: string, tail: number 
     const handle = await fs.open(filePath, 'r');
     try {
       const { size } = await logStats(handle, filePath);
-      await printRange(handle, buffer, printer, tail === undefined ? 0 : await tailStart(handle, buffer, size, tail), size);
+      await printRange(handle, buffer, printer, await startOfLog(handle, filePath, buffer, printer, size, tail), size);
     } finally {
       await handle.close();
     }
@@ -187,7 +211,7 @@ function fileGeneration(stats: Stats): string {
 }
 
 // Polls until the file cannot be read (then resolves to 1); a missing file is waited for. A restart replaces the
-// file, so start over on a new generation or a shrink. Nothing of the `skip` generation is printed.
+// file, so start over on a new generation. A shrink: the full log was moved aside, so its rest is read there. Nothing of the `skip` generation is printed.
 async function followLogFile(serviceName: string, filePath: string, tail: number | undefined, skip?: string): Promise<number> {
   const printer = createLinePrinter(serviceName, process.stdout);
   const buffer = Buffer.alloc(READ_CHUNK);
@@ -210,10 +234,13 @@ async function followLogFile(serviceName: string, filePath: string, tail: number
           const currentGeneration = fileGeneration(stats);
           if (currentGeneration === skip) {
             position = stats.size;
-          } else if (currentGeneration !== generation || stats.size < position) {
+          } else if (currentGeneration !== generation) {
             // Do not merge an old run's trailing partial line into the new run.
             printer.flush();
-            position = firstTail === undefined ? 0 : await tailStart(handle, buffer, stats.size, firstTail);
+            position = await startOfLog(handle, filePath, buffer, printer, stats.size, firstTail);
+          } else if (stats.size < position) {
+            await printOlderLog(filePath, buffer, printer, undefined, position);
+            position = 0;
           }
           generation = currentGeneration;
           position = await printRange(handle, buffer, printer, position, stats.size);

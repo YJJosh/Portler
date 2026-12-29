@@ -3,7 +3,7 @@ import path from 'node:path';
 import { managedVolumeMount, managedVolumeName, normalizeVolumeToken, volumeFullName, volumeLabelArgs, volumeScope } from '../config/index.ts';
 import { buildGeneratedEnv, exportEnvReader, isHostEnvKey, PORTLER_INTERNAL_ENV_KEYS, resolveEnvValue, serviceViewer } from '../env/index.ts';
 import { serviceTransport, transportProtocols } from '../ports/transport.ts';
-import { IMAGE_UID } from '../constants.ts';
+import { CONTAINER_LOG_OPTIONS, IMAGE_UID } from '../constants.ts';
 import { containerEngine, containerEngineCommand, engineImage, selinuxRelabel } from './engine.ts';
 import { CONTAINER_STOP_SECONDS, dockerLabelArgs, PROJECT_LABEL, SERVICE_LABEL } from './ownership.ts';
 import type { Assignments, DockerConfig, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
@@ -285,6 +285,16 @@ function dockerBuildCommand(config: PortlerConfig, service: ServiceConfig): stri
   return `( ${exports}exec ${envPrefix}${command} )`;
 }
 
+// Limits what the engine keeps of the container's output. Docker refuses to start a container when its log driver does
+// not know the options, so the host's driver decides, and a host that logs elsewhere keeps doing so. Podman takes
+// max-size with every driver and has no max-file.
+function logLimitWord(): string {
+  if (containerEngine() === 'podman') return `--log-opt max-size=${CONTAINER_LOG_OPTIONS['max-size']}`;
+  const flags = Object.entries(CONTAINER_LOG_OPTIONS).map(([key, value]) => `--log-opt ${key}=${value}`).join(' ');
+  const template = `{{if or (eq .LoggingDriver "json-file") (eq .LoggingDriver "local")}}${flags}{{end}}`;
+  return `$(${cli()} info --format ${shellQuote(template)} 2>/dev/null)`;
+}
+
 function dockerRunCommand(
   config: PortlerConfig,
   service: ServiceConfig,
@@ -296,12 +306,9 @@ function dockerRunCommand(
   const docker = service.docker;
   if (!docker) throw new Error(`service "${service.name}" is not a Docker service`);
 
+  // Tools that wrap the engine command match on this start; every other option comes after it.
+  const start = [containerEngineCommand(), 'run', '--rm', '--name', docker.containerName];
   const args = [
-    containerEngineCommand(),
-    'run',
-    '--rm',
-    '--name',
-    docker.containerName,
     ...dockerLabelArgs(config.projectDir, service.name),
     '--network',
     config.dockerNetwork,
@@ -344,7 +351,7 @@ function dockerRunCommand(
     args.push('sh', '-lc', containerShellCommand(docker.command));
   }
 
-  const command = args.map(shellQuote).join(' ');
+  const command = [...start.map(shellQuote), logLimitWord(), ...args.map(shellQuote)].join(' ');
   if (inFile.length === 0) return command;
   // A here-document, so the shell writes the values itself: no file stays behind, and the command line holds only names.
   // Docker and Podman take the rest of a `KEY=value` line as the value, unchanged (Podman 4.7.0 alone reads quotes and `#` as syntax).

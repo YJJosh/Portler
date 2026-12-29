@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { closeSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +12,7 @@ import { startPhase } from '../src/cli/commands/up.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { PROXY_SERVICE_NAME } from '../src/constants.ts';
 import { releasePorts } from '../src/ports/index.ts';
-import { serviceLogPath } from '../src/process/logs.ts';
+import { limitServiceLog, olderLogPath, openServiceLog, serviceLogPath } from '../src/process/logs.ts';
 import { stopServices } from '../src/process/index.ts';
 import { spawnService } from '../src/process/spawn.ts';
 import { withLifecycleLock } from '../src/state/lock.ts';
@@ -106,9 +108,12 @@ it('follows equal-length and larger replacements made entirely between polls, an
     await nextPoll();
     assert.equal(String(output), '[api] AAA\n[api] BBB\n[api] CCC\n[api] extra\n');
 
+    await fs.appendFile(logPath, 'not read yet\n');
+    await fs.copyFile(logPath, olderLogPath(logPath));
     await fs.writeFile(logPath, 'D\n');
     await nextPoll();
-    assert.ok(output.endsWith('[api] D\n'));
+    assert.ok(output.endsWith('[api] extra\n[api] not read yet\n[api] D\n'), output);
+    await fs.rm(olderLogPath(logPath));
     await fs.appendFile(logPath, 'tail');
     await nextPoll();
     await fs.writeFile(`${logPath}.new`, 'EEE\n');
@@ -250,6 +255,52 @@ it('prints only the last --tail lines, also when they start in an earlier read',
   assert.equal((await runLogs(t, ['api', '--tail', '99999'])).output.split('\n').length - 1, 30_000);
   await fs.writeFile(serviceLogPath(projectDir, 'api'), 'a\nb\npartial');
   assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] b\n[api] partial\n');
+});
+
+it('prints the lines moved out of a full log before those in it, also for --tail', async (t) => {
+  const logPath = serviceLogPath(projectDir, 'api');
+  await fs.writeFile(olderLogPath(logPath), 'a\nb\ncut in ');
+  await fs.writeFile(logPath, 'two\nd\n');
+  assert.equal((await runLogs(t, ['api'])).output, '[api] a\n[api] b\n[api] cut in two\n[api] d\n');
+  assert.equal((await runLogs(t, ['api', '--tail', '1'])).output, '[api] d\n');
+  await fs.writeFile(logPath, '');
+  await fs.writeFile(olderLogPath(logPath), 'a\nb\nc\n');
+  assert.equal((await runLogs(t, ['api', '--tail', '2'])).output, '[api] b\n[api] c\n');
+});
+
+it('keeps the log of a running service at its limit, and stops with the service', async () => {
+  const logPath = serviceLogPath(projectDir, 'api');
+  await fs.writeFile(olderLogPath(logPath), 'an earlier run\n');
+  const logFd = openServiceLog(logPath);
+  await assert.rejects(fs.stat(olderLogPath(logPath)), { code: 'ENOENT' });
+  const writer = spawn('i=0; while :; do i=$((i + 1)); echo "line $i"; [ $((i % 200)) -ne 0 ] || sleep 0.02; done', { shell: true, detached: true, stdio: ['ignore', logFd, logFd] });
+  const limiters = async (): Promise<string> => {
+    const ps = spawn('ps', ['-A', '-ww', '-o', 'args='], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let text = '';
+    for await (const chunk of ps.stdout) text += String(chunk);
+    return text.split('\n').filter((line) => line.includes('portler-log-limit') && line.includes(logPath)).join('\n');
+  };
+  try {
+    limitServiceLog(writer.pid!, logPath, logFd, 64 * 1024, 0.05);
+    closeSync(logFd);
+    let turns = 0;
+    let inode: number | undefined;
+    for (let last = 0, until = Date.now() + 20_000; turns < 3 && Date.now() < until; ) {
+      const { size, ino } = await fs.stat(logPath);
+      if (size < last) turns += 1;
+      last = size;
+      assert.equal(ino, (inode ??= ino), 'the service keeps writing to the same file');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(turns, 3);
+    assert.equal((await fs.stat(olderLogPath(logPath))).mode & 0o777, 0o600);
+    assert.match(await fs.readFile(olderLogPath(logPath), 'utf8'), /line \d+\nline \d+\n/);
+    assert.notEqual(await limiters(), '');
+  } finally {
+    process.kill(-writer.pid!, 'SIGKILL');
+  }
+  for (let until = Date.now() + 10_000; (await limiters()) !== '' && Date.now() < until; ) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await limiters(), '');
 });
 
 it('prints a log larger than one read and reads no further until a slow reader drains', async (t) => {

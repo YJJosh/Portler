@@ -139,6 +139,12 @@ A pin is recorded in `pids.json` and replayed: a `restart` of that service witho
 
 Portler does not start these containers again after a crash or a reboot. For that, [render a Compose file](#rendering-docker-compose) or [use systemd](/guide/setup-and-production#keep-it-running-with-systemd).
 
+## Container logs
+
+`up` starts each container with a log limit of 3 files of 10 MB, in every mode that runs a container in Docker. It replaces a `max-size` or `max-file` from Docker's `daemon.json`. When your Docker sends logs somewhere else (a default driver other than `json-file` or `local`, such as `journald`), Portler sets no limit and leaves that to your setup. Podman gets one limit of 10 MB, since it keeps one file.
+
+A detached run also writes the output to `.portler/logs/`, which has [its own limit](/reference/cli/logs).
+
 ## Rendering Docker Compose
 
 When a server or orchestrator deploys ordinary Docker Compose stacks, render a portable `compose.yaml` from `portler.yml` or a Cloudler-style `deploy.json` release manifest:

@@ -1,4 +1,5 @@
 // Deterministic Docker Compose renderer for `portler compose render`.
+import { CONTAINER_LOG_OPTIONS } from '../constants.ts';
 import { envEntrySecret, envEntrySource, isEnvSpec, isGenerated, mergeEnvMaps } from '../config/env-spec.ts';
 import { PROJECT_NAME_BOUNDARY, volumeFullName, volumeScope } from '../config/naming.ts';
 import { managedVolumeName, normalizeVolumeToken } from '../config/volumes.ts';
@@ -17,7 +18,7 @@ const MIN_COMPOSE_HEALTHCHECK_INTERVAL_MS = 5_000;
 const MAX_COMPOSE_HEALTHCHECK_TIMEOUT_MS = 5_000;
 // The driver is named because Docker refuses to start a container when the host's default driver (journald, syslog,
 // fluentd) does not know these options. Docker and Podman both know json-file.
-const PRODUCTION_KEYS = { restart: 'unless-stopped', logging: { driver: 'json-file', options: { 'max-size': '10m', 'max-file': '3' } } };
+const PRODUCTION_KEYS = { restart: 'unless-stopped', logging: { driver: 'json-file', options: CONTAINER_LOG_OPTIONS } };
 const COMPOSE_PLACEHOLDER = /\$\{[A-Za-z_][A-Za-z0-9_]*(?:(?::-|-|:\?|\?)[^{}]*)?\}/g;
 // deploy.json is untrusted: without ":" no URL credentials fit, without "$" Compose interpolates nothing, and no line breaks or controls.
 const RELEASE_LABEL_FIELDS = [

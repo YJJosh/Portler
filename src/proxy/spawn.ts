@@ -3,7 +3,7 @@ import type { ChildProcess, StdioOptions } from 'node:child_process';
 import { closeSync } from 'node:fs';
 import { PROXY_SERVICE_NAME } from '../constants.ts';
 import { startIdentity } from '../process/identity.ts';
-import { openServiceLog, prefixStream } from '../process/logs.ts';
+import { limitServiceLog, openServiceLog, prefixStream } from '../process/logs.ts';
 import { selfCommand } from '../process/self.ts';
 import type { Assignments, PidServiceInfo, PortlerConfig, ProxyConfig, ServiceAssignment, ShareSettings } from '../types/index.ts';
 import { isWildcardHost } from '../share/tailnet.ts';
@@ -62,7 +62,10 @@ export function spawnProxy(
   const stdio: StdioOptions = attachLogs ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', logFd ?? 'ignore', logFd ?? 'ignore', 'ipc'];
   // Its own process group, so stopServices can signal -pid, in foreground mode too (see spawnService).
   const child = spawn(self.file, self.args, { detached: true, stdio });
-  if (logFd !== undefined) closeSync(logFd);
+  if (logFd !== undefined) {
+    if (child.pid !== undefined) limitServiceLog(child.pid, logFilePath!, logFd);
+    closeSync(logFd);
+  }
 
   if (attachLogs) {
     if (child.stdout) prefixStream(PROXY_SERVICE_NAME, child.stdout, process.stdout);

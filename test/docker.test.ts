@@ -163,6 +163,7 @@ describe('dockerShellCommand', () => {
     assert.equal(
       parts[4],
       'docker run --rm --name db-container ' +
+        '$(docker info --format \'{{if or (eq .LoggingDriver "json-file") (eq .LoggingDriver "local")}}--log-opt max-size=10m --log-opt max-file=3{{end}}\' 2>/dev/null) ' +
         `--label portler.project=${PROJECT_DIR} --label portler.service=api ` +
         '--network portler-net --network-alias api ' +
         // Docker Engine on Linux needs the host-gateway mapping; Docker Desktop adds it itself.
@@ -416,6 +417,7 @@ describe('dockerShellCommand', () => {
       assert.ok(podman.includes(part), part);
     }
     assert.ok(!podman.includes('--add-host'), 'Podman adds host.docker.internal itself');
+    assert.ok(podman.includes('podman run --rm --name c --log-opt max-size=10m --label '), 'Podman takes the size with every log driver');
     const mounts = makeService({ docker: dockerConfig({ image: 'api-img', volumes: ['./data:/data', '@cache:/cache', 'named:/n'] }) });
     assert.ok(withEnv({ PORTLER_CONTAINER_ENGINE: 'podman' }, () => shell(mounts)).includes(`( [ -e ${PROJECT_DIR}/data ] || mkdir -p ${PROJECT_DIR}/data )`), 'Podman does not create a missing bind source');
     assert.ok(!shell(mounts).includes('mkdir'), 'Docker creates it itself');
