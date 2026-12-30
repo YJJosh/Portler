@@ -62,6 +62,9 @@ export interface PidServiceInfo {
    * newer run needs. Absent before 0.2.2.
    */
   dependsOn?: string[];
+  /** The ports of other services it was started with, by service, so a later start can say that one moved. Absent in an
+   * older entry. */
+  usesPorts?: Record<string, number>;
   /** The pid of the Portler run that wrote the entry and still waits for the service to be ready (an image pull, a
    * healthcheck); it counts only while that run holds the lifecycle lock. */
   startingBy?: number;

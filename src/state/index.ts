@@ -44,7 +44,7 @@ export function portlerDir(projectDir: string): string {
 
 /** Every entry Portler writes in a project's `.portler`, so `clean` can remove them and nothing else. */
 const PROJECT_ENTRIES = [
-  '.gitignore', 'state.json', 'runtime.env', 'pids.json', 'setup.json', 'k8s-context.json', 'project.lock', 'lifecycle.lock',
+  '.gitignore', 'state.json', 'runtime.env', 'pids.json', 'stopped.json', 'setup.json', 'k8s-context.json', 'project.lock', 'lifecycle.lock',
   'logs', 'k8s', 'build',
 ] as const;
 

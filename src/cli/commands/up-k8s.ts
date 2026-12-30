@@ -32,7 +32,7 @@ import { runCommand, type CommandRunner } from '../../util/exec.ts';
 import { pullThroughMirror } from '../../net/images.ts';
 import { allocateAssignments, releasePorts } from '../../ports/index.ts';
 import { serviceTransport } from '../../ports/transport.ts';
-import { readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopOwnChildren, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
+import { forgetStopped, readPids, liveServiceNames, serviceLiveness, serviceLogPath, stopOwnChildren, stopServices, updatePids, waitForForegroundServices } from '../../process/index.ts';
 import { proxyListening, proxyPidInfoFor, spawnProxy } from '../../proxy/index.ts';
 import { isTcpReady, logLocationHint, waitForServiceReady } from '../../readiness/index.ts';
 import { readState, statePath, writeRuntimeEnv, writeState } from '../../state/index.ts';
@@ -494,6 +494,7 @@ async function startK8sPhase(
     throw error;
   }
 
+  await forgetStopped(config.projectDir, [...selectedNames, PROXY_SERVICE_NAME]);
   return { children, teardown };
 }
 

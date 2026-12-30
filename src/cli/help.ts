@@ -83,7 +83,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Run',
     summary: 'Restart services the way they were started',
     usage: ['restart [docker] [service...] [options]'],
-    about: 'Stops the services you name and starts them again in the background. Without names it restarts every service in portler.yml, and starts those that did not run. Services keep their ports and what they were started with (the mode, --prod, --no-setup, --image, --volume-set, --share), unless you give new flags.',
+    about: 'Stops the services you name and starts them again in the background. Without names it restarts every service in portler.yml, and starts those that did not run. Services keep what they were started with (the mode, --prod, --no-setup, --image, --volume-set, --share), unless you give new flags, and their ports, unless another program took one.',
     flags: [
       ['--prod', 'Use the "prod:" overrides'],
       ['--setup', 'Run the setup steps again, also those that already ran'],
@@ -165,10 +165,11 @@ const COMMANDS: Record<string, CommandHelp> = {
     examples: ['portler ps', 'portler ps web --json', 'portler ps -a'],
     notes: [
       `Status:
-  starting         It runs, but "up" or "restart" still waits for it
-  running (group)  Its main process exited, others of its group still run
-  dead (stale)     It exited
-  unknown          Its container or cluster could not be asked`,
+  starting            It runs, but "up" or "restart" still waits for it
+  running (group)     Its main process exited, others of its group still run
+  dead (stale)        It exited
+  stopped by restart  A restart stopped it and did not start it again
+  unknown             Its container or cluster could not be asked`,
       '"ps" exits 3 when the cluster "up k8s" deployed to cannot be asked.',
     ],
   },

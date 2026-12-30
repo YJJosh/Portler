@@ -4,7 +4,7 @@ import { type ClusterInfo, deleteK8sResources, deployedK8sServices, forgetLaunch
 import { releasePorts } from '../../ports/index.ts';
 import type { RunMode } from '../../config/index.ts';
 import { shellQuote } from '../../process/docker.ts';
-import { liveServiceNames, readPids, stopServices } from '../../process/index.ts';
+import { forgetStopped, liveServiceNames, readPids, stopServices } from '../../process/index.ts';
 import type { StopResult } from '../../process/index.ts';
 import { withLifecycleLock } from '../../state/lock.ts';
 import type { PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig } from '../../types/index.ts';
@@ -275,6 +275,7 @@ async function downFromRecord(projectDir: string, args: ParsedArgs): Promise<num
   return withLifecycleLock(projectDir, async () => {
     const pids = await readPids(projectDir);
     const result = await stopServices(projectDir, undefined, { force: args.force });
+    await forgetStopped(projectDir);
     // Also what `env` or `ports` reserved without starting it: only a service still running keeps its port.
     await releasePorts(projectDir, undefined, new Set(result.remaining));
     if (await leftInCluster(projectDir, pids, undefined)) {
@@ -312,6 +313,7 @@ export async function commandDown(args: ParsedArgs): Promise<number> {
     const recorded = await readPids(config.projectDir);
     const before = selectedNames ? recorded : null;
     const result = await stopServices(config.projectDir, selectedNames, { force: args.force });
+    await forgetStopped(config.projectDir, selectedNames);
     if (mode !== 'k8s' && (await leftInCluster(config.projectDir, recorded, selectedNames))) {
       process.stderr.write(`[portler] warning: what "portler up k8s" deployed may still run in the cluster; "portler down k8s${selectedNames ? ` ${selectedNames.join(' ')}` : ''}" deletes it\n`);
     }

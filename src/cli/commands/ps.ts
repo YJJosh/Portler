@@ -1,5 +1,5 @@
 import { deployedK8sServices, K8S_FORWARD_COMMAND, launchCluster, launchedServices, readLaunchContext } from '../../k8s/index.ts';
-import { readPids, serviceLiveness } from '../../process/index.ts';
+import { readPids, serviceLiveness, stoppedServices } from '../../process/index.ts';
 import type { ServiceLiveness } from '../../process/index.ts';
 import { PROXY_SERVICE_NAME } from '../../constants.ts';
 import { isTcpReady } from '../../readiness/index.ts';
@@ -20,6 +20,10 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   // services that were since renamed or removed from portler.yml.
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
   const pids = await readPids(projectDir);
+  // What a restart that failed or was killed had stopped. Not while a start runs, which may have just stopped them.
+  const left = Object.entries(await stoppedServices(projectDir, pids, config)).filter(([serviceName]) => !selected || selected.has(serviceName));
+  const starter = left.length === 0 ? null : await lifecycleLockHolder(projectDir).catch(() => null);
+  const stopped = starter?.purpose !== undefined && STARTING_PURPOSES.includes(starter.purpose) ? [] : left;
   const recorded = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
   const recordedLiveness = await Promise.all(recorded.map(([serviceName, info]) => serviceLiveness(projectDir, serviceName, info)));
   const live = new Set(recorded.filter((_, index) => recordedLiveness[index]!.status !== 'dead').map(([serviceName]) => serviceName));
@@ -44,7 +48,11 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   const startingNow = (info: PidServiceInfo, entryLiveness: ServiceLiveness): boolean =>
     holder !== null && info.startingBy === holder.pid && entryLiveness.status === 'running';
   // A dead local entry of a service that runs in the cluster shows as its cluster row.
-  const kept = recorded.flatMap((entry, index) => (clusterNames.has(entry[0]) ? [] : [{ entry, liveness: recordedLiveness[index]! }]));
+  const kept = [
+    ...recorded.map((entry, index) => ({ entry, liveness: recordedLiveness[index]! })),
+    ...stopped.map((entry) => ({ entry, liveness: { status: 'dead' } as const })),
+  ].filter(({ entry }) => !clusterNames.has(entry[0]));
+  const stoppedNames = new Set(stopped.map(([serviceName]) => serviceName));
   const entries = kept.map(({ entry }) => entry);
   const liveness = kept.map(({ liveness: entryLiveness }) => entryLiveness);
 
@@ -68,7 +76,7 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
           name: serviceName,
           mode,
           prod: info.prod === true,
-          pid: info.pid,
+          pid: stoppedNames.has(serviceName) ? null : info.pid,
           status: entry.status,
           via: entry.status === 'running' ? entry.via : null,
           starting: startingNow(info, entry),
@@ -102,8 +110,8 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
     return [
       serviceName,
       mode,
-      String(info.pid),
-      startingNow(info, liveness[index]!) ? 'starting' : statusLabel(liveness[index]!),
+      stoppedNames.has(serviceName) ? '-' : String(info.pid),
+      stoppedNames.has(serviceName) ? 'stopped by restart' : startingNow(info, liveness[index]!) ? 'starting' : statusLabel(liveness[index]!),
       info.port !== undefined ? portLabel(info.port, transport) : '-',
       info.url ?? '-',
       ...(hasShare ? [shared[index]!] : []),

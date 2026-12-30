@@ -8,7 +8,7 @@ import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { readNeighbours } from '../../neighbours/index.ts';
 import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
-import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, rememberStopped, stoppedServices, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
 import { RESTART_PURPOSE, withLifecycleLock } from '../../state/lock.ts';
@@ -374,8 +374,8 @@ async function legacyVolumeSets(
   return mountedVolumeSets;
 }
 
-// Everything decided before the stop, from pids.json read under the lock. `planFor` and
-// `startingFor` plan again after the stop.
+// Everything decided before the stop, from pids.json read under the lock and what an earlier restart stopped and did not
+// start again. `planFor` and `startingFor` plan again after the stop.
 async function prepareRestart(
   loadedConfig: PortlerConfig,
   request: RestartRequest,
@@ -384,7 +384,7 @@ async function prepareRestart(
 ) {
   const { mode, requested } = request;
   const explicitConfig = restartTarget(loadedConfig, request);
-  const running = before?.services ?? {};
+  const running = { ...(await stoppedServices(loadedConfig.projectDir, before, loadedConfig)), ...before?.services };
   const mountedVolumeSets = await legacyVolumeSets(loadedConfig, running);
   const scope = (config: PortlerConfig) => {
     const requestedRootNames = selectServiceNames(config, requested);
@@ -499,7 +499,13 @@ async function prepareRestart(
     // Last, as it may download: a runtime entry with no release, or one portler.lock does not name, fails here.
     if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup, hostEnvs, projectEnv);
   };
-  return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight };
+  // As the next restart needs them if this one fails: the volume set too, which only the old containers show.
+  const records = Object.fromEntries(Object.entries(running).flatMap(([name, { startingBy: _, ...info }]) => {
+    if (!Object.hasOwn(finalConfig.services, name) && !(name === PROXY_SERVICE_NAME && finalConfig.proxy !== undefined)) return [];
+    const mounted = Object.hasOwn(mountedVolumeSets, name) ? mountedVolumeSets[name] : undefined;
+    return [[name, info.volumeSet === undefined && typeof mounted === 'string' ? { ...info, volumeSet: mounted } : info]];
+  }));
+  return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight, records };
 }
 
 // As allocateAssignments builds them from the current config, with the recorded port, else the declared one, else a
@@ -620,7 +626,7 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
     // on after its `docker run` shell is gone is running and left alone, not started again.
     const runningNow = new Set(await liveServiceNames(loadedConfig.projectDir, before));
     const prepared = await prepareRestart(loadedConfig, request, before, runningNow);
-    const { rawConfig, planProd, planFor, startingFor, preflight } = prepared;
+    const { rawConfig, planProd, planFor, startingFor, preflight, records } = prepared;
     let { requestedRootNames, starting, launch } = prepared;
     if (launch.replayed.length > 0) {
       process.stdout.write(`[portler] restart keeps the recorded launch: ${launch.replayed.join(', ')}\n`);
@@ -639,6 +645,8 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
 
     // With no names, stop everything in pids.json, as `down` does, so services removed
     // from the config do not linger.
+    const stoppingNames = requested.length > 0 ? requestedRootNames : Object.keys(records);
+    await rememberStopped(rawConfig.projectDir, Object.fromEntries(stoppingNames.flatMap((name) => (Object.hasOwn(records, name) ? [[name, records[name]!]] : []))));
     const result = await stopServices(rawConfig.projectDir, requested.length > 0 ? requestedRootNames : undefined);
     if (result.stopped.length > 0) {
       process.stdout.write(`[portler] stopped: ${result.stopped.join(', ')}\n`);
@@ -717,6 +725,8 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           ...(launch.share !== undefined ? { replayShare: launch.share } : {}),
           expectStart: starting,
           stoppedBefore: result.stopped,
+          portsBefore: Object.fromEntries(Object.entries(records).flatMap(([name, { port }]) => (port !== undefined ? [[name, port]] : []))),
+          ...(args.file !== undefined ? { file: args.file } : {}),
           ...(earlySetup !== undefined ? { earlySetup } : {}),
         });
         return 0;

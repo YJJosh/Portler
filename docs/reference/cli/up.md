@@ -54,6 +54,18 @@ portler up docker -d --image api=ghcr.io/org/api@sha256:3dc17e…   # CI-built i
 5. **Start.** It starts services in [dependency order](/guide/dependencies) and waits for each dependency's healthcheck.
 6. **Proxy.** When a [`proxy:`](/guide/proxy) block exists, the proxy starts with the stack and the project URL is printed.
 
+### A port that changed
+
+A running service keeps the addresses it was started with. When a service starts on another port than before, for example because another program took the old one, `up` and [`restart`](/reference/cli/restart) name the running services that were started with the old port, and the command that starts them again:
+
+```text
+[portler] warning: web still uses the old port of api (4000, now 4001): run "portler restart web"
+```
+
+That covers a service that names the other one in its `env:` (`${api.url}`), and a local service with the other one in `depends_on`. It does not cover a container that reaches another one by its container name, which stays the same, or a service that an older Portler started.
+
+### When startup fails
+
 When startup fails, `up` stops what it started and releases its ports. That includes a service whose command exited but left processes running in its process group (a build server that `dotnet run` or Gradle starts): this `up` started that group, so it stops it. A later `down` cannot prove such a group its own and leaves it.
 
 ## Setup

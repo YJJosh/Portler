@@ -13,6 +13,7 @@ import {
   isOptionalPort,
   isOptionalString,
   isOptionalStringArray,
+  isPort,
   isPositiveInteger,
   isString,
 } from '../util/guards.ts';
@@ -46,6 +47,7 @@ export function isPidServiceInfo(value: unknown): value is PidServiceInfo {
     isOptionalString(value.startToken) &&
     isOptionalString(value.startTime) &&
     isOptionalStringArray(value.dependsOn) &&
+    (value.usesPorts === undefined || (isObject(value.usesPorts) && Object.values(value.usesPorts).every(isPort))) &&
     (value.startingBy === undefined || (Number.isInteger(value.startingBy) && (value.startingBy as number) > 0)) &&
     isString(value.startedAt)
   );
@@ -655,6 +657,7 @@ export interface LaunchPlan {
   image?: string;
   /** `false` when started with `--no-setup`. */
   setup?: boolean;
+  usesPorts?: Record<string, number>;
 }
 
 /** Records the start token so `down` can prove the pid was not recycled. */
@@ -689,6 +692,7 @@ export async function pidInfoFor(
     ...(await startIdentity(child.pid)),
     // Always recorded, even empty: a missing field means an older Portler wrote it.
     dependsOn: service.dependsOn.map((dependency) => dependency.service),
+    ...(launch?.usesPorts ? { usesPorts: launch.usesPorts } : {}),
     startedAt: new Date().toISOString(),
   };
 }
