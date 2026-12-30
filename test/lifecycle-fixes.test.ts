@@ -227,11 +227,20 @@ ${gone}`;
     await config(yml(28175, ''));
     const up = portler('up', '-d', 'api');
     assert.equal(up.status, 0, up.stderr);
-    assert.match(up.stderr, /warning: web, task still use the old port of api \(281[56]\d, now 281[7-9]\d\): run "portler restart web" and "portler restart task"\n/);
+    const moved = 'the old port of api \\(281\\d\\d, now 281\\d\\d\\)';
+    // The one that left portler.yml cannot be restarted by name.
+    for (const [name, then] of [['web', 'run "portler restart web"'], ['task', 'run "portler restart task"'], ['old', 'start it again']]) {
+      assert.match(up.stderr, new RegExp(`warning: ${name} still uses ${moved}: ${then}\\n`));
+    }
     assert.equal(portler('restart', 'web').status, 0);
     const restart = portler('restart', 'task');
     assert.equal(restart.status, 0, restart.stderr);
-    assert.doesNotMatch(restart.stderr, /old port/);
+    assert.doesNotMatch(restart.stderr, /web|task/);
+    // A restart of a development service next to a production one is refused, so none is suggested.
+    await config(yml(28150, ''));
+    const prod = portler('restart', 'api', '--prod');
+    assert.equal(prod.status, 0, prod.stderr);
+    assert.match(prod.stderr, /warning: web, task(, old)? still use the old port of api .*: start them again\n/);
   });
 
   it('a restart killed after its stop leaves what it stopped in ps, until up starts it', async () => {

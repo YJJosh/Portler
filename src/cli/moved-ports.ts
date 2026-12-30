@@ -4,34 +4,33 @@ import { makeAssignment, servicesToAllocate } from '../ports/index.ts';
 import { portBlocker } from '../ports/probe.ts';
 import { serviceTransport } from '../ports/transport.ts';
 import { shellQuote } from '../process/docker.ts';
+import type { RunMode } from '../config/index.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PortlerConfig, ServiceConfig } from '../types/index.ts';
 
 /** Tells which ports of other services one uses, by service, from the env it gets: a container that reaches the other
  * one by its container name uses none. */
 export function portUseReader(config: PortlerConfig, assignments: Assignments, baseEnv: EnvMap): (service: ServiceConfig) => Record<string, number> {
   const allocated = servicesToAllocate(config);
-  // Two builds of the env with made-up ports, another one per service each: a service whose two numbers both show up
-  // in their own build only is used. One build for all, as one per service is slow in a project with many.
-  const builds = [0, 1].map((run) => {
-    const using = Object.fromEntries(allocated.map((service, index) => [service.name, makeAssignment(service, 20_000 + run * allocated.length + index)]));
+  // Two builds of the env with made-up ports: a number that differs between them is the port of the service that has it
+  // in the first. One build for all services, as one per service is slow in a project with many.
+  const firstPort = 20_000;
+  const [first, second] = [0, allocated.length].map((shift) => {
+    const using = Object.fromEntries(allocated.map((service, index) => [service.name, makeAssignment(service, firstPort + shift + index)]));
     return { using, generated: buildGeneratedEnv(using, config) };
-  });
+  }) as [{ using: Assignments; generated: EnvMap }, { using: Assignments; generated: EnvMap }];
   return (service) => {
-    const words = new Set(service.command?.match(/\w+/g));
-    const numbers = builds.map(({ using, generated }) => {
-      const { env } = buildServiceEnv(config, service, baseEnv, generated, using);
-      // A generated variable only where the command names it: every service gets those of all others, used or not.
-      const keys = [...Object.keys({ ...config.env, ...service.env }), ...Object.keys(generated).filter((key) => words.has(key))];
-      return new Set(keys.flatMap((key) => env[key]?.match(/\d+/g) ?? []));
-    });
-    const uses = ({ name }: ServiceConfig): boolean => {
-      const [first, second] = builds.map(({ using }) => String(using[name]!.port)) as [string, string];
-      return (numbers[0]!.has(first) && !numbers[1]!.has(first) && numbers[1]!.has(second) && !numbers[0]!.has(second)) ||
-        // Such a process may read the generated variable in its own code.
-        (service.docker === undefined && service.dependsOn.some((dependency) => dependency.service === name));
-    };
-    return Object.fromEntries(allocated.flatMap((other) =>
-      other.name !== service.name && assignments[other.name] !== undefined && uses(other) ? [[other.name, assignments[other.name]!.port]] : []));
+    const [one, other] = [first, second].map(({ using, generated }) => buildServiceEnv(config, service, baseEnv, generated, using).env) as [EnvMap, EnvMap];
+    const words = new Set((service.docker ? service.docker.command : service.command)?.match(/\w+/g));
+    // A generated variable only where the command names it: every service gets those of all others, used or not.
+    const keys = [...Object.keys({ ...config.env, ...service.env }), ...Object.keys(first.generated).filter((key) => words.has(key))];
+    const used = new Set(keys.flatMap((key) => {
+      const numbers = other[key]?.match(/\d+/g);
+      return (one[key]?.match(/\d+/g) ?? []).flatMap((number, index) => (number === numbers?.[index] ? [] : [allocated[Number(number) - firstPort]?.name]));
+    }));
+    // Such a process may read the generated variable in its own code.
+    if (service.docker === undefined) for (const dependency of service.dependsOn) used.add(dependency.service);
+    return Object.fromEntries(allocated.flatMap(({ name }) =>
+      name !== service.name && used.has(name) && assignments[name] !== undefined ? [[name, assignments[name].port]] : []));
   };
 }
 
@@ -57,6 +56,7 @@ export function holdersOfOldPorts(
  * running services still use an old one. `file` is the --file given. */
 export async function reportMovedPorts(
   config: PortlerConfig,
+  mode: RunMode,
   running: Readonly<Record<string, PidServiceInfo>>,
   starting: readonly string[],
   assignments: Assignments,
@@ -72,19 +72,21 @@ export async function reportMovedPorts(
     const taken = (await portBlocker(from, service.host, serviceTransport(service))) === 'EADDRINUSE';
     process.stderr.write(`[portler] warning: ${name} moved from port ${from}${taken ? ', which another program uses now,' : ''} to ${to}\n`);
   }
-  // One the config no longer has cannot be restarted by name.
-  const known = Object.fromEntries(Object.entries(running).filter(([name]) => Object.hasOwn(config.services, name)));
-  const { holders, moved } = holdersOfOldPorts(known, new Set([...starting, ...Object.keys(running)]), assignments);
-  if (holders.length === 0) return;
-  const old = moved.map(({ name, from, to }) => `${name} (${from}, now ${to})`).join(' and ');
-  // One restart replays one launch: services that were started differently get a command each.
-  const launches = new Map<string, string[]>();
-  for (const name of holders) {
-    const { runMode, prod = false, setup = true, volumeSet } = running[name]!;
-    const key = JSON.stringify([runMode, prod, setup, volumeSet]);
-    launches.set(key, [...(launches.get(key) ?? []), name]);
+  const names = new Set([...starting, ...Object.keys(running)]);
+  // One restart replays one launch, so services that were started differently get a line each. One that runs in another
+  // mode than this start, or that this config does not have, is only named: its restart may be refused.
+  const groups = new Map<string, Record<string, PidServiceInfo>>();
+  for (const [name, info] of Object.entries(running)) {
+    const restarts = Object.hasOwn(config.services, name) && info.runMode === mode && (info.prod === true) === (config.production === true);
+    const key = restarts ? JSON.stringify([info.setup, info.volumeSet]) : '';
+    groups.set(key, { ...groups.get(key), [name]: info });
   }
-  const commands = [...launches.values()].map((names) =>
-    `"${['portler', 'restart', ...names.map(shellQuote), ...(file !== undefined ? ['--file', shellQuote(file)] : [])].join(' ')}"`);
-  process.stderr.write(`[portler] warning: ${holders.join(', ')} still ${holders.length === 1 ? 'uses' : 'use'} the old port of ${old}: run ${commands.join(' and ')}\n`);
+  for (const [key, group] of groups) {
+    const { holders, moved } = holdersOfOldPorts(group, names, assignments);
+    if (holders.length === 0) continue;
+    const old = moved.map(({ name, from, to }) => `${name} (${from}, now ${to})`).join(' and ');
+    const command = ['portler', 'restart', ...holders.map(shellQuote), ...(file !== undefined ? ['--file', shellQuote(file)] : [])].join(' ');
+    const [verb, them] = holders.length === 1 ? ['uses', 'it'] : ['use', 'them'];
+    process.stderr.write(`[portler] warning: ${holders.join(', ')} still ${verb} the old port of ${old}: ${key === '' ? `start ${them} again` : `run "${command}"`}\n`);
+  }
 }

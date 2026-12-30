@@ -764,7 +764,7 @@ export async function startPhase(
 
     printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
     const running = Object.fromEntries(Object.entries(pidsBefore?.services ?? {}).filter(([name]) => runningNames.has(name)));
-    await reportMovedPorts(config, running, reserveNames, assignments, options.portsBefore ?? {}, options.file);
+    await reportMovedPorts(config, mode, running, reserveNames, assignments, options.portsBefore ?? {}, options.file);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
     warnMissingPortEnv(config, selectedNames);
     if (config.volumeSet && config.volumes.length > 0) {
