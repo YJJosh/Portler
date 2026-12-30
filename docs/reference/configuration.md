@@ -463,10 +463,9 @@ In Docker mode, containers share the project network and reach each other by ser
 Configures the service under `portler up k8s` / `portler k8s render` **only**:
 
 ```yaml
-k8s: true                     # defaults: replicas 1, no overrides
+k8s: true                     # defaults, no overrides
 
 k8s:
-  replicas: 2                 # Positive Deployment replica count, default 1
   env:                        # in-cluster overrides (k8s DNS names); alias: environment
     DATABASE_URL: postgres://app:app@postgres:5432/app
   volume: 1Gi                 # string shorthand for size
@@ -477,9 +476,11 @@ k8s:
     mount_path: /var/lib/postgresql/data   # default: first Docker volume's container path, or /data
 ```
 
-`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (alias `mountPath`; default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service, not at or under that path, becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A volume of a service with several replicas, a PVC two services or volume names would share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
+`k8s.volume` creates one PVC named `<service>-data`, mounted whole at `mount_path` (alias `mountPath`; default: the first Docker volume's path, else `/data`). Every other `@name` volume of the service, not at or under that path, becomes its own 1Gi PersistentVolumeClaim, mounted at its container path. A PVC two services or volume names would share, bind mounts and plain Docker volume names are not mounted in Kubernetes mode, with a warning.
 
-Resources, the pod's user and the Pod Security settings are not keys here: they differ between a laptop and each cluster, so whoever deploys passes them to [`k8s render`](/reference/cli/k8s-render#why-these-are-flags) as flags. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs restricted as user 10001 without any of them, in `up k8s` too; see [Security settings](/reference/cli/k8s-render#security-settings).
+The number of copies (`replicas`) is not a key: `up k8s` runs one pod per service, and in a real cluster you [set the number there](/guide/kubernetes#number-of-copies).
+
+Resources, the pod's user and the Pod Security settings are not keys either: they differ between a laptop and each cluster, so whoever deploys passes them to [`k8s render`](/reference/cli/k8s-render#why-these-are-flags) as flags. An image Portler [builds from `runtime:`](/guide/runtimes#in-docker-and-kubernetes-mode) runs restricted as user 10001 without any of them, in `up k8s` too; see [Security settings](/reference/cli/k8s-render#security-settings).
 
 See [Kubernetes mode](/guide/kubernetes).
 

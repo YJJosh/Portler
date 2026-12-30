@@ -1,11 +1,11 @@
 import { mergeEnvMaps, normalizeEnvSpecs } from './env-spec.ts';
 import { withSuppliedNeighbours } from './projects.ts';
-import { isObject, normalizeEnvObject, optionalNumber, optionalString } from './scalars.ts';
+import { isObject, normalizeEnvObject, optionalString } from './scalars.ts';
 import { generatedDockerConfig } from './runtime.ts';
 import { assertKnownKeys } from './keys.ts';
 import type { K8sConfig, K8sVolumeConfig, PortlerConfig, ServiceConfig, UnknownMap } from '../types/index.ts';
 
-export const K8S_KEYS = ['env', 'environment', 'replicas', 'volume'];
+export const K8S_KEYS = ['env', 'environment', 'volume'];
 export const K8S_VOLUME_KEYS = ['mountPath', 'mount_path', 'size'];
 
 function normalizeK8sVolume(rawVolume: unknown, pathPrefix: string): K8sVolumeConfig | undefined {
@@ -35,6 +35,21 @@ const DEPLOY_FLAGS: Record<string, string> = {
   run_as_user: '--run-as-user <service>=<uid>',
 };
 
+/** Refuses the settings of the cluster, not of the app, with where they go instead. `source`: the preset that has them. */
+export function assertNoClusterKeys(rawK8s: UnknownMap, pathPrefix: string, source = ''): void {
+  for (const [key, flag] of Object.entries(DEPLOY_FLAGS)) {
+    if (Object.hasOwn(rawK8s, key)) {
+      throw new Error(`${pathPrefix}.${key}${source} is not a portler.yml key: it depends on the cluster, so pass ${flag} to "portler k8s render --prod" instead`);
+    }
+  }
+  if (Object.hasOwn(rawK8s, 'replicas')) {
+    throw new Error(
+      `${pathPrefix}.replicas${source} is not a portler.yml key anymore: the number of copies depends on where the app runs. Remove it, and set the number ` +
+        `in the cluster ("kubectl scale deployment/<name> --replicas=2", a HorizontalPodAutoscaler or a kustomize patch) or in the tool that deploys`,
+    );
+  }
+}
+
 /** The service's `k8s:` key, used only by `up k8s`; undefined when absent. */
 export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string): K8sConfig | undefined {
   const rawK8s = rawService.k8s;
@@ -43,26 +58,16 @@ export function normalizeK8sConfig(rawService: UnknownMap, serviceName: string):
   const pathPrefix = `services.${serviceName}.k8s`;
 
   if (rawK8s === true) {
-    return { replicas: 1, env: {} };
+    return { env: {} };
   }
 
   if (!isObject(rawK8s)) throw new Error(`${pathPrefix} must be true or an object`);
-  // Settings of the cluster, not of the app: whoever deploys passes them to `k8s render`.
-  for (const [key, flag] of Object.entries(DEPLOY_FLAGS)) {
-    if (Object.hasOwn(rawK8s, key)) {
-      throw new Error(`${pathPrefix}.${key} is not a portler.yml key: it depends on the cluster, so pass ${flag} to "portler k8s render --prod" instead`);
-    }
-  }
+  assertNoClusterKeys(rawK8s, pathPrefix);
   assertKnownKeys(rawK8s, K8S_KEYS, `${pathPrefix}.`);
-
-  const replicas = optionalNumber(rawK8s.replicas, `${pathPrefix}.replicas`) ?? 1;
-  // `up k8s` waits for a stable pod and port-forwards to it, which replicas: 0 never gives.
-  if (replicas < 1) throw new Error(`${pathPrefix}.replicas must be at least 1`);
 
   const env = normalizeEnvObject(rawK8s.env ?? rawK8s.environment, `${pathPrefix}.env/environment`);
 
   return {
-    replicas,
     env: normalizeEnvSpecs(env, `${pathPrefix}.env`),
     volume: normalizeK8sVolume(rawK8s.volume, pathPrefix),
   };
@@ -74,7 +79,7 @@ export function applyK8sMode(config: PortlerConfig): PortlerConfig {
 
   for (const [serviceName, service] of Object.entries(config.services)) {
     const docker = service.dockerModeOverride ?? service.docker ?? generatedDockerConfig(config, service);
-    const k8s: K8sConfig = service.k8s ?? { replicas: 1, env: {} };
+    const k8s: K8sConfig = service.k8s ?? { env: {} };
 
     services[serviceName] = {
       ...service,

@@ -162,6 +162,7 @@ describe('portler k8s render --prod / --release', () => {
 
     const apiDeploy = resource(docs, 'Deployment', 'api');
     assert.deepEqual(((apiDeploy.spec as UnknownMap).selector as UnknownMap).matchLabels, { app: 'api', 'app.kubernetes.io/instance': 'hello-cloudler' });
+    assert.equal(Object.hasOwn(apiDeploy.spec as UnknownMap, 'replicas'), false, 'kubectl apply keeps the number set in the cluster');
     const apiPod = podSpec(apiDeploy);
     assert.equal(apiPod.enableServiceLinks, false);
     assert.equal(apiPod.automountServiceAccountToken, false);
@@ -246,6 +247,7 @@ services:
 
     assert.deepEqual(resource(docs, 'PersistentVolumeClaim', 'db-data').spec, { accessModes: ['ReadWriteOnce'], resources: { requests: { storage: '10Gi' } } });
     assert.deepEqual((resource(docs, 'Deployment', 'db').spec as UnknownMap).strategy, { type: 'Recreate' });
+    assert.equal((resource(docs, 'Deployment', 'db').spec as UnknownMap).replicas, 1);
     // The postgres preset's `docker exec ${self.container} sh -c '...'` healthcheck becomes a native exec probe.
     assert.deepEqual((containerOf(docs, 'db').readinessProbe as UnknownMap).exec, {
       command: ['sh', '-c', `sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -w -h 127.0.0.1 -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -qtAc "select 1" >/dev/null'`],
@@ -269,9 +271,6 @@ services:
   it('enforces storage, Ingress, and release safety rails', async () => {
     await writeConfig('services:\n  api:\n    image: example/api:1\n    volumes:\n      - ./data:/app/data\n');
     await renderFails(['--prod'], /bind mount "\.\/data:\/app\/data" cannot be rendered/);
-
-    await writeConfig('services:\n  api:\n    image: example/api:1\n    volumes: ["@data:/data"]\n    k8s: { replicas: 2 }\n');
-    await renderFails(['--prod', '--pvc-size', 'data=1Gi'], /mounts a ReadWriteOnce PVC and cannot run with replicas=2/);
 
     await writeConfig('services:\n  a:\n    image: example/a:1\n    volumes: ["@shared:/data"]\n  b:\n    image: example/b:1\n    volumes: ["@shared:/data"]\n');
     await renderFails(['--prod', '--pvc-size', 'shared=1Gi'], /mounted by both "a" and "b"; ReadWriteOnce PVCs cannot be safely shared/);

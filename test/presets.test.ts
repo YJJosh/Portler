@@ -234,5 +234,9 @@ versions:
     await assert.rejects(loadConfig(await project({ 'p.yml': 'image: x\nexports: nope\n', 'portler.yml': 'services: {db: {use: ./p.yml}}' })), /^Error: preset \.\/p\.yml exports must be a mapping/);
     await assert.rejects(loadConfig(await project({ 'p.yml': 'image: x\n', 'portler.yml': 'services: {db: {use: ./p.yml, exports: nope}}' })), /^Error: services\.db\.exports must be a mapping/);
     await assert.rejects(loadConfig(await project({ 'p.yml': 'image: acme/db:${version}\n', 'portler.yml': 'services: {db: {use: ./p.yml}}' })), /uses \$\{version\} but lists no versions/);
+    await assert.rejects(
+      loadConfig(await project({ 'p.yml': 'image: x\nversions:\n  "1": {}\n  "2":\n    k8s: {replicas: 2}\n', 'portler.yml': 'services: {db: {use: ./p.yml@1}}' })),
+      /^Error: versions\.2\.k8s\.replicas in preset \.\/p\.yml \(services\.db\.use\) is not a portler\.yml key anymore: /,
+    );
   });
 });

@@ -983,13 +983,6 @@ export function renderK8sProd(
       warnings,
     );
 
-    const replicas = service.k8s?.replicas ?? 1;
-    if (storage.hasPvc && replicas > 1) {
-      throw new Error(
-        `service "${serviceName}" mounts a ReadWriteOnce PVC and cannot run with replicas=${replicas}; set services.${serviceName}.k8s.replicas to 1`,
-      );
-    }
-
     const env = renderServiceEnv(config, service, assignments, options.secretName, neededSecretKeys);
     const readinessProbe = renderReadinessProbe(config, service, selectedNames, names, warnings);
 
@@ -1043,8 +1036,8 @@ export function renderK8sProd(
         labels,
       },
       spec: {
-        replicas,
-        ...(storage.hasPvc ? { strategy: { type: 'Recreate' } } : {}),
+        // Without a number, `kubectl apply` keeps the one set in the cluster. Several pods cannot share a ReadWriteOnce PVC.
+        ...(storage.hasPvc ? { replicas: 1, strategy: { type: 'Recreate' } } : {}),
         selector: { matchLabels: selectorLabels },
         template: {
           metadata: { labels },

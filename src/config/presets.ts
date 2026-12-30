@@ -10,7 +10,7 @@ import { didYouMean } from '../util/suggest.ts';
 import { BUILD_KEYS, DOCKER_KEYS } from './docker.ts';
 import { mergeEnvMaps, normalizeEnvSpecs, SPEC_KEYS } from './env-spec.ts';
 import { HEALTHCHECK_KEYS } from './healthcheck.ts';
-import { K8S_KEYS, K8S_VOLUME_KEYS } from './k8s.ts';
+import { assertNoClusterKeys, K8S_KEYS, K8S_VOLUME_KEYS } from './k8s.ts';
 import { assertKnownKeys, SERVICE_KEYS } from './keys.ts';
 import { SERVICE_PROD_KEYS, SETUP_STEP_KEYS } from './production.ts';
 import { normalizeEnvObject } from './scalars.ts';
@@ -170,6 +170,7 @@ function assertNestedKeys(layer: UnknownMap, field: string, source: string): voi
   block(layer.build, BUILD_KEYS, 'build');
   if (isObject(layer.docker)) block(layer.docker.build, BUILD_KEYS, 'docker.build');
   block(layer.docker, DOCKER_KEYS, 'docker');
+  if (isObject(layer.k8s)) assertNoClusterKeys(layer.k8s, `${field}k8s`, source);
   block(layer.k8s, K8S_KEYS, 'k8s');
   for (const [owner, name] of [[layer, ''], [layer.docker, 'docker.'], [layer.k8s, 'k8s.']] as const) {
     if (isObject(owner)) entries(owner.env ?? owner.environment, `${name}env`);

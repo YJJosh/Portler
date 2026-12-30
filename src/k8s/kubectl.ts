@@ -376,16 +376,14 @@ export function deleteSelector(config: PortlerConfig, serviceNames?: string[], r
 
 /**
  * `kubectl logs` of one service's pods in `namespace`, found by this project's labels. With a selector kubectl prints
- * only the last 10 lines and caps followed pods at 5 unless told otherwise; `--prefix` names the pod when there are several.
+ * only the last 10 lines unless told otherwise.
  */
 export function podLogsArgs(cluster: ClusterInfo, config: PortlerConfig, namespace: string, serviceName: string, follow: boolean): string[] {
-  const replicas = config.services[serviceName]?.k8s?.replicas ?? 1;
   return kubectlArgs(cluster, [
     'logs',
     '--namespace', namespace,
     '--selector', deleteSelector(config, [serviceName]),
-    '--all-containers', '--tail=-1', `--max-log-requests=${Math.max(replicas, 5)}`,
-    ...(replicas > 1 ? ['--prefix'] : []),
+    '--all-containers', '--tail=-1',
     ...(follow ? ['--follow'] : []),
   ]);
 }

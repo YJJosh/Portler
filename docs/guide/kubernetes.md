@@ -147,26 +147,24 @@ services:
     depends_on:
       - postgres
     k8s:
-      replicas: 1
       env:
         DATABASE_URL: postgres://app:app@postgres:5432/app
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `replicas` | Deployment replica count (default `1`); `portler logs` prefixes each line with its pod when there are several |
 | `env` | Env overrides for in-cluster consumption; layered over the service's Docker-mode env |
 | `volume` | Creates a PVC `<service>-data` of the given `size`, mounted whole at `mount_path` (default: the first Docker volume's path, else `/data`). An `@name` volume at that path uses it instead of its own PVC |
 
 - **`env`**: inside the cluster, services reach each other through Kubernetes DNS service names (`postgres:5432`), just like Docker network aliases in Docker mode. Host-facing URLs (`backend.url`, generated `PORTLER_*`) keep using the port-forwarded localhost ports. Deployment manifests include only env-file/config/generated keys Portler composed; inherited host `PORTLER_*` controls, paths, secrets, and internal package-manager defaults are not serialized.
 - **`volume`**: `mount_path` defaults to the container path of the first Docker volume, or `/data`. A plain string is shorthand for the size: `volume: 1Gi`.
-- **`@name` volumes**: each becomes a 1Gi `ReadWriteOnce` PVC named like the Docker volume, without a [volume set](/guide/volumes), unless it sits at or under the `k8s.volume` path, where it stays in that PVC. It is mounted with `subPath` (so Postgres does not fail on the `lost+found` folder of an ext4 disk), and the Deployment uses the `Recreate` strategy. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in, and `up k8s` warns about it. These are not mounted, with a warning: a volume of a service with more than one replica, and a PVC that two services, two volume names or a `k8s.volume` would share (a PVC belongs to one service). Bind mounts and plain Docker volume names are not mounted, with a warning.
+- **`@name` volumes**: each becomes a 1Gi `ReadWriteOnce` PVC named like the Docker volume, without a [volume set](/guide/volumes), unless it sits at or under the `k8s.volume` path, where it stays in that PVC. It is mounted with `subPath` (so Postgres does not fail on the `lost+found` folder of an ext4 disk), and the Deployment uses the `Recreate` strategy. A new PVC starts empty: unlike Docker, files the image has at that path are not copied in, and `up k8s` warns about it. These are not mounted, with a warning: a PVC that two services, two volume names or a `k8s.volume` would share (a PVC belongs to one service). Bind mounts and plain Docker volume names are not mounted, with a warning.
 - **Security**: an image built from `runtime:` runs as user 10001 with the Pod Security "restricted" settings: not root, no privilege escalation, no capabilities, default seccomp. Other images run as they are, since most official database images start as root. For a real cluster, [`k8s render`](/reference/cli/k8s-render#security-settings) takes resources and these settings as flags.
-- `k8s: true` is shorthand for the defaults (`replicas: 1`, no overrides).
+- `k8s: true` is shorthand for the defaults (no overrides).
 
 ## Ports and readiness
 
-As with Docker services, `port:` is the internal container port; the in-cluster Service exposes it and Portler forwards a dynamic localhost port to it. `replicas` must be at least `1`: Portler's `up` lifecycle waits for a stable pod and cannot establish a port-forward to a scaled-to-zero Deployment.
+As with Docker services, `port:` is the internal container port; the in-cluster Service exposes it and Portler forwards a dynamic localhost port to it. `up k8s` runs one pod per service.
 
 When a top-level [`proxy:`](/guide/proxy) is configured, it runs as a host process after the port-forwards are ready and routes to those forwarded ports, so the project URL and `PORTLER_PROXY_*` variables work in Kubernetes mode too.
 
@@ -201,6 +199,20 @@ A few details to note:
 - **Namespace:** `k8s_namespace:` is ignored (including in embedded releases); pass `--namespace <name>` to set `metadata.namespace`.
 - **Secrets:** secret-named keys can opt out with `secret: false`; literal URL passwords are also rendered as `secretKeyRef`.
 - **Partial renders:** omitting a service that `proxy.routes` targets fails closed so `/` cannot swallow omitted prefixes.
+
+### Number of copies
+
+`portler.yml` has no key for the number of pods: it depends on the cluster, not on the app. A production render writes no `replicas`, so a new Deployment starts with one pod, and `kubectl apply` keeps the number you set in the cluster:
+
+```bash
+kubectl scale deployment/api --replicas=3     # or a HorizontalPodAutoscaler, or a kustomize patch
+```
+
+A service that mounts a `PersistentVolumeClaim` is rendered with `replicas: 1`, because Portler's claims are for one pod only.
+
+::: warning Moving from `k8s.replicas`
+Portler 0.9 and older had `k8s.replicas`. Remove it from `portler.yml`. They also wrote `replicas` into every rendered Deployment, `1` without the key. So the first `kubectl apply` of a new render sets each Deployment back to one pod, because the number is gone from the manifest: set it again right after, once.
+:::
 
 See [`portler k8s render`](/reference/cli/k8s-render) for the full flag and mapping reference.
 
