@@ -155,6 +155,32 @@ portler compose render --prod --release deploy.json > compose.yaml
 
 The output is deterministic and secret-safe: it reads no host environment or `.env` files, verifies `portler.sha256` on `--release` inputs, pins release images by digest, emits fixed container ports with `expose:` (`/udp` for UDP services; no host ports published), turns `proxy:` routes into service labels (`portler.proxy.routes` is a JSON array, longest prefix first), adds release labels, lets Docker restart crashed containers and limits their logs, and renders secrets as `${KEY:?required}`, also inside preset exports such as `${db.database_url}`. Under `--prod` or `--release`, managed `@` volumes use `portler-<name>--<volume>` (falling back to `deploy.json`'s `name` when `portler.yml` omits `name:`).
 
+### Start it on a server
+
+The file only names its secrets and publishes no ports, so two small files go next to it. `docker compose` reads both by itself:
+
+```bash
+portler compose render --prod > compose.yaml
+```
+
+```ini
+# .env: a value for each ${KEY:?required} in compose.yaml (chmod 600, never in Git)
+POSTGRES_PASSWORD=…
+```
+
+```yaml
+# compose.override.yaml: how the server reaches the app. Without it, only the other containers can
+services:
+  web:
+    ports: ["127.0.0.1:4000:4000"]     # for a reverse proxy on this server
+```
+
+```bash
+docker compose up -d
+```
+
+Keep `127.0.0.1:` in front: Docker publishes a port without it on every address of the server, past `ufw`.
+
 ### What Docker keeps running, and what not
 
 With `--prod` or `--release` each service gets `restart: unless-stopped` and a log limit of 3 files of 10 MB. A render without them stays as it is.
@@ -162,10 +188,10 @@ With `--prod` or `--release` each service gets `restart: unless-stopped` and a l
 - **A crash or a reboot:** Docker starts the container again. After a reboot this needs the Docker service to start at boot (`systemctl enable docker`), and a container you stopped by hand stays stopped.
 - **No order after a reboot:** `depends_on` only counts for `docker compose up`. After a reboot, or when the database alone restarts, the app may run before its database. It must try the connection again, or exit so that Docker starts it again.
 - **A container that runs but does not answer** is not restarted. A failing healthcheck only marks it `unhealthy`.
-- **Logs:** the file names Docker's `json-file` log driver, because Docker refuses to start a container when the host's default driver (`journald`, `syslog`, `fluentd`) does not know the size options. If your server sends logs somewhere else, choose the driver in a second file, and Compose drops the size options with it:
+- **Logs:** the file names Docker's `json-file` log driver, because Docker refuses to start a container when the host's default driver (`journald`, `syslog`, `fluentd`) does not know the size options. If your server sends logs somewhere else, choose the driver in `compose.override.yaml`, and Compose drops the size options with it:
 
   ```yaml
-  # compose.override.yaml, used by: docker compose -f compose.yaml -f compose.override.yaml up -d
+  # compose.override.yaml
   services:
     api:
       logging: { driver: journald }
