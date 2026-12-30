@@ -83,7 +83,7 @@ const COMMANDS: Record<string, CommandHelp> = {
     group: 'Run',
     summary: 'Restart services the way they were started',
     usage: ['restart [docker] [service...] [options]'],
-    about: 'Stops the services you name and starts them again in the background. Without names it restarts every service in portler.yml, and starts those that did not run. Services keep what they were started with (the mode, --prod, --no-setup, --image, --volume-set, --share), unless you give new flags, and their ports, unless another program took one.',
+    about: 'Stops the services you name and starts them again in the background. Without names it restarts every service in portler.yml, and starts those that did not run. Services keep what they were started with (the mode, --prod, --no-setup, --image, --volume-set, --share), unless you give new flags. They keep their ports where that is possible, and the restart says when one moved.',
     flags: [
       ['--prod', 'Use the "prod:" overrides'],
       ['--setup', 'Run the setup steps again, also those that already ran'],

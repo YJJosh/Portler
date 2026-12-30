@@ -20,10 +20,10 @@ export async function commandPs(args: ParsedArgs): Promise<number> {
   // services that were since renamed or removed from portler.yml.
   const selected = config && args.positionals.length > 0 ? new Set(selectServiceTargets(config, args.positionals)) : null;
   const pids = await readPids(projectDir);
-  // What a restart that failed or was killed had stopped. Not while a start runs, which may have just stopped them.
+  // What a restart stopped and did not start again; not what one that still runs has just stopped.
   const left = Object.entries(await stoppedServices(projectDir, pids, config)).filter(([serviceName]) => !selected || selected.has(serviceName));
-  const starter = left.length === 0 ? null : await lifecycleLockHolder(projectDir).catch(() => null);
-  const stopped = starter?.purpose !== undefined && STARTING_PURPOSES.includes(starter.purpose) ? [] : left;
+  const restarting = left.length === 0 ? null : await lifecycleLockHolder(projectDir).catch(() => null);
+  const stopped = left.filter(([, info]) => restarting === null || info.startingBy !== restarting.pid);
   const recorded = Object.entries(pids?.services ?? {}).filter(([serviceName]) => !selected || selected.has(serviceName));
   const recordedLiveness = await Promise.all(recorded.map(([serviceName, info]) => serviceLiveness(projectDir, serviceName, info)));
   const live = new Set(recorded.filter((_, index) => recordedLiveness[index]!.status !== 'dead').map(([serviceName]) => serviceName));

@@ -30,6 +30,19 @@ function portler(...args: string[]) {
   });
 }
 
+const start = (...args: string[]) =>
+  spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, ...args], { cwd: projectDir, env, stdio: 'ignore' });
+
+const server = `exec node -e "require('http').createServer((q,s)=>s.end()).listen(process.env.PORT,'127.0.0.1')"`;
+
+/** Waits until a step of `command` made `file`. */
+async function until(file: string, command: ReturnType<typeof start>): Promise<void> {
+  for (let attempt = 0; !(await fs.access(path.join(projectDir, file)).then(() => true, () => false)); attempt += 1) {
+    assert.ok(attempt < 200 && command.exitCode === null, `the command did not make ${file}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
 const config = (text: string) => fs.writeFile(path.join(projectDir, 'portler.yml'), text, 'utf8');
 
 describe('lifecycle fixes', () => {
@@ -97,7 +110,6 @@ describe('lifecycle fixes', () => {
   });
 
   it('restart says when a port moved, and which running services still use the old address', async () => {
-    const server = `exec node -e "require('http').createServer((q,s)=>s.end()).listen(process.env.PORT,'127.0.0.1')"`;
     await config(`port_range: {start: 28100, end: 28149}
 services:
   api: {command: ${JSON.stringify(server)}, port: 4000, port_env: PORT}
@@ -168,8 +180,58 @@ services:
     await config(service);
     assert.equal(portler('restart').status, 1);
     assert.deepEqual(JSON.parse(portler('ps', '--json').stdout).services.map((entry: { name: string }) => entry.name), ['api']);
+    // Another start does not hide it.
+    await config(`${service}  other: {command: "exec sleep 60", setup: [{run: "touch in-setup; exec sleep 3", always: true}]}\n`);
+    const up = start('up', 'other', '-d');
+    await until('in-setup', up);
+    assert.match(portler('ps').stdout, /api\s+local \(prod\)\s+-\s+stopped by restart/);
+    await new Promise((resolve) => up.once('exit', resolve));
     assert.equal(portler('down').status, 0);
     assert.match(portler('ps').stdout, /no services are running/);
+  });
+
+  it('a restart --prod that fails keeps the services prod.services leaves out; one that works forgets them', async () => {
+    const sleep = 'command: "exec sleep 60"';
+    const yml = (db: string) => `services:
+  api: {${sleep}, healthcheck: {type: command, command: "true", interval_ms: 300}, prod: {command: "test ! -e broken && exec sleep 61"}}
+${db}prod: {services: [api]}
+`;
+    await config(yml(`  db: {${sleep}}\n`));
+    assert.equal(portler('up', '-d', '--no-setup').status, 0);
+    await fs.writeFile(path.join(projectDir, 'broken'), '');
+    assert.equal(portler('restart', '--prod').status, 1);
+    assert.match(portler('ps').stdout, /api\s+local\s+-\s+stopped by restart/);
+    assert.match(portler('ps').stdout, /db\s+local\s+-\s+stopped by restart/);
+
+    await fs.rm(path.join(projectDir, 'broken'));
+    assert.equal(portler('restart', '--prod').status, 0);
+    assert.doesNotMatch(portler('ps').stdout, /db/);
+    // Nor does db have a say in the next one.
+    const again = portler('restart');
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /restart keeps the recorded launch: --prod, --no-setup\n/);
+  });
+
+  it('names one restart per launch for services with an old port, and none that portler.yml no longer has', async () => {
+    const yml = (start: number, gone: string) => `port_range: {start: ${start}, end: ${start + 24}}
+services:
+  api: {command: ${JSON.stringify(server)}, port: 4000, port_env: PORT}
+  web: {command: "exec sleep 60", env: {API_URL: "\${api.url}"}}
+  task: {command: "exec sleep 60 # $PORTLER_API_PORT"}
+${gone}`;
+    await config(yml(28150, '  old: {command: "exec sleep 60", env: {API_URL: "${api.url}"}}\n'));
+    assert.equal(portler('up', '-d', 'api', 'web', 'old').status, 0);
+    assert.equal(portler('up', '-d', 'task', '--no-setup').status, 0);
+    assert.equal(portler('down', 'api').status, 0);
+    // A port range without its old port.
+    await config(yml(28175, ''));
+    const up = portler('up', '-d', 'api');
+    assert.equal(up.status, 0, up.stderr);
+    assert.match(up.stderr, /warning: web, task still use the old port of api \(281[56]\d, now 281[7-9]\d\): run "portler restart web" and "portler restart task"\n/);
+    assert.equal(portler('restart', 'web').status, 0);
+    const restart = portler('restart', 'task');
+    assert.equal(restart.status, 0, restart.stderr);
+    assert.doesNotMatch(restart.stderr, /old port/);
   });
 
   it('a restart killed after its stop leaves what it stopped in ps, until up starts it', async () => {
@@ -181,12 +243,9 @@ services:
     await config(service('true'));
     assert.equal(portler('up', '--prod', '-d').status, 0);
     await config(service('touch in-setup; exec sleep 30'));
-    const restart = spawn(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', cli, 'restart'], { cwd: projectDir, env, stdio: 'ignore' });
+    const restart = start('restart');
     const ended = new Promise((resolve) => restart.once('exit', resolve));
-    for (let attempt = 0; !(await fs.access(path.join(projectDir, 'in-setup')).then(() => true, () => false)); attempt += 1) {
-      assert.ok(attempt < 200 && restart.exitCode === null, 'the restart did not reach its setup step');
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
+    await until('in-setup', restart);
     // While it runs, ps does not call them stopped.
     assert.doesNotMatch(portler('ps').stdout, /stopped by restart/);
     restart.kill('SIGKILL');

@@ -41,7 +41,7 @@ import { shareForwardSpec } from '../../share/command.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { recordKnownProject } from '../known-projects.ts';
-import { portsUsedBy, reportMovedPorts } from '../moved-ports.ts';
+import { portUseReader, reportMovedPorts } from '../moved-ports.ts';
 import { restartAccepts, type RestartRequest } from './restart.ts';
 import { portlerDirGone, startWatcher, type RunWatcher } from '../reap.ts';
 import { commandUpK8s } from './up-k8s.ts';
@@ -858,6 +858,8 @@ export async function startPhase(
     // for setup steps and healthcheck commands: `${db.address}` differs between the two.
     const serviceEnvs = new Map<string, ServiceEnv>();
     const hostEnvs = new Map<string, EnvMap>();
+    const portsUsedBy = portUseReader(config, assignments, baseEnv);
+    const usesPorts = new Map<string, Record<string, number>>();
     const setupReferences = (service: ServiceConfig | null): SetupReferences => ({
       assignments,
       options: hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
@@ -868,6 +870,7 @@ export async function startPhase(
       const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
       if (service.docker) assertContainerEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
       serviceEnvs.set(serviceName, built);
+      usesPorts.set(serviceName, portsUsedBy(service));
       hostEnvs.set(serviceName, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env : built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(config, service, baseEnv, generatedEnv, assignments));
       if (options.setup !== false && !service.docker?.fromRuntime) setupCommands(config, service, setupReferences(service));
@@ -1041,7 +1044,7 @@ export async function startPhase(
             runMode: mode,
             ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
             ...(options.setup === false ? { setup: false } : {}),
-            usesPorts: portsUsedBy(config, service, assignments, baseEnv),
+            usesPorts: usesPorts.get(serviceName)!,
           });
           if (needsReady || service.docker) info.startingBy = process.pid;
           startedEntries.set(serviceName, info);

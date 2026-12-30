@@ -8,7 +8,7 @@ import { assertVolumesFree, assertVolumesOwned } from '../../volumes/index.ts';
 import { K8S_FORWARD_COMMAND } from '../../k8s/index.ts';
 import { readNeighbours } from '../../neighbours/index.ts';
 import { assertContainerEnv, shellQuote } from '../../process/docker.ts';
-import { isPidAlive, liveServiceNames, mountedVolumeSet, readPids, rememberStopped, stoppedServices, stopServices, type MountedVolumeSet } from '../../process/index.ts';
+import { forgetStopped, isPidAlive, liveServiceNames, mountedVolumeSet, readPids, rememberStopped, stoppedServices, stopServices, type MountedVolumeSet } from '../../process/index.ts';
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { readState } from '../../state/index.ts';
 import { RESTART_PURPOSE, withLifecycleLock } from '../../state/lock.ts';
@@ -388,9 +388,9 @@ async function prepareRestart(
   const mountedVolumeSets = await legacyVolumeSets(loadedConfig, running);
   const scope = (config: PortlerConfig) => {
     const requestedRootNames = selectServiceNames(config, requested);
-    // Without names every recorded service stops and counts, also ones gone from the
+    // Without names every service pids.json lists stops and counts, also ones gone from the
     // config. The proxy's entry is Portler's own and carries no mode.
-    const stopping = requested.length > 0 ? requestedRootNames : Object.keys(running).filter((name) => name !== PROXY_SERVICE_NAME);
+    const stopping = requested.length > 0 ? requestedRootNames : Object.keys(before?.services ?? {}).filter((name) => name !== PROXY_SERVICE_NAME);
     const involved = [...new Set([...expandAndOrderServices(config, requestedRootNames), ...stopping])].filter(
       (name) => Object.hasOwn(running, name),
     );
@@ -500,10 +500,9 @@ async function prepareRestart(
     if (resolveRuntimes) await prepareRuntimes(runConfig, names, plan.setup, hostEnvs, projectEnv);
   };
   // As the next restart needs them if this one fails: the volume set too, which only the old containers show.
-  const records = Object.fromEntries(Object.entries(running).flatMap(([name, { startingBy: _, ...info }]) => {
-    if (!Object.hasOwn(finalConfig.services, name) && !(name === PROXY_SERVICE_NAME && finalConfig.proxy !== undefined)) return [];
+  const records = Object.fromEntries(Object.entries(running).map(([name, info]) => {
     const mounted = Object.hasOwn(mountedVolumeSets, name) ? mountedVolumeSets[name] : undefined;
-    return [[name, info.volumeSet === undefined && typeof mounted === 'string' ? { ...info, volumeSet: mounted } : info]];
+    return [name, info.volumeSet === undefined && typeof mounted === 'string' ? { ...info, volumeSet: mounted } : info];
   }));
   return { rawConfig, planProd, requestedRootNames, starting, launch, planFor, startingFor, preflight, records };
 }
@@ -729,6 +728,8 @@ export async function commandRestart(args: ParsedArgs): Promise<number> {
           ...(args.file !== undefined ? { file: args.file } : {}),
           ...(earlySetup !== undefined ? { earlySetup } : {}),
         });
+        // Without names it stopped everything: what the config or prod.services left out is not coming back.
+        if (requested.length === 0) await forgetStopped(rawConfig.projectDir);
         return 0;
       } catch (error) {
         if (!(error instanceof StartSetChangedError)) {

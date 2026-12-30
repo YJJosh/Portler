@@ -55,6 +55,10 @@ it('writes only into the project\'s own .portler', async (context) => {
   await fs.symlink(elsewhere, path.join(dir, '.portler'));
   await rememberStopped(dir, { api: entry('api') });
   assert.deepEqual(await fs.readdir(elsewhere), []);
-  assert.equal(said.length, 2, said.join(''));
   assert.match(said[1]!, /could not record what restart stops: .*symbolic link/);
+  await fs.writeFile(path.join(elsewhere, 'stopped.json'), JSON.stringify({ version: 1, project: dir, startedAt: '', services: { api: entry('api'), db: entry('db') } }));
+  await forgetStopped(dir);
+  await forgetStopped(dir, ['api']);
+  assert.match(await fs.readFile(path.join(elsewhere, 'stopped.json'), 'utf8'), /"api".*"db"/);
+  assert.equal(said.length, 4, said.join(''));
 });

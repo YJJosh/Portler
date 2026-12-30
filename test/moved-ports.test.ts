@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
-import { holdersOfOldPorts, portsUsedBy } from '../src/cli/moved-ports.ts';
+import { holdersOfOldPorts, portUseReader } from '../src/cli/moved-ports.ts';
 import { loadConfig } from '../src/config/index.ts';
 import { makeAssignment, servicesToAllocate } from '../src/ports/index.ts';
 
@@ -17,23 +17,25 @@ it('a service records the ports of the services it uses, and is named once one h
   migrate: {command: "sleep 1", env: {DATABASE: "\${db.address}"}}
   job: {command: "sleep 1", depends_on: db}
   web: {command: "sleep 1", port: 3000, env: {API: "\${api.url}", OWN: "\${self.url}"}}
-  alone: {command: "sleep 1", env: {TEXT: "db api"}}
+  reader: {command: "echo $PORTLER_API_URL"}
+  alone: {command: "echo $PORTLER_API_DESIRED_PORT $PORTLER_API_URLS", env: {TEXT: "db api 20000 20001 20003 20004", WANTED: "\${api.desired_port}"}}
 `);
     const config = await loadConfig(dir);
     const assignmentsOf = (ports: Record<string, number>) => Object.fromEntries(servicesToAllocate(config).map((service) => [service.name, makeAssignment(service, ports[service.name]!)]));
     const before = assignmentsOf({ db: 28101, api: 28102, web: 28103 });
-    const running = Object.fromEntries(Object.values(config.services).map((service) => [service.name, { usesPorts: portsUsedBy(config, service, before, {}) }]));
+    const portsUsedBy = portUseReader(config, before, {});
+    const running = Object.fromEntries(Object.values(config.services).map((service) => [service.name, { usesPorts: portsUsedBy(service) }]));
     // The api container reaches db by its container name and container port, which stay the same.
     assert.deepEqual(running, {
       db: { usesPorts: {} }, api: { usesPorts: {} }, migrate: { usesPorts: { db: 28101 } },
-      job: { usesPorts: { db: 28101 } }, web: { usesPorts: { api: 28102 } }, alone: { usesPorts: {} },
+      job: { usesPorts: { db: 28101 } }, web: { usesPorts: { api: 28102 } }, reader: { usesPorts: { api: 28102 } }, alone: { usesPorts: {} },
     });
 
     const names = new Set(Object.keys(running));
     assert.deepEqual(holdersOfOldPorts(running, names, before), { holders: [], moved: [] });
     const after = assignmentsOf({ db: 28111, api: 28112, web: 28113 });
     assert.deepEqual(holdersOfOldPorts(running, names, after), {
-      holders: ['migrate', 'job', 'web'], moved: [{ name: 'db', from: 28101, to: 28111 }, { name: 'api', from: 28102, to: 28112 }],
+      holders: ['migrate', 'job', 'web', 'reader'], moved: [{ name: 'db', from: 28101, to: 28111 }, { name: 'api', from: 28102, to: 28112 }],
     });
     // Neither a service that does not run nor an entry of an older Portler counts.
     assert.deepEqual(holdersOfOldPorts({ web: {}, job: running.job! }, new Set(['api']), after), { holders: [], moved: [] });

@@ -24,12 +24,14 @@ export async function stoppedServices(projectDir: string, pids: PidsFile | null,
     (config === null || Object.hasOwn(config.services, name) || (name === PROXY_SERVICE_NAME && config.proxy !== undefined))));
 }
 
-/** Before restart stops them, so a restart that is killed leaves the record too. The caller holds the lifecycle lock. */
+/** Before restart stops them, so a restart that is killed leaves the record too. `startingBy` says that this one still
+ * runs. The caller holds the lifecycle lock. */
 export async function rememberStopped(projectDir: string, stopping: StoppedServices): Promise<void> {
   if (Object.keys(stopping).length === 0) return;
   try {
     await assertUsablePortlerDir(projectDir);
-    const services = { ...(await readStopped(projectDir)), ...stopping };
+    const now = Object.fromEntries(Object.entries(stopping).map(([name, info]) => [name, { ...info, startingBy: process.pid }]));
+    const services = { ...(await readStopped(projectDir)), ...now };
     const file: PidsFile = { version: 1, project: projectDir, startedAt: new Date().toISOString(), services };
     await writeJsonFile(stoppedPath(projectDir), file, { existingDir: true });
   } catch (error) {
@@ -40,6 +42,8 @@ export async function rememberStopped(projectDir: string, stopping: StoppedServi
 /** Once `names` (all without) run again, or were stopped on purpose. The caller holds the lifecycle lock. */
 export async function forgetStopped(projectDir: string, names?: readonly string[]): Promise<void> {
   try {
+    // As every command checks at its start: a link put there since is never followed.
+    await assertUsablePortlerDir(projectDir, { stopOnly: true });
     const left = names === undefined ? [] : Object.entries(await readStopped(projectDir)).filter(([name]) => !names.includes(name));
     if (left.length === 0) return await fs.rm(stoppedPath(projectDir), { force: true });
     const file: PidsFile = { version: 1, project: projectDir, startedAt: new Date().toISOString(), services: Object.fromEntries(left) };

@@ -62,7 +62,7 @@ A running service keeps the addresses it was started with. When a service starts
 [portler] warning: web still uses the old port of api (4000, now 4001): run "portler restart web"
 ```
 
-That covers a service that names the other one in its `env:` (`${api.url}`), and a local service with the other one in `depends_on`. It does not cover a container that reaches another one by its container name, which stays the same, or a service that an older Portler started.
+That covers a service that names the other one in its `env:` (`${api.url}`) or in its `command` (`$PORTLER_API_URL`), and a local service with the other one in `depends_on`. It does not cover a container that reaches another one by its container name, which stays the same, or a service that an older Portler started.
 
 ### When startup fails
 
