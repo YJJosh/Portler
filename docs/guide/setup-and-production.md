@@ -207,7 +207,7 @@ ExecStart=/usr/local/bin/portler start api --prod
 TimeoutStopSec=30
 ```
 
-Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now shop`. The output is in `journalctl -u shop`.
+Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now shop`. The output is in `journalctl -u shop`, not in `.portler/logs/`.
 
 What the lines are for:
 
@@ -227,6 +227,7 @@ Know this before you use it:
 - **One crash restarts the whole stack.** When a service of a foreground `up` ends, Portler stops the others, the database too, and systemd starts everything again. For a restart of only the crashed service, use a [rendered Compose file](/guide/docker#rendering-docker-compose).
 - **The unit owns this folder's stack.** `ExecStopPost` stops everything Portler runs from it, also what you started there by hand. Use another checkout for that.
 - **Use `systemctl stop`, not `portler down`.** `portler down` next to the unit stops the services, and systemd starts them again.
+- **A database that starts late** can use up the 10 starts. After a reboot, nothing makes `portler start` wait for its database. An app that ends without one is started again every 5 seconds, and stays `failed` when the database needs more than about a minute. Let the app try the connection again, or set a longer `RestartSec=` (`30` waits about five minutes).
 - **A restart of Docker** ends the containers. The unit brings the stack back, and starts Docker when it is stopped.
 - **When Portler itself is killed while it still starts services**, the next start waits up to 30 seconds for its lock.
 - **A service that runs but does not answer** is not restarted. systemd only sees that Portler runs.
