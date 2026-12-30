@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { releasePorts } from '../../ports/index.ts';
-import { serviceLiveness, stopServices } from '../../process/index.ts';
+import { forgetStopped, serviceLiveness, stopServices } from '../../process/index.ts';
 import { pidsPath, projectPidStore, type PidStore } from '../../process/pids.ts';
 import { launchedServices } from '../../k8s/index.ts';
 import { identityVerdict, recordedIdentity } from '../../process/identity.ts';
@@ -328,6 +328,7 @@ async function stopProject(target: Target, name: string): Promise<Outcome> {
           process.stderr.write(`[portler] ${name}: its .portler/ was replaced while it stopped, so its ports were kept; "portler down" there shows what runs\n`);
           return 'incomplete';
         }
+        await forgetStopped(dir);
         // As `down` does: only what still runs keeps its port, also what `env` or `ports` reserved.
         await releasePorts(dir, undefined, new Set(result.remaining)).catch((error: Error) => {
           process.stderr.write(`[portler] ${name}: could not release its ports: ${printable(error.message)}\n`);

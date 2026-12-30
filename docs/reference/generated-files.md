@@ -10,6 +10,7 @@ Portler writes runtime files to `.portler/` in the project directory:
 .portler/state.json          last assignments and run metadata
 .portler/runtime.env         resolved env snapshot
 .portler/pids.json           pids of detached services and the proxy, and how each was launched
+.portler/stopped.json        what a restart stopped and did not start again, and how it was launched
 .portler/logs/<service>.log  captured output of detached local services
 .portler/logs/<service>.log.1  the older part of a log that passed 10 MB
 .portler/logs/proxy.log      captured output of a detached proxy

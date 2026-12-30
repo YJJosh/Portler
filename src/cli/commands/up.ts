@@ -12,6 +12,7 @@ import { assertContainerEnv, dockerHostEnv, shellQuote, volumeOwnerNotices } fro
 import { assertEngineReachable } from '../../process/ownership.ts';
 import { clearStarting, processGroupAlive } from '../../process/pids.ts';
 import {
+  forgetStopped,
   isPidAlive,
   liveServiceNames,
   ownedContainerLiveness,
@@ -40,6 +41,7 @@ import { shareForwardSpec } from '../../share/command.ts';
 import type { Assignments, EnvMap, PidServiceInfo, PidsFile, PortlerConfig, ServiceConfig, ShareSettings } from '../../types/index.ts';
 import { UsageError, type ParsedArgs } from '../args.ts';
 import { recordKnownProject } from '../known-projects.ts';
+import { portUseReader, reportMovedPorts } from '../moved-ports.ts';
 import { restartAccepts, type RestartRequest } from './restart.ts';
 import { portlerDirGone, startWatcher, type RunWatcher } from '../reap.ts';
 import { commandUpK8s } from './up-k8s.ts';
@@ -223,6 +225,10 @@ export interface StartOptions {
   expectStart?: readonly string[];
   /** restart: the services it stops before this start; a failure before anything starts names them. */
   stoppedBefore?: readonly string[];
+  /** restart: the ports its services had, so a start on another one says so. */
+  portsBefore?: Readonly<Record<string, number>>;
+  /** The --file given, for a command this start suggests. */
+  file?: string;
   /** restart: the builds and setup steps it ran before its stop, skipped here while the ports are the same. */
   earlySetup?: EarlySetup;
   /** up: the `restart` a refusal over running services suggests; undefined when that restart would not
@@ -757,6 +763,8 @@ export async function startPhase(
     await recordKnownProject(config.projectDir, config.filePath);
 
     printPortTable(assignments, proxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames);
+    const running = Object.fromEntries(Object.entries(pidsBefore?.services ?? {}).filter(([name]) => runningNames.has(name)));
+    await reportMovedPorts(config, mode, running, reserveNames, assignments, options.portsBefore ?? {}, options.file);
     reportShare(config, startProxy ? [...selectedNames, PROXY_SERVICE_NAME] : selectedNames, assignments);
     warnMissingPortEnv(config, selectedNames);
     if (config.volumeSet && config.volumes.length > 0) {
@@ -850,6 +858,8 @@ export async function startPhase(
     // for setup steps and healthcheck commands: `${db.address}` differs between the two.
     const serviceEnvs = new Map<string, ServiceEnv>();
     const hostEnvs = new Map<string, EnvMap>();
+    const portsUsedBy = portUseReader(config, assignments, baseEnv);
+    const usesPorts = new Map<string, Record<string, number>>();
     const setupReferences = (service: ServiceConfig | null): SetupReferences => ({
       assignments,
       options: hostResolveOptions(config, service, baseEnv, generatedEnv, assignments),
@@ -860,6 +870,7 @@ export async function startPhase(
       const built = buildServiceEnv(config, service, baseEnv, generatedEnv, assignments);
       if (service.docker) assertContainerEnv(service, built.env, built.explicitKeys, hostOwnEnv(baseEnv, process.env, config.production === true));
       serviceEnvs.set(serviceName, built);
+      usesPorts.set(serviceName, portsUsedBy(service));
       hostEnvs.set(serviceName, service.docker ? buildServiceEnv(config, service, baseEnv, generatedEnv, assignments, { viewer: 'host' }).env : built.env);
       validateHealthcheckReferences(service, assignments, hostResolveOptions(config, service, baseEnv, generatedEnv, assignments));
       if (options.setup !== false && !service.docker?.fromRuntime) setupCommands(config, service, setupReferences(service));
@@ -1033,6 +1044,7 @@ export async function startPhase(
             runMode: mode,
             ...(options.images?.[serviceName] !== undefined ? { image: options.images[serviceName] } : {}),
             ...(options.setup === false ? { setup: false } : {}),
+            usesPorts: usesPorts.get(serviceName)!,
           });
           if (needsReady || service.docker) info.startingBy = process.pid;
           startedEntries.set(serviceName, info);
@@ -1178,6 +1190,7 @@ export async function startPhase(
     process.stdout.write(`[portler] project url: ${assignments[PROXY_SERVICE_NAME]!.url}\n`);
   }
 
+  await forgetStopped(config.projectDir, [...selectedNames, PROXY_SERVICE_NAME]);
   stopFollowingGroups();
   // With a signal, startServices says it once a late signal can no longer roll the start back.
   if (options.detach && !options.signal) {
@@ -1338,6 +1351,7 @@ export async function commandUp(args: ParsedArgs): Promise<number> {
     images: args.images,
     share: shareRequest(args),
     shareDefault: shareDefault(args),
+    ...(args.file !== undefined ? { file: args.file } : {}),
     // Offered only if the suggested restart would pass its checks and replay nothing this
     // command did not say (a pin on a service it leaves running, a stale entry's --prod or mode).
     restartHint: async (serviceNames, pidsBefore, runningNames) => {
