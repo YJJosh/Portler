@@ -1,3 +1,4 @@
+import { olderLogPath } from '../process/logs.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawn } from 'node:child_process';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
@@ -278,6 +279,12 @@ const TAIL_LINE_LENGTH = 300;
 
 /** The last `count` non-empty lines of a detached service's log, each cut to TAIL_LINE_LENGTH. Empty when unreadable. */
 export function lastLogLines(logFile: string, count = TAIL_LINES): string[] {
+  const lines = lastLinesOf(logFile, count);
+  // A log that was full a moment ago starts empty; its lines are in the older file.
+  return lines.length < count ? [...lastLinesOf(olderLogPath(logFile), count - lines.length), ...lines] : lines;
+}
+
+function lastLinesOf(logFile: string, count: number): string[] {
   let fd: number;
   try {
     fd = openSync(logFile, 'r');

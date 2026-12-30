@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, renameSync, unlinkSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { closeSync, fstatSync, mkdirSync, openSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { projectStatePath, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from '../state/index.ts';
@@ -12,16 +13,56 @@ export function serviceLogPath(projectDir: string, serviceName: string): string 
   return path.join(logsDir(projectDir), `${serviceName}.log`);
 }
 
+const MAX_LOG_BYTES = 10 * 1024 * 1024;
+const LIMIT_CHECK_SECONDS = 5;
+
+/** The full log that `limitServiceLog` moved aside: the lines before those in the log itself. */
+export function olderLogPath(filePath: string): string {
+  return `${filePath}.1`;
+}
+
+// $1 the process group that writes the log, $2 the log, $3 its inode, $4 its limit in 512-byte blocks, $5 seconds
+// between two looks. It works through a hard link of its own: a new run can take the name $2 at any moment, and its log
+// must stay as it is. `mv` puts the finished copy in place, so nobody reads half of one; without the `rm` it would move
+// into the folder a link there names. A copy that fails (a full disk) still empties the log.
+const LIMIT_SCRIPT = `ours() { [ "$(find "$1" -inum "$2" 2>/dev/null)" ]; }
+own="$2.$3"
+while kill -0 "-$1" 2>/dev/null && ours "$2" "$3"; do
+  if [ "$(find "$2" -size "+$4" 2>/dev/null)" ]; then
+    ln "$2" "$own"
+    if ours "$own" "$3"; then
+      copy=$(mktemp "$2.XXXXXX") && cp "$own" "$copy" && ours "$2" "$3" && rm -f "$2.1" && mv -f "$copy" "$2.1" || rm -f "$copy"
+      : > "$own"
+    fi
+    rm -f "$own"
+  fi
+  sleep "$5"
+done`;
+
+/**
+ * Keeps the log of a detached process group (`logFd`, opened by `openServiceLog`) at about `maxBytes`, and as much again
+ * in `olderLogPath`. The group writes to a plain file, so nothing here can block it; the process this starts outlives
+ * Portler and ends with the group, or once a new run replaces the file. Lines written during the copy can be lost.
+ */
+export function limitServiceLog(groupId: number, filePath: string, logFd: number, maxBytes = MAX_LOG_BYTES, checkSeconds = LIMIT_CHECK_SECONDS): void {
+  const inode = String(fstatSync(logFd, { bigint: true }).ino);
+  const args = [String(groupId), filePath, inode, String(Math.ceil(maxBytes / 512)), String(checkSeconds)];
+  const child = spawn('/bin/sh', ['-c', LIMIT_SCRIPT, 'portler-log-limit', ...args], { cwd: '/', detached: true, stdio: 'ignore' });
+  child.on('error', () => {});
+  child.unref();
+}
+
 /**
  * Renames a new inode over the old log, so followers detect even a quick restart and the path
- * never goes missing. The caller owns the returned descriptor.
+ * never goes missing. Appends, so the log can be emptied while it is written. The caller owns the returned descriptor.
  */
 export function openServiceLog(filePath: string): number {
   mkdirSync(path.dirname(filePath), { recursive: true, mode: PRIVATE_DIR_MODE });
   const tempPath = `${filePath}.${randomUUID()}.tmp`;
   // Owner-only: services print secrets (connection strings, tokens) to their logs.
-  const fd = openSync(tempPath, 'wx', PRIVATE_FILE_MODE);
+  const fd = openSync(tempPath, 'ax', PRIVATE_FILE_MODE);
   try {
+    rmSync(olderLogPath(filePath), { force: true });
     renameSync(tempPath, filePath);
     return fd;
   } catch (error) {

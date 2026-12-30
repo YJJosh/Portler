@@ -5,7 +5,7 @@ import { resolveServiceCwd } from '../config/index.ts';
 import { shareForwardSpec, shareWrapperSpawn } from '../share/command.ts';
 import { hostOwnEnv } from '../env/index.ts';
 import { dockerHostEnv, dockerShellCommand, dockerShellEnv, type OwnEnv } from './docker.ts';
-import { openServiceLog, prefixStream } from './logs.ts';
+import { limitServiceLog, openServiceLog, prefixStream } from './logs.ts';
 import type { Assignments, EnvMap, PortlerConfig, ServiceAssignment, ServiceConfig } from '../types/index.ts';
 
 function serviceCommandFor(
@@ -56,7 +56,10 @@ export function spawnService(
     ? spawn(wrapper.file, wrapper.args, { cwd, env: wrapper.env, detached: true, stdio })
     : spawn(command, { cwd, env: shellEnv, shell: true, detached: true, stdio });
 
-  if (logFd !== undefined) closeSync(logFd);
+  if (logFd !== undefined) {
+    if (child.pid !== undefined) limitServiceLog(child.pid, logFilePath!, logFd);
+    closeSync(logFd);
+  }
 
   if (attachLogs) {
     if (child.stdout) prefixStream(service.name, child.stdout, process.stdout);
